@@ -1,0 +1,30 @@
+name: Feature request
+description: Propose a firmware feature, film profile, or tooling improvement
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - M6M UI / Live View / HUD
+        - M5Slave imaging / film / LUT / crop
+        - Configuration (dp2m.fnl)
+        - Emulator / Web simulator
+        - Toolchain / Build
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Proposal
+      description: Describe what you want to add and how it should behave on camera or in the CLI.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, references, memory/UI constraints, or examples.

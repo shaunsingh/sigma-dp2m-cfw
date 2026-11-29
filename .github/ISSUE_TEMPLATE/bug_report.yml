@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a firmware, simulator, or build issue
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Camera hardware (DP2 Merrill)
+        - M6M UI / Live View / Playback
+        - M5Slave imaging / film / LUT / crop
+        - DOOM applet
+        - Emulator / Web simulator
+        - Builder / CLI / Nix
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Firmware build / commit
+      placeholder: e.g. latest (0485087), v2.00, or custom dp2m.fnl
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue, expected behavior, and exact steps to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Config, logs, or camera state
+      description: Optional dp2m.fnl snippet, camera mode/settings, or command output.
+      render: text

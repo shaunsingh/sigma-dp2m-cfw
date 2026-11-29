@@ -2,7 +2,17 @@ name: ci
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -20,14 +30,175 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang lld mold
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo build --release -p dp2m-web --target wasm32-unknown-unknown
-      - run: cargo run --release -p dp2m -- build --out out
+      - name: Build firmware
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo run --release -p dp2m -- build --out out | tee out/build-summary.txt
+          (cd out && sha256sum DP2MV*.bin Firm.bin C78FRM.bin > SHA256SUMS.txt)
       - run: cargo test --release --workspace
-      - run: cargo run --release -p dp2m -- verify out
-      - run: cargo run --release -p dp2m -- verify-m5 out/Firm.bin
+      - name: Verify M6M and M5 images
+        run: |
+          set -euo pipefail
+          cargo run --release -p dp2m -- verify out --quiet | tee out/verify-summary.txt
+          cargo run --release -p dp2m -- verify-m5 out/Firm.bin | tee -a out/verify-summary.txt
+      - name: Write job summary
+        if: always() && hashFiles('out/build-summary.txt') != ''
+        run: |
+          {
+            echo "### Build"
+            echo '```text'
+            cat out/build-summary.txt
+            echo '```'
+            if [ -f out/verify-summary.txt ]; then
+              echo "### Verification"
+              echo '```text'
+              cat out/verify-summary.txt
+              echo '```'
+            fi
+            if [ -f out/SHA256SUMS.txt ]; then
+              echo "### SHA-256"
+              echo '```text'
+              cat out/SHA256SUMS.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
+          if-no-files-found: error
           path: |
             out/DP2MV*.bin
             out/Firm.bin
             out/C78FRM.bin
+            out/SHA256SUMS.txt
+            out/build-summary.txt
+            out/verify-summary.txt
+
+  release:
+    needs: build
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: release-assets
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          pkg_files=(release-assets/DP2MV*.bin)
+          if [ "${#pkg_files[@]}" -ne 1 ]; then
+            echo "expected 1 DP2MV*.bin package, found ${#pkg_files[@]}" >&2
+            exit 1
+          fi
+          pkg_path="${pkg_files[0]}"
+          pkg_name="$(basename "$pkg_path")"
+          short_sha="$(git rev-parse --short HEAD)"
+          assets=(
+            "$pkg_path"
+            "release-assets/Firm.bin"
+            "release-assets/C78FRM.bin"
+            "release-assets/SHA256SUMS.txt"
+          )
+
+          write_common_notes() {
+            cat <<EOF
+          ### Files
+
+          | File | Purpose |
+          | --- | --- |
+          | \`${pkg_name}\` | Stock updater package (\`Setup > Firmware Update\`) |
+          | \`Firm.bin\` | M5Slave FR80 single-processor debug image |
+          | \`C78FRM.bin\` | M6M ARM946E-S single-processor debug image |
+          | \`SHA256SUMS.txt\` | SHA-256 checksums for all binaries |
+
+          ### Build & verification
+
+          \`\`\`text
+          $(cat release-assets/build-summary.txt)
+          $(cat release-assets/verify-summary.txt)
+          \`\`\`
+
+          ### SHA-256
+
+          \`\`\`text
+          $(cat release-assets/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          }
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            {
+              gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$tag" --jq .body || true
+              echo
+              write_common_notes
+            } > release-notes.md
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "${assets[@]}" --clobber
+              gh release edit "$tag" --title "$tag" --notes-file release-notes.md --latest
+            else
+              gh release create "$tag" "${assets[@]}" \
+                --title "$tag" \
+                --notes-file release-notes.md \
+                --latest
+            fi
+          else
+            tag="latest"
+            prev_latest="$(git rev-parse --verify -q "refs/tags/${tag}" || true)"
+            prev_vtag="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+
+            {
+              echo "Rolling firmware build from \`main\` (\`${short_sha}\`)."
+              echo
+              echo "### Recent changes"
+              echo
+              if [ -n "$prev_vtag" ] && [ "$(git rev-list --count "${prev_vtag}..HEAD")" -gt 0 ]; then
+                git log --no-merges --pretty=format:'- %s (%h)' "${prev_vtag}..HEAD"
+                echo
+                echo
+                echo "**Full diff since \`${prev_vtag}\`**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev_vtag}...${short_sha}"
+              else
+                git log -n 20 --no-merges --pretty=format:'- %s (%h)'
+                echo
+                if [ -n "$prev_latest" ] && [ "$prev_latest" != "$(git rev-parse HEAD)" ]; then
+                  prev_short="$(git rev-parse --short "$prev_latest")"
+                  echo
+                  echo "**Diff since previous build**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev_short}...${short_sha}"
+                fi
+              fi
+              echo
+              write_common_notes
+            } > release-notes.md
+
+            git tag -f "$tag" HEAD
+            git push -f origin "refs/tags/${tag}"
+
+            if gh release view "$tag" >/dev/null 2>&1; then
+              for old in $(gh release view "$tag" --json assets --jq '.assets[].name' | grep '^DP2MV.*\.bin$' || true); do
+                if [ "$old" != "$pkg_name" ]; then
+                  gh release delete-asset "$tag" "$old" --yes
+                fi
+              done
+              gh release upload "$tag" "${assets[@]}" --clobber
+              gh release edit "$tag" --title "Latest (${short_sha})" --notes-file release-notes.md --prerelease
+            else
+              gh release create "$tag" "${assets[@]}" \
+                --title "Latest (${short_sha})" \
+                --notes-file release-notes.md \
+                --prerelease
+            fi
+          fi

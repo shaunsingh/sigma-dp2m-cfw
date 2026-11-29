@@ -1,0 +1,29 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: Firmware
+      labels:
+        - firmware
+        - m6m
+        - m5
+        - doom
+    - title: Emulator & Simulator
+      labels:
+        - emulator
+        - simulator
+        - web
+    - title: Toolchain & Build
+      labels:
+        - build
+        - ci
+        - dependencies
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Other Changes
+      labels:
+        - "*"

@@ -117,16 +117,7 @@ jobs:
 
           write_common_notes() {
             cat <<EOF
-          ### Files
-
-          | File | Purpose |
-          | --- | --- |
-          | \`${pkg_name}\` | Stock updater package (\`Setup > Firmware Update\`) |
-          | \`Firm.bin\` | M5Slave FR80 single-processor debug image |
-          | \`C78FRM.bin\` | M6M ARM946E-S single-processor debug image |
-          | \`SHA256SUMS.txt\` | SHA-256 checksums for all binaries |
-
-          ### Build & verification
+          ### Build
 
           \`\`\`text
           $(cat release-assets/build-summary.txt)
@@ -169,8 +160,6 @@ jobs:
             fi
 
             {
-              echo "Rolling firmware build from \`main\` (\`${short_sha}\`)."
-              echo
               echo "### Changes"
               echo
               if [ -n "$base_sha" ]; then
@@ -181,7 +170,7 @@ jobs:
                 printf '%s\n' "$changes"
                 base_short="$(git rev-parse --short "$base_sha")"
                 echo
-                echo "**Full diff**: https://github.com/${GITHUB_REPOSITORY}/compare/${base_short}...${short_sha}"
+                echo "https://github.com/${GITHUB_REPOSITORY}/compare/${base_short}...${short_sha}"
               else
                 git log -1 --pretty=format:'- %s (%h)'
                 echo

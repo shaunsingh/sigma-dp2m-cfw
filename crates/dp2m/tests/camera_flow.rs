@@ -167,7 +167,7 @@ fn film_menu_osd_golden() {
         fnv = fnv.wrapping_mul(0x0000_0100_0000_01b3);
     }
     println!("arm9 OSD FNV1a64 = {fnv:#018x}");
-    assert_eq!(fnv, 0x16a0_6c94_433a_64d3, "Film menu OSD plane differs from the golden hash");
+    assert_eq!(fnv, 0xbc8b_d9b8_cfc7_996b, "Film menu OSD plane differs from the golden hash");
 
     // Closing Menu via 2D DMA rect fill must clear the menu backdrop back to Live View OSD
     let menu_nz = osd.iter().filter(|&&b| b != 0).count();
@@ -178,6 +178,48 @@ fn film_menu_osd_golden() {
         .filter(|&&b| b != 0)
         .count();
     assert!(menu_nz > 200_000 && lv_nz < 40_000, "menu_nz={menu_nz}, lv_nz={lv_nz}");
+}
+
+#[test]
+fn film_menu_selects_end_of_full_catalog() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    cam.press(Key::Menu);
+    cam.press(Key::DialRight);
+    cam.press(Key::DialRight);
+    cam.press(Key::Down); // Color Mode
+    cam.press(Key::Right);
+
+    // Standard starts the menu, followed by seven stock modes & 36 films
+    for _ in 0..43 {
+        cam.press(Key::Down);
+        assert!(cam.cpu().last_error.is_none(), "Color Mode scroll failed: {:?}", cam.cpu().last_error);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.color_mode(), 44, "SD Custom LUT must be selectable from the full menu");
+    assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
+
+    cam.press(Key::Right); // reopen at SD Custom LUT
+    cam.press(Key::Up);
+    cam.press(Key::Ok);
+    assert_eq!(cam.color_mode(), 43, "Rollei Retro 80S must be selectable");
+    assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn quick_set_wraps_to_end_of_full_catalog() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    for key in [Key::Qs, Key::Qs, Key::Right, Key::Down] {
+        cam.press(key); // Color Mode is the lower-right slot on QS page 2
+    }
+    assert_eq!(cam.screen_id(), 0x1A);
+    cam.press(Key::DialLeft);
+    assert_eq!(cam.color_mode(), 44, "QS must wrap from Standard to SD Custom LUT");
+    cam.press(Key::DialLeft);
+    assert_eq!(cam.color_mode(), 43, "QS must reach Rollei Retro 80S");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+    assert_eq!(cam.color_mode(), 43);
+    assert!(cam.cpu().last_error.is_none(), "QS selection failed: {:?}", cam.cpu().last_error);
 }
 
 fn mean_lv_rgb(fb: &[u8]) -> [f64; 3] {
@@ -215,7 +257,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     assert_eq!(cam.screen_id(), 0x15);
     assert!(!cam.in_playback());
 
-    // 1. Main Menu Tab 0 scrolling, Tab 2 Color Mode (32-item popup) + Print Paper (9 options), Tab 3 row 5
+    // 1. Main Menu Tab 0 scrolling, Tab 2 Color Mode + Print Paper (9 options), Tab 3 row 5
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
     // Scroll down Tab 0 past row 6 to verify realloc-backed list + bottom Cancel/Select bar stay intact
@@ -227,17 +269,17 @@ fn menus_exposure_wb_and_native_playback_views() {
     let footer_nz = osd_tab0[444 * LCD_W..476 * LCD_W].iter().filter(|&&b| b != 0).count();
     assert!(footer_nz > 1_500, "Tab 0 bottom Cancel/Select bar missing: {footer_nz}");
 
-    // Navigate via DialRight to Tab 2 (Film page) -> focus row 0 -> open Color Mode 32-item popup -> select Color Neg film
+    // Portra 400 is row 23 from Standard (cm 24)
     cam.press(Key::DialRight);
     cam.press(Key::DialRight);
     cam.press(Key::Down); // focus row 0 (Color Mode)
-    cam.press(Key::Right); // open Color Mode 32-item submenu
+    cam.press(Key::Right); // open Color Mode submenu
     assert!(cam.cpu().last_error.is_none(), "Color Mode popup hit step limit: {:?}", cam.cpu().last_error);
-    for _ in 0..20 {
+    for _ in 0..23 {
         cam.press(Key::Down);
     }
-    cam.press(Key::Ok); // commit Color Negative film
-    assert!(cam.color_mode() >= 23, "expected Color Negative film selected, got {}", cam.color_mode());
+    cam.press(Key::Ok);
+    assert_eq!(cam.color_mode(), 24, "expected Portra 400");
 
     // Open Print Paper (row 1): paper_cls() == 1 must expose all 9 paper choices (Auto + 8 stocks)
     cam.press(Key::Down);
@@ -248,7 +290,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(0xA093_9688), 5, "Print Paper submenu must update NV_COLOR_PAPER to 5");
 
-    // Step via DialRight to Tab 3 (Shoot page 3 = 0x10): verify 5th row (Peaking Color) renders in y=340..395
+    // Step via DialRight to Tab 3 (Shoot page 3 = 0x10): verify 5th row (Match LV Mask) renders in y=340..395
     cam.press(Key::DialRight);
     assert!(cam.cpu().last_error.is_none(), "Tab 3 hit error: {:?}", cam.cpu().last_error);
     let osd_tab3 = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
@@ -256,7 +298,7 @@ fn menus_exposure_wb_and_native_playback_views() {
         .chunks(LCD_W)
         .map(|row| row[60..580].iter().filter(|&&b| b != 0 && b != osd_tab3[348 * LCD_W + 20]).count())
         .sum::<usize>();
-    assert!(row5_text_nz > 400, "Tab 3 row 5 (Peaking Color) missing: {row5_text_nz}");
+    assert!(row5_text_nz > 400, "Tab 3 row 5 (Match LV Mask) missing: {row5_text_nz}");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
@@ -549,8 +591,8 @@ fn doom_missing_applet_notice_and_clean_exit() {
 
     cam.press(Key::Menu);
     cam.press(Key::Left); // Setup page 4
-    for _ in 0..4 {
-        cam.press(Key::Down); // Firmware Update, Camera Reset, Imager Temp, DOOM
+    for _ in 0..6 {
+        cam.press(Key::Down); // Firmware Update, Camera Reset, Imager Temp, Shutter Count, AEL Screenshot, DOOM
     }
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 33, "Setup 4 must open SCREEN_DOOM");
@@ -572,4 +614,124 @@ fn doom_missing_applet_notice_and_clean_exit() {
     let osd_after = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
     let lv_osd_nz = osd_after.iter().filter(|&&b| b != 0).count();
     assert!(lv_osd_nz > 500 && lv_osd_nz < 40_000, "Live View OSD must resume: {lv_osd_nz}");
+}
+
+#[test]
+fn saved_photo_menu_and_crop_capture_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_SAVED_CROP: u32 = 0xA093_9693;
+
+    // defaults to full frame (0)
+    assert_eq!(cam.cpu().r8(NV_SAVED_CROP), 0);
+
+    // full frame + 21:9 mask leaves saved photo uncropped
+    cam.set_grid_mode(8);
+    cam.press(Key::Shutter);
+    let full = cam.last_capture().expect("full-frame capture");
+    assert_eq!((full.width, full.height), (4704, 3136));
+    let full_top_luma: u32 = full.rgba[..LCD_W * 20 * 4].as_chunks::<4>().0.iter().map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum();
+    assert!(full_top_luma > 0, "Full Frame mode must keep top image pixels uncropped");
+    cam.press(Key::Play);
+    assert!(!cam.in_playback());
+
+    // main menu -> shooting page 3 (idx 3) -> match lv mask (row 5)
+    cam.press(Key::Menu);
+    for _ in 0..3 {
+        cam.press(Key::Right);
+    }
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Right); // open match lv mask submenu
+    cam.press(Key::Down);  // select on
+    cam.press(Key::Ok);
+    assert!(cam.cpu().last_error.is_none(), "Match LV Mask menu hit CPU error: {:?}", cam.cpu().last_error);
+    assert_eq!(cam.cpu().r8(NV_SAVED_CROP), 1, "Match LV Mask submenu must persist On to NV_SAVED_CROP");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // match lv mask + 21:9 (grid 8): top/bottom 74 rows black
+    cam.set_grid_mode(8);
+    cam.press(Key::Shutter);
+    {
+        let xpan = cam.last_capture().expect("21:9 capture");
+        assert_eq!((xpan.width, xpan.height), (4704, 2016));
+        let top_sum: u32 = xpan.rgba[..LCD_W * 74 * 4].as_chunks::<4>().0.iter().map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum();
+        let mid_sum: u32 = xpan.rgba[LCD_W * 180 * 4..LCD_W * 240 * 4].as_chunks::<4>().0.iter().map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum();
+        assert_eq!(top_sum, 0, "21:9 crop must matte top 74 preview rows");
+        assert!(mid_sum > 0, "21:9 crop must preserve center image");
+    }
+    assert!(cam.in_playback() && cam.cpu().last_error.is_none());
+    cam.press(Key::Play);
+
+    // match lv mask + 1:1 (grid 10): left/right 108 cols black
+    cam.set_grid_mode(10);
+    cam.press(Key::Shutter);
+    {
+        let sq = cam.last_capture().expect("1:1 capture");
+        assert_eq!((sq.width, sq.height), (3136, 3136));
+        let mut left_sum = 0u32;
+        let mut center_sum = 0u32;
+        for y in 0..424 {
+            for x in 0..108 {
+                let p = (y * LCD_W + x) * 4;
+                left_sum += u32::from(sq.rgba[p]) + u32::from(sq.rgba[p + 1]) + u32::from(sq.rgba[p + 2]);
+            }
+            for x in 200..440 {
+                let p = (y * LCD_W + x) * 4;
+                center_sum += u32::from(sq.rgba[p]) + u32::from(sq.rgba[p + 1]) + u32::from(sq.rgba[p + 2]);
+            }
+        }
+        assert_eq!(left_sum, 0, "1:1 crop must matte left 108 preview columns");
+        assert!(center_sum > 0, "1:1 crop must preserve center square");
+    }
+    assert!(cam.in_playback() && cam.cpu().last_error.is_none());
+    cam.press(Key::Play);
+
+    // match lv mask + grid off (0) saves full frame
+    cam.set_grid_mode(0);
+    cam.press(Key::Shutter);
+    let no_mask = cam.last_capture().expect("no-mask capture");
+    assert_eq!((no_mask.width, no_mask.height), (4704, 3136));
+    let nm_top: u32 = no_mask.rgba[..LCD_W * 20 * 4].as_chunks::<4>().0.iter().map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum();
+    assert!(nm_top > 0, "Match LV Mask with no aspect mask active must save full frame");
+}
+
+#[test]
+fn exp_comp_5ev_dial_and_capture_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_EV_COMP: u32 = 0xA093_96E8;
+
+    assert_eq!(cam.screen_id(), 0x15);
+    assert_eq!(cam.cpu().r8(NV_EV_COMP), 9, "default EV comp must be 0.0 EV (idx 9)");
+
+    // step +16 clicks up through the live LV handler to reach +5.0 EV (idx 24) and clamp
+    for _ in 0..16 {
+        cam.press(Key::Right);
+    }
+    assert_eq!(cam.cpu().r8(NV_EV_COMP), 24, "EV comp must step to +5.0 EV (idx 24) and clamp");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+    let m_hi = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    assert_eq!(cam.last_capture().expect("+5.0 EV capture").ev_steps, 15, "+5.0 EV capture must decode to +15 third-stops");
+    cam.press(Key::Play);
+
+    // step -32 clicks down across 0.0 EV and -3.0 EV -> -3.3..-5.0 EV (idx 25) and clamp
+    for _ in 0..32 {
+        cam.press(Key::Left);
+    }
+    assert_eq!(cam.cpu().r8(NV_EV_COMP), 25, "EV comp must step to -5.0 EV (idx 25) and clamp");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+    let m_lo = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    assert_eq!(cam.last_capture().expect("-5.0 EV capture").ev_steps, -15, "-5.0 EV capture must decode to -15 third-stops");
+    cam.press(Key::Play);
+
+    // live view brightness must respond to +-5.0 EV compensation
+    assert!(
+        m_hi[1] > m_lo[1] + 20.0,
+        "LV green luma at +5.0 EV ({:.1}) must be well above -5.0 EV ({:.1})",
+        m_hi[1],
+        m_lo[1]
+    );
 }

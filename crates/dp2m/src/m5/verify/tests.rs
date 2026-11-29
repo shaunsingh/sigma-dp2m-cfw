@@ -1,20 +1,52 @@
 use super::*;
 
-fn firm() -> Vec<u8> {
+static FIRM: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
     let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
     build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap()
+});
+
+#[test]
+fn tetrahedral_vertices_follow_the_active_lut() {
+    let img = Ycc::synth(64, 32);
+    let capture = |mode, cs: u32, sd: Option<&[u8]>, prior: Option<&[u8]>| {
+        run_driver_with_scratch(&FIRM, mode, 4 | cs, &img, sd, false, prior).unwrap().call.unwrap()
+    };
+    let check_vertices = |shot: &EngineCall, bytes: &[u8], bias: u8| {
+        const N: usize = 17 * 9 * 9;
+        let verts = &shot.scratch[0xC800..];
+        assert_eq!(verts.len(), N * 8);
+        for (p, v) in bytes[..N * 3].as_chunks::<3>().0.iter().zip(verts.as_chunks::<8>().0) {
+            assert_eq!(*v, [0, p[0] ^ bias, 0, p[1] ^ bias, 0, 0, 0, p[2] ^ bias]);
+        }
+    };
+    let mut cold = capture(COLOR_TEST_MODE, 1, None, None);
+    check_vertices(&cold, &FIRM[va_off(cold.ctx[9])..], 0);
+    cold.scratch[0x4800..0x4804].fill(0xA5);
+    let warm = capture(COLOR_TEST_MODE, 1, None, Some(&cold.scratch));
+    assert_eq!(&warm.scratch[0x4800..], &cold.scratch[0x4800..]);
+    let switched = capture(COLOR_TEST_MODE, 2, None, Some(&warm.scratch));
+    assert_ne!(cold.ctx[9], switched.ctx[9]);
+    check_vertices(&switched, &FIRM[va_off(switched.ctx[9])..], 0);
+    assert_eq!(&switched.scratch[0x4800..0x4804], &[0; 4]);
+
+    let mut sd = vec![0; D2ML_LEN];
+    sd[..5].copy_from_slice(b"D2ML\x01");
+    let first = capture(191, 1, Some(&sd), Some(&switched.scratch));
+    for (i, b) in sd[16..].iter_mut().enumerate() { *b = i as u8; }
+    let replaced = capture(191, 1, Some(&sd), Some(&first.scratch));
+    assert_eq!(first.ctx[9], replaced.ctx[9]);
+    check_vertices(&replaced, &sd[16..], 0x80);
 }
 
 #[test]
 fn pack_swar_signed_deltas() {
-    let s2 = firm();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (_, labels) = fr80::assemble_file_labels(&root.join("firmware/m5/ycc_engine.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap();
     let entry = labels.iter().find(|(_, name)| name == "pack_swar").unwrap().0;
     for delta in -127i32..=127 {
-        let mut e = Emulator::new(&s2, DELTA);
+        let mut e = Emulator::new(&FIRM, DELTA);
         e.r[4] = delta as u32;
         for reg in [3, 5, 7, 8, 9, 10] {
             e.r[reg] = 0x1234_0000 + reg as u32;
@@ -31,7 +63,6 @@ fn pack_swar_signed_deltas() {
 
 #[test]
 fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
-    let s2 = firm();
     // 64x32 aligned frame: even Y=128 (passes 4x2 coherence), odd Y in {0, 128, 255} (unchecked by check_4x2_coherence).
     // Test dY in {0, +31, +32, -32, -33} (covers SWAR range boundaries [-32..=31] and clamp fallback):
     // odd=0 must saturate to 0 without wrapping or borrowing -1 from the adjacent even pixel,
@@ -50,10 +81,10 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
                     img.p[0][r * 64 + x] = odd_y;
                 }
             }
-            let shot = run_driver(&s2, 191, (3 << 2) | 1, &img, Some(&sd), true).unwrap();
+            let shot = run_driver(&FIRM, 191, (3 << 2) | 1, &img, Some(&sd), true).unwrap();
             let call = shot.call.as_ref().expect("ycc pass ran");
             let y00_post = (128 + i32::from(dy_lsb)).clamp(0, 255) as u32;
-            let env = s2[va_off(call.ctx[11] + y00_post)];
+            let env = FIRM[va_off(call.ctx[11] + y00_post)];
             let scale = ((u32::from(env) * call.ctx[12]) >> 8) as i32;
             assert!(scale > 10, "expected active grain scale, got {scale}");
 
@@ -76,36 +107,35 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
                     }
                 }
             }
-            assert_eq!(shot.out.p[0], expected_y, "dy={dy_lsb} odd_y={odd_y}: odd-pixel grain wrapped or contaminated adjacent even pixel");
+            assert_eq!(shot.out.as_ref().unwrap().p[0], expected_y, "dy={dy_lsb} odd_y={odd_y}: odd-pixel grain wrapped or contaminated adjacent even pixel");
         }
     }
 }
 
 #[test]
 fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
-    let s2 = firm();
     let img = Ycc { w: 64, h: 32, p: [vec![128; 64 * 32], vec![128; 32 * 32], vec![128; 32 * 32]] };
 
     // Valid baseline at max documented grain_amp = 64.
     let mut sd_max = vec![0u8; D2ML_LEN];
     sd_max[..16].copy_from_slice(b"D2ML\x01\x40\x00\x00\x00maxamp\0");
-    let baseline = run_driver(&s2, 191, (3 << 2) | 1, &img, Some(&sd_max), true).unwrap();
+    let baseline = run_driver(&FIRM, 191, (3 << 2) | 1, &img, Some(&sd_max), true).unwrap();
 
     // Out-of-range grain_amp (70 crosses 1024 - 15*scale < 0; 255 is max u8) must clamp to 64 at load time.
     for bad_amp in [70u8, 255u8] {
         let mut sd_bad = sd_max.clone();
         sd_bad[5] = bad_amp;
-        let shot = run_driver(&s2, 191, (3 << 2) | 1, &img, Some(&sd_bad), true).unwrap();
+        let shot = run_driver(&FIRM, 191, (3 << 2) | 1, &img, Some(&sd_bad), true).unwrap();
         let ctx = shot.call.as_ref().expect("ycc pass ran").ctx;
         assert_eq!(ctx[12], 64, "grain_amp={bad_amp} was not clamped to 64");
-        assert_eq!(shot.out.p, baseline.out.p, "grain_amp={bad_amp} output diverged from clamped 64");
+        assert_eq!(shot.out.as_ref().unwrap().p, baseline.out.as_ref().unwrap().p, "grain_amp={bad_amp} output diverged from clamped 64");
     }
 
     // Invalid grain_profile (> 2) must reject the SD header without leaving ctx+48 (grain_amp) clobbered.
     let mut sd_bad_prof = sd_max.clone();
     sd_bad_prof[5] = 55;
     sd_bad_prof[6] = 9;
-    let shot = run_driver(&s2, 191, (2 << 2) | 1, &img, Some(&sd_bad_prof), false).unwrap();
+    let shot = run_driver(&FIRM, 191, (2 << 2) | 1, &img, Some(&sd_bad_prof), false).unwrap();
     let ctx = shot.call.as_ref().expect("ycc pass ran").ctx;
     let default_amp = u32::from(Config::default().m5.sd_lut_defaults.meta()[0]);
     assert_eq!(ctx[12], default_amp, "invalid grain_profile clobbered default grain_amp");
@@ -113,7 +143,6 @@ fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
 
 #[test]
 fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
-    let s2 = firm();
     let sample = Ycc::synth(64, 32);
     // Exercise all four ycc_engine dispatch paths: Path A (3D), Path T (B&W toner), Path F (fill), Path B (general).
     let cases = [
@@ -123,10 +152,10 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
         ("path_b_gen", COLOR_TEST_MODE, (1 << 5) | (7 << 2) | 1),
     ];
     for (name, cm, p1d) in cases {
-        let call = run_driver(&s2, cm, p1d, &sample, None, false).unwrap().call.expect("captured ctx");
+        let call = run_driver(&FIRM, cm, p1d, &sample, None, false).unwrap().call.expect("captured ctx");
         for (w, h) in [(0u32, 0u32), (0, 8), (8, 0), (2, 8), (8, 1)] {
             let sentinel = Ycc { w: 16, h: 8, p: [vec![0x5A; 16 * 8], vec![0x6B; 8 * 8], vec![0x7C; 8 * 8]] };
-            let (mut e, planes, si) = emu_job(&s2, &sentinel);
+            let (mut e, planes, si) = emu_job(&FIRM, &sentinel);
             e.sdram[si].data.copy_from_slice(&call.scratch);
             // Set V=true on entry to verify entry guard does not rely on stale V after `and`.
             e.flags = (false, false, true, false);
@@ -152,9 +181,8 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
 #[test]
 #[ignore]
 fn ycc_bench() {
-    let s2 = firm();
     let refs = std::env::var_os("DP2M_REF_ASM").map(|d| {
-        let mut r = s2.clone();
+        let mut r = FIRM.clone();
         for (f, va) in [("ycc_engine.fr80", VA_YCC_SUB), ("spatial_driver.fr80", VA_SPATIAL_DRV)] {
             let code = assemble_file(&Path::new(&d).join(f), va, &HashMap::new()).unwrap();
             r[va_off(va)..][..code.len()].copy_from_slice(&code);
@@ -219,7 +247,7 @@ fn ycc_bench() {
         for (label, cm, fill) in groups {
             for fx in 0..8u32 {
                 let p1d = (fill << 5) | (fx << 2) | 1;
-                let shot = run_driver(&s2, cm, p1d, cap, None, false).unwrap();
+                let shot = run_driver(&FIRM, cm, p1d, cap, None, false).unwrap();
                 let Some(c) = shot.call else {
                     if let Some(r) = &refs {
                         assert!(run_driver(r, cm, p1d, cap, None, false).unwrap().call.is_none(),
@@ -229,7 +257,7 @@ fn ycc_bench() {
                     continue;
                 };
                 let mut hits = vec![];
-                let (out, steps, mem) = run_engine(&s2, &c, img, prof.then_some(&mut hits)).unwrap();
+                let (out, steps, mem) = run_engine(&FIRM, &c, img, prof.then_some(&mut hits)).unwrap();
                 let per = |v: u64| v as f64 / pairs;
                 let mut line = format!(
                     "  {:<13} fx={}  {:>9.1}  {:>9.2}  {:>8.2}  {:>5.1}",
@@ -244,7 +272,7 @@ fn ycc_bench() {
                     if c.ctx[20] != 0 {
                         assert!(rc.ctx[21] == c.ctx[21] && rc.scratch[0x2200..0x3300] == c.scratch[0x2200..0x3300], "{} fx={}: fill grid differs", label, fx);
                     }
-                    let (rout, rsteps, rmem) = run_engine(r, &c, img, None).unwrap();
+                    let (rout, rsteps, rmem) = run_engine(r, &rc, img, None).unwrap();
                     let diffs = out.p.iter().zip(&rout.p).flat_map(|(a, b)| a.iter().zip(b));
                     let (mut maxd, mut ndiff, mut sum) = (0, 0, 0u64);
                     for (&a, &b) in diffs {

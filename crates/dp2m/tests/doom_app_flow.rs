@@ -282,7 +282,7 @@ fn synthetic_d2ap_applet_and_bad_header_notice_zero_leak() {
 
     cam.press(Key::Menu);
     cam.press(Key::Left);
-    for _ in 0..4 {
+    for _ in 0..6 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
@@ -390,7 +390,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     cam.mount_sd_file("DOOM.BIN", doom_std.clone());
     cam.press(Key::Menu);
     cam.press(Key::Left);
-    for _ in 0..4 {
+    for _ in 0..6 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
@@ -414,7 +414,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     cam.press(Key::Menu);
     let mut boot_insns = cam.press(Key::Ok);
     if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..4 {
+        for _ in 0..6 {
             cam.press(Key::Down);
         }
         boot_insns = cam.press(Key::Ok);
@@ -597,7 +597,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     cam.press(Key::Menu);
     cam.press(Key::Ok);
     if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..4 {
+        for _ in 0..6 {
             cam.press(Key::Down);
         }
         cam.press(Key::Ok);
@@ -633,7 +633,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     cam.press(Key::Menu);
     cam.press(Key::Ok);
     if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..4 {
+        for _ in 0..6 {
             cam.press(Key::Down);
         }
         cam.press(Key::Ok);

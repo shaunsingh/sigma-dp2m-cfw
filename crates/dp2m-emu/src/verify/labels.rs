@@ -32,9 +32,9 @@ const DIMS: &[(&str, usize, usize, &[u32])] = &[
 const NAMES: &[&str] = &[
     "Velvia 100", "FOV Classic Yellow", "Kodak Tri-X 400", "Teal & Orange", "Cinema", "Portra 800 +2",
     "Mono Orange #21", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebras",
-    "Fill -0.5 (Contrast)",
+    "Grain On", "Halo Off", "Mask On", "Grid 21:9", "Fill +0.5",
 ];
-const QS_ITEMS: &[&str] = &["Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light"];
+const QS_ITEMS: &[&str] = &["Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
 const TOKENS: &[(&str, &str)] = &[("Red", "F1"), ("Yellow", "F2"), ("White", "M2"), ("Black", "P")];
 
 struct RenderedIcon {
@@ -230,7 +230,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         let base = b.cat(&format!("ICON_LABEL_{cls_name}"));
         let list: Vec<&str> = match cls_name {
             "MODE" | "WIDGET" => TOKENS.iter().map(|&(_, t)| t).chain(std::iter::once("Cinema")).collect(),
-            "QS" => QS_ITEMS.to_vec(),
+            "QS" => QS_ITEMS.iter().copied().filter(|n| strings.iter().any(|s| s == n)).collect(),
             _ => NAMES.to_vec(),
         };
         for name in list {

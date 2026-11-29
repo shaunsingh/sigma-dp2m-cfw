@@ -138,7 +138,7 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
                 let mut cmd = Command::new("clang");
                 cmd.args([
                     "--target=armeb-none-eabi",
-                    "-mcpu=arm926ej-s",
+                    "-mcpu=arm946e-s",
                     "-mfloat-abi=soft",
                     "-mno-unaligned-access",
                     "-std=gnu99",

@@ -109,6 +109,8 @@ pub struct CaptureFrame {
     pub decoded_cm: u8,
     pub packed_cm: u8,
     pub p1d: u8,
+    pub width: u16,
+    pub height: u16,
     pub tag3d: String,
     pub tag59: String,
     pub iso: u16,
@@ -433,7 +435,11 @@ impl Camera {
             av_idx,
             tv_idx,
             iso_speed,
-            ev_steps: (ev_idx as i32) - 9,
+            ev_steps: match ev_idx {
+                0..=24 => ev_idx as i32 - 9,
+                25..=30 => ev_idx as i32 - 40,
+                _ => 0,
+            },
             expo_prog: prog,
         };
         (params, insns)
@@ -763,6 +769,7 @@ impl Camera {
         self.cpu.sdram_mut()[(meta_va - SDRAM_BASE) as usize..(meta_va - SDRAM_BASE) as usize + 64].fill(0);
         self.cpu.w8(meta_va + 0x1D, cs_meta);
         self.cpu.w8(meta_va + 0x1E, cm);
+        self.cpu.w32(CALL_SP + 0x04, u32::from(cs_meta == 2));
         self.cpu.w32(CALL_SP + 0x14, meta_va);
         self.cpu.r[4] = cmd_va;
         self.cpu.r[1] = 0x3F80_0000;
@@ -771,6 +778,9 @@ impl Camera {
         if let Ok(n) = self.cpu.run(IPC_CMD20_END, 500_000) {
             total_insns += n;
         }
+        // mirror stock 0xA00360F8..0xA00360FC: cmd[0x0C] = (u8)caller_sp[1]
+        let cs_crop = self.cpu.r32(CALL_SP + 0x04) as u8;
+        self.cpu.w8(cmd_va + 0x0C, cs_crop);
         let raw_packed_cm = self.cpu.r8(cmd_va + 5);
         let packed_cm = if raw_packed_cm != 0 { raw_packed_cm } else { cm };
         let raw_p1d = self.cpu.r8(cmd_va + 6);
@@ -809,7 +819,7 @@ impl Camera {
         };
 
         let wb_mat = wb_q7_matrix(&self.cpu);
-        let (rgba, m5_insns) = self.run_m5_capture(cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat);
+        let (rgba, (width, height), m5_insns) = self.run_m5_capture(cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat);
         total_insns += m5_insns;
 
         let (tv_num, tv_den) = tv_idx_rational(exp.tv_idx);
@@ -822,6 +832,8 @@ impl Camera {
                 decoded_cm,
                 packed_cm,
                 p1d,
+                width,
+                height,
                 tag3d,
                 tag59,
                 iso: exp.iso_speed,
@@ -902,6 +914,19 @@ impl Camera {
         let show_pb_video = scr == 0x19 && has_captures && pb_vbuf_va >= SDRAM_BASE && pb_cr_off + PB_PLANE_C_LEN <= sdram.len();
         let show_argb_hud = scr == 0x15 || scr == 0x21;
 
+        if !show_lv_video && !show_pb_video && !show_argb_hud {
+            // no lower plane visible, blend palette over black once
+            let clut_on_black = clut_rgba.map(|[r, g, b, a]| {
+                let blend = |c| (((u32::from(c) * u32::from(a) + 7) * 0x1111) >> 16) as u8;
+                [blend(r), blend(g), blend(b), 255]
+            });
+            let osd = &sdram[OSD_OFF..OSD_OFF + LCD_W * LCD_H];
+            for (out, &index) in self.lcd_rgba.as_chunks_mut::<4>().0.iter_mut().zip(osd) {
+                *out = clut_on_black[index as usize];
+            }
+            return &self.lcd_rgba;
+        }
+
         for y in 0..LCD_H {
             let row_px = y * LCD_W;
             let osd_row = &sdram[OSD_OFF + row_px..OSD_OFF + row_px + LCD_W];
@@ -927,57 +952,32 @@ impl Camera {
             } else {
                 None
             };
-            let out_row = &mut self.lcd_rgba[row_px * 4..(row_px + LCD_W) * 4];
+            let out_row = self.lcd_rgba[row_px * 4..(row_px + LCD_W) * 4].as_chunks_mut::<4>().0;
 
-            for x in 0..LCD_W {
-                let (mut r, mut g, mut b) = if let Some((yr, cbr, crr)) = video_rows {
-                    let [rr, gg, bb] = ycbcr_to_rgb(yr[x] as i32, cbr[x >> 1] as i32, crr[x >> 1] as i32);
-                    (rr as u32, gg as u32, bb as u32)
-                } else {
-                    (0u32, 0u32, 0u32)
-                };
-
-                // Plane 1: RGBA4444 (R:12..15, G:8..11, B:4..7, A:0..3)
-                if let Some(ar) = argb_row {
-                    let px16 = u16::from_be_bytes([ar[x * 2], ar[x * 2 + 1]]);
-                    let a4 = (px16 & 0xF) as u32;
-                    if a4 > 0 {
-                        let r4 = ((px16 >> 12) & 0xF) as u32 * 17;
-                        let g4 = ((px16 >> 8) & 0xF) as u32 * 17;
-                        let b4 = ((px16 >> 4) & 0xF) as u32 * 17;
-                        if a4 >= 15 {
-                            r = r4;
-                            g = g4;
-                            b = b4;
+            match (video_rows, argb_row) {
+                (Some((yr, cbr, crr)), None) => {
+                    composite_ycc_row::<false>(out_row, osd_row, yr, cbr, crr, &[], &clut_rgba);
+                }
+                (Some((yr, cbr, crr)), Some(ar)) => {
+                    composite_ycc_row::<true>(out_row, osd_row, yr, cbr, crr, ar, &clut_rgba);
+                }
+                (None, Some(ar)) => {
+                    for x in 0..LCD_W {
+                        let ce = clut_rgba[osd_row[x] as usize];
+                        if ce[3] >= 15 {
+                            out_row[x] = [ce[0], ce[1], ce[2], 255];
                         } else {
-                            let inv_a = 15 - a4;
-                            r = ((r * inv_a + r4 * a4 + 7) * 0x1111) >> 16;
-                            g = ((g * inv_a + g4 * a4 + 7) * 0x1111) >> 16;
-                            b = ((b * inv_a + b4 * a4 + 7) * 0x1111) >> 16;
+                            let px16 = u16::from_be_bytes([ar[x * 2], ar[x * 2 + 1]]);
+                            let (r, g, b) = blend_argb(0, 0, 0, px16);
+                            out_row[x] = blend_osd(r, g, b, ce);
                         }
                     }
                 }
-
-                let ce = clut_rgba[osd_row[x] as usize];
-                let oa = ce[3] as u32;
-                if oa > 0 {
-                    if oa >= 15 {
-                        r = ce[0] as u32;
-                        g = ce[1] as u32;
-                        b = ce[2] as u32;
-                    } else {
-                        let inv_a = 15 - oa;
-                        r = ((r * inv_a + (ce[0] as u32) * oa + 7) * 0x1111) >> 16;
-                        g = ((g * inv_a + (ce[1] as u32) * oa + 7) * 0x1111) >> 16;
-                        b = ((b * inv_a + (ce[2] as u32) * oa + 7) * 0x1111) >> 16;
+                (None, None) => {
+                    for (out, &index) in out_row.iter_mut().zip(osd_row) {
+                        *out = blend_osd(0, 0, 0, clut_rgba[index as usize]);
                     }
                 }
-
-                let o = x * 4;
-                out_row[o] = r as u8;
-                out_row[o + 1] = g as u8;
-                out_row[o + 2] = b as u8;
-                out_row[o + 3] = 255;
             }
         }
 
@@ -1115,5 +1115,153 @@ impl Camera {
     pub fn cpu_mut(&mut self) -> &mut Cpu {
         self.lcd_dirty = true;
         &mut self.cpu
+    }
+}
+
+#[inline(always)]
+fn blend_argb(mut r: u32, mut g: u32, mut b: u32, px16: u16) -> (u32, u32, u32) {
+    let a4 = (px16 & 0xF) as u32;
+    if a4 > 0 {
+        let r4 = ((px16 >> 12) & 0xF) as u32 * 17;
+        let g4 = ((px16 >> 8) & 0xF) as u32 * 17;
+        let b4 = ((px16 >> 4) & 0xF) as u32 * 17;
+        if a4 >= 15 {
+            return (r4, g4, b4);
+        }
+        let inv_a = 15 - a4;
+        r = ((r * inv_a + r4 * a4 + 7) * 0x1111) >> 16;
+        g = ((g * inv_a + g4 * a4 + 7) * 0x1111) >> 16;
+        b = ((b * inv_a + b4 * a4 + 7) * 0x1111) >> 16;
+    }
+    (r, g, b)
+}
+
+#[inline(always)]
+fn blend_osd(mut r: u32, mut g: u32, mut b: u32, ce: [u8; 4]) -> [u8; 4] {
+    let oa = ce[3] as u32;
+    if oa > 0 {
+        if oa >= 15 {
+            return [ce[0], ce[1], ce[2], 255];
+        }
+        let inv_a = 15 - oa;
+        r = ((r * inv_a + (ce[0] as u32) * oa + 7) * 0x1111) >> 16;
+        g = ((g * inv_a + (ce[1] as u32) * oa + 7) * 0x1111) >> 16;
+        b = ((b * inv_a + (ce[2] as u32) * oa + 7) * 0x1111) >> 16;
+    }
+    [r as u8, g as u8, b as u8, 255]
+}
+
+#[inline(always)]
+fn composite_ycc_row<const WITH_ARGB: bool>(
+    out_row: &mut [[u8; 4]],
+    osd_row: &[u8],
+    yr: &[u8],
+    cbr: &[u8],
+    crr: &[u8],
+    ar: &[u8],
+    clut_rgba: &[[u8; 4]; 256],
+) {
+    for k in 0..LCD_W / 2 {
+        let x = k * 2;
+        let ce0 = clut_rgba[osd_row[x] as usize];
+        let ce1 = clut_rgba[osd_row[x + 1] as usize];
+        if ce0[3] >= 15 && ce1[3] >= 15 {
+            out_row[x] = [ce0[0], ce0[1], ce0[2], 255];
+            out_row[x + 1] = [ce1[0], ce1[1], ce1[2], 255];
+            continue;
+        }
+        let dc = cbr[k] as i32 - 128;
+        let dr = crr[k] as i32 - 128;
+        let cr_r = (359 * dr + 128) >> 8;
+        let cbcr_g = (88 * dc + 183 * dr + 128) >> 8;
+        let cb_b = (454 * dc + 128) >> 8;
+        for (dx, ce) in [(0, ce0), (1, ce1)] {
+            let px = x + dx;
+            if ce[3] >= 15 {
+                out_row[px] = [ce[0], ce[1], ce[2], 255];
+            } else {
+                let yv = yr[px] as i32;
+                let (mut r, mut g, mut b) = (
+                    (yv + cr_r).clamp(0, 255) as u32,
+                    (yv - cbcr_g).clamp(0, 255) as u32,
+                    (yv + cb_b).clamp(0, 255) as u32,
+                );
+                if WITH_ARGB {
+                    let px16 = u16::from_be_bytes([ar[px * 2], ar[px * 2 + 1]]);
+                    (r, g, b) = blend_argb(r, g, b, px16);
+                }
+                out_row[px] = blend_osd(r, g, b, ce);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scalar_composite_row(
+        osd_row: &[u8],
+        yr: &[u8],
+        cbr: &[u8],
+        crr: &[u8],
+        ar: Option<&[u8]>,
+        clut_rgba: &[[u8; 4]; 256],
+    ) -> Vec<[u8; 4]> {
+        let mut out = vec![[0u8; 4]; LCD_W];
+        for x in 0..LCD_W {
+            let ce = clut_rgba[osd_row[x] as usize];
+            if ce[3] >= 15 {
+                out[x] = [ce[0], ce[1], ce[2], 255];
+                continue;
+            }
+            let k = x / 2;
+            let dc = cbr[k] as i32 - 128;
+            let dr = crr[k] as i32 - 128;
+            let yv = yr[x] as i32;
+            let mut r = (yv + ((359 * dr + 128) >> 8)).clamp(0, 255) as u32;
+            let mut g = (yv - ((88 * dc + 183 * dr + 128) >> 8)).clamp(0, 255) as u32;
+            let mut b = (yv + ((454 * dc + 128) >> 8)).clamp(0, 255) as u32;
+            if let Some(argb) = ar {
+                let px16 = u16::from_be_bytes([argb[x * 2], argb[x * 2 + 1]]);
+                (r, g, b) = blend_argb(r, g, b, px16);
+            }
+            out[x] = blend_osd(r, g, b, ce);
+        }
+        out
+    }
+
+    #[test]
+    fn composite_ycc_row_matches_scalar_reference() {
+        let mut clut = [[0u8; 4]; 256];
+        for (i, c) in clut.iter_mut().enumerate() {
+            *c = [((i * 37) & 0xFF) as u8, ((i * 73) & 0xFF) as u8, ((i * 113) & 0xFF) as u8, (i & 15) as u8];
+        }
+        let osd: Vec<u8> = (0..LCD_W)
+            .map(|x| match x % 7 {
+                0 => 15,
+                1 => 0,
+                _ => (x % 256) as u8,
+            })
+            .collect();
+        let yr: Vec<u8> = (0..LCD_W).map(|x| ((x * 29 + 7) & 0xFF) as u8).collect();
+        let cbr: Vec<u8> = (0..LCD_W / 2).map(|k| ((k * 53 + 11) & 0xFF) as u8).collect();
+        let crr: Vec<u8> = (0..LCD_W / 2).map(|k| ((k * 97 + 193) & 0xFF) as u8).collect();
+        let mut ar = vec![0u8; LCD_W * 2];
+        for x in 0..LCD_W {
+            let px16 = (((x & 15) as u16) << 12)
+                | ((((x * 3) & 15) as u16) << 8)
+                | ((((x * 5) & 15) as u16) << 4)
+                | (((x * 7) & 15) as u16);
+            ar[x * 2..x * 2 + 2].copy_from_slice(&px16.to_be_bytes());
+        }
+
+        let mut got_no_argb = vec![[0u8; 4]; LCD_W];
+        composite_ycc_row::<false>(&mut got_no_argb, &osd, &yr, &cbr, &crr, &[], &clut);
+        assert_eq!(got_no_argb, scalar_composite_row(&osd, &yr, &cbr, &crr, None, &clut));
+
+        let mut got_argb = vec![[0u8; 4]; LCD_W];
+        composite_ycc_row::<true>(&mut got_argb, &osd, &yr, &cbr, &crr, &ar, &clut);
+        assert_eq!(got_argb, scalar_composite_row(&osd, &yr, &cbr, &crr, Some(&ar), &clut));
     }
 }

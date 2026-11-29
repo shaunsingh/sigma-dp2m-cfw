@@ -15,7 +15,10 @@ const SID_ON: u32 = 0x06;
 const SID_AUTO: u32 = 0x55;
 const SID_COLOR_MODE: u32 = 93;
 const SID_ISO50: u32 = 53;
+const SID_GRID: u32 = 399;
 const SID_IMAGER_TEMP: u32 = 463;
+const SID_SCREENSHOT_AEL: u32 = 507;
+const SID_SHUTTER_COUNT: u32 = 508;
 
 pub const MENU_PAPER: u32 = 0xF0;
 const MENU_ENGINE: u32 = 0xF1;
@@ -27,6 +30,7 @@ const MENU_HALATION: u32 = 0xF6;
 pub const MENU_FILM_PAGE: u32 = 0xF7;
 const MENU_PEAKSENS: u32 = 0xF8;
 const MENU_ZEBRALVL: u32 = 0xF9;
+const MENU_SAVED_CROP: u32 = 0xFA;
 const MENU_PAPER_CLS0: u32 = 0x1F0;
 // QS copy of a setting menu: values carry label icons, which the menu page would show in place of their text
 const MENU_QS_COPY: u32 = 0x200;
@@ -59,6 +63,7 @@ const ISO50_ICON_W1: u32 = 0x0100_012B; // enabled | 110x70 QS "ISO 50"
 const ISO50_ICON_W2: u32 = 0x0070_0175; // 89x24 OSD "ISO 50" << 16 | 54x42 strip/menu "ISO 50"
 const STOCK_SHOOT_P2: u32 = 0xA07E_A60C;
 const STOCK_SHOOT_P3: u32 = 0xA07E_A6EC;
+const STOCK_SHOOT_P4: u32 = 0xA07E_A7AC;
 const STOCK_SETUP_P1: u32 = 0xA07E_AA0C;
 const STOCK_SETUP_P4: u32 = 0xA07E_AC2C;
 const STOCK_ISO_AUTO: u32 = 0xA07F_188C;
@@ -97,6 +102,13 @@ impl Strings {
     fn add(&mut self, s: &str) -> u32 {
         self.0.push(s.to_owned());
         SID0 + self.0.len() as u32 - 1
+    }
+
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(i) = self.0.iter().position(|x| x == s) {
+            return SID0 + i as u32;
+        }
+        self.add(s)
     }
 }
 
@@ -226,7 +238,7 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
             .collect();
         menus.push((id, ".data.menu", rows));
     };
-    let engine = [st.add("HW Fast"), st.add("3D Spectral")];
+    let engine = [st.add("HW (Fast)"), st.add("3D Spectral (Slow, Quality)")];
     setting(MENU_ENGINE, "engine", &engine);
     setting(MENU_GRAIN, "grain", &[SID_OFF, SID_ON]);
     setting(MENU_HALATION, "halation", &[SID_OFF, SID_ON]);
@@ -237,25 +249,9 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     let peak = ["Red", "Yellow", "White", "Black"].map(|s| st.add(s));
     setting(MENU_PEAKCOL, "peakcol", &peak);
     let peaksens = ["Medium", "High (Fine)", "Low (Strong)", "Auto (MF High)"].map(|s| st.add(s));
-    menus.push((
-        MENU_PEAKSENS,
-        ".menu.hud",
-        peaksens
-            .iter()
-            .enumerate()
-            .map(|(v, &sid)| value_row(sid, v as u32, Fp::Sym(nv_get("peaksens")), Fp::Sym(nv_set("peaksens"))))
-            .collect(),
-    ));
+    setting(MENU_PEAKSENS, "peaksens", &peaksens);
     let zebralvl = ["95% IRE", "90% IRE (Safe)", "100% IRE (Clip)", "Dual (Hi + Lo)"].map(|s| st.add(s));
-    menus.push((
-        MENU_ZEBRALVL,
-        ".menu.hud",
-        zebralvl
-            .iter()
-            .enumerate()
-            .map(|(v, &sid)| value_row(sid, v as u32, Fp::Sym(nv_get("zebralvl")), Fp::Sym(nv_set("zebralvl"))))
-            .collect(),
-    ));
+    setting(MENU_ZEBRALVL, "zebralvl", &zebralvl);
 
     let t_engine = st.add("Film Engine");
     let t_grain = st.add("Film Grain");
@@ -265,6 +261,10 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     let t_peak = st.add("Peaking Color");
     let t_peaksens = st.add("Peaking Level");
     let t_zebralvl = st.add("Zebra Level");
+    setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
+    let t_saved_crop = st.add("Match LV Mask");
+    let t_grid_qs = st.intern("Grid");
+    let t_mask_qs = st.intern("LV Mask");
     menus.push((
         MENU_FILM_PAGE,
         ".data.menu",
@@ -278,9 +278,77 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
         ],
     ));
 
-    let qs_items = [(MENU_PAPER, paper_title), (MENU_ENGINE, t_engine), (MENU_GRAIN, t_grain), (MENU_HALATION, t_halation), (MENU_FILL, t_fill)];
-    let stock_label = [(SID_OFF, st.add("Off")), (SID_ON, st.add("On")), (SID_AUTO, st.add("Auto"))];
-    let label = |sid: u32| stock_label.iter().find(|l| l.0 == sid).map_or(sid, |l| l.1).checked_sub(SID0).expect("QS value without a dp2m label");
+    let qs_items = [
+        (MENU_PAPER, paper_title, paper_title),
+        (MENU_ENGINE, t_engine, t_engine),
+        (MENU_GRAIN, t_grain, t_grain),
+        (MENU_HALATION, t_halation, t_halation),
+        (MENU_FILL, t_fill, t_fill),
+        (0x37, SID_GRID, t_grid_qs),
+        (MENU_SAVED_CROP, t_saved_crop, t_mask_qs),
+    ];
+    let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
+        let pair: Option<(&str, &str)> = match menu_id {
+            id if (MENU_PAPER_CLS0..MENU_PAPER_CLS0 + 4).contains(&id) => {
+                if val == 0 { Some(("Paper Auto", "Auto")) } else { None }
+            }
+            MENU_ENGINE => Some(match val {
+                0 => ("Engine Fast", "HW Fast"),
+                1 => ("Engine 3D", "3D Spec"),
+                other => panic!("unexpected MENU_ENGINE value {other}"),
+            }),
+            MENU_GRAIN => Some(match val {
+                0 => ("Grain Off", "Off"),
+                1 => ("Grain On", "On"),
+                other => panic!("unexpected MENU_GRAIN value {other}"),
+            }),
+            MENU_HALATION => Some(match val {
+                0 => ("Halo Off", "Off"),
+                1 => ("Halo On", "On"),
+                other => panic!("unexpected MENU_HALATION value {other}"),
+            }),
+            MENU_FILL => Some(match val {
+                0 => ("Fill Off", "Off"),
+                1 => ("Fill +0.5", "+0.5"),
+                2 => ("Fill +1.0", "+1.0"),
+                3 => ("Fill -0.5", "-0.5"),
+                other => panic!("unexpected MENU_FILL value {other}"),
+            }),
+            MENU_SAVED_CROP => Some(match val {
+                0 => ("Mask Off", "Off"),
+                1 => ("Mask On", "On"),
+                other => panic!("unexpected MENU_SAVED_CROP value {other}"),
+            }),
+            0x37 => Some(match val {
+                0 => ("Grid Off", "Off"),
+                1 => ("Grid W4", "W4"),
+                2 => ("Grid B4", "B4"),
+                3 => ("Grid W9", "W9"),
+                4 => ("Grid B9", "B9"),
+                5 => ("Grid W16", "W16"),
+                6 => ("Grid B16", "B16"),
+                7 => ("Grid Level", "Level"),
+                8 => ("Grid 21:9", "21:9"),
+                9 => ("Grid 16:9", "16:9"),
+                10 => ("Grid 1:1", "1:1"),
+                11 => ("Grid Peak", "Peak"),
+                12 => ("Peak Level", "Pk+Lv"),
+                13 => ("Grid Zebra", "Zebra"),
+                14 => ("Grid Hist", "Hist"),
+                15 => ("Grid 7:6", "7:6"),
+                16 => ("Grid 4:3", "4:3"),
+                17 => ("Grid IRE", "IRE"),
+                other => panic!("unexpected grid value {other}"),
+            }),
+            _ => None,
+        };
+        if let Some((tile, strip)) = pair {
+            (st.intern(tile) - SID0, st.intern(strip) - SID0)
+        } else {
+            let si = sid.checked_sub(SID0).expect("QS value without a dp2m label");
+            (si, si)
+        }
+    };
     let qs_copies: Vec<_> = menus
         .iter()
         .filter(|(id, ..)| qs_items.iter().any(|q| q.0 == *id) || (MENU_PAPER_CLS0..MENU_PAPER_CLS0 + 4).contains(id))
@@ -288,39 +356,61 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
             let rows = rows
                 .iter()
                 .map(|r| {
-                    let si = label(r.w[3] >> 16);
-                    Row { w: [r.w[0], 0x0100_0000 | (ICON_LABEL_L + si), ICON_LABEL_S + si, r.w[3], r.w[4]], ..*r }
+                    let (tile_si, strip_si) = qs_labels(*id, r.w[4], r.w[3] >> 16, &mut st);
+                    Row { w: [r.w[0], 0x0100_0000 | (ICON_LABEL_L + tile_si), ICON_LABEL_S + strip_si, r.w[3], r.w[4]], ..*r }
                 })
                 .collect();
             (id | MENU_QS_COPY, ".data.menu", rows)
         })
         .collect();
     menus.extend(qs_copies);
+
+    // 8 custom QS slot menus (0xE5..0xEC) share identical rows except get/set; ui.c materializes them in RAM
+    let mut qs_slot_gs = [[0u32; 2]; 8];
+    let mut qs_slot_tmpl = Vec::new();
     for (k, &va) in STOCK_QS_SLOTS.iter().enumerate() {
         let slot = stock_rows(s3, va, 1)?;
-        let t = slot[0];
-        let mut rows: Vec<Row> = slot.iter().copied().map(Row::stock).collect();
-        for (j, &(id, title)) in qs_items.iter().enumerate() {
-            let icon = 0x0100_0000 | (ICON_LABEL_QS + title - SID0);
-            rows.push(Row::stock([QS_ROW0 + j as u32, icon, 0, title << 16, id | MENU_QS_COPY, t[5], t[6], 0]));
+        qs_slot_gs[k] = [slot[0][5], slot[0][6]];
+        if k == 0 {
+            qs_slot_tmpl = slot.iter().copied().map(Row::stock).collect();
+            for (j, &(id, title, icon_sid)) in qs_items.iter().enumerate() {
+                let icon = 0x0100_0000 | (ICON_LABEL_QS + icon_sid - SID0);
+                qs_slot_tmpl.push(Row::stock([QS_ROW0 + j as u32, icon, 0, title << 16, id | MENU_QS_COPY, 0, 0, 0]));
+            }
         }
-        menus.push((0xE5 + k as u32, ".data.menu", rows));
     }
+    let qs_slot_len = qs_slot_tmpl.len() + 1;
+    menus.push((0, ".data.qs_slot_tmpl", qs_slot_tmpl));
 
     let page = |va: u32, drop: u32, add: &[Row]| -> Result<Vec<Row>, String> {
         let mut rows: Vec<Row> = stock_rows(s3, va, 1)?.into_iter().filter(|w| w[0] != drop).map(Row::stock).collect();
         rows.extend_from_slice(add);
         Ok(rows)
     };
-    menus.push((0x0F, ".data.menu", page(STOCK_SHOOT_P2, 0x09, &[Row::page(MENU_PEAKSENS, t_peaksens)])?));
-    menus.push((0x10, ".data.menu", page(STOCK_SHOOT_P3, u32::MAX, &[Row::page(MENU_PEAKCOL, t_peak)])?));
-    menus.push((0x14, ".data.menu", page(STOCK_SETUP_P1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl)])?));
+    let ael_btn_row = Row::stock(
+        stock_rows(s3, STOCK_SHOOT_P4, 1)?
+            .into_iter()
+            .find(|w| w[0] == 0x23)
+            .ok_or("missing AEL Button Settings row (0x23) in Shoot P4")?,
+    );
+    menus.push((0x0F, ".data.menu", page(STOCK_SHOOT_P2, 0x09, &[ael_btn_row])?));
+    menus.push((0x10, ".data.menu", page(STOCK_SHOOT_P3, u32::MAX, &[Row::page(MENU_SAVED_CROP, t_saved_crop)])?));
+    menus.push((0x11, ".data.menu", page(STOCK_SHOOT_P4, 0x23, &[Row::page(MENU_PEAKCOL, t_peak)])?));
+    menus.push((
+        0x14,
+        ".data.menu",
+        page(STOCK_SETUP_P1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
+    ));
     let doom_entry = cfg.m6m.doom;
-    let mut setup_p4_add = vec![Row::page(0xA3, SID_IMAGER_TEMP)];
+    let mut setup_p4_add = vec![
+        Row::page(0xA3, SID_IMAGER_TEMP),
+        Row::page(0xCB, SID_SHUTTER_COUNT),
+        Row::page(0xCA, SID_SCREENSHOT_AEL),
+    ];
     if doom_entry {
         let t_doom = st.add("DOOM");
         setup_p4_add.push(Row {
-            w: [0x10E, 0x0100_0000, 0, t_doom << 16, 0],
+            w: [0x114, 0x0100_0000, 0, t_doom << 16, 0],
             get: Fp::Null,
             set: Fp::Null,
             extra: Fp::Sym("doom_open"),
@@ -364,7 +454,7 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     let films = film_infos(pack, cfg);
 
     let mut h = String::new();
-    writeln!(h, "// generated by dp2m; do not edit\n#pragma once").unwrap();
+    writeln!(h, "// generated by dp2m; do not edit\n#pragma once\n#ifdef __ASSEMBLER__\n#define DP2M_U(x) x\n#else\n#define DP2M_U(x) x##u\n#endif").unwrap();
     for (name, v) in [
         ("MENU_PAPER", MENU_PAPER),
         ("MENU_PAPER_CLS0", MENU_PAPER_CLS0),
@@ -381,11 +471,12 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
         ("ICON_LABEL_QS", ICON_LABEL_QS),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
+        ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", cfg.m6m.zebra_threshold as u32),
         ("DOOM_ENABLED", doom_entry as u32),
     ] {
-        writeln!(h, "#define {name} {v}u").unwrap();
+        writeln!(h, "#define {name} DP2M_U({v})").unwrap();
     }
     let mut c = String::new();
     writeln!(c, "// generated by dp2m; do not edit\n#include \"dp2m.h\"\n#include \"catalog.h\"\n").unwrap();
@@ -393,7 +484,7 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    for nv in ["color_paper", "bw_paper", "lut_slot", "engine", "grain", "halation", "fill", "minshutter", "peakcol", "peaksens", "zebralvl", "none"] {
+    for nv in ["color_paper", "bw_paper", "lut_slot", "engine", "grain", "halation", "fill", "minshutter", "peakcol", "peaksens", "zebralvl", "saved_crop", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -423,12 +514,17 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
 
     let tv: Vec<String> = cfg.m6m.min_shutter_q16.iter().map(|v| format!("{v:#010X}")).collect();
     writeln!(c, "\nconst uint32_t dp2m_tv_min_q16[7] = {{ {} }};", tv.join(", ")).unwrap();
+    writeln!(c, "\nconst uint32_t dp2m_qs_slot_gs[8][2] = {{").unwrap();
+    for [g, s] in qs_slot_gs {
+        writeln!(c, "    {{ {g:#010X}u, {s:#010X}u }},").unwrap();
+    }
+    writeln!(c, "}};").unwrap();
 
     let mut rows_total = 0;
     let mut map = String::from("\nconst struct menu_map dp2m_menus[] = {\n");
     for (id, section, rows) in &menus {
         let name = if *id == 0 {
-            section.trim_start_matches(".menu.").to_owned()
+            section.trim_start_matches(".menu.").trim_start_matches(".data.").to_owned()
         } else {
             format!("{id:x}")
         };
@@ -483,7 +579,9 @@ fn nv_get(nv: &str) -> &'static str {
         "peakcol" => "nv_get_peakcol",
         "peaksens" => "nv_get_peaksens",
         "zebralvl" => "nv_get_zebralvl",
-        _ => "nv_get_none",
+        "saved_crop" => "nv_get_saved_crop",
+        "none" => "nv_get_none",
+        other => panic!("unknown NV setting: {other}"),
     }
 }
 
@@ -500,7 +598,9 @@ fn nv_set(nv: &str) -> &'static str {
         "peakcol" => "nv_set_peakcol",
         "peaksens" => "nv_set_peaksens",
         "zebralvl" => "nv_set_zebralvl",
-        _ => "nv_set_none",
+        "saved_crop" => "nv_set_saved_crop",
+        "none" => "nv_set_none",
+        other => panic!("unknown NV setting: {other}"),
     }
 }
 
@@ -591,27 +691,43 @@ mod tests {
         cfg
     }
 
+    fn menu_values(source: &str, name: &str) -> Vec<u8> {
+        dp2m_emu::verify::Generated::parse(source).unwrap().menus[name]
+            .iter().map(|row| row[4].parse().unwrap()).collect()
+    }
+
     #[test]
-    fn codegen_all_36_films_and_subset_grids() {
+    fn codegen_default_catalog_and_configured_subsets() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("stock DP2MV105.bin");
         let s3 = &fw[super::super::C78_S3_OFF + super::super::S3_IN_C78..super::super::C78_S3_OFF + super::super::C78_LEN];
         let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
 
-        let cfg_all = load_cfg("all", "{:films (collect [_ f (ipairs dp2m.films)] (values f.slug true))}");
+        let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
         let gen_all = generate(s3, &pack, &cfg_all).expect("codegen all 36 films");
         assert!(gen_all.stats.contains("films=36/36 grids=11/11"), "stats={}", gen_all.stats);
+        let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
+        all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
+        assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
+        let gen_rust_default = generate(s3, &pack, &Config::default()).expect("codegen Rust fallback");
+        assert_eq!(menu_values(&gen_rust_default.source, "m_9"), all_values);
         let work = std::env::temp_dir().join(format!("dp2m-m6m36-{}", std::process::id()));
         let c78 = super::super::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg_all)
             .expect("link all 36 films + 11 grids within M6M payload regions");
         assert_eq!(c78.len(), super::super::C78_LEN);
         let _ = std::fs::remove_dir_all(&work);
 
-        let cfg_sub = load_cfg("sub", "{:m6m {:grids {:peaking false :zebras false}}}");
-        let gen_sub = generate(s3, &pack, &cfg_sub).expect("codegen subset grids");
-        assert!(gen_sub.stats.contains("grids=9/11"), "stats={}", gen_sub.stats);
-        let m37 = gen_sub.source.split("struct menu_row m_37[]").nth(1).unwrap().split("};").next().unwrap();
-        assert!(!m37.contains(", 11, ") && !m37.contains(", 13, "));
-        assert!(m37.contains(", 12, ") && m37.contains(", 14, "));
+        let cfg_sub = load_cfg(
+            "sub",
+            "{:films {:mono-red-25 false :rollei-retro-80s {:enabled false}}
+              :m6m {:grids {:peaking false :zebras false}}}",
+        );
+        let gen_sub = generate(s3, &pack, &cfg_sub).expect("codegen subset films and grids");
+        assert!(gen_sub.stats.contains("films=34/36 grids=9/11"), "stats={}", gen_sub.stats);
+        all_values.retain(|v| !matches!(v, 17 | 43));
+        assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
+        let grids = menu_values(&gen_sub.source, "m_37");
+        assert!(!grids.contains(&11) && !grids.contains(&13));
+        assert!(grids.contains(&12) && grids.contains(&14));
     }
 }

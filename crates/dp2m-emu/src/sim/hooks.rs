@@ -438,8 +438,9 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
                 c.sdram_mut()[d..d + 0x20].fill(0);
                 let s = st.borrow();
                 if idx >= 1 && idx <= s.captures.len() {
-                    c.w16(out + 2, 4704);
-                    c.w16(out + 4, 3136);
+                    let cap = &s.captures[idx - 1];
+                    c.w16(out + 2, cap.width);
+                    c.w16(out + 4, cap.height);
                     c.w8(out + 0x10, 3); // FINE JPEG
                     return HookAction::Return(Some(1));
                 }
@@ -1019,8 +1020,8 @@ fn populate_exif_main(c: &mut Cpu, base: u32, fnum: u16, cap: &CaptureFrame) {
     c.w16(base + 0x04, fnum);
     c.w8(base + 0x10, 0); // Unprotected
     c.w8(base + 0x1C, 1); // Orientation: horizontal normal
-    c.w16(base + 0x1E, 4704);
-    c.w16(base + 0x20, 3136);
+    c.w16(base + 0x1E, cap.width);
+    c.w16(base + 0x20, cap.height);
     c.w16(base + 0x22, cap.iso);
     c.w16(base + 0x24, 5); // Evaluative metering
     c.w32(base + 0x28, cap.tv_num);

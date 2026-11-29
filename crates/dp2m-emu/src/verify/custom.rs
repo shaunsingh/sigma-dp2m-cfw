@@ -15,6 +15,20 @@ const SZ: usize = 0x8C;
 const SHADOW: u32 = 0xA07F_BC0D;
 const PREV: u32 = 0xA07F_BC0C;
 const CS_MAGIC: u32 = 0x4334_4335;
+const FX_MAGIC: u32 = 0x4658_3031;
+const FX_N: usize = 9;
+const FX_NV: [u32; FX_N] = [
+    0xA093_9688, // NV_COLOR_PAPER
+    0xA093_9689, // NV_ENGINE
+    0xA093_968A, // NV_FILL
+    0xA093_968B, // NV_MINSHUTTER
+    0xA093_968D, // NV_GRAIN
+    0xA093_968E, // NV_HALATION
+    0xA093_968F, // NV_BW_PAPER
+    0xA093_9690, // NV_LUT_SLOT
+    0xA093_9693, // NV_SAVED_CROP
+];
+const LV_DIRTY: (u32, u32) = (0xA07B_1398, 0xA07B_139C);
 const NV_MAGIC: u32 = 0x2012_0918;
 const CUSTOM_STATE: u32 = 0xA07F_23E4;
 const FAKE_ICON: u32 = 0xA1F0_0000;
@@ -151,12 +165,44 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let sh = (PREV, SHADOW + 1);
     let buf = (Nor::BUF, Nor::BUF + 0x800);
 
+    let cs_sz = cs_sym.size as usize;
+    let nor_end = 0x400 + cs_sz;
+    let nor_wlen = 0x3F8 + cs_sz;
+
     let mut cs_rom = CS_MAGIC.to_be_bytes().to_vec();
     cs_rom.extend_from_slice(&rom_cur);
     cs_rom.extend_from_slice(&rom_cur);
+    cs_rom.extend_from_slice(&FX_MAGIC.to_be_bytes());
+    cs_rom.resize(cs_sz, 0);
+
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
     cs_test.extend_from_slice(&pat(0x50, 3));
     cs_test.extend_from_slice(&pat(0x60, 4));
+    cs_test.extend_from_slice(&FX_MAGIC.to_be_bytes());
+    let fx_slots: [[u8; FX_N]; 5] = [
+        [1, 1, 2, 3, 1, 0, 2, 0, 1],
+        [2, 0, 0, 1, 0, 1, 3, 1, 0],
+        [3, 1, 1, 4, 1, 1, 0, 2, 1],
+        [4, 1, 3, 2, 1, 0, 5, 3, 1],
+        [5, 0, 1, 5, 0, 1, 6, 4, 0],
+    ];
+    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1];
+    for s in &fx_slots {
+        cs_test.extend_from_slice(s);
+    }
+    cs_test.extend_from_slice(&fx_bak_init);
+    cs_test.resize(cs_sz, 0);
+
+    let fx_rd = |m: &Machine| -> [u8; FX_N] { core::array::from_fn(|k| m.u8(FX_NV[k])) };
+    let fx_wr = |m: &mut Machine, v: &[u8; FX_N]| {
+        for k in 0..FX_N {
+            m.w8(FX_NV[k], v[k]);
+        }
+    };
+    let fx_slot_rd = |m: &Machine, i: usize| -> [u8; FX_N] {
+        let off = cs + 4 + (2 * SZ + 4 + i * FX_N) as u32;
+        core::array::from_fn(|k| m.u8(off + k as u32))
+    };
 
     let slot_rd = |m: &Machine, i: usize| -> Vec<u8> {
         if i < 3 {
@@ -189,17 +235,27 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         let mut d = nor.data.borrow_mut();
         d[0..4].copy_from_slice(&NV_MAGIC.to_be_bytes());
         d[0x20..0x3E4].copy_from_slice(&nv_img);
-        d[0x400..0x51C].copy_from_slice(&cs_test);
+        d[0x400..nor_end].copy_from_slice(&cs_test);
     }
-    m.wr(cs, &[0xA5; 0x11C]);
+    m.wr(cs, &vec![0xA5; cs_sz]);
     call(&mut m, stock::NV_LOAD, &[stock::NV_BLOCK])?;
     r.check(m.rd(stock::NV_BLOCK, stock::NV_PERSIST) == nv_img, "load: stock 0x3C4 B copied");
-    r.check(m.rd(cs, 0x11C) == nor.data.borrow()[0x400..0x51C], "load: F1/F2 record restored from NOR 0x400");
+    r.check(m.rd(cs, cs_sz) == nor.data.borrow()[0x400..nor_end], "load: F1/F2 + film FX record restored from NOR 0x400");
     r.eq(outside(m.cpu.write_log(), &[nv, csr, HDR, buf]), vec![], "load: no stray writes");
     nor.data.borrow_mut()[0x400..0x404].fill(0xFF);
     call(&mut m, stock::NV_LOAD, &[stock::NV_BLOCK])?;
-    r.check(m.rd(cs, 0x11C) == cs_rom, "load: missing magic -> ROM defaults");
+    r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing magic -> ROM defaults");
+    // legacy NOR record (valid C4C5 magic, missing FX01 magic): preserves F1/F2 and zero-inits FX
     nor.data.borrow_mut()[0x400..0x404].copy_from_slice(&CS_MAGIC.to_be_bytes());
+    nor.data.borrow_mut()[0x51C..0x520].fill(0xFF);
+    call(&mut m, stock::NV_LOAD, &[stock::NV_BLOCK])?;
+    r.check(
+        m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
+            && m.u32(cs + 0x11C) == FX_MAGIC
+            && m.rd(cs + 0x120, 6 * FX_N).iter().all(|&b| b == 0),
+        "load: legacy C4C5 without FX01 preserves F1/F2 and zeroes FX slots",
+    );
+    nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     call(&mut m, stock::NV_LOAD, &[stock::NV_BLOCK])?;
 
     let mut s012 = pat(0x20, 1);
@@ -211,25 +267,25 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     m.wr(Nor::BUF, &[0xEE; 0x800]);
     call(&mut m, stock::NV_FLUSH, &[])?;
     let nw: Vec<(u32, u32)> = nor.writes.borrow().iter().map(|&(o, n, _)| (o, n)).collect();
-    r.eq(nw, vec![(8, 0x514)], "flush: one NOR write (8, 0x514)");
+    r.eq(nw, vec![(8, nor_wlen as u32)], format!("flush: one NOR write (8, {nor_wlen:#x})"));
     let wbuf = nor.writes.borrow().first().map_or_else(|| vec![0u8; 0x800], |w| w.2.clone());
     r.check(wbuf[0x18..0x3DC] == m.rd(stock::NV_BLOCK, stock::NV_PERSIST)[..], "flush: stock NVRAM block at NOR 0x20");
     r.check(wbuf[0x3DC..0x3F8].iter().all(|&x| x == 0), "flush: NOR 0x3E4..0x3FF zeroed");
-    r.check(wbuf[0x3F8..0x514] == cs_test[..], "flush: magic + slots 3/4 at NOR 0x400");
+    r.check(wbuf[0x3F8..nor_wlen] == cs_test[..], "flush: magic + slots 3/4 + film FX at NOR 0x400");
     r.eq(outside(m.cpu.write_log(), &[nv, buf]), vec![], "flush: no stray writes");
-    nor.data.borrow_mut()[8..8 + 0x514].copy_from_slice(&wbuf);
-    m.wr(cs, &[0u8; 0x11C]);
+    nor.data.borrow_mut()[8..8 + nor_wlen].copy_from_slice(&wbuf);
+    m.wr(cs, &vec![0u8; cs_sz]);
     call(&mut m, stock::NV_LOAD, &[stock::NV_BLOCK])?;
-    r.check(m.rd(cs + 4, 2 * SZ) == cs_test[4..], "flush -> load round trip");
-    m.wr(cs, &[0xA5; 0x11C]);
+    r.check(m.rd(cs, cs_sz) == cs_test, "flush -> load round trip (F1/F2 + film FX)");
+    m.wr(cs, &vec![0xA5; cs_sz]);
     call(&mut m, stock::NV_FLUSH, &[])?;
-    r.check(nor.writes.borrow().last().unwrap().2[0x3F8..0x514] == cs_rom[..], "flush with uninitialized RAM -> ROM defaults");
+    r.check(nor.writes.borrow().last().unwrap().2[0x3F8..nor_wlen] == cs_rom[..], "flush with uninitialized RAM -> ROM defaults");
     m.wr(cs, &cs_test);
 
     let saved = m.rd(stock::NV_BLOCK, stock::NV_LEN);
     call(&mut m, stock::NV_RESET, &[])?;
     r.check(m.rd(stock::NV_BLOCK, stock::NV_PERSIST) == b.img.rd(stock::NV_DEFAULTS, stock::NV_PERSIST), "reset: NVRAM block = ROM");
-    r.check(m.rd(cs, 0x11C) == cs_rom, "reset: F1/F2 = ROM defaults");
+    r.check(m.rd(cs, cs_sz) == cs_rom, "reset: F1/F2 + film FX = ROM defaults");
     r.eq(outside(m.cpu.write_log(), &[nv, csr]), vec![], "reset: no stray writes");
     m.wr(stock::NV_BLOCK, &saved);
     m.wr(cs, &cs_test);
@@ -267,7 +323,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             m.rd(BACKUP, SZ) == exp_b,
             seq(),
             (m.u8(stock::NV_EXPO), m.u8(SHADOW), m.u8(PREV)),
-            outside(m.cpu.write_log(), &[nv, csr, sh]),
+            outside(m.cpu.write_log(), &[nv, csr, sh, LV_DIRTY]),
         );
         r.eq(got, (true, true, exp_seq.to_vec(), (new, new, old), vec![]), format!("setter {label}"));
         Ok(())
@@ -305,28 +361,62 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     call(&mut m, 0xA016_F9EC, &[9])?;
     r.check(seq().is_empty() && m.rd(stock::NV_CUR, SZ) == p_set, "F1->F1 is a no-op");
 
+    // Film FX per-slot save / switch / backup-restore / boot-reload / modified indicator
+    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1];
+    fx_wr(&mut m, &p_fx);
+    m.w8(stock::NV_EXPO, 3);
+    m.w8(SHADOW, 3);
+    m.wr(stock::NV_CUR, &p_set);
+    call(&mut m, 0xA016_F9EC, &[5])?; // P -> C1
+    let c1_fx = fx_rd(&m);
+    call(&mut m, 0xA016_F9EC, &[9])?; // C1 -> F1
+    let f1_fx = fx_rd(&m);
+    call(&mut m, 0xA016_F9EC, &[8])?; // F1 -> playback
+    let mut pb_fx = f1_fx;
+    pb_fx[4] ^= 1;
+    fx_wr(&mut m, &pb_fx);
+    call(&mut m, 0xA016_F9EC, &[9])?; // playback -> F1 (keeps live edits)
+    let f1_pb_fx = fx_rd(&m);
+    call(&mut m, 0xA016_F9EC, &[3])?; // F1 -> P (restores pre-custom backup)
+    let p_restored_fx = fx_rd(&m);
+    r.eq(
+        (c1_fx, f1_fx, f1_pb_fx, p_restored_fx),
+        (fx_slots[0], fx_slots[3], pb_fx, p_fx),
+        "setter transitions save/restore film FX across C1/F1, playback, and pre-custom backup",
+    );
+
     // Slot save / boot reload / compare
     for cursor in 0..5usize {
         m.w16(CUSTOM_STATE, cursor as u16);
         m.w16(CUSTOM_STATE + 2, 0);
         let cur = pat((0x80 + cursor * 8) as u8, (1 + cursor % 4) as u8);
+        let fx_cur: [u8; FX_N] = core::array::from_fn(|k| ((cursor + k + 1) & 1) as u8);
         m.wr(stock::NV_CUR, &cur);
+        fx_wr(&mut m, &fx_cur);
         let others: Vec<Vec<u8>> = (0..5).filter(|&i| i != cursor).map(|i| slot_rd(&m, i)).collect();
+        let fx_others: Vec<[u8; FX_N]> = (0..5).filter(|&i| i != cursor).map(|i| fx_slot_rd(&m, i)).collect();
         call(&mut m, 0xA005_9A4A, &[4, 0x12])?;
         let after_others: Vec<Vec<u8>> = (0..5).filter(|&i| i != cursor).map(|i| slot_rd(&m, i)).collect();
+        let after_fx_others: Vec<[u8; FX_N]> = (0..5).filter(|&i| i != cursor).map(|i| fx_slot_rd(&m, i)).collect();
         r.check(
-            slot_rd(&m, cursor) == cur && after_others == others && outside(m.cpu.write_log(), &[nv, csr]).is_empty(),
-            format!("save cursor {cursor} -> slot {cursor} only"),
+            slot_rd(&m, cursor) == cur
+                && fx_slot_rd(&m, cursor) == fx_cur
+                && after_others == others
+                && after_fx_others == fx_others
+                && outside(m.cpu.write_log(), &[nv, csr]).is_empty(),
+            format!("save cursor {cursor} -> slot {cursor} + film FX only"),
         );
     }
     for mode in 0..11u32 {
         m.w8(stock::NV_EXPO, mode as u8);
         m.wr(stock::NV_CUR, &p_set);
+        fx_wr(&mut m, &p_fx);
         call(&mut m, b.sym("expo_boot_reload"), &[])?;
         let exp = slot_of(mode).map_or_else(|| p_set.clone(), |i| slot_rd(&m, i));
+        let exp_fx = slot_of(mode).map_or(p_fx, |i| fx_slot_rd(&m, i));
         r.check(
-            m.rd(stock::NV_CUR, SZ) == exp && outside(m.cpu.write_log(), &[nv, csr]).is_empty(),
-            format!("boot reload mode {mode} -> slot {:?}", slot_of(mode)),
+            m.rd(stock::NV_CUR, SZ) == exp && fx_rd(&m) == exp_fx && outside(m.cpu.write_log(), &[nv, csr]).is_empty(),
+            format!("boot reload mode {mode} -> slot {:?} + film FX", slot_of(mode)),
         );
     }
     for (i, mode) in [5u8, 6, 7, 9, 10].into_iter().enumerate() {
@@ -375,6 +465,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         let mods: &[bool] = if si.is_some() { &[false, true] } else { &[false] };
         for &modified in mods {
             let mut cur = si.map_or_else(|| p_set.clone(), |i| slot_rd(&m, i));
+            let fx_s = si.map_or(p_fx, |i| fx_slot_rd(&m, i));
+            fx_wr(&mut m, &fx_s);
             if modified {
                 cur[0x1C] ^= 1;
             }
@@ -400,6 +492,15 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             );
         }
     }
+    // film FX diff alone triggers the modified dot (0x2F) on custom mode widget
+    m.w8(stock::NV_EXPO, 5);
+    m.wr(stock::NV_CUR, &slot_rd(&m, 0));
+    let mut fx_diff = fx_slot_rd(&m, 0);
+    fx_diff[4] ^= 1; // flip NV_GRAIN
+    fx_wr(&mut m, &fx_diff);
+    call(&mut m, 0xA016_BAE4, &[])?;
+    let fx_ids: Vec<u32> = calls.borrow().iter().filter(|c| c.0 == "icon").map(|c| c.1[0]).collect();
+    r.eq(fx_ids.get(1..).unwrap_or(&[]), &[0xB7, 0x2F], "widget draw C1: film FX edit shows modified dot 0x2F");
     for mode in 0..11u32 {
         m.w8(stock::NV_EXPO, mode as u8);
         call(&mut m, 0xA016_987A, &[])?;
@@ -475,7 +576,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.eq(key(&mut m, 0x40, 8, 9)?, (9, vec![10]), "MODE key 0x40: F1 -> F2");
     r.eq(key(&mut m, 0x40, 9, 10)?, (0, vec![4]), "MODE key 0x40: F2 -> Movie (wrap)");
     r.eq(key(&mut m, 0x20, 0, 4)?, (9, vec![10]), "MODE key 0x20: Movie -> F2 (wrap)");
-    r.eq(outside(m.cpu.write_log(), &[nv, csr, sh, (ms, ms + 2)]), vec![], "MODE keys: no stray writes");
+    r.eq(outside(m.cpu.write_log(), &[nv, csr, sh, LV_DIRTY, (ms, ms + 2)]), vec![], "MODE keys: no stray writes");
 
     m.w8(stock::NV_EXPO, 10);
     m.w16(ms, 0);

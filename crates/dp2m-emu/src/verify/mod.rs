@@ -215,7 +215,7 @@ impl Build {
             let mut it = line.split_whitespace();
             if it.next() == Some("#define")
                 && let (Some(k), Some(v)) = (it.next(), it.next())
-                && let Ok(n) = parse_i64(v)
+                && let Ok(n) = parse_i64(v.strip_prefix("DP2M_U(").and_then(|s| s.strip_suffix(')')).unwrap_or(v))
             {
                 cat.insert(k.to_owned(), n as u32);
             }

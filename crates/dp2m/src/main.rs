@@ -1,4 +1,4 @@
-//! dp2m dual-chip fw toolkit (m6m arm926ej-s BE + m5slave fr80 BE)
+//! dp2m dual-chip fw toolkit (m6m arm946e-s BE + m5slave fr80 BE)
 
 mod catalog;
 mod config;

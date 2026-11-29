@@ -1024,7 +1024,8 @@ impl Cpu {
 
         if write_rd {
             if rd == 15 {
-                self.branch_exchange(res);
+                // ARMv5 data-processing writes to PC stay in ARM state (no interworking)
+                self.r[15] = res & !3;
             } else {
                 self.r[rd] = res;
             }
@@ -1418,7 +1419,7 @@ impl Cpu {
                             0b001 => self.w16_inner::<WATCH>(addr, self.r[rd] as u16),
                             0b010 => self.w8_inner::<WATCH>(addr, self.r[rd] as u8),
                             0b011 => self.r[rd] = (self.r8(addr) as i8) as i32 as u32,
-                            0b100 => self.r[rd] = self.r32(addr),
+                            0b100 => self.r[rd] = self.arm_load_word(addr),
                             0b101 => self.r[rd] = self.r16(addr) as u32,
                             0b110 => self.r[rd] = self.r8(addr) as u32,
                             _ => self.r[rd] = (self.r16(addr) as i16) as i32 as u32,
@@ -1433,7 +1434,7 @@ impl Cpu {
                 let rd = (op & 7) as usize;
                 match (op >> 11) & 3 {
                     0 => self.w32_inner::<WATCH>(self.r[rb].wrapping_add(imm << 2), self.r[rd]),
-                    1 => self.r[rd] = self.r32(self.r[rb].wrapping_add(imm << 2)),
+                    1 => self.r[rd] = self.arm_load_word(self.r[rb].wrapping_add(imm << 2)),
                     2 => self.w8_inner::<WATCH>(self.r[rb].wrapping_add(imm), self.r[rd] as u8),
                     _ => self.r[rd] = self.r8(self.r[rb].wrapping_add(imm)) as u32,
                 }
@@ -1455,7 +1456,7 @@ impl Cpu {
                     let rd = ((op >> 8) & 7) as usize;
                     let addr = self.r[13].wrapping_add((op & 0xFF) << 2);
                     if (op >> 11) & 1 != 0 {
-                        self.r[rd] = self.r32(addr);
+                        self.r[rd] = self.arm_load_word(addr);
                     } else {
                         self.w32_inner::<WATCH>(addr, self.r[rd]);
                     }

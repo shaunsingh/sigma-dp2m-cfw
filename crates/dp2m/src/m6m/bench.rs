@@ -128,5 +128,28 @@ fn m6m_bench() {
         let menu_close = cam.press(Key::Menu);
         println!("{pass}: QS open {qs}, QS close {qs_close}, menu open {menu}, to Film page {page}, menu close {menu_close}");
     }
+
+    println!("\nrender_lcd compositor cost (200 dirty frames)");
+    let time_lcd = |cam: &mut Camera, label: &str| {
+        let _ = cam.render_lcd();
+        let t = Instant::now();
+        for _ in 0..200 {
+            let _ = cam.cpu_mut();
+            let _ = std::hint::black_box(cam.render_lcd());
+        }
+        println!("  {label:<12}: {:>6.1} us/frame", t.elapsed().as_secs_f64() * 1e6 / 200.0);
+    };
+    cam.set_grid_mode(0);
+    time_lcd(&mut cam, "lv");
+    cam.set_grid_mode(17);
+    time_lcd(&mut cam, "lv-hud");
+    cam.set_grid_mode(0);
+    cam.press(Key::Menu);
+    time_lcd(&mut cam, "menu");
+    cam.press(Key::Menu);
+    cam.press(Key::Shutter);
+    time_lcd(&mut cam, "playback");
+    cam.press(Key::Disp);
+    time_lcd(&mut cam, "playback-2");
     println!("total m6m_bench wall time: {:.2} s", t0.elapsed().as_secs_f64());
 }

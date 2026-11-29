@@ -49,73 +49,19 @@ static uint8_t cols[LB_W] __attribute__((aligned(4)));
 
 struct box { uint32_t x0, y0, x1, y1; };
 
+/* labels_arm.S */
+void labels_scan_box_arm(uint32_t rows, uint32_t *cols, uint32_t out[4]);
+void labels_outline_r2_row_arm(uint8_t *tr, uint32_t len, const uint8_t *m0, const uint8_t *m1,
+                               const uint8_t *m2, const uint8_t *m3, const uint8_t *m4);
+
 static uint32_t min(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static uint32_t max(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static uint32_t rows_of(uint32_t px) { return px + (px >> 1) + 12u; }
 
-static uint32_t udiv(uint32_t n, uint32_t d) {
-    uint32_t q = 0;
-    for (int32_t b = 15; b >= 0; b--)
-        if (n >= d << b) { n -= d << b; q |= 1u << b; }
-    return q;
-}
-
-__attribute__((noinline, target("arm")))
 static struct box scan_box(uint32_t rows) {
-    struct box b = { 0, 0, 0, 0 };
-    if (!rows) return b;
-    memset(cols, 0, sizeof cols);
-    const uint32_t *rw = (const uint32_t *)(const void *)LINE_BUF;
-    uint32_t *ow_base = (uint32_t *)(void *)cols;
-    for (uint32_t y = 0; y < rows; y++) {
-        uint32_t *ow = ow_base;
-        uint32_t nz = 0, n = LB_W / 32u;
-        __asm__ volatile(
-            "1:\n\t"
-            "ldmia %[p]!, {r0, r1, r2, r3, r4, r5, r6, r7}\n\t"
-            "orr r12, r0, r1\n\t"
-            "orr r12, r12, r2\n\t"
-            "orr r12, r12, r3\n\t"
-            "orr r12, r12, r4\n\t"
-            "orr r12, r12, r5\n\t"
-            "orr r12, r12, r6\n\t"
-            "orrs r12, r12, r7\n\t"
-            "beq 2f\n\t"
-            "mov %[nz], #1\n\t"
-            "ldr r12, [%[o], #0];  orr r0, r0, r12\n\t"
-            "ldr r12, [%[o], #4];  orr r1, r1, r12\n\t"
-            "ldr r12, [%[o], #8];  orr r2, r2, r12\n\t"
-            "ldr r12, [%[o], #12]; orr r3, r3, r12\n\t"
-            "ldr r12, [%[o], #16]; orr r4, r4, r12\n\t"
-            "ldr r12, [%[o], #20]; orr r5, r5, r12\n\t"
-            "ldr r12, [%[o], #24]; orr r6, r6, r12\n\t"
-            "ldr r12, [%[o], #28]; orr r7, r7, r12\n\t"
-            "stmia %[o]!, {r0, r1, r2, r3, r4, r5, r6, r7}\n\t"
-            "subs %[n], %[n], #1\n\t"
-            "bne 1b\n\t"
-            "b 3f\n\t"
-            "2:\n\t"
-            "add %[o], %[o], #32\n\t"
-            "subs %[n], %[n], #1\n\t"
-            "bne 1b\n\t"
-            "3:\n\t"
-            : [p] "+r"(rw), [o] "+r"(ow), [n] "+r"(n), [nz] "+r"(nz)
-            :
-            : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r12", "cc", "memory");
-        if (nz) {
-            if (!b.y1) b.y0 = y;
-            b.y1 = y + 1u;
-        }
-    }
-    if (!b.y1) return b;
-    uint32_t xw = 0;
-    while (!ow_base[xw]) xw++;
-    b.x0 = (xw << 2) + ((uint32_t)__builtin_clz(ow_base[xw]) >> 3);
-    uint32_t rw_i = LB_W / 4u - 1u;
-    while (!ow_base[rw_i]) rw_i--;
-    uint32_t w = ow_base[rw_i];
-    b.x1 = (rw_i << 2) + ((uint32_t)__builtin_clz(w & (0u - w)) >> 3) + 1u;
-    return b;
+    uint32_t out[4];
+    labels_scan_box_arm(rows, (uint32_t *)(void *)cols, out);
+    return (struct box){ out[0], out[1], out[2], out[3] };
 }
 
 // ink box of s[..n] drawn offscreen (rect y >= 480 leaves the OSD untouched); marks inked columns in cols
@@ -198,31 +144,7 @@ static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint3
         const uint8_t *m2 = (y >= iy0 && y < iy1) ? m + y * w + ox0 : z;
         const uint8_t *m3 = (y + 1u >= iy0 && y + 1u < iy1) ? m + (y + 1u) * w + ox0 : z;
         const uint8_t *m4 = (y + 2u >= iy0 && y + 2u < iy1) ? m + (y + 2u) * w + ox0 : z;
-        uint32_t cnt = len;
-        __asm__ volatile(
-            "1:\n\t"
-            "subs %[cnt], %[cnt], #1\n\t"
-            "ldrb r0, [%[tr], %[cnt]]\n\t"
-            "cmp r0, #0\n\t"
-            "bne 2f\n\t"
-            "ldrb r0, [%[m0], %[cnt]]\n\t"
-            "ldrb r1, [%[m4], %[cnt]]\n\t"
-            "orr r0, r0, r1\n\t"
-            "and r0, r0, #1\n\t"
-            "ldrb r1, [%[m1], %[cnt]]\n\t"
-            "orr r0, r0, r1\n\t"
-            "ldrb r1, [%[m2], %[cnt]]\n\t"
-            "orr r0, r0, r1\n\t"
-            "ldrb r1, [%[m3], %[cnt]]\n\t"
-            "orrs r0, r0, r1\n\t"
-            "movne r0, #16\n\t"
-            "strbne r0, [%[tr], %[cnt]]\n\t"
-            "2:\n\t"
-            "cmp %[cnt], #0\n\t"
-            "bne 1b\n\t"
-            : [cnt] "+r"(cnt)
-            : [tr] "r"(tr), [m0] "r"(m0), [m1] "r"(m1), [m2] "r"(m2), [m3] "r"(m3), [m4] "r"(m4)
-            : "r0", "r1", "cc", "memory");
+        labels_outline_r2_row_arm(tr, len, m0, m1, m2, m3, m4);
     }
 }
 
@@ -263,7 +185,7 @@ static uint32_t best_split(const char *s, struct box b, uint32_t aw, uint32_t ah
     for (uint32_t j = 0, i = 0; j < ng; j++, i++) {
         while (s[i] != ' ') i++;
         uint32_t w = max(g0[j], b.x1 - b.x0 - g1[j]);
-        uint32_t p = min(udiv(PX_REF * aw, w), udiv(PX_REF * ((ah - ring - 1u) >> 1), b.y1 - b.y0));
+        uint32_t p = min((PX_REF * aw) / w, (PX_REF * ((ah - ring - 1u) >> 1)) / (b.y1 - b.y0));
         if (p > *px || (split && p == *px && w < best)) { *px = p; split = i + 1u; best = w; }
     }
     return split;
@@ -284,7 +206,7 @@ static uint8_t *render(const struct cls *c, const char *src) {
     if (!b.y1) return 0;
     uint32_t bold = 1u, r = c->ring;
     uint32_t aw = c->w - 2u * (c->mx + r) - bold, ah = c->h - 2u * (c->my + r);
-    uint32_t px = min(udiv(PX_REF * aw, b.x1 - b.x0), udiv(PX_REF * min(ah, c->hmax - 2u * r), b.y1 - b.y0));
+    uint32_t px = min((PX_REF * aw) / (b.x1 - b.x0), (PX_REF * min(ah, c->hmax - 2u * r)) / (b.y1 - b.y0));
     uint32_t split = has_sp ? best_split(s, b, aw, ah, r, &px) : 0u;
 
     struct box b1, b2 = { 0, 0, 0, 0 };
@@ -369,6 +291,8 @@ void labels_boot(void) {
     reset();
     lv_boot_reset();
     doom_boot_reset();
+    qs_slots_reset();
+    hud_boot_reset();
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
 }

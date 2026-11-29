@@ -63,6 +63,17 @@ impl CubeLut {
                 domain_max = parse_vec3(rest).ok_or("bad DOMAIN_MAX in .cube")?;
                 continue;
             }
+            if let Some(rest) = line.strip_prefix("LUT_3D_INPUT_RANGE") {
+                let mut it = rest.split_whitespace();
+                let (Some(lo), Some(hi), None) = (it.next(), it.next(), it.next()) else {
+                    return Err("bad LUT_3D_INPUT_RANGE in .cube".into());
+                };
+                let lo: f64 = lo.parse().map_err(|_| "bad LUT_3D_INPUT_RANGE in .cube")?;
+                let hi: f64 = hi.parse().map_err(|_| "bad LUT_3D_INPUT_RANGE in .cube")?;
+                domain_min = [lo; 3];
+                domain_max = [hi; 3];
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
                 size = Some(rest.trim().parse::<usize>().map_err(|_| "bad LUT_3D_SIZE")?);
                 continue;
@@ -440,5 +451,16 @@ mod tests {
         let (blob, st) = compile_cube_to_d2ml(&cube_dom, 24, 0, 48, 0, "FILMIC");
         assert_eq!(&blob[9..15], b"FILMIC");
         assert!(st.mae < 1.2 && st.gray_mae < 0.75, "filmic fit too loose: {st:?}");
+    }
+
+    #[test]
+    fn resolve_lut_3d_input_range_sets_domain() {
+        let s = "LUT_3D_INPUT_RANGE 0.25 0.75\nLUT_3D_SIZE 2\n\
+                 0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let cube = CubeLut::parse(s).unwrap();
+        assert_eq!(cube.domain_min, [0.25; 3]);
+        assert_eq!(cube.domain_max, [0.75; 3]);
+        let mid = cube.eval([0.5, 0.25, 0.75]);
+        assert!((mid[0] - 0.5).abs() < 1e-6 && mid[1].abs() < 1e-6 && (mid[2] - 1.0).abs() < 1e-6);
     }
 }

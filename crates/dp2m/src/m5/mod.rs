@@ -33,9 +33,8 @@ const VA_MCAS_HOOK: u32 = 0x005D_0200;
 const VA_CS_SET_HOOK: u32 = 0x005D_0300;
 const VA_CS_EXF_HOOK: u32 = 0x005D_0320;
 const VA_IPC_UNPK_HOOK: u32 = 0x005D_0340;
-const VA_EXIF_CS_HOOK: u32 = 0x005D_0380;
 const VA_YCC_SUB: u32 = 0x005D_03C0;
-const VA_SPATIAL_DRV: u32 = 0x005D_1600;
+const VA_SPATIAL_DRV: u32 = 0x005D_1500;
 
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let n = std::thread::available_parallelism().map_or(1, |p| p.get()).min(items.len().max(1));
@@ -59,7 +58,44 @@ const VA_MCAS_IDENT: u32 = 0x005D_2900;
 const VA_SD_PATH_TMPL: u32 = 0x005D_2B00;
 const VA_CLAMP_LUT: u32 = 0x005D_2C00;
 const VA_CMCM_TABLE: u32 = 0x005D_3000;
+const VA_CROP_SIZES: u32 = 0x005D_4900;
+const VA_CROP_TABLE: u32 = 0x005D_4910;
+const VA_CROP_GRID: u32 = 0x005D_49B0;
+const VA_CROP_LOOKUP: u32 = 0x005D_49C0;
+const VA_CROP_ENC_HOOK: u32 = 0x005D_4A40;
+const VA_CROP_PREV_HOOK: u32 = 0x005D_4B40;
+const VA_EXIF_CS_HOOK: u32 = 0x005D_4C80;
 const VA_MCAS_SRGB: u32 = 0x005D_5000;
+
+/// 3:2 capture sizes (high, med, low1, low2) for saved-photo crop
+pub(crate) const CROP_SIZES: [(u16, u16); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
+/// isotropic pyramid (gw, gh) for crop_mode 0..=5 (gw even for 2-column SWAR blur)
+pub(crate) const CROP_GRIDS: [(u8, u8); 6] = [(80, 53), (80, 34), (80, 45), (54, 53), (62, 53), (72, 53)];
+
+/// crop rect `[x, y, w, h]` for mode 1..=5 (21:9, 16:9, 1:1, 7:6, 4:3)
+/// keeps `x % 32 == 0` (cb/cr 16 B aligned), `w % 32 == 0`, `y % 8 == 0`, `h % 16 == 0`
+pub(crate) const fn crop_rect(w: u16, h: u16, mode: u32) -> Option<[u16; 4]> {
+    let (num, den): (u32, u32) = match mode {
+        1 => (21, 9),
+        2 => (16, 9),
+        3 => (1, 1),
+        4 => (7, 6),
+        5 => (4, 3),
+        _ => return None,
+    };
+    let (wu, hu) = (w as u32, h as u32);
+    if num * 2 > den * 3 {
+        let ch = ((wu * den + num * 8) / (num * 16)) * 16;
+        let ch = if ch > hu { hu } else { ch };
+        let cy = (((hu - ch) / 2) / 8) * 8;
+        Some([0, cy as u16, w, ch as u16])
+    } else {
+        let cw = ((hu * num + den * 16) / (den * 32)) * 32;
+        let cw = if cw > wu { wu } else { cw };
+        let cx = (((wu - cw) / 2) / 32) * 32;
+        Some([cx as u16, 0, cw as u16, h])
+    }
+}
 const VA_MCAS_ARGB: u32 = 0x005E_7000;
 const VA_LUTS_SRGB: u32 = 0x005F_9000;
 const VA_LUTS_ARGB: u32 = 0x006B_7000;
@@ -138,6 +174,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         (0x004E_2862, [0x9F, 0x8C, 0x00, 0x4D, 0xCC, 0x48], VA_IPC_UNPK_HOOK),
         (0x0051_47C4, [0x9F, 0x8C, 0x00, 0x51, 0x2E, 0x30], VA_EXIF_CS_HOOK),
         (0x004D_738E, [0x9F, 0x8C, 0x00, 0x4D, 0x3E, 0x82], VA_SPATIAL_DRV),
+        (0x004D_4120, [0x9F, 0x8C, 0x00, 0x4D, 0x84, 0x96], VA_CROP_ENC_HOOK),
+        (0x004D_73D2, [0x9F, 0x8C, 0x00, 0x4D, 0x38, 0xAA], VA_CROP_PREV_HOOK),
     ];
     for &(va, expected, dst) in sites {
         let o = va_off(va);
@@ -177,6 +215,13 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     ]);
     let misc = assemble_sections(&asm_dir.join("hook_ipc_exif.fr80"), &misc_vas, &empty)
         .map_err(|e| format!("hook_ipc_exif.fr80: {}", e))?;
+    let crop_vas = HashMap::from([
+        ("crop_lookup".into(), VA_CROP_LOOKUP),
+        ("crop_enc".into(), VA_CROP_ENC_HOOK),
+        ("crop_prev".into(), VA_CROP_PREV_HOOK),
+    ]);
+    let crop = assemble_sections(&asm_dir.join("hook_crop.fr80"), &crop_vas, &empty)
+        .map_err(|e| format!("hook_crop.fr80: {}", e))?;
     let ycc_code = assemble_file(&asm_dir.join("ycc_engine.fr80"), VA_YCC_SUB, &empty)
         .map_err(|e| format!("ycc_engine.fr80: {}", e))?;
     let drv_code = assemble_file(&asm_dir.join("spatial_driver.fr80"), VA_SPATIAL_DRV, &empty)
@@ -188,10 +233,13 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("hook_mcas", VA_MCAS_HOOK, VA_CS_SET_HOOK, &mcas_code),
         ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, misc.get("cs_set").ok_or("hook_ipc_exif.fr80: missing cs_set section")?),
         ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, misc.get("cs_exf").ok_or("hook_ipc_exif.fr80: missing cs_exf section")?),
-        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_EXIF_CS_HOOK, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
-        ("exif_cs", VA_EXIF_CS_HOOK, VA_YCC_SUB, misc.get("exif_cs").ok_or("hook_ipc_exif.fr80: missing exif_cs section")?),
+        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_YCC_SUB, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
         ("ycc_engine", VA_YCC_SUB, VA_SPATIAL_DRV, &ycc_code),
         ("spatial_driver", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, &drv_code),
+        ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, crop.get("crop_lookup").ok_or("hook_crop.fr80: missing crop_lookup section")?),
+        ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, crop.get("crop_enc").ok_or("hook_crop.fr80: missing crop_enc section")?),
+        ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, crop.get("crop_prev").ok_or("hook_crop.fr80: missing crop_prev section")?),
+        ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, misc.get("exif_cs").ok_or("hook_ipc_exif.fr80: missing exif_cs section")?),
     ];
     for &(name, va, limit, code) in placements {
         if code.len() > (limit - va) as usize {
@@ -201,14 +249,33 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, ycc_engine={}B, spatial_driver={}B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),
         misc.values().map(|v| v.len()).sum::<usize>(),
+        crop.values().map(|v| v.len()).sum::<usize>(),
         ycc_code.len(),
         drv_code.len()
     );
+
+    for (si, &(w, h)) in CROP_SIZES.iter().enumerate() {
+        let so = va_off(VA_CROP_SIZES + (si as u32) * 4);
+        s2[so..so + 2].copy_from_slice(&w.to_be_bytes());
+        s2[so + 2..so + 4].copy_from_slice(&h.to_be_bytes());
+        for mode in 1..=5u32 {
+            let r = crop_rect(w, h, mode).unwrap();
+            let to = va_off(VA_CROP_TABLE + ((si as u32) * 5 + (mode - 1)) * 8);
+            for (k, v) in r.iter().enumerate() {
+                s2[to + k * 2..to + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+    }
+    for (m, &(gw, gh)) in CROP_GRIDS.iter().enumerate() {
+        let go = va_off(VA_CROP_GRID + (m as u32) * 2);
+        s2[go] = gw;
+        s2[go + 1] = gh;
+    }
 
     let mut clamp_tbl = [0u8; 1024];
     for i in 0..256 {

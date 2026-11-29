@@ -14,28 +14,67 @@
 #define SLOT_SZ  0x8Cu
 #define NOR_REC  0x400u                /* bank 0 offset; the stock record ends at 0x3E4 */
 #define CS_MAGIC 0x43344335u           /* "C4C5" */
+#define FX_MAGIC 0x46583031u           /* "FX01" */
+#define FX_N     9u
 
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
+
+// per-custom-slot film & shooting settings stored outside stock NV_CUR (offsets from NV_COLOR_PAPER)
+static const uint8_t fx_off[FX_N] = {
+    NV_COLOR_PAPER - NV_COLOR_PAPER, NV_ENGINE - NV_COLOR_PAPER,   NV_FILL - NV_COLOR_PAPER,
+    NV_MINSHUTTER - NV_COLOR_PAPER,  NV_GRAIN - NV_COLOR_PAPER,    NV_HALATION - NV_COLOR_PAPER,
+    NV_BW_PAPER - NV_COLOR_PAPER,    NV_LUT_SLOT - NV_COLOR_PAPER, NV_SAVED_CROP - NV_COLOR_PAPER,
+};
+_Static_assert(NV_SAVED_CROP - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 
 // RAM image of the NOR record
 static struct {
     volatile uint32_t magic;
     uint8_t slot[2][SLOT_SZ];
+    volatile uint32_t fx_magic;
+    uint8_t fx[5][FX_N];               /* C1..C3, F1, F2 */
+    uint8_t fx_bak[FX_N];              /* pre-custom backup */
+    uint8_t pad[2];
 } cs;
+_Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
 static uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
+}
+
+static void fx_reset(void) {
+    cs.fx_magic = FX_MAGIC;
+    memset(cs.fx, 0, sizeof cs.fx);
+    memset(cs.fx_bak, 0, sizeof cs.fx_bak);
+    cs.pad[0] = 0;
+    cs.pad[1] = 0;
 }
 
 static void cs_reset(void) {
     cs.magic = CS_MAGIC;
     memcpy(cs.slot[0], (const void *)ROM_CUR, SLOT_SZ);
     memcpy(cs.slot[1], (const void *)ROM_CUR, SLOT_SZ);
+    fx_reset();
 }
 
 // payload RAM is not cleared at boot and the boot load skips the copy if its buffer allocation fails
 static void cs_ready(void) {
     if (cs.magic != CS_MAGIC) cs_reset();
+    else if (cs.fx_magic != FX_MAGIC) fx_reset();
+}
+
+static void fx_capture(uint8_t *dst) {
+    for (uint32_t i = 0; i < FX_N; i++) dst[i] = REG8(NV_COLOR_PAPER + fx_off[i]);
+}
+
+static void fx_apply(const uint8_t *src) {
+    for (uint32_t i = 0; i < FX_N; i++) REG8(NV_COLOR_PAPER + fx_off[i]) = src[i];
+}
+
+static uint32_t fx_same(const uint8_t *src) {
+    for (uint32_t i = 0; i < FX_N; i++)
+        if (REG8(NV_COLOR_PAPER + fx_off[i]) != src[i]) return 0;
+    return 1;
 }
 
 uint8_t *slot_ptr(uint32_t i) {
@@ -45,11 +84,17 @@ uint8_t *slot_ptr(uint32_t i) {
 }
 
 static void slot_load(uint32_t i) {
+    cs_ready();
     memcpy((void *)NV_CUR, slot_ptr(i), SLOT_SZ);
+    if (i < 5u) fx_apply(cs.fx[i]);
 }
 
 void slot_save(uint32_t i) {
-    if (i < 5u) memcpy(slot_ptr(i), (const void *)NV_CUR, SLOT_SZ);
+    if (i < 5u) {
+        cs_ready();
+        memcpy(slot_ptr(i), (const void *)NV_CUR, SLOT_SZ);
+        fx_capture(cs.fx[i]);
+    }
 }
 HOOK_CALL(0xA0059A7E, slot_save, 0xA0167584); // Custom Mode Setting "Yes"
 
@@ -64,45 +109,28 @@ void expo_switch(uint32_t old, uint32_t mode) {
     uint32_t from_custom = cslot(old) != NO_SLOT;
     if (s != NO_SLOT) {
         if (old != EXPO_PLAYBACK) {
-            if (!from_custom) stock_cur_backup();
+            cs_ready();
+            if (!from_custom) {
+                stock_cur_backup();
+                fx_capture(cs.fx_bak);
+            }
             slot_load(s);
         }
         stock_cur_apply();
+        stock_lv_refresh();
         return;
     }
     if (mode == EXPO_PLAYBACK) return;
     if (mode == EXPO_MOVIE) stock_movie_apply();
     if (from_custom) {
+        cs_ready();
         stock_cur_restore();
+        fx_apply(cs.fx_bak);
         stock_cur_apply();
+        if (mode != EXPO_MOVIE) stock_lv_refresh();
     }
     if (mode != EXPO_MOVIE) stock_still_apply();
 }
-
-// setter 0xA016F9EC tail at 0xA016FA2E (`subs r3,r5,#4; blx switch8`): r4 old, r5 new, r6 = &shadow; stock pushed {r4-r6,lr}
-__attribute__((naked)) void expo_switch_hook(void) {
-    __asm__("movs r0, r4\n"
-            "movs r1, r5\n"
-            "bl   expo_switch\n"
-            "strb r5, [r6]\n"
-            "pop  {r4, r5, r6, pc}");
-}
-HOOK_BL(0xA016FA2E, expo_switch_hook, 0x1F2BF003);
-
-// program resolver 0xA01675DA after `push {lr}`: r3 = mode; replaces `movs r0,#3; movs r2,r3` so 9/10 take the C1..C3 case
-__attribute__((naked)) void program_hook(void) {
-    __asm__("movs r0, #3\n"
-            "movs r2, r3\n"
-            "subs r3, #9\n"
-            "cmp  r3, #1\n"
-            "bls  1f\n"
-            "movs r3, r2\n"
-            "bx   lr\n"
-            "1:\n"
-            "movs r3, #5\n"
-            "bx   lr");
-}
-HOOK_BL(0xA01675E2, program_hook, 0x2003001A);
 
 void expo_boot_reload(void) {
     uint32_t s = cslot(stock_get_expo_mode());
@@ -131,7 +159,9 @@ HOOK_CALL(0xA016BC26, widget_icon, 0xA0042AAC);
 
 uint32_t widget_slot_same(void) {
     uint32_t s = cslot(stock_get_expo_mode());
-    return s < 5u ? stock_slot_same(s) : 0;
+    if (s >= 5u) return 0;
+    cs_ready();
+    return stock_slot_same(s) && fx_same(cs.fx[s]);
 }
 HOOK_CALL(0xA016BBBA, widget_slot_same, 0xA0167618);
 
@@ -180,12 +210,16 @@ HOOK_HALF(0xA0059886, 0x3033, 0x3065);
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     memcpy(dst, src, n);
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
-    if (cs.magic != CS_MAGIC) cs_reset();
+    cs_ready();
 }
 HOOK_CALL(0xA0040168, nv_load_copy, 0xA000EE68);
 
 // flush 0xA004017A writes buf to bank 0 from `off` = 8: extend it over a zeroed gap and the F1/F2 record
 void nv_flush_write(uint32_t off, uint32_t n, uint8_t *buf) {
+    if (off > NOR_REC || n > NOR_REC - off) {
+        stock_nor_write(off, n, buf);
+        return;
+    }
     cs_ready();
     memset(buf + n, 0, NOR_REC - off - n);
     memcpy(buf + NOR_REC - off, &cs, sizeof cs);

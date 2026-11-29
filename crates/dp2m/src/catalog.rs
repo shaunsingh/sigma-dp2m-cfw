@@ -1,4 +1,4 @@
-//! film, paper, grid & setting catalog shared by the config loader, both chip builders & codegen
+//! film, paper, grid & setting catalog shared by config/builders/codegen
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilmKind {
@@ -26,7 +26,7 @@ impl FilmKind {
         matches!(self, Self::OpticalMono | Self::BwSilver)
     }
 
-    /// Paper menu shown for this kind: color print papers, darkroom papers, or SD LUT slots.
+    /// paper menu for this kind (color/bw papers or sd lut slots)
     pub const fn papers(self) -> Option<&'static [Paper]> {
         match self {
             Self::Negative => Some(COLOR_PAPERS),
@@ -50,7 +50,7 @@ pub struct Paper {
     pub label: &'static str,
 }
 
-/// First on-camera color mode id; stock modes are 1..8.
+/// first on-camera color mode id (stock is 1..8)
 pub const FILM_MODE0: u8 = 9;
 
 macro_rules! films {
@@ -59,7 +59,7 @@ macro_rules! films {
     };
 }
 
-/// Order defines on-camera color mode ids (`FILM_MODE0 + index`).
+/// defines on-camera color mode ids
 pub const FILMS: &[Film] = films! {
     Quattro "fov-classic-yellow" "FOV Classic Yellow";
     Quattro "cinema" "Cinema";
@@ -103,7 +103,7 @@ macro_rules! papers {
     ($($slug:literal $label:literal;)*) => { &[$(Paper { slug: $slug, label: $label },)*] };
 }
 
-/// M5Slave color paper slot order (D2MP pack order).
+/// m5 color paper slot order (d2mp pack order)
 pub const COLOR_PAPERS: &[Paper] = papers! {
     "endura-premier" "Endura Premier";
     "ektacolor-edge" "Ektacolor Edge";
@@ -115,7 +115,7 @@ pub const COLOR_PAPERS: &[Paper] = papers! {
     "ultra-endura" "Ultra Endura";
 };
 
-/// Darkroom paper / toner order (D2MP pack order).
+/// darkroom paper / toner order (d2mp pack order)
 pub const BW_PAPERS: &[Paper] = papers! {
     "neutral-fiber" "Neutral Fiber";
     "selenium-tone" "Selenium Tone";
@@ -138,7 +138,7 @@ pub struct Grid {
     pub label: &'static str,
 }
 
-/// Order defines on-camera grid ids (`GRID_MODE0 + index`); stock grids are 0..6.
+/// defines on-camera grid ids (stock is 0..6)
 pub const GRID_MODE0: u8 = 7;
 pub const GRIDS: &[Grid] = &[
     Grid { slug: "level", label: "Electronic Level" },
@@ -166,7 +166,7 @@ pub fn paper_index(papers: &[Paper], slug: &str) -> Option<u8> {
     papers.iter().position(|p| p.slug == slug).map(|i| i as u8)
 }
 
-/// IPC/M5 packed mode for (film index, 0-based paper); mirrors `packed_cm` in firmware/m6m.
+/// ipc/m5 packed mode for (film idx, 0-based paper), mirrors `packed_cm` in m6m
 pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
     let f = &FILMS[film_idx];
     let k = films_of(f.kind).position(|(i, _)| i == film_idx).unwrap() as u8;
@@ -184,7 +184,7 @@ pub const PACKED_BW0: u8 = 151;
 pub const PACKED_SD0: u8 = 191;
 pub const PACKED_MAX: u8 = 198;
 
-/// Q7 R/G/B luma weights of the optical-filter mono films (true, #8, #21, #25, #11).
+/// q7 r/g/b luma weights for optical-filter mono (true, #8, #21, #25, #11)
 pub const MONO_FILTER_Q7: [(i16, i16, i16); 5] = [(26, 51, 51), (46, 58, 24), (60, 52, 16), (72, 46, 10), (22, 82, 24)];
 
 #[cfg(test)]

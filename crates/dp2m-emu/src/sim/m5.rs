@@ -15,7 +15,8 @@ const M5_MATRIX_HOOK: u32 = 0x005D_0000;
 const M5_LUTSEL_HOOK: u32 = 0x005D_0180;
 const M5_MCAS_HOOK: u32 = 0x005D_0200;
 const M5_IPC_UNPK_HOOK: u32 = 0x005D_0340;
-const M5_SPATIAL_DRV: u32 = 0x005D_1600;
+const M5_SPATIAL_DRV_SITE: u32 = 0x004D_738E;
+const M5_SPATIAL_DRV_DEFAULT: u32 = 0x005D_1500;
 
 const M5_SYM_GET_CM: u32 = 0x004D_D702;
 const M5_SYM_GET_P1D: u32 = 0x004D_D72A;
@@ -35,7 +36,7 @@ const M5_SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
 const M5_RAM_CC_ACTIVE: u32 = 0x8000_CC44;
 const M5_RAM_CS_FLAG: u32 = 0x8000_1B88;
 const M5_SCRATCH_BASE: u32 = 0x8010_0000;
-const M5_SCRATCH_LEN: usize = 0xC800;
+const M5_SCRATCH_LEN: usize = 0xC800 + 17 * 9 * 9 * 8;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
 impl Camera {
@@ -50,7 +51,7 @@ impl Camera {
         sharp: u8,
         contrast: u8,
         sat: u8,
-    ) -> (Vec<u8>, u64) {
+    ) -> (Vec<u8>, (u16, u16), u64) {
         let mut emu = Fr80Emu::new(&self.m5_flash, M5_DELTA);
         let mut m5_insns = 0u64;
         let has_m5_hooks = emu.r16(M5_MATRIX_HOOK) != 0;
@@ -352,8 +353,13 @@ impl Camera {
             e.rp
         });
 
+        let spatial_drv_va = if drv.r16(M5_SPATIAL_DRV_SITE) == 0x9F8C {
+            drv.r32(M5_SPATIAL_DRV_SITE + 2)
+        } else {
+            M5_SPATIAL_DRV_DEFAULT
+        };
         if has_m5_hooks
-            && let Ok(n) = drv.run(M5_SPATIAL_DRV, 80_000_000)
+            && let Ok(n) = drv.run(spatial_drv_va, 80_000_000)
         {
             m5_insns += n;
         }
@@ -381,6 +387,37 @@ impl Camera {
                 rgba[p + 7] = 255;
             }
         }
-        (rgba, m5_insns)
+        // mirror m5 crop_prev bars on the 640x424 playback frame and record saved JPEG dimensions
+        let crop_mode = (job_p1d >> 8) & 7;
+        let saved_dims = match crop_mode {
+            1 => (4704u16, 2016u16), // 21:9
+            2 => (4704, 2640),       // 16:9
+            3 => (3136, 3136),       // 1:1
+            4 => (3648, 3136),       // 7:6
+            5 => (4192, 3136),       // 4:3
+            _ => (4704, 3136),       // 3:2
+        };
+        match crop_mode {
+            1 | 2 => {
+                let bar_h = if crop_mode == 1 { 74 } else { 32 };
+                for y in (0..bar_h).chain(LV_H - bar_h..LV_H) {
+                    rgba[y * LCD_W * 4..(y + 1) * LCD_W * 4].as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
+                }
+            }
+            3..=5 => {
+                let bar_w = match crop_mode {
+                    3 => 108,
+                    4 => 70,
+                    _ => 38,
+                };
+                for y in 0..LV_H {
+                    let row = rgba[y * LCD_W * 4..(y + 1) * LCD_W * 4].as_chunks_mut::<4>().0;
+                    row[..bar_w].fill([0, 0, 0, 255]);
+                    row[LCD_W - bar_w..].fill([0, 0, 0, 255]);
+                }
+            }
+            _ => {}
+        }
+        (rgba, saved_dims, m5_insns)
     }
 }

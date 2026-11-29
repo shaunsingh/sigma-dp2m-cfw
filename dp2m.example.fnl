@@ -4,10 +4,8 @@
 ;;   dp2m.papers {:negative [...] :bw [...] :sd-lut [...]}  each [{:slug :label}]
 ;;   dp2m.grids  [{:slug :label}]
 
-(local hidden {:mono-red-25 true :mono-green-11 true
-               :portra-160 true :portra-800-p1 true :ultramax-400 true
-               :vision3-50d true :vision3-500t true :superia-xtra true :fujicolor-c200 true
-               :kodak-trix-400 true :kodak-tmax-100 true :rollei-retro-80s true})
+;; Set a film slug to true to hide it in the menus
+(local hidden {})
 
 ;; "Auto" print paper per film (negatives: color paper, bw: darkroom paper, sd-lut: slot)
 (local papers {:portra-400 :portra-endura :portra-800 :portra-endura :portra-800-p2 :portra-endura

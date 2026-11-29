@@ -176,7 +176,7 @@ pub fn calibrate_lut_dp2m(lut4096: &[u8; 4096], stock_std_lut: &[u8]) -> [u8; 40
             ((f + 0.055) / 1.055).powf(2.4)
         };
     }
-    if found_sat && sat_idx > 10 {
+    if found_sat && sat_idx >= 64 {
         let slope = (x_lin[sat_idx] - x_lin[sat_idx - 64]) / 64.0;
         for k in (sat_idx + 1)..4096 {
             x_lin[k] = x_lin[sat_idx] + slope * ((k - sat_idx) as f64);

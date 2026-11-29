@@ -1,0 +1,188 @@
+// saved-photo aspect crop hooks: table lookup, HW JPEG jcfg crop (0x4D4120), 640x480 preview matte (0x4D73D2)
+
+.include "m5_addrs.inc"
+
+// r0 = orig_w, r1 = orig_h, r2 = crop_mode (1..5) -> r0 = ptr to {u16 x, u16 y, u16 w, u16 h} or 0
+.section crop_lookup
+    add2    #-1, r2
+    cmp     #4, r2
+    bhi     cl_none
+    lsl2    #16, r0
+    or      r1, r0              // packed (orig_w << 16) | orig_h
+    ldi:32  #VA_CROP_SIZES, r12
+    ldi:8   #0, r3
+cl_loop:
+    ld      @r12, r13
+    cmp     r13, r0
+    beq     cl_hit
+    add     #4, r12
+    add     #1, r3
+    cmp     #4, r3
+    blt     cl_loop
+cl_none:
+    ldi:8   #0, r0
+    ret
+cl_hit:
+    // entry = VA_CROP_TABLE + (size_idx * 5 + (crop_mode - 1)) * 8
+    mov     r3, r0
+    lsl     #2, r0
+    add     r3, r0
+    add     r2, r0
+    lsl     #3, r0
+    ldi:32  #VA_CROP_TABLE, r12
+    add     r12, r0
+    ret
+
+// @ 0x4D4120 (inside SYM_HW_JPEG_ENCODE): r4 = &jcfg, r5 = byte budget
+// keeps stock strides (+0x00/+0x02), updates width/height (+0x04/+0x06) and Y/Cb/Cr pointers (+0x18/+0x1C/+0x20)
+.section crop_enc
+    ldi:32  #SCRATCH_CROP_MODE, r12
+    ld      @r12, r2
+    ldi:8   #0, r0
+    st      r0, @r12
+    cmp     #0, r2
+    beq     ce_run
+    ldi:8   #4, r13
+    lduh    @(r13, r4), r0
+    ldi:8   #6, r13
+    lduh    @(r13, r4), r1
+    st      RP, @-r15
+    ldi:32  #VA_CROP_LOOKUP, r12
+    call    @r12
+    ld      @r15+, RP
+    cmp     #0, r0
+    beq     ce_run
+    ldi:8   #4, r13
+    ld      @(r13, r0), r1
+    st      r1, @(r13, r4)          // copy packed crop_w:crop_h in one 32-bit access
+    lduh    @r0, r1             // crop_x (32-byte aligned -> C offset 16-byte aligned)
+    ldi:8   #2, r13
+    lduh    @(r13, r0), r2      // crop_y (8-row aligned)
+    lduh    @r4, r3             // y_stride
+    mul     r2, r3
+    mov     MDL, r3
+    add     r1, r3
+    ldi:8   #0x18, r13
+    ld      @(r13, r4), r12
+    add     r3, r12
+    st      r12, @(r13, r4)
+    lsr     #1, r1              // crop_x / 2
+    ldi:8   #2, r13
+    lduh    @(r13, r4), r3      // c_stride
+    mul     r2, r3
+    mov     MDL, r3
+    add     r1, r3
+    ldi:8   #0x1C, r13
+    ld      @(r13, r4), r12
+    add     r3, r12
+    st      r12, @(r13, r4)
+    ldi:8   #0x20, r13
+    ld      @(r13, r4), r12
+    add     r3, r12
+    st      r12, @(r13, r4)
+ce_run:
+    ldi:32  #SYM_HW_JPEG_RUN, r12
+    jmp     @r12
+
+// @ 0x4D73D2 (640x480 4:2:2 preview bars): r4 = &{Y, Cb, Cr}, r5 = is_wide, caller @(r14, #8) = slot_id
+// runs stock 0x4D38AA first, then paints matching black letterbox/pillarbox bars for active crop_mode 1..5
+.section crop_prev
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    st      RP, @-r15
+    mov     r4, r8
+    ldi:32  #SYM_PREV_BARS, r12
+    call    @r12
+    ld      @(r14, #8), r4
+    extsh   r4
+    ldi:32  #SYM_GET_JOB_1D, r12
+    call    @r12
+    lsr     #8, r4
+    ldi:8   #7, r0
+    and     r0, r4
+    cmp     #1, r4
+    beq     cp_21_9
+    cmp     #2, r4
+    beq     cp_16_9
+    cmp     #3, r4
+    beq     cp_1_1
+    cmp     #4, r4
+    beq     cp_7_6
+    cmp     #5, r4
+    beq     cp_4_3
+    bra     cp_ret
+cp_21_9:
+    ldi:8   #102, r10
+    bra     cp_horiz
+cp_16_9:
+    ldi:8   #60, r10
+cp_horiz:
+    ldi:20  #640, r9
+    ldi:20  #480, r11
+    sub     r10, r11
+    mul     r9, r11             // (480 - bar_h) * 640
+    mov     MDL, r11
+    bra     cp_paint
+cp_1_1:
+    ldi:8   #108, r9
+    bra     cp_vert
+cp_7_6:
+    ldi:8   #70, r9
+    bra     cp_vert
+cp_4_3:
+    ldi:8   #38, r9
+cp_vert:
+    ldi:20  #480, r10
+    ldi:20  #640, r11
+    sub     r9, r11             // 640 - bar_w
+cp_paint:
+    // r8 = &{Y, Cb, Cr}, r9 = rect_w_y, r10 = rect_h, r11 = bar2_y_off
+    // chroma planes use stride 320, rect_w = r9 >> 1, bar2_off = r11 >> 1
+    ld      @r8, r0
+    ldi:20  #640, r1
+    ldi:8   #0, r2
+    call    cp_bars
+    lsr     #1, r9
+    lsr     #1, r11
+    ldi:8   #4, r13
+    ld      @(r13, r8), r0
+    ldi:20  #320, r1
+    ldi:8   #0x80, r2
+    call    cp_bars
+    ldi:8   #8, r13
+    ld      @(r13, r8), r0
+    ldi:20  #320, r1
+    ldi:8   #0x80, r2
+    call    cp_bars
+cp_ret:
+    ld      @r15+, RP
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ret
+
+// paint both symmetric bars on plane r0 with stride r1 and fill byte r2; preserves r8..r11
+cp_bars:
+    st      RP, @-r15
+    st      r0, @-r15
+    st      r1, @-r15
+    st      r2, @-r15
+    mov     r0, r4
+    mov     r1, r5
+    mov     r9, r6
+    mov     r10, r7
+    ldi:32  #SYM_MEMSET_RECT, r12
+    call    @r12
+    ld      @(r15, #8), r4
+    add     r11, r4
+    ld      @(r15, #4), r5
+    mov     r9, r6
+    mov     r10, r7
+    ldi:32  #SYM_MEMSET_RECT, r12
+    call    @r12
+    addsp   #12
+    ld      @r15+, RP
+    ret

@@ -153,6 +153,7 @@ impl SdLutCfg {
 }
 
 impl Config {
+    /// omitted films stay enabled
     pub fn film_enabled(&self, slug: &str) -> bool {
         match self.films.get(slug) {
             Some(FilmCfg::Enabled(b)) => *b,
@@ -161,7 +162,7 @@ impl Config {
         }
     }
 
-    /// 0-based paper chosen for "Auto"; `None` keeps the pack default.
+    /// 0-based auto paper (`None` keeps pack default)
     pub fn film_paper(&self, slug: &str) -> Option<u8> {
         match self.films.get(slug) {
             Some(FilmCfg::Spec { paper: Some(p), .. }) => {
@@ -264,8 +265,36 @@ mod tests {
         let cfg = Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dp2m.example.fnl")).unwrap();
         assert!(cfg.verify && cfg.m6m.iso50 && cfg.m6m.bkt5);
         assert_eq!(cfg.version_pair().unwrap(), (2, 0));
+        for film in catalog::FILMS {
+            assert!(cfg.film_enabled(film.slug), "default film :{} is hidden", film.slug);
+        }
         assert_eq!(cfg.film_paper("portra-400"), catalog::paper_index(catalog::COLOR_PAPERS, "portra-endura"));
         assert_eq!(cfg.m5.sd_lut_defaults.meta(), [24, 0, 64, 0]);
+    }
+
+    #[test]
+    fn omitted_films_are_enabled_and_explicit_overrides_are_preserved() {
+        for cfg in [Config::default(), load_str("{}").unwrap()] {
+            for film in catalog::FILMS {
+                assert!(cfg.film_enabled(film.slug));
+                assert_eq!(cfg.film_paper(film.slug), None);
+            }
+        }
+
+        let cfg = load_str(
+            "{:films {:mono-red-25 false
+                      :portra-160 {:enabled false :paper :portra-endura}
+                      :kodak-trix-400 {:paper :selenium-tone}}}",
+        )
+        .unwrap();
+        let hidden: Vec<_> = catalog::FILMS
+            .iter()
+            .filter(|f| !cfg.film_enabled(f.slug))
+            .map(|f| f.slug)
+            .collect();
+        assert_eq!(hidden, ["mono-red-25", "portra-160"]);
+        assert_eq!(cfg.film_paper("portra-160"), Some(3));
+        assert_eq!(cfg.film_paper("kodak-trix-400"), Some(1));
     }
 
     #[test]

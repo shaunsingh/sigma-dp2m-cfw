@@ -20,7 +20,6 @@ const LV_MONO_Q7: u32 = 2;
 const LV_KNOTS: u32 = 4;
 const PAGE_RESET: u32 = 0xA005_8A0A;
 const PAGE_LIST: u32 = 0xA07F_230E;
-const SID0: u32 = 672;
 const MN_SWITCH_SETUP: u32 = 0xA014_8CE4;
 const MN_SWITCH_DONE: u32 = 0xA014_8D2E;
 const MN_TAG_3D: u32 = 0xA07F_7D78;
@@ -251,7 +250,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(rd_pages(b.img.rd(PAGE_LIST, 22)), exp_pages.clone(), "menu live page list (state + 0x3C) = 11 pages");
     m.wr(PAGE_LIST, &[0u8; 22]);
     m.call(PAGE_RESET, &[])?;
-    r.eq(rd_pages(&m.rd(PAGE_LIST, 22)), exp_pages, "menu page list after the entry reset 0xA0058A0A");
+    r.eq(rd_pages(&m.rd(PAGE_LIST, 22)), exp_pages.clone(), "menu page list after the entry reset 0xA0058A0A");
 
     let pg = b.sym("page_group");
     let pg_sites = [0xA005_811Cu32, 0xA005_8144, 0xA005_8204, 0xA005_82C6, 0xA005_8308, 0xA005_84E8];
@@ -299,26 +298,78 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     m.load_nv_defaults();
 
     let (lbl_l, lbl_s) = (b.cat("ICON_LABEL_L"), b.cat("ICON_LABEL_S"));
+    let mut tile_seen = BTreeMap::<String, u32>::new();
+    let mut tile_collisions = Vec::new();
     for (&mid, &t) in gmap.iter().filter(|&(&mid, _)| mid & qs != 0) {
         let mut bad = Vec::new();
         for row in read_rows_mach(&m, t, 128) {
-            let k = (row.qs_icon() & 0x3FF) as usize;
-            let text = if row.sid() < SID0 {
-                m.ui_string(row.sid(), 0)?.unwrap_or_default()
-            } else {
-                b.catalog.strings[(row.sid() - SID0) as usize].clone()
-            };
-            if row.qs_icon() != lbl_l + k as u32 || row.strip_icon() != lbl_s + k as u32 || b.catalog.strings.get(k) != Some(&text) {
+            let kl = (row.qs_icon() & 0x3FF) as usize;
+            let ks = (row.strip_icon() & 0x3FF) as usize;
+            let l_txt = b.catalog.strings.get(kl);
+            let s_txt = b.catalog.strings.get(ks);
+            let ok_icon = row.qs_icon() == lbl_l + kl as u32
+                && row.strip_icon() == lbl_s + ks as u32
+                && l_txt.is_some_and(|s| !s.is_empty())
+                && s_txt.is_some_and(|s| !s.is_empty());
+            let ambiguous = l_txt.is_some_and(|s| matches!(s.as_str(), "Off" | "On" | "Auto"));
+            if !ok_icon || ambiguous {
                 bad.push(row.sid());
+            } else if !((paper0 | qs)..((paper0 + 4) | qs)).contains(&mid) {
+                let s = l_txt.unwrap().clone();
+                if let Some(&prev) = tile_seen.get(&s)
+                    && prev != mid
+                {
+                    tile_collisions.push((prev, mid, s));
+                }
+                tile_seen.insert(l_txt.unwrap().clone(), mid);
             }
         }
-        r.eq(bad, vec![], format!("QS copy {mid:#x}: value label icons match their text"));
+        r.eq(bad, vec![], format!("QS copy {mid:#x}: tile & strip label icons valid and unambiguous"));
     }
+    r.eq(tile_collisions, vec![], "QS tile labels are unique across non-paper QS menus");
+
+    // top-level menu pages fit within the stock 6-row viewport and hold the expected reorganized items
+    let mut over6 = Vec::new();
+    for &p in &exp_pages {
+        let tbl = m.menu_table(u32::from(p))?;
+        let rows = read_rows_mach(&m, tbl, 32);
+        if rows.len() > 6 {
+            over6.push((p, rows.len()));
+        }
+    }
+    r.eq(over6, vec![], "all 11 top-level menu pages have <= 6 rows");
+    let page_ids = |m: &mut Machine, mid: u32| -> Result<Vec<u32>, String> {
+        let t = m.menu_table(mid)?;
+        Ok(read_rows_mach(m, t, 16).into_iter().map(|r| r.id()).collect())
+    };
+    r.check(page_ids(&mut m, 0x0F)?.contains(&0x23), "Shoot P2 (0x0F) preserves AEL Button Settings (0x23)");
+    r.check(
+        page_ids(&mut m, 0x10)?.contains(&0x37) && page_ids(&mut m, 0x10)?.contains(&0xFA),
+        "Shoot P3 (0x10) has Grid Segment Display (0x37) and Match LV Mask (0xFA)",
+    );
+    r.check(
+        page_ids(&mut m, 0x11)?.contains(&0x38) && page_ids(&mut m, 0x11)?.contains(&0xF4),
+        "Shoot P4 (0x11) has focus options and Peaking Color (0xF4)",
+    );
+    r.check(
+        page_ids(&mut m, 0x14)?.contains(&0xF9) && page_ids(&mut m, 0x14)?.contains(&0xF8),
+        "Setup P1 (0x14) has Zebra Level (0xF9) and Peaking Level (0xF8)",
+    );
+    let p4_ids = page_ids(&mut m, 0x17)?;
+    r.check(
+        p4_ids.contains(&0xA3) && p4_ids.contains(&0xCB) && p4_ids.contains(&0xCA),
+        "Setup P4 (0x17) exposes Imager Temp (0xA3), Shutter Count (0xCB), and AEL Screenshot (0xCA)",
+    );
 
     for mid in 0xE5u32..0xED {
-        let items: Vec<_> = read_rows_mach(&m, gmap[&mid], 128).into_iter().filter(|row| row.value() & qs != 0).collect();
-        let (page, slot) = qs_slot_of(items[0].get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 5;
+        let slot_tbl = m.menu_table(mid)?;
+        let items: Vec<_> = read_rows_mach(&m, slot_tbl, 128).into_iter().filter(|row| row.value() & qs != 0).collect();
+        let Some(first) = items.first() else {
+            r.check(false, format!("QS slot menu {mid:#x}: expected custom items, found 0"));
+            continue;
+        };
+        let (page, slot) = qs_slot_of(first.get() & !1).ok_or("unknown QS slot getter")?;
+        let mut ok = items.len() == 7;
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(stock::QS_SLOT_ROWS, &[page, slot])?;
@@ -328,7 +379,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 ok = false;
             }
         }
-        r.check(ok, format!("QS slot menu {mid:#x} (page {page} slot {slot}): {} film items open their QS copies", items.len()));
+        r.check(ok, format!("QS slot menu {mid:#x} (page {page} slot {slot}): {} custom items open their QS copies", items.len()));
     }
     m.load_nv_defaults();
 
@@ -351,6 +402,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     m.load_nv_defaults();
 
+    const RECLAIMED_MENU: std::ops::Range<u32> = 0xA07E_C9CC..0xA07E_DC0C;
     let st = menu_tables(&mut ms, 0..0x200);
     let bt = menu_tables(&mut m, 0..0x200);
     let all_ids: BTreeSet<u32> = st.keys().chain(bt.keys()).copied().collect();
@@ -359,6 +411,8 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         .filter(|i| {
             !gmap.contains_key(i)
                 && *i != paper
+                && !(0xE5..0xED).contains(i)
+                && !st.get(i).is_some_and(|v| RECLAIMED_MENU.contains(v))
                 && !bt.get(i).is_some_and(|v| iso_vas.contains(v))
                 && st.get(i) != bt.get(i)
         })
@@ -742,6 +796,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
             }
         }
         m.wr(meta + 0x1D, &[cs as u8, cm as u8]);
+        m.w32(STACK.1 + 0x04, u32::from(cs == 2));
         m.w32(STACK.1 + 0x14, meta);
         m.wr(cmd, &[0u8; 8]);
         m.run_slice(stock::IPC_CMD20, stock::IPC_CMD20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
@@ -810,6 +865,32 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
     }
     r.eq(bad_p1d, vec![], "cmd[6] = colorspace | (3d | grain<<1 | halation<<2) << 2 | fill << 5 (128 combos)");
     r.eq(regs_bad, vec![], "IPC hook keeps live r1 (1.0f) and returns r0 = 0");
+
+    if let Some(&sc_addr) = addrs.get("saved_crop") {
+        let mut bad_crop = Vec::new();
+        for sc in [0u8, 1u8] {
+            m.w8(sc_addr, sc);
+            for (grid, exp_crop) in [(0u32, 0u32), (7, 0), (8, 1), (9, 2), (10, 3), (11, 0), (15, 4), (16, 5)] {
+                m.call(stock::SET_GRID | 1, &[grid])?;
+                for cs in [1u32, 2u32] {
+                    let adobe = u32::from(cs == 2);
+                    m.wr(meta + 0x1D, &[cs as u8, f0.cm as u8]);
+                    m.w32(STACK.1 + 0x04, adobe);
+                    m.w32(STACK.1 + 0x14, meta);
+                    m.wr(cmd, &[0u8; 8]);
+                    m.run_slice(stock::IPC_CMD20, stock::IPC_CMD20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+                    let got = m.u32(STACK.1 + 0x04);
+                    let exp = adobe | (if sc == 1 { exp_crop << 1 } else { 0 });
+                    if got != exp {
+                        bad_crop.push((sc, grid, cs, got, exp));
+                    }
+                }
+            }
+        }
+        m.w8(sc_addr, 0);
+        m.call(stock::SET_GRID | 1, &[0])?;
+        r.eq(bad_crop, vec![], "cmd[0x0C] staging slot encodes (crop_mode << 1) | adobe_bit only when Saved Photo = Match LV Mask");
+    }
     Ok(())
 }
 
@@ -864,6 +945,348 @@ fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
         vec![],
         format!("maker note: stock modes keep their names, {} films write 'Film NN' + name and parse back in JPG & X3F playback", b.catalog.films.len()),
     );
+    Ok(())
+}
+
+fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
+    let mut m = Machine::new(&b.img, 0);
+    let sp = STACK.1 - 0x200;
+    let job = SCRATCH;
+    let buf = SCRATCH + 0x200;
+
+    // stub both stock jpg savers so we run the patched BLs at 0xA01434D6 & 0xA01434E0
+    let calls: Rc<RefCell<Vec<(u32, u16, u16)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (tag, target) in [(1u32, 0xA014_1D1Cu32), (2u32, 0xA014_1F70u32)] {
+        let c = calls.clone();
+        m.stub_on(target, move |cpu| {
+            let j = cpu.r[0];
+            c.borrow_mut().push((tag, cpu.r16(j + 0x1C), cpu.r16(j + 0x1E)));
+            Some(0)
+        });
+    }
+
+    // jpeg header with decoy ff c0 inside dqt before the real sof marker
+    let make_jpeg = |with_soi: bool, sof: u8, w: u16, h: u16| -> Vec<u8> {
+        let mut v = Vec::new();
+        if with_soi {
+            v.extend_from_slice(&[0xFF, 0xD8]);
+        }
+        // dqt segment (len 11, decoy ff c0 inside payload)
+        v.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x0B, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x11, 0x11, 0x22]);
+        // real sof segment (len 17)
+        v.extend_from_slice(&[
+            0xFF,
+            sof,
+            0x00,
+            0x11,
+            0x08,
+            (h >> 8) as u8,
+            h as u8,
+            (w >> 8) as u8,
+            w as u8,
+            0x03,
+            1,
+            0x21,
+            0,
+            2,
+            0x11,
+            1,
+            3,
+            0x11,
+            1,
+        ]);
+        v.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        v
+    };
+
+    let cases = [
+        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, make_jpeg(true, 0xC0, 4704, 2640), (4704u16, 2640u16), "save1 SOI+decoy DQT+SOF0 4704x2640"),
+        (0xA014_34E0u32, 0xA014_34E4u32, 2u32, make_jpeg(false, 0xC0, 3136, 3136), (3136u16, 3136u16), "save2 no-SOI+SOF0 3136x3136"),
+        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, make_jpeg(true, 0xC1, 3648, 3136), (3648u16, 3136u16), "save1 SOF1 extended 3648x3136"),
+        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, make_jpeg(true, 0xC2, 4192, 3136), (4192u16, 3136u16), "save1 SOF2 progressive 4192x3136"),
+        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x07, 0xE0, 0x12, 0x60], (4704u16, 3136u16), "save1 malformed segment len<2 keeps stock"),
+        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, vec![0u8; 32], (4704u16, 3136u16), "save1 non-JPEG keeps stock 4704x3136"),
+    ];
+    for (site, until, tag, data, (exp_w, exp_h), label) in cases {
+        calls.borrow_mut().clear();
+        m.wr(job, &[0u8; 0xE0]);
+        m.wr(buf, &data);
+        m.w32(job, buf);
+        m.w32(job + 4, data.len() as u32);
+        m.w16(job + 0x1C, 4704);
+        m.w16(job + 0x1E, 3136);
+        m.run_slice(site, until, 100_000, sp, &[(0, job)])?;
+        r.eq(calls.borrow().clone(), vec![(tag, exp_w, exp_h)], format!("exif dims: {label}"));
+    }
+
+    // stock 0xA01482D8..0xA01482EA writes synced meta+4/+6 to exif PixelX/YDimension
+    m.w32(sp + 0x14, 0xA07F_641C);
+    m.w16(job + 0x1C, 3136);
+    m.w16(job + 0x1E, 2640);
+    m.w32(0xA07F_6538, 0);
+    m.w32(0xA07F_6544, 0);
+    m.run_slice(0xA014_82D8, 0xA014_82EA, 10_000, sp, &[(5, job + 0x18)])?;
+    r.eq((m.u32(0xA07F_6538), m.u32(0xA07F_6544)), (3136, 2640), "stock EXIF 0xA0148036 writes synced PixelX/YDimension");
+    Ok(())
+}
+
+fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result<(), String> {
+    let qv_fn = b.sym("qv_crop_fill");
+    for site in [0xA003_4DD6u32, 0xA016_60D4, 0xA016_61DC, 0xA016_6334, 0xA016_640E] {
+        r.eq(b.img.bl_target(site), Some(qv_fn), format!("BL @ {site:#x} -> qv_crop_fill"));
+    }
+    r.eq(
+        b.img.bl_target(0xA005_297E),
+        Some(b.sym("pb_hires_resize")),
+        "BL @ 0xA005297E -> pb_hires_resize",
+    );
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let sp = STACK.1 - 0x400;
+
+    // quick-preview crop matte: stub stock_qv_black (0xA003362C) and exercise all 5 masks + off
+    type QvCall = (u32, u32, u32, u32, u32);
+    let qv_calls: Rc<RefCell<Vec<QvCall>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let c = qv_calls.clone();
+        m.stub_on(0xA003_362C, move |cpu| {
+            let p = cpu.r[0];
+            c.borrow_mut().push((cpu.r32(p), cpu.r32(p + 4), cpu.r32(p + 8), cpu.r[1], cpu.r[2]));
+            Some(0)
+        });
+    }
+    let qv_y0 = 0xA250_0000u32;
+    let qv_cb0 = qv_y0 + 0x4_B000;
+    let qv_cr0 = qv_cb0 + 0x1_2C00;
+    let planes = SCRATCH;
+    m.w32(planes, qv_y0 + 0x4_2900);
+    m.w32(planes + 4, qv_cb0 + 0x1_0A40);
+    m.w32(planes + 8, qv_cr0 + 0x1_0A40);
+
+    let grid_val: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
+    {
+        let gv = grid_val.clone();
+        m.stub_on(b.sym("stock_get_grid"), move |_| Some(*gv.borrow()));
+    }
+
+    let reset_qv = |m: &mut Machine| {
+        m.wr(qv_y0, &vec![0x55u8; 640 * 480]);
+        m.wr(qv_cb0, &vec![0x33u8; 320 * 240]);
+        m.wr(qv_cr0, &vec![0xCCu8; 320 * 240]);
+    };
+
+    // off: stock_qv_black runs, frame stays untouched
+    reset_qv(&mut m);
+    qv_calls.borrow_mut().clear();
+    m.w8(nv_saved_crop, 0);
+    *grid_val.borrow_mut() = 8;
+    m.run_slice(0xA016_60D4, 0xA016_60D8, 100_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+    r.eq(
+        qv_calls.borrow().clone(),
+        vec![(qv_y0 + 0x4_2900, qv_cb0 + 0x1_0A40, qv_cr0 + 0x1_0A40, 640, 54)],
+        "qv_crop_fill off calls stock_qv_black",
+    );
+    r.eq((m.u8(qv_y0), m.u8(qv_cb0), m.u8(qv_cr0)), (0x55, 0x33, 0xCC), "qv_crop_fill off leaves active frame untouched");
+
+    // all 5 crop modes (21:9, 16:9, 1:1, 7:6, 4:3)
+    m.w8(nv_saved_crop, 1);
+    for (grid, vert, s, label) in [
+        (8u32, false, 74u32, "21:9"),
+        (9, false, 32, "16:9"),
+        (10, true, 108, "1:1"),
+        (15, true, 70, "7:6"),
+        (16, true, 38, "4:3"),
+    ] {
+        reset_qv(&mut m);
+        qv_calls.borrow_mut().clear();
+        *grid_val.borrow_mut() = grid;
+        m.run_slice(0xA016_60D4, 0xA016_60D8, 2_000_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+        let ok = if vert {
+            let rx = 640 - s;
+            let bar_y = m.u8(qv_y0) == 0 && m.u8(qv_y0 + s - 1) == 0
+                && m.u8(qv_y0 + 425 * 640 + rx) == 0 && m.u8(qv_y0 + 425 * 640 + 639) == 0;
+            let live_y = m.u8(qv_y0 + s) == 0x55 && m.u8(qv_y0 + rx - 1) == 0x55
+                && m.u8(qv_y0 + 425 * 640 + s) == 0x55 && m.u8(qv_y0 + 425 * 640 + rx - 1) == 0x55;
+            let bar_c = m.u8(qv_cb0) == 0x80 && m.u8(qv_cr0 + (s / 2) - 1) == 0x80
+                && m.u8(qv_cb0 + 212 * 320 + rx / 2) == 0x80 && m.u8(qv_cr0 + 212 * 320 + 319) == 0x80;
+            let live_c = m.u8(qv_cb0 + s / 2) == 0x33 && m.u8(qv_cr0 + rx / 2 - 1) == 0xCC;
+            bar_y && live_y && bar_c && live_c
+        } else {
+            let by = 426 - s;
+            let bar_y = m.u8(qv_y0) == 0 && m.u8(qv_y0 + (s - 1) * 640 + 639) == 0
+                && m.u8(qv_y0 + by * 640) == 0 && m.u8(qv_y0 + 425 * 640 + 639) == 0;
+            let live_y = m.u8(qv_y0 + s * 640) == 0x55 && m.u8(qv_y0 + (by - 1) * 640 + 639) == 0x55;
+            let bar_c = m.u8(qv_cb0) == 0x80 && m.u8(qv_cr0 + (s / 2 - 1) * 320 + 319) == 0x80
+                && m.u8(qv_cb0 + (by / 2) * 320) == 0x80 && m.u8(qv_cr0 + 212 * 320 + 319) == 0x80;
+            let live_c = m.u8(qv_cb0 + (s / 2) * 320) == 0x33 && m.u8(qv_cr0 + (by / 2 - 1) * 320 + 319) == 0xCC;
+            bar_y && live_y && bar_c && live_c
+        };
+        r.check(ok && qv_calls.borrow().len() == 1, format!("qv_crop_fill {label} (grid={grid}, bar={s})"));
+    }
+
+    // stage-2 sharp playback resize: stub clear_buf (0xA0057BEE) and HW resizer (0xA0128508) w/ 16B alignment check
+    type ResizeCall = (u16, u16, u16, u32, u32, u32);
+    let clears: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
+    let resizes: Rc<RefCell<Vec<ResizeCall>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let cl = clears.clone();
+        m.stub_on(0xA005_7BEE, move |cpu| {
+            let y = cpu.r[0];
+            cl.borrow_mut().push(y);
+            cpu.write_bytes(y, &vec![0x00u8; 640 * 480]);
+            cpu.write_bytes(y + 0x4_B000, &vec![0x80u8; 320 * 240]);
+            cpu.write_bytes(y + 0x5_DC00, &vec![0x80u8; 320 * 240]);
+            Some(0)
+        });
+    }
+    {
+        let rs = resizes.clone();
+        m.stub_on(0xA012_8508, move |cpu| {
+            let d = cpu.r[2];
+            let w = cpu.r16(d);
+            let h = cpu.r16(d + 2);
+            let stride = cpu.r16(d + 4) as u32;
+            let align_w = cpu.r16(d + 6);
+            let y = cpu.r32(d + 8);
+            let cb = cpu.r32(d + 12);
+            let cr = cpu.r32(d + 16);
+            rs.borrow_mut().push((w, h, align_w, y, cb, cr));
+            // mirror real HW resizer 16-byte alignment assertion at 0xA00ADC5C
+            if (y & 0xF) != 0 || (cb & 0xF) != 0 || (cr & 0xF) != 0 || (stride & 0xF) != 0 {
+                return Some(0x0C00_0099);
+            }
+            let row_y: Vec<u8> = (0..w as usize).map(|x| (0x10 + (x & 0x7F)) as u8).collect();
+            for r_idx in 0..(h as u32) {
+                cpu.write_bytes(y + r_idx * stride, &row_y);
+            }
+            let row_cb: Vec<u8> = (0..(w / 2) as usize).map(|x| (0x20 + (x & 0x3F)) as u8).collect();
+            let row_cr: Vec<u8> = (0..(w / 2) as usize).map(|x| (0xA0 + (x & 0x3F)) as u8).collect();
+            for r_idx in 0..((h / 2) as u32) {
+                cpu.write_bytes(cb + r_idx * (stride / 2), &row_cb);
+                cpu.write_bytes(cr + r_idx * (stride / 2), &row_cr);
+            }
+            Some(0)
+        });
+    }
+
+    let pb_y = 0xA23C_EE00u32;
+    let pb_cb = pb_y + 0x4_B000;
+    let pb_cr = pb_cb + 0x1_2C00;
+    let src_d = SCRATCH + 0x40;
+    let dst_d = SCRATCH + 0x80;
+    let write_desc = |m: &mut Machine, addr: u32, w: u16, h: u16, st: u16, aw: u16, y: u32, cb: u32, cr: u32| {
+        m.w16(addr, w);
+        m.w16(addr + 2, h);
+        m.w16(addr + 4, st);
+        m.w16(addr + 6, aw);
+        m.w32(addr + 8, y);
+        m.w32(addr + 12, cb);
+        m.w32(addr + 16, cr);
+    };
+
+    // 3:2 full-frame passthrough: no clear, original descriptor unchanged
+    clears.borrow_mut().clear();
+    resizes.borrow_mut().clear();
+    write_desc(&mut m, src_d, 4704, 3136, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
+    write_desc(&mut m, dst_d, 640, 424, 640, 640, pb_y, pb_cb, pb_cr);
+    m.run_slice(0xA005_297E, 0xA005_2982, 500_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    let rc = m.cpu.r[0];
+    r.eq(
+        (rc, clears.borrow().len(), resizes.borrow().clone()),
+        (0, 0, vec![(640, 424, 640, pb_y, pb_cb, pb_cr)]),
+        "pb_hires_resize 3:2 full-frame passthrough",
+    );
+
+    // cropped aspects (landscape 640x424 + portrait 424x282)
+    for (sw, sh, dw, dh, exp_fw, exp_fh, exp_ox, exp_oy, label) in [
+        (4704u16, 2016u16, 640u16, 424u16, 640u16, 274u16, 0u32, 74u32, "21:9"),
+        (4704, 2640, 640, 424, 640, 360, 0, 32, "16:9"),
+        (3136, 3136, 640, 424, 424, 424, 108, 0, "1:1"),
+        (3648, 3136, 640, 424, 494, 424, 72, 0, "7:6"),
+        (4160, 3136, 640, 424, 562, 424, 38, 0, "4:3"),
+        (3136, 3136, 424, 282, 282, 282, 70, 0, "1:1 portrait"),
+    ] {
+        clears.borrow_mut().clear();
+        resizes.borrow_mut().clear();
+        write_desc(&mut m, src_d, sw, sh, sw, sw, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
+        write_desc(&mut m, dst_d, dw, dh, 640, (dw + 15) & !15, pb_y, pb_cb, pb_cr);
+        m.run_slice(0xA005_297E, 0xA005_2982, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+        let rc = m.cpu.r[0];
+        let restored = (
+            m.u16(dst_d),
+            m.u16(dst_d + 2),
+            m.u32(dst_d + 8),
+            m.u32(dst_d + 12),
+            m.u32(dst_d + 16),
+        ) == (dw, dh, pb_y, pb_cb, pb_cr);
+        let call_ok = clears.borrow().as_slice() == [pb_y]
+            && resizes.borrow().len() == 1
+            && resizes.borrow()[0].0 == exp_fw
+            && resizes.borrow()[0].1 == exp_fh;
+        // verify exact byte-for-byte ramp on first & last rows (catches word/tail shift bugs) and black bars
+        let exp_y: Vec<u8> = (0..exp_fw as usize).map(|x| (0x10 + (x & 0x7F)) as u8).collect();
+        let exp_cb: Vec<u8> = (0..(exp_fw / 2) as usize).map(|x| (0x20 + (x & 0x3F)) as u8).collect();
+        let exp_cr: Vec<u8> = (0..(exp_fw / 2) as usize).map(|x| (0xA0 + (x & 0x3F)) as u8).collect();
+        let row_eq = |m: &Machine, addr: u32, exp: &[u8]| exp.iter().enumerate().all(|(i, &b)| m.u8(addr + i as u32) == b);
+        let last_y = exp_oy + exp_fh as u32 - 1;
+        let last_c = (exp_oy + exp_fh as u32) / 2 - 1;
+        let img_ok = row_eq(&m, pb_y + exp_oy * 640 + exp_ox, &exp_y)
+            && row_eq(&m, pb_y + last_y * 640 + exp_ox, &exp_y)
+            && row_eq(&m, pb_cb + (exp_oy / 2) * 320 + exp_ox / 2, &exp_cb)
+            && row_eq(&m, pb_cr + (exp_oy / 2) * 320 + exp_ox / 2, &exp_cr)
+            && row_eq(&m, pb_cb + last_c * 320 + exp_ox / 2, &exp_cb)
+            && row_eq(&m, pb_cr + last_c * 320 + exp_ox / 2, &exp_cr);
+        let bars_ok = if exp_oy > 0 {
+            m.u8(pb_y) == 0 && m.u8(pb_y + (exp_oy - 1) * 640 + 639) == 0
+                && m.u8(pb_y + (exp_oy + exp_fh as u32) * 640) == 0
+                && m.u8(pb_cb) == 0x80 && m.u8(pb_cr + ((exp_oy + exp_fh as u32) / 2) * 320) == 0x80
+        } else {
+            let rx = exp_ox + exp_fw as u32;
+            m.u8(pb_y) == 0 && m.u8(pb_y + exp_ox - 1) == 0 && m.u8(pb_y + rx) == 0
+                && m.u8(pb_cb) == 0x80 && m.u8(pb_cb + exp_ox / 2 - 1) == 0x80 && m.u8(pb_cr + rx / 2) == 0x80
+        };
+        r.check(
+            rc == 0 && restored && call_ok && img_ok && bars_ok,
+            format!("pb_hires_resize {label} ({sw}x{sh} -> {exp_fw}x{exp_fh} @ {exp_ox},{exp_oy})"),
+        );
+    }
+
+    // non-standard plane layout fallback: clears via fill_plane without calling stock_pb_clear_buf
+    let alt_y = 0xA260_0000u32;
+    let alt_cb = alt_y + 0x5_0000;
+    let alt_cr = alt_cb + 0x2_0000;
+    m.wr(alt_y, &vec![0x77u8; 640 * 424]);
+    m.wr(alt_cb, &vec![0x33u8; 320 * 212]);
+    m.wr(alt_cr, &vec![0xCCu8; 320 * 212]);
+    clears.borrow_mut().clear();
+    resizes.borrow_mut().clear();
+    write_desc(&mut m, src_d, 4704, 2640, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
+    write_desc(&mut m, dst_d, 640, 424, 640, 640, alt_y, alt_cb, alt_cr);
+    m.run_slice(0xA005_297E, 0xA005_2982, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    let alt_ok = m.cpu.r[0] == 0
+        && clears.borrow().is_empty()
+        && m.u8(alt_y) == 0
+        && m.u8(alt_y + 32 * 640) == 0x10
+        && m.u8(alt_y + 392 * 640) == 0
+        && m.u8(alt_cb) == 0x80
+        && m.u8(alt_cr + 196 * 320) == 0x80;
+    r.check(alt_ok, "pb_hires_resize non-standard buffer fallback clear");
+
+    // stride=656 (cst=328, non-16-aligned chroma): oy rounds down to multiple of 4 (72) so cb/cr stays 16 B aligned
+    clears.borrow_mut().clear();
+    resizes.borrow_mut().clear();
+    write_desc(&mut m, src_d, 4704, 2016, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
+    write_desc(&mut m, dst_d, 640, 424, 656, 640, alt_y, alt_cb, alt_cr);
+    m.run_slice(0xA005_297E, 0xA005_2982, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    let s656_ok = m.cpu.r[0] == 0
+        && resizes.borrow().len() == 1
+        && resizes.borrow()[0].3 == alt_y + 72 * 656
+        && resizes.borrow()[0].4 == alt_cb + 36 * 328
+        && resizes.borrow()[0].5 == alt_cr + 36 * 328
+        && (resizes.borrow()[0].4 & 15) == 0
+        && (resizes.borrow()[0].5 & 15) == 0;
+    r.check(s656_ok, "pb_hires_resize stride=656 aligns oy to 4 so chroma ptrs stay 16 B aligned");
     Ok(())
 }
 
@@ -2127,6 +2550,187 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     );
     draw(&mut m, 0)?;
     r.check(m.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&b| b == 0), "HUD transition 7 -> 0 clears entire 640x424 RGBA4444 plane");
+
+    // warm boot: labels_boot() resets prev_grid so stale grid state does not skip cleanup on next draw
+    m.w8(b.sym("prev_grid"), 7);
+    m.stub_on(b.sym("stock_disp_init"), |_| None);
+    m.call(b.sym("labels_boot"), &[])?;
+    r.eq(m.cpu.r8(b.sym("prev_grid")), 0xFF, "labels_boot resets HUD prev_grid to 0xFF");
+    Ok(())
+}
+
+fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
+    const NV_EXP_COMP: u32 = 0xA093_96E8;
+    const AE_LIVE_EXP_IDX: u32 = 0xA07F_BE58;
+    const AE_GAIN_F32: u32 = 0xA07D_D6D8;
+    const GET_EV_F64: u32 = 0xA000_2F9F;
+    const GET_EV_Q16: u32 = 0xA000_2DBB;
+    const LV_OSD_DRAW: u32 = 0xA016_BE7D;
+    const STOCK_TEXT: u32 = 0xA004_2684;
+
+    let read_cstr = |bytes: &[u8]| -> String {
+        let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    };
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    m.stub_on(0xA00C_5B9C, |_| Some(0)); // HW AE target register
+    m.stub_on(0xA007_33F8, |_| Some(0)); // stock_timer_start
+    m.stub_on(0xA016_FFEC, |_| Some(0)); // stock_lv_ev_notify
+    m.stub_on(stock::AE_SOLVE_UI, |_| Some(0));
+
+    let inc = b.sym("exp_comp_inc");
+    let dec = b.sym("exp_comp_dec");
+    let clamped = b.sym("ev_get_clamped");
+    let exif_steps = b.sym("ev_exif_steps");
+
+    // 1. Step up 0.0 -> +5.0 EV (15 clicks) + 2 extra clicks stay clamped at idx 24 (+5.0)
+    m.w8(NV_EXP_COMP, 9);
+    m.call(stock::AE_SYNC_EV, &[9])?;
+    for _ in 0..17 {
+        m.call(inc, &[])?;
+    }
+    let idx_hi = m.u8(NV_EXP_COMP);
+    let live_hi = m.u16(AE_LIVE_EXP_IDX);
+    let gain_hi = f32::from_bits(m.u32(AE_GAIN_F32));
+    let q16_hi = m.call(GET_EV_Q16, &[])? as i32;
+    let exif_hi = m.call(exif_steps, &[idx_hi as u32])? as i32;
+    let clamp_hi = m.call(clamped, &[])?;
+    m.call(GET_EV_F64, &[])?;
+    let ev_hi = f64::from_bits((u64::from(m.cpu.r[0]) << 32) | u64::from(m.cpu.r[1]));
+    r.check(
+        idx_hi == 24
+            && live_hi == 24
+            && (ev_hi - 5.0).abs() < 1e-6
+            && (gain_hi - 32.0).abs() < 1e-4
+            && q16_hi == 0x5_0000
+            && exif_hi == 15
+            && clamp_hi == 18,
+        format!(
+            "+5.0 EV step-up & clamp: idx={idx_hi} live={live_hi} ev={ev_hi:.3} gain={gain_hi:.2} q16={q16_hi:#x} exif={exif_hi} flash_clamp={clamp_hi}"
+        ),
+    );
+
+    // 2. Step down +5.0 -> -5.0 EV (30 clicks) + 2 extra clicks stay clamped at idx 25 (-5.0)
+    for _ in 0..32 {
+        m.call(dec, &[])?;
+    }
+    let idx_lo = m.u8(NV_EXP_COMP);
+    let live_lo = m.u16(AE_LIVE_EXP_IDX);
+    let gain_lo = f32::from_bits(m.u32(AE_GAIN_F32));
+    let q16_lo = m.call(GET_EV_Q16, &[])? as i32;
+    let exif_lo = m.call(exif_steps, &[idx_lo as u32])? as i32;
+    let clamp_lo = m.call(clamped, &[])?;
+    m.call(GET_EV_F64, &[])?;
+    let ev_lo = f64::from_bits((u64::from(m.cpu.r[0]) << 32) | u64::from(m.cpu.r[1]));
+    r.check(
+        idx_lo == 25
+            && live_lo == 25
+            && (ev_lo + 5.0).abs() < 1e-6
+            && (gain_lo - 0.03125).abs() < 1e-5
+            && q16_lo == -0x5_0000
+            && exif_lo == -15
+            && clamp_lo == 0,
+        format!(
+            "-5.0 EV step-down & clamp: idx={idx_lo} live={live_lo} ev={ev_lo:.3} gain={gain_lo:.5} q16={q16_lo:#x} exif={exif_lo} flash_clamp={clamp_lo}"
+        ),
+    );
+
+    // 3. Round-trip every step -15..+15 in exact monotonic order: idx 25..30, 0..18, 19..24
+    let mut seq = Vec::with_capacity(31);
+    for step in 0..31 {
+        seq.push(m.u8(NV_EXP_COMP));
+        if step < 30 {
+            m.call(inc, &[])?;
+        }
+    }
+    let expected: Vec<u8> = (25u8..=30).chain(0u8..=24).collect();
+    r.eq(seq, expected, "31-step monotonic sweep -5.0..+5.0 EV (idx 25..30, 0..18, 19..24)");
+
+    // 4. Stock EXIF ExposureBias encoder + AEB combine clamp (ev_exif_steps -> ev_exif_combine -> 0xA0001FCA)
+    let exif_combine = b.sym("ev_exif_combine");
+    let mut exif_vals = Vec::new();
+    for (bkt, idx) in [(0i32, 24u32), (0, 25), (0, 9), (6, 24), (-6, 25)] {
+        let steps = m.call(exif_steps, &[idx])?;
+        let ev_f32 = f32::from_bits(m.call(exif_combine, &[bkt as u32, steps])?);
+        exif_vals.push((ev_f32 * 10.0).round() as i32);
+    }
+    r.eq(
+        exif_vals,
+        vec![50, -50, 0, 63, -63],
+        "EXIF ExposureBias (ev_exif_combine -> 0xA0001FCA): +5.0, -5.0, 0.0, and +-5.0+2.0 AEB clamped to +-6.3 EV",
+    );
+
+    // 5. Real LV OSD renderer (0xA016BE7C via ev_osd_str_hook) renders "+5.0" / "-5.0" in P mode
+    let drawn: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let log = drawn.clone();
+        m.stub_on(STOCK_TEXT, move |cpu| {
+            let mut buf = [0u8; 16];
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = cpu.r8(cpu.r[1].wrapping_add(i as u32));
+            }
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            log.borrow_mut().push(String::from_utf8_lossy(&buf[..end]).into_owned());
+            Some(0)
+        });
+    }
+    m.stub_on(0xA004_1198, |_| Some(0));
+    m.w8(0xA093_96C0, 2); // P mode (expo_sub: 1=M, 2=P, 3=A, 4=S)
+    for (idx, want) in [(24u8, "+5.0"), (25u8, "-5.0"), (9u8, "$0.0")] {
+        drawn.borrow_mut().clear();
+        m.w8(NV_EXP_COMP, idx);
+        m.call(LV_OSD_DRAW, &[])?;
+        let got = drawn.borrow().first().cloned().unwrap_or_default();
+        r.eq(got.as_str(), want, format!("LV OSD 0xA016BE7C idx {idx} -> {want:?}"));
+    }
+
+    // 6. Manual mode (expo_sub = 1): stock underflow/overflow warning preserved
+    m.w8(0xA093_96C0, 1);
+    let warn_ptr = SCRATCH + 0x100;
+    let ev_osd = b.sym("ev_osd_str");
+    let mut m_ok = true;
+    for (idx, want_s, want_w) in [(-1i32, "-3.0", 1u32), (19i32, "+3.0", 1u32), (9i32, "$0.0", 0u32)] {
+        let p = m.call(ev_osd, &[idx as u32, warn_ptr])?;
+        let s = read_cstr(&m.rd(p, 16));
+        let w = m.u32(warn_ptr);
+        if s != want_s || w != want_w {
+            m_ok = false;
+        }
+    }
+    r.check(m_ok, "ev_osd_str in Manual mode preserves stock +-3.0 overflow warning");
+
+    // 7. End-to-end native AE solver (A mode, fixed ISO 100, BV 7.0): +-5.0 EV shifts Tv index by exact +-15 third-stops
+    let mut ae = Machine::new(&b.img, 0);
+    ae.stub_on(stock::AE_SENSOR_EV100, |_| Some((7 << 16) as u32));
+    ae.stub_on(0xA00C_5B9C, |_| Some(0));
+    ae.load_nv_defaults();
+    ae.w8(stock::FLASH_STATE, 1);
+    ae.call(stock::AE_ENABLE_LV_METER, &[1, 1])?;
+    let solve_tv_idx = |mach: &mut Machine, ev_idx: u32| -> Result<i32, String> {
+        mach.w8(0xA093_96C0, 3); // A mode
+        mach.w8(stock::NV_ISO_STEP, 1); // 1/3 EV
+        mach.w8(stock::NV_ISO, 2);      // fixed ISO 100
+        mach.w8(0xA093_968B, 0);
+        mach.call(stock::AE_SET_MODE, &[2])?; // A mode
+        mach.call(stock::AE_SET_ISO_STEP, &[1])?;
+        mach.call(stock::AE_SYNC_ISO, &[2])?;
+        mach.call(stock::AE_SYNC_AV, &[])?;
+        mach.call(stock::AE_SYNC_TV, &[])?;
+        mach.call(stock::AE_SYNC_EV, &[ev_idx])?;
+        mach.call(stock::AE_SOLVE_UI, &[])?;
+        Ok(i32::from(mach.u16(stock::AE_OUT_TV_IDX)))
+    };
+    let tv0 = solve_tv_idx(&mut ae, 9)?;
+    let tv_hi = solve_tv_idx(&mut ae, 24)?; // +5.0 EV -> 15 third-stops slower
+    let tv_lo = solve_tv_idx(&mut ae, 25)?; // -5.0 EV -> 15 third-stops faster
+    r.eq(
+        (tv_hi - tv0, tv_lo - tv0),
+        (-15, 15),
+        format!("native AE solver (A mode, ISO 100, BV 7): Tv0={tv0}, +5EV={tv_hi}, -5EV={tv_lo}"),
+    );
+
     Ok(())
 }
 
@@ -2177,8 +2781,172 @@ fn check_updater_and_package(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
+    let mut m = Machine::new(&b.img, 0);
+    let memset_fn = b.sym("memset");
+    let aeabi_memset = b.sym("__aeabi_memset");
+    let aeabi_memclr = b.sym("__aeabi_memclr");
+    let memcpy_fn = b.sym("memcpy");
+    let uidivmod = b.sym("__aeabi_uidivmod");
+
+    // memset / __aeabi_memset / __aeabi_memclr across all 4 alignments & lengths 0..=131 with guard bytes
+    let dst_base = SCRATCH + 0x100;
+    let src_base = SCRATCH + 0x400;
+    let mut ms_bad = Vec::new();
+    for align in 0..4u32 {
+        for n in 0..=131u32 {
+            let d = dst_base + 16 + align;
+            m.wr(dst_base, &[0xAAu8; 256]);
+            let fill = ((n.wrapping_mul(37) ^ align.wrapping_mul(13)) & 0xFF) as u8;
+            let (ret, _) = m.cpu.call(memset_fn, &[d, u32::from(fill), n], &[], STACK.1, 200_000)?;
+            let got = m.rd(dst_base, 256);
+            let mut exp = [0xAAu8; 256];
+            exp[(16 + align) as usize..(16 + align + n) as usize].fill(fill);
+            if ret != d || got != exp {
+                ms_bad.push((align, n, ret != d));
+                break;
+            }
+        }
+    }
+    m.wr(dst_base, &[0xCCu8; 128]);
+    m.cpu.call(aeabi_memset, &[dst_base + 5, 73, 0x5A], &[], STACK.1, 200_000)?;
+    let mut ae_exp = [0xCCu8; 128];
+    ae_exp[5..78].fill(0x5A);
+    let ae_set_ok = m.rd(dst_base, 128) == ae_exp;
+    m.cpu.call(aeabi_memclr, &[dst_base + 7, 67], &[], STACK.1, 200_000)?;
+    ae_exp[7..74].fill(0);
+    let ae_clr_ok = m.rd(dst_base, 128) == ae_exp;
+    r.check(ms_bad.is_empty() && ae_set_ok && ae_clr_ok, format!("rt.S memset/aeabi_memset/memclr all alignments x 0..=131 B (bad={ms_bad:?})"));
+
+    // memcpy across all 16 (d%4, s%4) alignment pairs x lengths 0..=131 (aligned 32 B bursts + BE misaligned splice)
+    let mut src_pat = [0u8; 256];
+    for (i, b) in src_pat.iter_mut().enumerate() {
+        *b = ((i as u32).wrapping_mul(73).wrapping_add(19) ^ (i as u32 >> 1)) as u8;
+    }
+    m.wr(src_base, &src_pat);
+    let mut mc_bad = Vec::new();
+    'outer: for da in 0..4u32 {
+        for sa in 0..4u32 {
+            for n in 0..=131u32 {
+                let d = dst_base + 16 + da;
+                let s = src_base + 16 + sa;
+                m.wr(dst_base, &[0x55u8; 256]);
+                let (ret, _) = m.cpu.call(memcpy_fn, &[d, s, n], &[], STACK.1, 200_000)?;
+                let got = m.rd(dst_base, 256);
+                let mut exp = [0x55u8; 256];
+                exp[(16 + da) as usize..(16 + da + n) as usize]
+                    .copy_from_slice(&src_pat[(16 + sa) as usize..(16 + sa + n) as usize]);
+                if ret != d || got != exp {
+                    mc_bad.push((da, sa, n, ret != d));
+                    break 'outer;
+                }
+            }
+        }
+    }
+    r.eq(mc_bad, vec![], "rt.S memcpy all 16 alignment pairs x 0..=131 B (aligned bursts & BE misaligned splice)");
+
+    // __aeabi_uidivmod: zero, small, equal, powers of 2, full 32-bit extremes, and 500 PRNG pairs
+    let mut cases: Vec<(u32, u32)> = vec![
+        (0, 1), (0, 0xFFFF_FFFF), (1, 1), (1, 2), (7, 3), (3, 7),
+        (0xFFFF_FFFF, 1), (0xFFFF_FFFF, 2), (0xFFFF_FFFF, 3), (0xFFFF_FFFF, 0x7FFF_FFFF),
+        (0xFFFF_FFFF, 0x8000_0000), (0xFFFF_FFFF, 0xFFFF_FFFF), (0x8000_0000, 3), (0x8000_0000, 0x8000_0000),
+    ];
+    for sh in 0..32u32 {
+        cases.push((0xFFFF_FFFF, 1u32 << sh));
+        cases.push((1u32 << sh, 1));
+        cases.push(((1u32 << sh).wrapping_sub(1), (1u32 << sh).max(1)));
+    }
+    let mut rng = 0x1234_5678u32;
+    for _ in 0..500 {
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let n = rng;
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let shift = (rng >> 27) & 31;
+        let d = (rng >> shift).max(1);
+        cases.push((n, d));
+    }
+    let mut div_bad = Vec::new();
+    for (n, d) in cases {
+        let (q, _) = m.cpu.call(uidivmod, &[n, d], &[], STACK.1, 20_000)?;
+        let rem = m.cpu.r[1];
+        if q != n / d || rem != n % d {
+            div_bad.push((n, d, q, rem));
+            break;
+        }
+    }
+    let (q0, _) = m.cpu.call(uidivmod, &[12345, 0], &[], STACK.1, 20_000)?;
+    r.check(div_bad.is_empty() && q0 == 0, format!("rt.S __aeabi_uidivmod: extremes, all shifts, 500 PRNG pairs & div-by-0 (bad={div_bad:?})"));
+
+    // shift_plane_right across alignments, aligned/misaligned dx, and w=0 with guarded rows
+    let spr_fn = b.sym("shift_plane_right");
+    let mut spr_bad = Vec::new();
+    'spr: for align in 0..4u32 {
+        for w in [0u32, 1, 7, 8, 15, 16, 23, 33] {
+            for dx in [0u32, 1, 3, 4, 6, 17] {
+                let stride = 80u32;
+                let h = 3u32;
+                let mut buf = vec![0xEEu8; (stride * (h + 2)) as usize];
+                for y in 0..h {
+                    let row = ((y + 1) * stride + align) as usize;
+                    for x in 0..w as usize {
+                        buf[row + x] = ((y * 53 + x as u32 * 7 + align + 1) & 0xFF) as u8;
+                    }
+                }
+                let mut exp = buf.clone();
+                if dx > 0 {
+                    for y in 0..h {
+                        let row = ((y + 1) * stride + align) as usize;
+                        exp.copy_within(row..row + w as usize, row + dx as usize);
+                        exp[row..row + dx as usize].fill(0x80);
+                    }
+                }
+                m.wr(dst_base, &buf);
+                m.cpu.call(spr_fn, &[dst_base + stride + align, stride, w, h], &[dx, 0xDEAD_0080], STACK.1, 200_000)?;
+                if m.rd(dst_base, buf.len()) != exp {
+                    spr_bad.push((align, w, dx));
+                    break 'spr;
+                }
+            }
+        }
+    }
+    r.eq(spr_bad, vec![], "rt.S shift_plane_right: all alignments x widths x dx with guarded rows");
+
+    // fill_argb across odd/even x, edge widths 0..=107, and dirty high halfword on stack arg
+    let fill_fn = b.sym("fill_argb");
+    let mut fa_bad = Vec::new();
+    'fa: for (x, w, h) in [
+        (0u32, 0u32, 2u32), (1, 1, 3), (0, 2, 2), (1, 2, 2),
+        (0, 15, 2), (1, 15, 2), (0, 16, 2), (1, 16, 2),
+        (0, 17, 2), (1, 17, 2), (0, 32, 2), (533, 107, 3), (10, 18, 0),
+    ] {
+        let rows = 5usize;
+        let sentinel = [0xAAu8, 0x55];
+        let mut init = Vec::with_capacity(rows * 640 * 2);
+        for _ in 0..rows * 640 {
+            init.extend_from_slice(&sentinel);
+        }
+        m.wr(stock::ARGB_FB, &init);
+        let px = 0xF123u16;
+        m.cpu.call(fill_fn, &[x, 1, w, h], &[0xDEAD_0000 | u32::from(px)], STACK.1, 200_000)?;
+        let mut exp = init;
+        for dy in 0..h as usize {
+            for dx in 0..w as usize {
+                let off = ((1 + dy) * 640 + x as usize + dx) * 2;
+                exp[off..off + 2].copy_from_slice(&px.to_be_bytes());
+            }
+        }
+        if m.rd(stock::ARGB_FB, exp.len()) != exp {
+            fa_bad.push((x, w, h));
+            break 'fa;
+        }
+    }
+    r.eq(fa_bad, vec![], "hud_arm.S fill_argb: odd/even x x widths 0..=107 with dirty stack high halfword");
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
+    check_rt(b, r)?;
     check_hooks(b, r)?;
     check_menus(b, r)?;
     check_strings(b, r)?;
@@ -2188,9 +2956,12 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_auto_iso50(b, r)?;
     check_ipc(b, r, &addrs)?;
     check_makernote(b, r)?;
+    check_exif_dims(b, r)?;
+    check_qv_and_pb_crop(b, r, addrs["saved_crop"])?;
     check_lv(b, r)?;
     check_ycap(b, r)?;
     check_hud(b, r, addrs["peakcol"], addrs["peaksens"], addrs["zebralvl"])?;
+    check_exp_comp(b, r)?;
     check_updater_and_package(b, r)?;
     Ok(true)
 }

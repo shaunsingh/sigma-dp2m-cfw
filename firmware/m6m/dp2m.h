@@ -4,9 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* rt.c */
+/* rt.S */
 void *memcpy(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
+void shift_plane_right(uint8_t *base, uint32_t stride, uint32_t w, uint32_t h, uint32_t dx, uint8_t fill);
 
 /* stock icon lookup result: 8bpp tile, rows of w */
 struct icon { const uint8_t *data; uint16_t w, h; };
@@ -68,25 +69,37 @@ int32_t stock_mdf_close(int32_t fd);
 int32_t stock_mdf_read(int32_t fd, void *buf, uint32_t len, uint32_t *got);
 int32_t stock_mdf_fstat(int32_t fd, void *stat_buf);
 int32_t stock_mdf_lseek(int32_t fd, int32_t off, uint32_t whence, uint32_t *pos);
+int32_t stock_jpg_save1(uint8_t *job);
+int32_t stock_jpg_save2(uint8_t *job);
+uint32_t stock_get_exp_comp(void);
+void stock_set_exp_comp(uint32_t idx);
+uint32_t stock_get_expo_sub(void);
+uint32_t stock_mf_spot_active(void);
+void stock_lv_ev_notify(void);
+void stock_ae_solve_ui(void);
+int32_t stock_timer_start(uint32_t id, uint32_t flag, uint32_t mode, uint32_t *out, uint32_t timeout); /* ARM */
+uint32_t stock_ev_steps_f32(int32_t steps);
+struct ycc_desc { uint16_t w, h, stride, align_w; uint32_t y, cb, cr; };
+void stock_qv_black(const uint32_t *planes, uint32_t w, uint32_t h);
+uint32_t stock_pb_resize(const struct ycc_desc *src, uint32_t src_fmt, struct ycc_desc *dst, uint32_t dst_fmt);
+void stock_pb_clear_buf(uint32_t y_base);
 
-/* ITCM SWI 9 (0x20C, image 0xA07FBE28): clean the 16 KB D-cache by index and drain the write buffer. */
+/* ITCM SWI 9 (0x20C, image 0xA07FBE28): clean 16 KB D-cache by index and drain write buffer */
 static inline void hw_dcache_clean(void) {
     __asm__ volatile("svc #9" ::: "lr", "memory");
 }
 
-/* ITCM SWI 10 (0x248, image 0xA07FBE64): clean the 16 KB D-cache by index, drain the write buffer, invalidate the
- * D-cache; the I-cache is untouched. The handler restores r0-r2 and the flags; svc overwrites lr in SVC mode. */
+/* ITCM SWI 10 (0x248, image 0xA07FBE64): clean + invalidate 16 KB D-cache, drain write buffer; I-cache untouched */
 static inline void hw_dcache_sync(void) {
     __asm__ volatile("svc #10" ::: "lr", "memory");
 }
 
-/* ITCM SWI 15 (0x310, image 0xA07FBF2C): invalidate entire 16 KB I-cache (restores r0-r1 and flags). */
+/* ITCM SWI 15 (0x310, image 0xA07FBF2C): invalidate entire 16 KB I-cache */
 static inline void hw_icache_inv_all(void) {
     __asm__ volatile("svc #15" ::: "lr", "memory");
 }
 
-/* ITCM SWI 12 (0x2B0, image 0xA07FBECC): clean 32-byte D-cache lines over r0..r0+r1, drain the
- * write buffer, and preserve r0/r1 and flags. Unlike SWI 10, unrelated cache lines are untouched. */
+/* ITCM SWI 12 (0x2B0, image 0xA07FBECC): clean 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
 static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
     register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
     register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
@@ -97,7 +110,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define REG16(a) (*(volatile uint16_t *)(a))
 #define REG32(a) (*(volatile uint32_t *)(a))
 
-/* NVRAM block 0xA0939684 (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x0F..+0x13 unused */
+/* NVRAM block 0xA0939684 (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x10..+0x13 unused */
 #define NV_COLOR_PAPER 0xA0939688u /* 0 = film's Auto paper, 1..8 */
 #define NV_ENGINE      0xA0939689u /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        0xA093968Au /* X3 fill 0..3 */
@@ -109,6 +122,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_LUT_SLOT    0xA0939690u /* 0 = Auto, 1..8 */
 #define NV_PEAKSENS    0xA0939691u /* 0 = Med (PEAKING_THRESH, def 44), 1 = High (24), 2 = Low (72), 3 = Auto (MF High / 1x Med) */
 #define NV_ZEBRALVL    0xA0939692u /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
+#define NV_SAVED_CROP  0xA0939693u /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 
 #define MF_SPOT_ACTIVE 0xA0939A53u /* stock MF magnification active flag (0xA0939A44 + 0xF, getter 0xA01681CA) */
 
@@ -157,6 +171,8 @@ extern const uint32_t dp2m_string_count;
 extern const uint32_t dp2m_tv_min_q16[7];
 struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
 extern const struct menu_map dp2m_menus[];
+extern struct menu_row m_qs_slot_tmpl[];
+extern const uint32_t dp2m_qs_slot_gs[8][2];
 
 #define DP2M_SID0 672u
 
@@ -194,7 +210,10 @@ static inline const struct film_info *film_of(uint32_t cm) {
 
 const struct icon *label_icon(uint32_t id);
 uint32_t osd_map(uint32_t cm);
+const char *ev_osd_str(int32_t idx, uint32_t *warn);
 void lv_boot_reset(void);
 void doom_boot_reset(void);
+void qs_slots_reset(void);
+void hud_boot_reset(void);
 
 #endif

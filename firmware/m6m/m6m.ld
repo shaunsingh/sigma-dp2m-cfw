@@ -12,6 +12,7 @@ SECTIONS {
 
   .lv_text : {
     *(.lv_text .lv_text.*)
+    */expcomp.o(.text .text.*)
   } > LVCODE
 
   .text : {

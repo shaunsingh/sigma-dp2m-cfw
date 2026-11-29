@@ -14,19 +14,169 @@ uint32_t packed_cm(uint32_t cm) {
     return f ? f->packed + film_paper(f) : cm;
 }
 
-// cmd[5] = packed mode, cmd[6] = (fill << 5) | (fx << 2) | cs with fx = 3d | grain << 1 | halation << 2
-void ipc_pack(uint8_t *cmd, const uint8_t *meta) {
+// active aspect mask -> M5 crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3)
+static uint32_t active_crop_mode(void) {
+    if (!(REG8(NV_SAVED_CROP) & 1u)) return 0u;
+    switch (stock_get_grid()) {
+    case 8u:  return 1u;
+    case 9u:  return 2u;
+    case 10u: return 3u;
+    case 15u: return 4u;
+    case 16u: return 5u;
+    default:  return 0u;
+    }
+}
+
+// cmd[5] = packed mode, cmd[6] = (fill << 5) | (fx << 2) | cs, cmd[0x0C] = (crop << 1) | adobe_bit
+void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t fx = (REG8(NV_ENGINE) & 1u) | (REG8(NV_GRAIN) & 1u) << 1 | (REG8(NV_HALATION) & 1u) << 2;
     cmd[5] = (uint8_t)packed_cm(meta[0x1E]);
     cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | (REG8(NV_FILL) & 3u) << 5);
+    *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1);
 }
+
+// sync exif PixelX/YDimension (job+0x1C/+0x1E) from m5's encoded jpeg sof0 (x3f bypasses these)
+static void sync_exif_dims(uint8_t *job) {
+    if (!job) return;
+    const uint8_t *buf = *(const uint8_t *const *)job;
+    uint32_t len = *(const uint32_t *)(job + 4);
+    if (!buf || len < 16u) return;
+    /* m5/dma wrote buf in cacheable SDRAM; invalidate D-cache before scanning the header */
+    hw_dcache_sync();
+    uint32_t p = (buf[0] == 0xFFu && buf[1] == 0xD8u) ? 2u : 0u;
+    for (uint32_t steps = 0; p + 2u <= len && steps < 64u; steps++) {
+        if (buf[p] != 0xFFu) break;
+        while (p < len && buf[p] == 0xFFu) p++;
+        if (p >= len) break;
+        uint8_t m = buf[p++];
+        if (m == 0xD8u || m == 0x01u || (m >= 0xD0u && m <= 0xD7u)) continue;
+        if (m == 0xDAu || m == 0xD9u || p + 2u > len) break;
+        uint32_t seg = ((uint32_t)buf[p] << 8) | buf[p + 1u];
+        if (seg < 2u || p + seg > len) break;
+        if (m >= 0xC0u && m <= 0xC2u) {
+            if (seg >= 9u) {
+                uint16_t h = (uint16_t)(((uint32_t)buf[p + 3u] << 8) | buf[p + 4u]);
+                uint16_t w = (uint16_t)(((uint32_t)buf[p + 5u] << 8) | buf[p + 6u]);
+                if (w && h) {
+                    *(uint16_t *)(job + 0x1Cu) = w;
+                    *(uint16_t *)(job + 0x1Eu) = h;
+                }
+            }
+            return;
+        }
+        p += seg;
+    }
+}
+
+int32_t jpg_save1_hook(uint8_t *job) {
+    sync_exif_dims(job);
+    return stock_jpg_save1(job);
+}
+
+int32_t jpg_save2_hook(uint8_t *job) {
+    sync_exif_dims(job);
+    return stock_jpg_save2(job);
+}
+HOOK_CALL(0xA01434D6, jpg_save1_hook, 0xA0141D1C);
+HOOK_CALL(0xA01434E0, jpg_save2_hook, 0xA0141F70);
+
+#define LV_TEXT __attribute__((section(".lv_text")))
+
+static LV_TEXT __attribute__((noinline)) void fill_plane(uint8_t *p, uint32_t stride, uint32_t bw, uint32_t bh, uint8_t val) {
+    for (uint32_t y = 0; y < bh; y++, p += stride)
+        memset(p, val, bw);
+}
+
+static LV_TEXT __attribute__((noinline)) void qv_bar_pair(uint8_t *p, uint32_t stride, uint32_t off2, uint32_t bw, uint32_t bh, uint8_t val) {
+    fill_plane(p,        stride, bw, bh, val);
+    fill_plane(p + off2, stride, bw, bh, val);
+}
+
+// matte quick-preview 640x426 YUV420 frame to match active LV crop mask
+LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
+    stock_qv_black(planes, w, h);
+    uint32_t crop = active_crop_mode();
+    if (!crop || !planes || w != 640u || h != 54u) return;
+    if (planes[0] < 0xA0842900u || planes[1] < 0xA0810A40u || planes[2] < 0xA0810A40u) return;
+    static const struct { uint8_t vert, size; } bars[5] = {
+        { 0, 74 }, { 0, 32 }, { 1, 108 }, { 1, 70 }, { 1, 38 },
+    };
+    uint32_t vert = bars[crop - 1u].vert, s = bars[crop - 1u].size;
+    uint32_t bw   = vert ? s : 640u;
+    uint32_t bh   = vert ? 426u : s;
+    uint32_t off2 = vert ? (640u - s) : (426u - s) * 640u;
+    uint32_t coff = off2 >> (vert ? 1u : 2u);
+    hw_dcache_sync();
+    qv_bar_pair((uint8_t *)(planes[0] - 0x42900u), 640u, off2, bw,      bh,      0x00u);
+    qv_bar_pair((uint8_t *)(planes[1] - 0x10A40u), 320u, coff, bw >> 1, bh >> 1, 0x80u);
+    qv_bar_pair((uint8_t *)(planes[2] - 0x10A40u), 320u, coff, bw >> 1, bh >> 1, 0x80u);
+    hw_dcache_sync();
+}
+HOOK_CALL(0xA0034DD6, qv_crop_fill, 0xA003362C);
+HOOK_CALL(0xA01660D4, qv_crop_fill, 0xA003362C);
+HOOK_CALL(0xA01661DC, qv_crop_fill, 0xA003362C);
+HOOK_CALL(0xA0166334, qv_crop_fill, 0xA003362C);
+HOOK_CALL(0xA016640E, qv_crop_fill, 0xA003362C);
+
+// stage-2 sharp playback resize: preserve aspect of cropped jpegs inside dst box with black bars
+LV_TEXT uint32_t pb_hires_resize(const struct ycc_desc *src, uint32_t src_fmt, struct ycc_desc *dst, uint32_t dst_fmt) {
+    if (!src || !dst || !src->w || !src->h || !dst->w || !dst->h)
+        return stock_pb_resize(src, src_fmt, dst, dst_fmt);
+    uint32_t sw = src->w, sh = src->h, dw = dst->w, dh = dst->h;
+    uint32_t fw, fh;
+    if (sw * dh > dw * sh) {
+        fw = dw;
+        fh = ((dw * sh + sw) / sw) & ~1u;
+        if (fh < 2u) fh = 2u;
+        if (fh > dh) fh = dh;
+    } else {
+        fh = dh;
+        fw = ((dh * sw + sh) / sh) & ~1u;
+        if (fw < 2u) fw = 2u;
+        if (fw > dw) fw = dw;
+    }
+    if (fw + 8u >= dw && fh + 8u >= dh)
+        return stock_pb_resize(src, src_fmt, dst, dst_fmt);
+
+    uint32_t st = dst->stride, cst = st >> 1;
+    if (st == 640u && dst->cb == dst->y + 0x4B000u && dst->cr == dst->cb + 0x12C00u) {
+        stock_pb_clear_buf(dst->y);
+    } else {
+        hw_dcache_sync();
+        fill_plane((uint8_t *)dst->y,  st,  dw,      dh,      0x00u);
+        fill_plane((uint8_t *)dst->cb, cst, dw >> 1, dh >> 1, 0x80u);
+        fill_plane((uint8_t *)dst->cr, cst, dw >> 1, dh >> 1, 0x80u);
+        hw_dcache_sync();
+    }
+    uint32_t ox = ((dw - fw) >> 1) & ~1u;
+    uint32_t oy = ((dh - fh) >> 1) & ((cst & 15u) ? ~3u : ~1u);
+    uint32_t ox32 = ox & ~31u, dx = ox - ox32;
+    struct ycc_desc saved = *dst;
+    dst->w = (uint16_t)fw;
+    dst->h = (uint16_t)fh;
+    dst->align_w = (uint16_t)((fw + 15u) & ~15u);
+    dst->y  += oy * st + ox32;
+    dst->cb += (oy >> 1) * cst + (ox32 >> 1);
+    dst->cr += (oy >> 1) * cst + (ox32 >> 1);
+    uint32_t rc = stock_pb_resize(src, src_fmt, dst, dst_fmt);
+    if (rc == 0 && dx) {
+        hw_dcache_sync();
+        shift_plane_right((uint8_t *)dst->y,  st,  fw,      fh,      dx,      0x00u);
+        shift_plane_right((uint8_t *)dst->cb, cst, fw >> 1, fh >> 1, dx >> 1, 0x80u);
+        shift_plane_right((uint8_t *)dst->cr, cst, fw >> 1, fh >> 1, dx >> 1, 0x80u);
+        hw_dcache_sync();
+    }
+    *dst = saved;
+    return rc;
+}
+HOOK_CALL(0xA005297E, pb_hires_resize, 0xA0128508);
 
 // maker note: tag 0x3D (11 B, parsed back by playback) "Film NN", tag 0x59 (15 B) the film name; NUL padded,
 // as both buffers are static templates. No stock name is a prefix of "Film", so stock firmware reads it as 0
 static const char film_tag[] = "Film ";
 
 void mn_film(uint32_t cm, char *tag3d, char *tag59) {
-    uint32_t f = cm - FILM_MODE0, tens = (f * 205u) >> 11; /* f / 10 for f < 1029; the payload has no divide */
+    uint32_t f = cm - FILM_MODE0, tens = (f * 205u) >> 11; /* f / 10 for f < 1029 */
     memset(tag3d, 0, 11);
     memset(tag59, 0, 15);
     memcpy(tag3d, film_tag, 5);
@@ -60,6 +210,7 @@ NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
 NV_SETTING(peakcol, NV_PEAKCOL, 3u, (void)0)
 NV_SETTING(peaksens, NV_PEAKSENS, 3u, (void)0)
 NV_SETTING(zebralvl, NV_ZEBRALVL, 3u, (void)0)
+NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 
 uint32_t nv_get_none(void) { return 0; }
 void nv_set_none(uint32_t v) { (void)v; }
@@ -69,7 +220,32 @@ static uint32_t paper_cls(void) {
     return f ? f->paper_cls : 0;
 }
 
+#define QS_SLOT_MAGIC 0x5153534Cu /* "QSSL" */
+static volatile uint32_t qs_slots_magic;
+static struct menu_row qs_slots_ram[8][DP2M_QS_SLOT_LEN];
+
+void qs_slots_reset(void) {
+    qs_slots_magic = 0;
+}
+
+static const struct menu_row *qs_slot_table(uint32_t k) {
+    if (qs_slots_magic != QS_SLOT_MAGIC) {
+        for (uint32_t s = 0; s < 8u; s++) {
+            uint32_t (*g)(void) = (uint32_t (*)(void))dp2m_qs_slot_gs[s][0];
+            void (*st)(uint32_t) = (void (*)(uint32_t))dp2m_qs_slot_gs[s][1];
+            memcpy(qs_slots_ram[s], m_qs_slot_tmpl, sizeof qs_slots_ram[s]);
+            for (uint32_t i = 0; i + 1u < DP2M_QS_SLOT_LEN; i++) {
+                qs_slots_ram[s][i].get = g;
+                qs_slots_ram[s][i].set = st;
+            }
+        }
+        qs_slots_magic = QS_SLOT_MAGIC;
+    }
+    return qs_slots_ram[k];
+}
+
 const struct menu_row *menu_lookup(uint32_t id) {
+    if (id - 0xE5u < 8u) return qs_slot_table(id - 0xE5u);
     if ((id & ~MENU_QS_COPY) == MENU_PAPER) id += MENU_PAPER_CLS0 - MENU_PAPER + paper_cls();
     for (const struct menu_map *m = dp2m_menus; m->rows; m++)
         if (m->id == id) return m->rows;

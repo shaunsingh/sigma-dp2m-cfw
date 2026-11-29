@@ -35,7 +35,6 @@
     ldi:8   #16, r13 ; add r3, r13 ; sub r1, r13 ; or r13, r2
 
     lsr     #5, r2
-    cmp     #0, r2
     bne     \edge_lbl
 .endm
 
@@ -168,7 +167,7 @@ fcol_loop:
     lduh    @(r13, r10), r1 ; lsl2 #16, r12 ; or r1, r12
     extub   r1 ; ldi:8 #16, r13 ; add r3, r13 ; sub r1, r13 ; or r13, r2
 
-    lsr     #5, r2 ; cmp #0, r2 ; bne f_edge_tile
+    lsr     #5, r2 ; bne f_edge_tile
 
     // exact (Y00, Cb00, Cr00) cache tag: r1 = 0x01000000 | (Y00<<16) | (Cb00<<8) | Cr00
     ldi:20  #0x100, r1 ; or r4, r1 ; lsl #8, r1 ; or r6, r1 ; lsl #8, r1 ; or r3, r1
@@ -177,7 +176,7 @@ fcol_loop:
     ld      @(r14, #-124), r2
 fa_apply_val:
     ldi:32  #0x80808080, r3
-    mov     r2, r4 ; lsl #8, r4 ; asr2 #24, r4 ; cmp #0, r4 ; beq fa_skip_y
+    mov     r2, r4 ; lsl #8, r4 ; asr2 #24, r4 ; beq fa_skip_y
     call    swar_signed_sub ; st r0, @r8
     mov     r5, r0 ; call swar_word_sub ; ld @(r14, #-64), r13 ; st r0, @(r13, r8)
 fa_skip_y:
@@ -191,7 +190,7 @@ fa_skip_y:
 fa_skip_cb:
     add     #2, r9
 
-    mov     r5, r4 ; asr2 #24, r4 ; cmp #0, r4 ; beq fa_skip_cr
+    mov     r5, r4 ; asr2 #24, r4 ; beq fa_skip_cr
     mov     r12, r0 ; call swar_signed_sub
     sth     r0, @(r13, r10) ; lsr2 #16, r0 ; sth r0, @r10
 fa_skip_cr:
@@ -285,7 +284,7 @@ pf_skip:
     cmp     r1, r0 ; blt.far pf_row_loop
     jmp.far sub_ret
 
-// --- mid-file leaf helpers (within +/-2048 B short `call` of Path A/F and Path B) ---
+// leaf helpers
 
 // in: r4 = signed delta (|d| <= 127) -> r4 = (|d|*0x01010101) | (sign << 31); preserves r3,r5,r7..r10
 // retained for m5::tests::pack_swar_signed_deltas (asserts 10 insns)
@@ -399,7 +398,7 @@ no_grid_row:
 col_loop:
     ldi:8   #0, r6
     ld      @(r14, #-32), r3 ; ld @(r14, #-24), r7
-    mov     r3, r0 ; or r7, r0 ; cmp #0, r0 ; beq grids_no_halo
+    mov     r3, r0 ; or r7, r0 ; beq grids_no_halo
 
     mov     r11, r13
     ld      @(r14, #-100), r1 ; add r1, r11
@@ -554,19 +553,23 @@ ftg_row_next:
     bra     ftg_row
 
 ftg_clamp_4:
-    st      r4, @(r14, #-20)
     ldi:32  #VA_CLAMP_CENTER - 32, r1
     ld      @(r14, #-44), r12 ; add r12, r1
-    ldi:8   #4, r12
-ftg_cl_lp:
+    // rotate each clamped byte into the slot vacated by its source byte
+.macro grain_clamp_lane
     mov     r5, r13 ; lsr2 #24, r13
-    mov     r0, r4 ; lsr2 #24, r4 ; add r4, r13
-    ldub    @(r13, r1), r4
-    lsl     #8, r5 ; or r4, r5
+    mov     r0, r12 ; lsr2 #24, r12 ; add r12, r13
+    ldub    @(r13, r1), r12
+    lsl     #8, r5 ; or r12, r5
+.endm
+    grain_clamp_lane
     lsl     #8, r0
-    add2    #-1, r12 ; cmp #0, r12 ; bgt ftg_cl_lp
+    grain_clamp_lane
+    lsl     #8, r0
+    grain_clamp_lane
+    lsl     #8, r0
+    grain_clamp_lane
     st      r5, @r7
-    ld      @(r14, #-20), r4
     bra     ftg_row_next
 
 ftg_luma_done:
@@ -580,8 +583,7 @@ ftg_luma_done:
 ftg_noc41:
     ld      @(r14, #-48), r5 ; ld @(r14, #-52), r7
     cmp     #0, r2 ; bne ftg_c41
-    mov     r5, r1 ; or r7, r1
-    cmp     #0, r1 ; beq ftg_skip_c
+    mov     r5, r1 ; or r7, r1 ; beq ftg_skip_c
     call.far apply_chroma_4x2
     bra     ftg_done
 
@@ -611,7 +613,7 @@ ftg_c41_ch:
     sth     r0, @r6
     ret
 
-// --- geometric-center shared leaf helpers (within +/-2048 B short `call` of all callers) ---
+// leaf helpers
 
 // in: r4=signed delta, r0=word, r3=0x80808080 -> r0=swar_add(r0,d), r4=|d|*0x01010101, r6=sign; preserves r3,r5,r7..r10,r12,r13
 swar_signed_sub:
@@ -633,7 +635,8 @@ sak_probe:
 sp_miss:
     ret
 
-// in: r4=Y, r6=Cb, r7=Cr, r2=slot_ptr (tag already written!), @(r14,#-76)=lut3d; preserves r8,r9,r10
+// in: r4=Y, r6=Cb, r7=Cr, r2=tagged slot; preserves r8,r9,r10
+// spatial_driver must populate SCRATCH_SAK_VERTS for the active LUT before entry
 // out: r6[31:16]=dY (i16), r6[15:0]=dCb (i16), r0=dCr (i32), r2=packed val
 sak_eval_slot:
     st      r2, @(r14, #-148)
@@ -645,68 +648,66 @@ sak_eval_slot:
     lsr     #5, r6 ; add r6, r4
     mov     r4, r13 ; lsl #3, r13 ; add r13, r4
     lsr     #5, r7 ; add r7, r4
-    ld      @(r14, #-76), r3
-    add     r4, r3 ; lsl #1, r4 ; add r4, r3
+    ldi:32  #SCRATCH_SAK_VERTS, r3
+    lsl     #3, r4 ; add r4, r3
     ldi:8   #32, r7
 
     cmp     r1, r0 ; blt sak_lt
     cmp     r2, r1 ; blt sak_01b
-    ldi:8   #243, r4 ; add r3, r4 ; ldi:8 #27, r5 ; add r4, r5
+    ldi:20  #648, r4 ; add r3, r4 ; ldi:8 #72, r5 ; add r4, r5
     sub     r0, r7 ; mov r0, r11 ; sub r1, r11
     mov     r2, r12 ; sub r2, r1 ; mov r1, r2
     bra     sak_dot
 
 sak_01b:
     cmp     r2, r0 ; blt sak_c3
-    ldi:8   #243, r4 ; add r3, r4 ; mov r4, r5 ; add #3, r5
+    ldi:20  #648, r4 ; add r3, r4 ; mov r4, r5 ; add #8, r5
     sub     r0, r7 ; mov r0, r11 ; sub r2, r11
     mov     r1, r12 ; sub r1, r2
     bra     sak_dot
 
 sak_c3:
-    mov     r3, r4 ; add #3, r4 ; ldi:8 #243, r5 ; add r4, r5
+    mov     r3, r4 ; add #8, r4 ; ldi:20 #648, r5 ; add r4, r5
     sub     r2, r7 ; mov r2, r11 ; sub r0, r11
     mov     r1, r12 ; mov r0, r2 ; sub r1, r2
     bra     sak_dot
 
 sak_lt:
     cmp     r1, r2 ; blt sak_ltb
-    mov     r3, r4 ; add #3, r4 ; ldi:8 #27, r5 ; add r4, r5
+    mov     r3, r4 ; add #8, r4 ; ldi:8 #72, r5 ; add r4, r5
     sub     r2, r7 ; mov r2, r11 ; sub r1, r11
     mov     r0, r12 ; mov r1, r2 ; sub r0, r2
     bra     sak_dot
 
 sak_ltb:
     cmp     r0, r2 ; blt sak_c6
-    ldi:8   #27, r4 ; add r3, r4 ; mov r4, r5 ; add #3, r5
+    ldi:8   #72, r4 ; add r3, r4 ; mov r4, r5 ; add #8, r5
     sub     r1, r7 ; mov r1, r11 ; sub r2, r11
     mov     r0, r12 ; sub r0, r2
     bra     sak_dot
 
 sak_c6:
-    ldi:8   #27, r4 ; add r3, r4 ; ldi:8 #243, r5 ; add r4, r5
+    ldi:8   #72, r4 ; add r3, r4 ; ldi:20 #648, r5 ; add r4, r5
     sub     r1, r7 ; mov r1, r11 ; sub r0, r11
     mov     r2, r12 ; sub r2, r0 ; mov r0, r2
 
 sak_dot:
     // 2-channel SWAR Y (hi16, -4064 bias) + Cb (lo16, +32 bias): max lo16 = 32*255+32 = 8192 (0 carry!)
     ldi:32  #0xF0200020, r0
-    ldi:8   #1, r13
-    ldub    @r3, r1 ; lsl2 #16, r1 ; ldub @(r13, r3), r6 ; or r6, r1 ; mul r7, r1  ; mov MDL, r1 ; add r1, r0
-    ldub    @r4, r1 ; lsl2 #16, r1 ; ldub @(r13, r4), r6 ; or r6, r1 ; mul r11, r1 ; mov MDL, r1 ; add r1, r0
-    ldub    @r5, r1 ; lsl2 #16, r1 ; ldub @(r13, r5), r6 ; or r6, r1 ; mul r2, r1  ; mov MDL, r1 ; add r1, r0
-    ldi:20  #273, r13
-    ldub    @(r13, r3), r1 ; lsl2 #16, r1 ; add #1, r13 ; ldub @(r13, r3), r6 ; or r6, r1 ; mul r12, r1 ; mov MDL, r1 ; add r1, r0
+    ld      @r3, r1 ; mul r7, r1  ; mov MDL, r1 ; add r1, r0
+    ld      @r4, r1 ; mul r11, r1 ; mov MDL, r1 ; add r1, r0
+    ld      @r5, r1 ; mul r2, r1  ; mov MDL, r1 ; add r1, r0
+    ldi:20  #728, r13 ; ld @(r13, r3), r1 ; mul r12, r1 ; mov MDL, r1 ; add r1, r0
     mov     r0, r6 ; asr2 #22, r6 ; lsl2 #16, r6
     extuh   r0 ; lsr #6, r0 ; ldi:8 #64, r1 ; sub r1, r0 ; extuh r0 ; or r0, r6
 
-    add     #1, r13
+    add     #4, r13
     ldi:32  #32 - 4096, r0
-    ldub    @(r13, r3), r1 ; mul r12, r1 ; mov MDL, r1 ; add r1, r0
-    ldi:8   #2, r13
-    ldub    @(r13, r3), r1 ; mul r7, r1  ; mov MDL, r1 ; add r1, r0
-    ldub    @(r13, r4), r1 ; mul r11, r1 ; mov MDL, r1 ; add r1, r0
-    ldub    @(r13, r5), r1 ; mul r2, r1  ; mov MDL, r1 ; add r1, r0
+    ld      @(r13, r3), r1 ; mul r12, r1 ; mov MDL, r1 ; add r1, r0
+    ldi:8   #4, r13
+    ld      @(r13, r3), r1 ; mul r7, r1  ; mov MDL, r1 ; add r1, r0
+    ld      @(r13, r4), r1 ; mul r11, r1 ; mov MDL, r1 ; add r1, r0
+    ld      @(r13, r5), r1 ; mul r2, r1  ; mov MDL, r1 ; add r1, r0
     asr     #6, r0
 
     mov     r6, r2 ; lsl #8, r2 ; lsr #8, r2
@@ -725,7 +726,7 @@ tile_halo_no3d:
     lsr     #8, r0 ; extub r0 ; mov r3, r2 ; sub r0, r2
     mov     r1, r0 ; lsr2 #24, r0 ; mov r3, r7 ; sub r0, r7 ; or r7, r2
     lsr     #8, r1 ; extub r1 ; sub r1, r3 ; or r3, r2
-    lsr     #5, r2 ; cmp #0, r2 ; bne slow_no_coh_go
+    lsr     #5, r2 ; bne slow_no_coh_go
     st      r4, @(r14, #-20)
     st      r11, @(r14, #-12)
     ldi:8   #0, r6 ; ldi:8 #0, r0
@@ -891,7 +892,7 @@ sub_ret:
     ld      @r15+, r8
     ret
 
-// --- shared register-pinned leaf subroutines ---
+// leaf subroutines
 
 // in: @(r14,#-132)=fill_delta (or r5 at af_r5); updates 4x2 Y at r8 (preserves r8..r11)
 // fast coherent 4x2 SWAR luma add when Y in [Y00-7, Y00+8], else exact per-pair clamp
@@ -906,11 +907,10 @@ af_r5:
     mov     r0, r1 ; lsr #8, r1 ; extub r1 ; mov r3, r2 ; sub r1, r2
     mov     r7, r1 ; lsr2 #24, r1 ; mov r3, r6 ; sub r1, r6 ; or r6, r2
     mov     r7, r1 ; lsr #8, r1 ; extub r1 ; sub r1, r3 ; or r3, r2
-    lsr     #4, r2 ; cmp #0, r2 ; bne af_edge
+    lsr     #4, r2 ; bne af_edge
 
     ldi:8   #255, r2 ; sub r4, r2 ; mul r4, r2 ; mov MDL, r2
-    lsr     #8, r2 ; add #8, r2 ; mul r5, r2 ; mov MDL, r2 ; asr #13, r2
-    cmp     #0, r2 ; beq af_ret0
+    lsr     #8, r2 ; add #8, r2 ; mul r5, r2 ; mov MDL, r2 ; asr #13, r2 ; beq af_ret0
     st      RP, @-r15
     ldi:32  #0x80808080, r3
     mov     r2, r4 ; call.far swar_signed_sub ; st r0, @r8
@@ -1038,7 +1038,7 @@ ed_row_go:
     ldi:8   #16, r3 ; add r1, r3 ; sub r6, r3 ; or r3, r2 ; mov r1, r6
     mov     r7, r1 ; lsr #8, r1 ; extub r7
     ldi:8   #16, r3 ; add r1, r3 ; sub r7, r3 ; or r3, r2 ; mov r1, r7
-    lsr     #5, r2 ; cmp #0, r2 ; bne ed_row_split
+    lsr     #5, r2 ; bne ed_row_split
 
     call.far sak_probe_r467 ; beq ed_r_rdy
     st      r1, @r2
@@ -1048,8 +1048,7 @@ ed_row_go:
 ed_r_rdy:
     mov     r2, r7 ; asr2 #24, r7
     mov     r2, r5 ; extsh r5
-    lsl     #8, r2 ; asr2 #24, r2
-    cmp     #0, r2 ; beq ed_ry_done
+    lsl     #8, r2 ; asr2 #24, r2 ; beq ed_ry_done
     ldi:32  #0x80808080, r3
     mov     r2, r4 ; call.far swar_signed_sub ; st r0, @r8
 ed_ry_done:

@@ -104,10 +104,11 @@ fn menu_hook
     .ltorg
     hook HOOK_BL, 0xA004CD0A, menu_hook, 0x286BD03E
 
-// capture IPC cmd 0x20 @ 0xA00360A2: r4 cmd, meta at caller sp+0x14, live r1 = 1.0f
+// capture IPC cmd 0x20 @ 0xA00360A2: r4 cmd, meta at caller sp+0x14, cmd[0x0C] staging slot at caller sp+0x04, live r1 = 1.0f
 fn ipc_hook
     push {r1, r2, r3, lr}
     ldr  r1, [sp, #0x24]
+    add  r2, sp, #0x14
     movs r0, r4
     bl   ipc_pack
     movs r0, #0
@@ -267,8 +268,7 @@ fn qs_strip_hook
     .ltorg
     hook HOOK_BL, 0xA0043E9C, qs_strip_hook, 0x49F36940
 
-// QS scroll call 0xA0043EAA: ISO and Colour Mode share QS_STATE+6, but only the ISO
-// setter resets it. Clamp a foreign scroll before the stock 8-tile loop indexes rows.
+// QS scroll call 0xA0043EAA: ISO and Colour Mode share QS_STATE+6, clamp foreign scroll before 8-tile loop
 fn qs_scroll_clamp
     cmp  r1, #8
     bhs  1f
@@ -284,9 +284,7 @@ fn qs_scroll_clamp
     .ltorg
     hook HOOK_BL, 0xA0043EAA, qs_scroll_clamp, 0xF7FFFF0C
 
-// QS strip selection call 0xA0043D06 (`bl 0xA004D4F0`): stock 0xA004D4F0 returns row count n
-// on no-match; clamp sel >= n (signed, keeping -1) to n-1 so the 8-tile loop stays in bounds
-// without altering 0xA004D4F0 for other callers (e.g. QS slot icons at 0xA00439C4).
+// QS strip selection call 0xA0043D06: clamp no-match (n) to n-1 so the 8-tile loop stays in bounds (n=0 -> -1, clamped to 0 at 0xA0043D0C)
 fn qs_sel_clamp
     push {r1, r2, r3, r4, r5, lr}
     movs r4, r0
@@ -303,15 +301,12 @@ fn qs_sel_clamp
     .ltorg
     hook HOOK_BL, 0xA0043D06, qs_sel_clamp, 0xF009FBF3
 
-// Boot MPU init (0xA0172170 / 0xA0172190):
-// - 0xA0172170: `mov r0, #0xC` enables CP15 c2 I-cache on Region 2 (SDRAM) + Region 3 (NOR)
-// - 0xA0172190: `orr r0, r0, #0x600` (ARM imm 0x06 ror 24 = 0xE3800C06) sets Region 2 I-AP = 0b0110 (Priv/User exec)
+// boot MPU init (0xA0172170 / 0xA0172190): enable I-cache + Priv/User exec on Region 2 (SDRAM)
     hook HOOK_WORD, 0xA0172170, 0xE3A0000C, 0xE3A00008
     hook HOOK_WORD, 0xA0172190, 0xE3800C06, 0xE3800000
 
-// SW28 change scan 0xA01690B4 (`bl 0xA00363AE` at 0xA01690B6): report busy (1) while SCREEN_DOOM (0x21)
-// is active so the stock handlers for SW28 bits 31/26 (0xA0168F04 / 0xA016901C) stay idle during the game.
-// SW28 is not the shutter: the release switches are handled by the stock release task (0xA001FEB0).
+// SW28 change scan 0xA01690B4 (`bl 0xA00363AE` at 0xA01690B6): report busy while SCREEN_DOOM (0x21)
+// is active so stock SW28 bits 31/26 handlers stay idle during the game
 fn sw28_guard_hook
     push {r4, lr}
     bl   stock_ui_screen_id
@@ -322,3 +317,45 @@ fn sw28_guard_hook
 1:  bl   stock_busy_check
     pop  {r4, pc}
     hook HOOK_CALL, 0xA01690B6, sw28_guard_hook, 0xA00363AE
+
+// LV exposure-comp OSD 0xA016BECC: map extended index 0..30 (-5.0..+5.0 EV), keeping stock M-mode warnings
+fn ev_osd_str_hook
+    movs r0, r5
+    sub  sp, #8
+    mov  r1, sp
+    bl   ev_osd_str
+    movs r5, r0
+    ldr  r1, [sp, #0]
+    add  sp, #8
+    cmp  r1, #0
+    bne  1f
+    ldr  r0, =0xA016BEE9
+    bx   r0
+1:  movs r0, #1
+    lsls r0, r0, #16
+    ldr  r1, =0xA016BF1F
+    bx   r1
+    .ltorg
+    hook HOOK_BL, 0xA016BECC, ev_osd_str_hook, 0x499D3180
+
+// exposure mode setter 0xA016F9EC tail at 0xA016FA2E: r4 old, r5 new, r6 = &shadow; stock pushed {r4-r6,lr}
+fn expo_switch_hook
+    movs r0, r4
+    movs r1, r5
+    bl   expo_switch
+    strb r5, [r6]
+    pop  {r4, r5, r6, pc}
+    hook HOOK_BL, 0xA016FA2E, expo_switch_hook, 0x1F2BF003
+
+// program resolver 0xA01675DA after `push {lr}`: r3 = mode; map F1/F2 (9/10) onto the C1..C3 case
+fn program_hook
+    movs r0, #3
+    movs r2, r3
+    subs r3, #9
+    cmp  r3, #1
+    bls  1f
+    movs r3, r2
+    bx   lr
+1:  movs r3, #5
+    bx   lr
+    hook HOOK_BL, 0xA01675E2, program_hook, 0x2003001A

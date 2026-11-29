@@ -1,4 +1,4 @@
-//! m6m (arm926ej-s BE, `C78FRM.bin`): link the C/asm payload into reclaimed S3 regions & apply its hooks
+//! m6m (arm946e-s BE, `C78FRM.bin`): link the C/asm payload into reclaimed S3 regions & apply its hooks
 
 #[cfg(test)]
 mod bench;
@@ -116,12 +116,12 @@ impl Toolchain<'_> {
 
     fn compile(&self, file: &Path) -> Result<std::path::PathBuf, String> {
         let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let opt = if matches!(name, "rt" | "hud") { "-O2" } else { "-Os" };
+        let opt = if name == "hud" { "-O2" } else { "-Os" };
         let obj = self.work.join(file.file_name().unwrap()).with_extension("o");
         Self::run(
             Command::new("clang")
-                .args(["--target=armeb-none-eabi", "-mcpu=arm926ej-s", "-mthumb", opt, "-std=c11"])
-                .args(["-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common"])
+                .args(["--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mthumb", opt, "-std=c11"])
+                .args(["-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common", "-fomit-frame-pointer"])
                 .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror"])
                 .arg("-I")
                 .arg(self.src)

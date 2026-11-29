@@ -63,3 +63,16 @@ stock stock_mdf_close,     0xA011125B
 stock stock_mdf_read,      0xA01112B7
 stock stock_mdf_fstat,     0xA0111563
 stock stock_mdf_lseek,     0xA012EE4D
+stock stock_jpg_save1,     0xA0141D1D
+stock stock_jpg_save2,     0xA0141F71
+stock stock_get_exp_comp,  0xA0167BF1
+stock stock_set_exp_comp,  0xA003EC89
+stock stock_get_expo_sub,  0xA01678A3
+stock stock_mf_spot_active, 0xA01681CB
+stock stock_lv_ev_notify,  0xA016FFED
+stock stock_ae_solve_ui,   0xA003EABF
+stock stock_timer_start,   0xA00733F8
+stock stock_ev_steps_f32,  0xA0001FCB
+stock stock_qv_black,      0xA003362D
+stock stock_pb_resize,     0xA0128509
+stock stock_pb_clear_buf,  0xA0057BEF

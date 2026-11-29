@@ -16,10 +16,14 @@ const SYM_MDF_CLOSE: u32 = 0x0048_ABAA;
 const SYM_MDF_READ: u32 = 0x0048_ABD0;
 const SYM_STRIDE_DEFAULT: u32 = 0x0049_07CA;
 const SYM_HW_JPEG_ENCODE: u32 = 0x004D_3E82;
+const SYM_HW_JPEG_RUN: u32 = 0x004D_8496;
+const SYM_PREV_BARS: u32 = 0x004D_38AA;
+const SYM_MEMSET_RECT: u32 = 0x0053_88E0;
 const SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
 const SYM_GET_JOB_CM: u32 = 0x004D_D702;
 const SYM_GET_JOB_1D: u32 = 0x004D_D72A;
 const SCRATCH_SD_LUT: u32 = 0x8010_3500;
+const SCRATCH_CROP_MODE: u32 = 0x8010_4544;
 
 // emulated capture job: caller frame (job id @ +8), stack, {Y, Cb, Cr} table, planes, ctx for direct engine runs
 const EMU_FP: u32 = 0x8008_0200;
@@ -27,7 +31,7 @@ const EMU_SP: u32 = 0x8008_0100;
 const EMU_PLANES: u32 = 0x8009_0000;
 const EMU_CTX: u32 = 0x8008_5000;
 const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
-const SCRATCH_LEN: usize = 0xC800;
+const SCRATCH_LEN: usize = 0xC800 + 17 * 9 * 9 * 8;
 // PREVIEW_Y, THUMB_Y/CB/CR & RAW buffers that must stay untouched
 const GUARDS: [(u32, usize, u8); 3] = [(0x80FB_0580, 0x1000, 0x5A), (0x8104_6580, 0x5010, 0x6B), (0x8104_B590, 0x4000, 0xA5)];
 const EMU_STEPS: u64 = 200_000_000;
@@ -71,7 +75,7 @@ struct EngineCall {
 }
 
 struct Shot {
-    out: Ycc,
+    out: Option<Ycc>,
     call: Option<EngineCall>,
     steps: u64,
 }
@@ -93,17 +97,29 @@ fn emu_job<'a>(s2: &'a [u8], img: &Ycc) -> (Emulator<'a>, [usize; 3], usize) {
     (e, planes, si)
 }
 
-fn emu_out(e: &Emulator, planes: [usize; 3], img: &Ycc) -> Result<Ycc, String> {
+fn emu_check_guards(e: &Emulator) -> Result<(), String> {
     if GUARDS.iter().any(|&(va, _, fill)| e.sdram.iter().find(|r| r.base == va).unwrap().data.iter().any(|&b| b != fill)) {
         return Err("CRITICAL: M5Slave scratch touched PREVIEW, THUMB_Y, or RAW/RGB SDRAM!".into());
     }
+    Ok(())
+}
+
+fn emu_out(e: &Emulator, planes: [usize; 3], img: &Ycc) -> Result<Ycc, String> {
+    emu_check_guards(e)?;
     Ok(Ycc { w: img.w, h: img.h, p: planes.map(|k| e.sdram[k].data.clone()) })
 }
 
 /// runs the 0x4D738E hook as the stock caller does; `sd` serves `D:\LUTn.BIN`, `engine = false` skips the ycc pass
 fn run_driver(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool) -> Result<Shot, String> {
+    run_driver_with_scratch(s2, cm, p1d, img, sd, engine, None)
+}
+
+fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool, scratch: Option<&[u8]>) -> Result<Shot, String> {
     use std::{cell::RefCell, rc::Rc};
     let (mut e, planes, si) = emu_job(s2, img);
+    if let Some(bytes) = scratch {
+        e.sdram[si].data.copy_from_slice(bytes);
+    }
     for (i, va) in IMG_VA.into_iter().enumerate() {
         e.w32(EMU_PLANES + 4 * i as u32, va);
     }
@@ -160,7 +176,13 @@ fn run_driver(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine
         return Err(format!("cm={} p1d={:#x}: no balanced tail call into stock HW JPEG", cm, p1d));
     }
     let call = call.borrow_mut().take().transpose()?;
-    Ok(Shot { out: emu_out(&e, planes, img)?, call, steps })
+    let out = if engine {
+        Some(emu_out(&e, planes, img)?)
+    } else {
+        emu_check_guards(&e)?;
+        None
+    };
+    Ok(Shot { out, call, steps })
 }
 
 /// runs the ycc engine on `img` with a captured driver ctx & scratch (planes, dims & strides rebound to `img`);
@@ -329,17 +351,24 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    for &(cm_v, fx_v, fill_v, cs_v) in &[
-        (1u32, 0u32, 0u32, 1u32), (8, 0, 0, 2), (22, 7, 2, 2), (124, 1, 0, 2), (198, 6, 3, 2),
+    for &(cm_v, fx_v, fill_v, cs_v, crop_v) in &[
+        (1u32, 0u32, 0u32, 1u32, 0u32),
+        (8, 0, 0, 2, 1),
+        (22, 7, 2, 2, 2),
+        (124, 1, 0, 2, 3),
+        (198, 6, 3, 2, 4),
+        (3, 0, 0, 1, 5),
     ] {
         let mut e = Emulator::new(s2, DELTA);
         let cmd_va = 0x8008_1000;
         let slot_va = 0x8008_1200;
         let p1d = (fill_v << 5) | (fx_v << 2) | cs_v;
+        let exp_p1d = p1d | (crop_v << 8);
         e.w8(cmd_va + 5, cm_v as u8);
         e.w8(cmd_va + 6, p1d as u8);
+        e.w8(cmd_va + 0x0C, ((crop_v << 1) | u32::from(cs_v == 2)) as u8);
         e.w32(slot_va + 0x150, 3);
-        e.w32(slot_va + 0x14C, 1);
+        e.w32(slot_va + 0x14C, cs_v);
         e.r[14] = 0x8008_0800;
         e.r[15] = 0x8008_0400;
         e.w32(0x8008_0800 + 8, cmd_va);
@@ -348,21 +377,166 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         e.set_handler(0x004D_CC48, |em| em.rp);
         e.run(VA_IPC_UNPK_HOOK, 500)?;
         let exp_cm = if cm_v < 9 { 3 } else { cm_v };
-        if e.r32(slot_va + 0x150) != exp_cm || e.r32(slot_va + 0x14C) != p1d {
-            return Err(format!("IPC unpack failed for cm={} p1d={:#x}", cm_v, p1d));
+        if e.r32(slot_va + 0x150) != exp_cm || e.r32(slot_va + 0x14C) != exp_p1d {
+            return Err(format!("IPC unpack failed for cm={} p1d={:#x} crop={}", cm_v, p1d, crop_v));
         }
 
-        let mut e2 = Emulator::new(s2, DELTA);
-        e2.w32(0x8008_1200 + 0x94, p1d);
-        e2.w32(0x8008_1300 + 0x94, p1d);
-        e2.r[14] = 0x8008_0800;
-        e2.r[15] = 0x8008_0400;
-        e2.w32(0x8008_0800 + 20, 0x8008_1300);
-        e2.r[4] = 0x8008_1200;
-        e2.set_handler(0x0051_2E30, |em| em.rp);
-        e2.run(VA_EXIF_CS_HOOK, 500)?;
-        if e2.r32(0x8008_1294) != cs_v || e2.r32(0x8008_1394) != cs_v {
-            return Err("EXIF CS mask failed".into());
+        // cmd[6]==0 keeps stock slot[+0x14C] cs while still carrying crop_mode
+        let mut e0 = Emulator::new(s2, DELTA);
+        e0.w8(cmd_va + 5, 3);
+        e0.w8(cmd_va + 6, 0);
+        e0.w8(cmd_va + 0x0C, ((crop_v << 1) | u32::from(cs_v == 2)) as u8);
+        e0.w32(slot_va + 0x150, 3);
+        e0.w32(slot_va + 0x14C, cs_v);
+        e0.r[14] = 0x8008_0800;
+        e0.r[15] = 0x8008_0400;
+        e0.w32(0x8008_0800 + 8, cmd_va);
+        e0.r[4] = 5;
+        e0.r[5] = slot_va;
+        e0.set_handler(0x004D_CC48, |em| em.rp);
+        e0.run(VA_IPC_UNPK_HOOK, 500)?;
+        if e0.r32(slot_va + 0x14C) != (cs_v | (crop_v << 8)) {
+            return Err(format!("IPC unpack cmd[6]==0 failed for cs={} crop={}", cs_v, crop_v));
+        }
+
+        for &(orig_w, orig_h) in CROP_SIZES.iter().chain(&[(4704u16, 1488u16)]) {
+            let mut e2 = Emulator::new(s2, DELTA);
+            e2.w32(0x8008_1200 + 0x94, exp_p1d);
+            e2.w32(0x8008_1300 + 0x94, exp_p1d);
+            e2.w16(0x8008_1200 + 4, orig_w);
+            e2.w16(0x8008_1200 + 6, orig_h);
+            e2.w16(0x8008_1300 + 4, orig_w);
+            e2.w16(0x8008_1300 + 6, orig_h);
+            e2.r[14] = 0x8008_0800;
+            e2.r[15] = 0x8008_0400;
+            e2.w32(0x8008_0800 + 20, 0x8008_1300);
+            e2.r[4] = 0x8008_1200;
+            e2.set_handler(0x0051_2E30, |em| em.rp);
+            e2.run(VA_EXIF_CS_HOOK, 1000)?;
+            let is_known = CROP_SIZES.contains(&(orig_w, orig_h));
+            let (exp_w, exp_h) = if is_known {
+                crop_rect(orig_w, orig_h, crop_v).map_or((orig_w, orig_h), |r| (r[2], r[3]))
+            } else {
+                (orig_w, orig_h)
+            };
+            if e2.r[15] != 0x8008_0400
+                || e2.r32(0x8008_1294) != cs_v
+                || e2.r32(0x8008_1394) != cs_v
+                || e2.r16(0x8008_1204) != exp_w
+                || e2.r16(0x8008_1206) != exp_h
+                || e2.r16(0x8008_1304) != exp_w
+                || e2.r16(0x8008_1306) != exp_h
+            {
+                return Err(format!("EXIF CS/dim hook failed for {}x{} crop={}", orig_w, orig_h, crop_v));
+            }
+        }
+    }
+
+    // hw jpeg jcfg crop hook across all 4 sizes x modes 0..=5 + unknown size passthrough
+    for &(orig_w, orig_h) in CROP_SIZES.iter().chain(&[(4704u16, 1488u16)]) {
+        let is_known = CROP_SIZES.contains(&(orig_w, orig_h));
+        for crop_v in 0..=6u32 {
+            let mut e = Emulator::new(s2, DELTA);
+            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            let jcfg_va = 0x8008_2000;
+            let (y_stride, c_stride) = (orig_w, orig_w / 2);
+            let (y0, cb0, cr0) = (0x8200_0000u32, 0x8300_0000u32, 0x8380_0000u32);
+            e.w16(jcfg_va, y_stride);
+            e.w16(jcfg_va + 2, c_stride);
+            e.w16(jcfg_va + 4, orig_w);
+            e.w16(jcfg_va + 6, orig_h);
+            e.w32(jcfg_va + 0x18, y0);
+            e.w32(jcfg_va + 0x1C, cb0);
+            e.w32(jcfg_va + 0x20, cr0);
+            e.w32(SCRATCH_CROP_MODE, crop_v);
+            e.r[4] = jcfg_va;
+            e.r[5] = 0x00A0_0000;
+            e.r[15] = 0x8008_0400;
+            let hit = std::rc::Rc::new(std::cell::Cell::new(false));
+            let hc = hit.clone();
+            e.set_handler(SYM_HW_JPEG_RUN, move |em| {
+                hc.set(em.r[4] == jcfg_va && em.r[5] == 0x00A0_0000 && em.r[15] == 0x8008_0400);
+                em.rp
+            });
+            e.run(VA_CROP_ENC_HOOK, 1000)?;
+            let rect = if is_known { crop_rect(orig_w, orig_h, crop_v) } else { None };
+            let [cx, cy, exp_w, exp_h] = rect.unwrap_or([0, 0, orig_w, orig_h]);
+            let exp_y = y0 + u32::from(cy) * u32::from(y_stride) + u32::from(cx);
+            let exp_cb = cb0 + u32::from(cy) * u32::from(c_stride) + u32::from(cx / 2);
+            let exp_cr = cr0 + u32::from(cy) * u32::from(c_stride) + u32::from(cx / 2);
+            if !hit.get()
+                || e.r32(SCRATCH_CROP_MODE) != 0
+                || e.r16(jcfg_va) != y_stride
+                || e.r16(jcfg_va + 2) != c_stride
+                || e.r16(jcfg_va + 4) != exp_w
+                || e.r16(jcfg_va + 6) != exp_h
+                || e.r32(jcfg_va + 0x18) != exp_y
+                || e.r32(jcfg_va + 0x1C) != exp_cb
+                || e.r32(jcfg_va + 0x20) != exp_cr
+            {
+                return Err(format!("crop_enc hook failed for {}x{} crop={}", orig_w, orig_h, crop_v));
+            }
+            if cx % 32 != 0 || (cx / 2) % 16 != 0 || exp_w % 32 != 0 || exp_h % 16 != 0 && is_known {
+                return Err(format!("crop_enc alignment violation for {}x{} crop={}", orig_w, orig_h, crop_v));
+            }
+        }
+    }
+
+    // 640x480 preview matte hook across crop_mode 0..=5
+    for crop_v in 0..=5u32 {
+        let mut e = Emulator::new(s2, DELTA);
+        let planes_va = 0x8008_2200;
+        let (py, pcb, pcr) = (0x80FB_0000u32, 0x80FF_B000u32, 0x8102_0800u32);
+        e.w32(planes_va, py);
+        e.w32(planes_va + 4, pcb);
+        e.w32(planes_va + 8, pcr);
+        e.r[14] = 0x8008_0800;
+        e.r[15] = 0x8008_0400;
+        e.w32(0x8008_0800 + 8, 3);
+        e.r[4] = planes_va;
+        e.r[5] = 0;
+        let stock_hit = std::rc::Rc::new(std::cell::Cell::new(false));
+        let sh = stock_hit.clone();
+        e.set_handler(SYM_PREV_BARS, move |em| {
+            sh.set(em.r[4] == planes_va && em.r[5] == 0);
+            em.rp
+        });
+        e.set_handler(SYM_GET_JOB_1D, move |em| {
+            em.r[4] = 1 | (crop_v << 8);
+            em.rp
+        });
+        let rects = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u32, u32, u32, u32, u32)>::new()));
+        let rc = rects.clone();
+        e.set_handler(SYM_MEMSET_RECT, move |em| {
+            rc.borrow_mut().push((em.r[4], em.r[5], em.r[6], em.r[7], em.r32(em.r[15])));
+            em.rp
+        });
+        e.run(VA_CROP_PREV_HOOK, 2000)?;
+        let got = rects.borrow();
+        let exp_count = if crop_v == 0 { 0 } else { 6 };
+        if !stock_hit.get() || e.r[15] != 0x8008_0400 || got.len() != exp_count {
+            return Err(format!("crop_prev hook failed for crop={} (rects={})", crop_v, got.len()));
+        }
+        if crop_v != 0 {
+            let (rw, rh, off) = match crop_v {
+                1 => (640, 102, 378 * 640),
+                2 => (640, 60, 420 * 640),
+                3 => (108, 480, 532),
+                4 => (70, 480, 570),
+                5 => (38, 480, 602),
+                _ => unreachable!(),
+            };
+            let exp = vec![
+                (py, 640, rw, rh, 0),
+                (py + off, 640, rw, rh, 0),
+                (pcb, 320, rw / 2, rh, 0x80),
+                (pcb + off / 2, 320, rw / 2, rh, 0x80),
+                (pcr, 320, rw / 2, rh, 0x80),
+                (pcr + off / 2, 320, rw / 2, rh, 0x80),
+            ];
+            if *got != exp {
+                return Err(format!("crop_prev rects mismatch for crop={}: {:?} != {:?}", crop_v, *got, exp));
+            }
         }
     }
 
@@ -393,6 +567,29 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         let bloom = strip_out[fx].p[2].iter().zip(&strip_out[fx ^ 4].p[2]).map(|(&a, &b)| a as i32 - b as i32).max();
         if tint != 1 && bloom < Some(8) {
             return Err(format!("4704x8 fx={} halation did not bloom Cr", fx));
+        }
+    }
+
+    // cropped spatial_driver ROI across crop_mode 1..=5 at 4704x3136 (skips discarded bars + isotropic pyramid)
+    for crop_v in 1..=5u32 {
+        let shot = run_driver(s2, cm_c, (crop_v << 8) | (1 << 5) | (7 << 2) | 1, &big, None, false)?;
+        let c = shot.call.ok_or("cropped 4704x3136: no ycc pass")?;
+        let [cx, cy, cw, ch] = crop_rect(FULL_W as u16, FULL_H as u16, crop_v).unwrap();
+        let (gw, gh) = CROP_GRIDS[crop_v as usize];
+        let exp_y = IMG_VA[0] + u32::from(cy) * FULL_W + u32::from(cx);
+        let exp_cb = IMG_VA[1] + u32::from(cy) * (FULL_W / 2) + u32::from(cx / 2);
+        let exp_cr = IMG_VA[2] + u32::from(cy) * (FULL_W / 2) + u32::from(cx / 2);
+        if c.ctx[0] != exp_y
+            || c.ctx[1] != exp_cb
+            || c.ctx[2] != exp_cr
+            || c.ctx[3] != u32::from(cw)
+            || c.ctx[4] != u32::from(ch)
+            || c.ctx[5] != FULL_W
+            || c.ctx[6] != FULL_W / 2
+            || c.ctx[16] != u32::from(gw)
+            || c.ctx[17] != u32::from(gh)
+        {
+            return Err(format!("cropped spatial_driver ROI mismatch for crop={crop_v}: {:?}", c.ctx));
         }
     }
 

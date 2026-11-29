@@ -1,10 +1,9 @@
-/* SCREEN_DOOM (0x21): loads the SD applet DOOM.BIN ("D2AP" v1) and runs it on the UI task */
 #include "dp2m.h"
 #include "dp2m_app.h"
 
 extern uint8_t __bss_end[];
 
-#define PSAVE_DOOM_MASK 0x40000000u /* Exclusive power-save inhibit bit */
+#define PSAVE_DOOM_MASK 0x40000000u /* power-save inhibit bit */
 #define DOOM_MBX_UI     0x11
 #define DOOM_MPF_UI     0x10
 #define APP_ACTIVE_TAG  0x44324131u /* "D2A1" */
@@ -13,10 +12,8 @@ static struct {
     volatile uint32_t active_magic;
     dp2m_app_entry_fn entry;
     uint8_t dial_prev;
-    uint8_t rls_inherit; /* DP2M_RLS_SRC_* readings still held from before DOOM opened */
+    uint8_t rls_inherit; /* release lines already active when DOOM opened */
 } app_rt;
-
-static struct dp2m_app_api app_api_tbl;
 
 static void app_present_argb(void) {
     hw_dcache_sync();
@@ -27,14 +24,7 @@ static void app_present_argb(void) {
 static uint32_t app_get_ms(void) {
     uint64_t t __attribute__((aligned(8))) = 0u;
     stock_get_tim(&t);
-    if (t == 0u) {
-        uint32_t h1 = REG32(0xA07F3788u);
-        uint32_t lo = REG32(0xA07F378Cu);
-        uint32_t h2 = REG32(0xA07F3788u);
-        if (h1 != h2) lo = REG32(0xA07F378Cu);
-        t = ((uint64_t)h2 << 32) | lo;
-    }
-    return (uint32_t)t;
+    return t ? (uint32_t)t : REG32(0xA07F378Cu);
 }
 
 static void app_sleep_ms(uint32_t ms) {
@@ -49,15 +39,8 @@ static int32_t app_mdf_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) 
 }
 
 static void app_poll_input(struct dp2m_input_snapshot *out) {
-    /* Stock polarity (0xA016D88C..0xA016DB64, 0xA016E47A):
-     * - 0xA07FAA1C (KEY0): 0x00000000 when idle; 2-bit slot (k0 >> (30 - 2*k)) & 3
-     *   is 1 on press and 3 on auto-repeat for k = 0..11 (OK,UP,DN,LF,RT,MENU,DISP,AEL,QS,MODE,DEL,PLAY).
-     * - 0xA07FAA28 (SW28, built by 0xA016DD94) carries no shutter contact: bits 31/26 follow GPIO pins
-     *   0x44/0x43 and drive the stock handlers 0xA0168F04/0xA016901C, bit 30 follows pin 0x42 and
-     *   bits 19..25 copy the level byte at 0xA07DD74C. It is reported raw for the HUD only.
-     * - The shutter comes from the release switches (dp2m_release_sources). A reading that is already
-     *   active when DOOM opens stays ignored until it clears, so a line that never idles cannot hold
-     *   the fire button down. */
+    /* 0xA07FAA1C (KEY0): 2-bit slot per key k=0..11 (1=press, 3=repeat); 0xA07FAA28 (SW28): raw for HUD;
+     * shutter comes from dp2m_release_sources(), masking lines already held when DOOM opened */
     uint32_t k0 = REG32(0xA07FAA1Cu);
     uint32_t sw = REG32(0xA07FAA28u);
     uint32_t dial = REG8(0xA07AF38Cu);
@@ -99,28 +82,30 @@ void doom_boot_reset(void) {
     memset(&app_rt, 0, sizeof(app_rt));
 }
 
+static struct dp2m_app_api app_api_tbl = {
+    .abi_ver = DP2M_APP_ABI_VER,
+    .argb_fb = ARGB_FB,
+    .present_argb = app_present_argb,
+    .get_ms = app_get_ms,
+    .sleep_ms = app_sleep_ms,
+    .poll_input = app_poll_input,
+    .malloc_fn = stock_malloc,
+    .calloc_fn = stock_calloc,
+    .realloc_fn = stock_realloc,
+    .free_fn = stock_free,
+    .mdf_open = stock_mdf_open,
+    .mdf_read = app_mdf_read,
+    .mdf_lseek = stock_mdf_lseek,
+    .mdf_fstat = stock_mdf_fstat,
+    .mdf_close = stock_mdf_close,
+};
+
 static const struct dp2m_app_api *app_build_api(uint32_t autonomous) {
-    app_api_tbl.abi_ver = DP2M_APP_ABI_VER;
     app_api_tbl.is_autonomous = autonomous;
-    app_api_tbl.argb_fb = ARGB_FB;
-    app_api_tbl.present_argb = app_present_argb;
-    app_api_tbl.reserved0 = 0;
-    app_api_tbl.get_ms = app_get_ms;
-    app_api_tbl.sleep_ms = app_sleep_ms;
-    app_api_tbl.poll_input = app_poll_input;
-    app_api_tbl.malloc_fn = stock_malloc;
-    app_api_tbl.calloc_fn = stock_calloc;
-    app_api_tbl.realloc_fn = stock_realloc;
-    app_api_tbl.free_fn = stock_free;
-    app_api_tbl.mdf_open = stock_mdf_open;
-    app_api_tbl.mdf_read = app_mdf_read;
-    app_api_tbl.mdf_lseek = stock_mdf_lseek;
-    app_api_tbl.mdf_fstat = stock_mdf_fstat;
-    app_api_tbl.mdf_close = stock_mdf_close;
     return &app_api_tbl;
 }
 
-/* Returns 0 once DOOM.BIN is loaded and its INIT succeeded, -1 otherwise */
+/* returns 0 once DOOM.BIN is loaded and INIT succeeds, -1 otherwise */
 static int32_t doom_try_load_app(uint32_t autonomous) {
     if ((uintptr_t)__bss_end > DP2M_APP_LOAD_VA)
         return -1;
@@ -199,9 +184,7 @@ static void doom_shutdown_app_if_active(void) {
     app_rt.entry = 0;
 }
 
-/* ---------- Notice shown when DOOM.BIN or its WAD cannot be loaded ---------- */
-
-/* 5x7 glyphs for the notice text only; bit 4 is the left column */
+/* 5x7 glyphs for the missing-file notice; bit 4 is left column */
 static const char notice_chars[] = "ABCDEFHIMNOPRTUWY.";
 static const uint8_t notice_font[sizeof(notice_chars) - 1u][7] = {
     { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, /* A */
@@ -252,8 +235,7 @@ static void doom_draw_notice(void) {
     app_present_argb();
 }
 
-/* Poll MBX 0x11 each autonomous frame so MPF 0x10 never starves and system power-off
- * packets (type == 6, 0xA004330C) break out immediately without being discarded. */
+/* poll MBX 0x11 each frame so MPF 0x10 never starves and power-off (type 6) breaks out immediately */
 static int doom_poll_ui_mbx(void **sys_msg, int app_active) {
     int should_exit = 0;
     void *msg = 0;
@@ -276,7 +258,7 @@ static int doom_poll_ui_mbx(void **sys_msg, int app_active) {
     return should_exit;
 }
 
-/* Holds the notice for about 5 s, or until a button that was up when it appeared is pressed */
+/* hold notice ~5 s or until a fresh button press */
 static void doom_notice_wait(void **sys_msg) {
     doom_draw_notice();
     app_input_reset();
@@ -295,10 +277,10 @@ static void doom_notice_wait(void **sys_msg) {
 
 static void doom_hw_exit_to_lv(void *sys_msg) {
     stock_psave_release(PSAVE_DOOM_MASK);
-    /* Sync the SW28 & key edge snapshots so changes made during DOOM never replay as LV edges */
+    /* sync SW28 & key edge snapshots so changes during DOOM never replay in LV */
     REG32(0xA07FAB20u) = REG32(0xA07FAA28u);
     REG32(0xA07FAB24u) = REG32(0xA07FAA1Cu);
-    /* Drain any final queued UI messages accumulated in MBX 0x11 back to MPF 0x10 */
+    /* drain remaining UI messages back to MPF 0x10 */
     void *msg = 0;
     while (stock_prcv_mbx(DOOM_MBX_UI, &msg) == 0 && msg) {
         int8_t mtype = *(const int8_t *)((const uint8_t *)msg + 8);
@@ -310,7 +292,7 @@ static void doom_hw_exit_to_lv(void *sys_msg) {
     }
     doom_clear_planes();
     if (sys_msg) {
-        /* Re-queue system power-off packet (type 6) to MBX 0x11 so 0xA004330C shuts down cleanly */
+        /* re-queue system power-off packet (type 6) so 0xA004330C shuts down cleanly */
         stock_snd_mbx(DOOM_MBX_UI, sys_msg);
     } else {
         stock_screen_goto(SCREEN_LV);
@@ -323,8 +305,7 @@ static void doom_leave_to_lv(void) {
     stock_screen_goto(SCREEN_LV);
 }
 
-/* ---------- M6M Screen Vtable Handler (Screen 33 = 0x21) & Menu Launcher ---------- */
-
+/* screen vtable handler (SCREEN_DOOM = 0x21) */
 uint32_t doom_screen(uint32_t msg, uint32_t arg) {
     uint16_t tid = 0u;
     stock_get_tid(&tid);
@@ -335,7 +316,7 @@ uint32_t doom_screen(uint32_t msg, uint32_t arg) {
             stock_osd_clear();
             stock_osd_commit();
             if (autonomous) {
-                /* The camera's UI task stays in this call until DOOM exits */
+                /* UI task stays in this call until DOOM exits */
                 void *sys_msg = 0;
                 stock_psave_inhibit(PSAVE_DOOM_MASK);
                 if (doom_try_load_app(1u) == 0) {
@@ -364,16 +345,16 @@ uint32_t doom_screen(uint32_t msg, uint32_t arg) {
     }
 
     if (msg == 5u) {
-        /* Simulator key event: one applet step per key, or any key dismisses the notice */
+        /* simulator key event: step once or dismiss notice */
         if (!doom_app_active() || app_rt.entry(&app_api_tbl, DP2M_APP_STEP, arg) != 0)
             doom_leave_to_lv();
     }
     return 0u;
 }
 
-/* Menu row extra handler (w7 in Setup Page 4): opens SCREEN_DOOM (33 = 0x21) */
+/* Setup Page 4 launcher: opens SCREEN_DOOM (0x21) */
 uint32_t doom_open(void) {
-    /* Reference doom_screen so --gc-sections retains it iff DOOM is enabled */
+    /* keep doom_screen alive under --gc-sections when DOOM is enabled */
     volatile uint32_t keep = (uint32_t)(uintptr_t)doom_screen;
     (void)keep;
     stock_screen_post(1u, SCREEN_DOOM);

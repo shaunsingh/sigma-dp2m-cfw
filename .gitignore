@@ -16,7 +16,7 @@ dp2m.fnl
 # Local scratch: retired sources and experiments kept out of the repository
 /attic/
 
-# Other Sigma firmware kept locally for comparison (docs/research/reference-firmware.md)
+# Other Sigma firmware kept locally for comparison
 /data/ref/
 
 # SD-card payloads, raw files and archives

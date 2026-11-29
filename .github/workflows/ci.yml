@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -15,7 +17,7 @@ jobs:
           components: clippy
           target: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: sudo apt-get update && sudo apt-get install -y clang lld mold
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo build --release -p dp2m-web --target wasm32-unknown-unknown
       - run: cargo run --release -p dp2m -- build --out out

@@ -86,6 +86,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      EVENT_BEFORE: ${{ github.event.before }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -158,27 +159,32 @@ jobs:
             fi
           else
             tag="latest"
+            head_sha="$(git rev-parse HEAD)"
             prev_latest="$(git rev-parse --verify -q "refs/tags/${tag}" || true)"
-            prev_vtag="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+            base_sha=""
+            if [ -n "$prev_latest" ] && [ "$prev_latest" != "$head_sha" ] && git merge-base --is-ancestor "$prev_latest" HEAD; then
+              base_sha="$prev_latest"
+            elif [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null && [ "${EVENT_BEFORE}" != "$head_sha" ] && git merge-base --is-ancestor "${EVENT_BEFORE}" HEAD; then
+              base_sha="${EVENT_BEFORE}"
+            fi
 
             {
               echo "Rolling firmware build from \`main\` (\`${short_sha}\`)."
               echo
-              echo "### Recent changes"
+              echo "### Changes"
               echo
-              if [ -n "$prev_vtag" ] && [ "$(git rev-list --count "${prev_vtag}..HEAD")" -gt 0 ]; then
-                git log --no-merges --pretty=format:'- %s (%h)' "${prev_vtag}..HEAD"
-                echo
-                echo
-                echo "**Full diff since \`${prev_vtag}\`**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev_vtag}...${short_sha}"
-              else
-                git log -n 20 --no-merges --pretty=format:'- %s (%h)'
-                echo
-                if [ -n "$prev_latest" ] && [ "$prev_latest" != "$(git rev-parse HEAD)" ]; then
-                  prev_short="$(git rev-parse --short "$prev_latest")"
-                  echo
-                  echo "**Diff since previous build**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev_short}...${short_sha}"
+              if [ -n "$base_sha" ]; then
+                changes="$(git log --no-merges --pretty=format:'- %s (%h)' "${base_sha}..HEAD")"
+                if [ -z "$changes" ]; then
+                  changes="$(git log --pretty=format:'- %s (%h)' "${base_sha}..HEAD")"
                 fi
+                printf '%s\n' "$changes"
+                base_short="$(git rev-parse --short "$base_sha")"
+                echo
+                echo "**Full diff**: https://github.com/${GITHUB_REPOSITORY}/compare/${base_short}...${short_sha}"
+              else
+                git log -1 --pretty=format:'- %s (%h)'
+                echo
               fi
               echo
               write_common_notes

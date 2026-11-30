@@ -2,6 +2,11 @@
 
 Custom Firmare for Merrill series Sigma cameras
 
+<p align="center">
+  <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
+  <img src="docs/screenshots/setup-menu.png" alt="Setup Menu" width="49%" />
+</p>
+
 ## Features
 
 - Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
@@ -155,3 +160,16 @@ cargo run --release -- verify-m5 out/Firm.bin
 - [Kalpanika/x3f](https://github.com/Kalpanika/x3f) for the X3F CAMF decoding reference
 - Calvin Rose & contributors for [Fennel](https://fennel-lang.org/); Mike Pall & contributors for [LuaJIT](https://luajit.org/)
 - id Software for DOOM & ozkl & contributors for [doomgeneric](https://github.com/ozkl/doomgeneric)
+
+<details>
+<summary>Screenshots (QS &amp; Live View)</summary>
+
+<p align="center">
+  <img src="docs/screenshots/qs-film-strip.png" alt="QS Film Strip" width="49%" />
+  <img src="docs/screenshots/lv-xpan-level.png" alt="Live View 21:9 XPan and Level" width="49%" />
+  <img src="docs/screenshots/lv-rgb-histogram.png" alt="Live View RGB Histogram" width="49%" />
+  <img src="docs/screenshots/lv-peaking-bw.png" alt="Live View Focus Peaking B&amp;W" width="49%" />
+  <img src="docs/screenshots/lv-false-color.png" alt="Live View False Color" width="49%" />
+</p>
+
+</details>

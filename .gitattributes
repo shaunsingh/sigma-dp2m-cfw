@@ -1,1 +1,2 @@
 /crates/dp2m/lua/fennel.lua linguist-vendored
+*.fr80 linguist-language=Assembly

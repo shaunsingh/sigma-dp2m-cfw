@@ -1,5 +1,7 @@
 # dp2m-fw
 
+<img width="1392" height="3264" alt="SDIM0038" src="https://github.com/user-attachments/assets/00054d82-88f5-4dcf-8022-a4368d78b267" />
+
 Custom Firmare for Merrill series Sigma cameras
 
 <p align="center">

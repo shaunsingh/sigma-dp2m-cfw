@@ -1,19 +1,15 @@
 # dp2m-fw
 
-<img width="1392" height="3264" alt="SDIM0038" src="https://github.com/user-attachments/assets/00054d82-88f5-4dcf-8022-a4368d78b267" />
-
 Custom Firmare for Merrill mirrorless series Sigma cameras
 
-## Disclaimer
-
-While it is incredibly unlikely this will brick your camera, while the software is well-verified, & while in near-zero chance a brick does happen it is entirely recoverable
-
-I take no responsibilty for your camera use at your own (slight) risk etc. etc.
+<img width="1392" height="3264" alt="SDIM0038" src="https://github.com/user-attachments/assets/00054d82-88f5-4dcf-8022-a4368d78b267" />
 
 ## Features
 
 <img width="4032" height="3024" alt="IMG_2037" src="https://github.com/user-attachments/assets/a5a387a9-3874-4b9b-bfa5-46be07a7cbe6" />
+</p>
 <img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
+</p>
 
 - Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
 - Physically accurate film simulation (dedicated `Film` menu tab)
@@ -182,3 +178,9 @@ cargo run --release -- verify-m5 out/Firm.bin
 - [Kalpanika/x3f](https://github.com/Kalpanika/x3f) for the X3F CAMF decoding reference
 - Calvin Rose & contributors for [Fennel](https://fennel-lang.org/); Mike Pall & contributors for [LuaJIT](https://luajit.org/)
 - id Software for DOOM & ozkl & contributors for [doomgeneric](https://github.com/ozkl/doomgeneric)
+
+## Disclaimer
+
+While it is incredibly unlikely this will brick your camera, while the software is well-verified, & while in near-zero chance a brick does happen it is entirely recoverable
+
+I take no responsibilty for your camera use at your own (slight) risk etc. etc.

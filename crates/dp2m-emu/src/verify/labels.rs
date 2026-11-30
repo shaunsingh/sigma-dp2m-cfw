@@ -401,6 +401,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let n_rows = m.call(stock::MENU_ROW_COUNT, &[rows])? as usize;
     let values: Vec<u32> = (0..n_rows).map(|i| m.u32(rows + 32 * i as u32 + 0x10)).collect();
 
+    let zero_osd = vec![0u8; 640 * 480];
     let strip = |m: &mut Machine, slot: (u32, u32), cm: u32| -> Result<(u16, Vec<[u32; 7]>), String> {
         m.w16(stock::QS_STATE + 4, slot.0 as u16);
         m.w16(stock::QS_STATE + 8 + 2 * slot.0, slot.1 as u16);
@@ -409,7 +410,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             GET_ISO => m.w8(stock::NV_ISO, cm as u8),
             _ => {}
         }
-        m.wr(stock::OSD, &vec![0u8; 640 * 480]);
+        m.wr(stock::OSD, &zero_osd);
         blits.borrow_mut().clear();
         fills.borrow_mut().clear();
         null_calls.set(0);
@@ -638,6 +639,86 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         r.check(!bl.is_empty(), format!("other QS slot {other:?} keeps the generic strip ({} blits)", bl.len()));
     }
 
+    // any >8-row icon menu assigned to a QS slot routes to the 8-tile scroll strip; <=8-row menus
+    // and bar sliders (strip_icon == 0) stay on their stock paths
+    {
+        let draw_slot0 = |m: &mut Machine| -> Result<u16, String> {
+            m.w16(stock::QS_STATE + 4, 0);
+            m.w16(stock::QS_STATE + 8, 0);
+            m.wr(stock::OSD, &zero_osd);
+            blits.borrow_mut().clear();
+            fills.borrow_mut().clear();
+            null_calls.set(0);
+            m.call_ext(stock::QS_STRIP, &[], &[], 200_000_000)?;
+            Ok(m.u16(stock::QS_STATE + 6))
+        };
+
+        // grid (0x237, 18 rows)
+        m.call(slot0_set, &[0x237])?;
+        for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (17, 10, 7)] {
+            m.w8(stock::NV_GRID, val);
+            m.w16(stock::QS_STATE + 6, 0);
+            let scroll = draw_slot0(&mut m)?;
+            let bl = blits.borrow();
+            let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
+            let hl = fills.borrow();
+            r.check(
+                scroll == exp_scroll
+                    && tiles.len() == 8
+                    && null_calls.get() == 0
+                    && hl.len() == 1
+                    && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
+                format!("QS Grid (0x237, 18 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+            );
+        }
+
+        // dynamic paper (0x2F0): color & B&W paper (10 rows) scroll, paper off (1 row) stays centered
+        m.call(slot0_set, &[0x2F0])?;
+        for (label, cm, set_fn) in [
+            ("Print Paper", 34u8, b.sym("nv_set_color_paper")),
+            ("Darkroom Paper", 39u8, b.sym("nv_set_bw_paper")),
+        ] {
+            m.w8(stock::NV_CM, cm);
+            for (val, exp_scroll, exp_tile) in [(9u32, 0u16, 1usize), (8, 2, 7)] {
+                m.call(set_fn, &[val])?;
+                m.w16(stock::QS_STATE + 6, 0);
+                let scroll = draw_slot0(&mut m)?;
+                let bl = blits.borrow();
+                let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
+                let hl = fills.borrow();
+                r.check(
+                    scroll == exp_scroll
+                        && tiles.len() == 8
+                        && null_calls.get() == 0
+                        && hl.len() == 1
+                        && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
+                    format!("QS {label} (10 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+                );
+            }
+        }
+        m.w8(stock::NV_CM, 9);
+        m.w16(stock::QS_STATE + 6, 0);
+        let _ = draw_slot0(&mut m)?;
+        let tiles_off = blits.borrow().iter().filter(|x| x[3] == 54).count();
+        r.check(
+            tiles_off == 1 && null_calls.get() == 0,
+            format!("QS Paper Off (1 row) stays on centered strip ({tiles_off} tile)"),
+        );
+
+        // stock bar slider (Contrast 0x0A, 11 rows, strip_icon == 0) stays on bar slider path
+        m.call(slot0_set, &[0x0A])?;
+        m.w16(stock::QS_STATE + 6, 0);
+        let _ = draw_slot0(&mut m)?;
+        let bl_slider = blits.borrow();
+        let slider_tiles = bl_slider.iter().filter(|x| x[3] == 54).count();
+        r.check(
+            slider_tiles == 0 && !bl_slider.is_empty() && null_calls.get() == 0,
+            format!("QS Contrast slider (0x0A, 11 rows, icon=0) keeps bar slider ({} blits, 0 tiles)", bl_slider.len()),
+        );
+        drop(bl_slider);
+        m.load_nv_defaults();
+    }
+
     let film_cm = |name: &str| 9 + str_idx(name);
     for cm in [4, 2, film_cm("Velvia 100"), film_cm("Kodak Tri-X 400"), film_cm("FOV Classic Yellow"), film_cm("Teal & Orange")] {
         m.w8(stock::NV_CM, cm as u8);
@@ -667,5 +748,26 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             format!("Film page row 0 OSD icon cm {cm}: {i:#x} -> {w}x{h}"),
         );
     }
+
+    // Dynamic SID_PAPER_AUTO 110x70 QS tile resolves & caches separately per film's auto paper
+    let auto_id = b.cat("ICON_LABEL_L") + (b.cat("SID_PAPER_AUTO") - stock::STOCK_SIDS);
+    let mut auto_tiles = Vec::new();
+    for name in ["Portra 400", "Vision3 250D", "Fuji Acros 100", "SD Custom LUT"] {
+        m.w8(stock::NV_CM, film_cm(name) as u8);
+        let tile = render_icon(&mut m, auto_id)?.ok_or_else(|| format!("auto paper tile failed for {name}"))?;
+        let cached = render_icon(&mut m, auto_id)?.ok_or_else(|| format!("auto paper cached tile failed for {name}"))?;
+        r.check(
+            tile.w == 110 && tile.h == 70 && in_arena(tile.ptr) && tile.ptr == cached.ptr && outline_gaps(&tile.px, 110, 70) == 0,
+            format!("QS dynamic Auto paper tile for {name}: 110x70, cached, 0 outline gaps"),
+        );
+        auto_tiles.push((tile.ptr, tile.px));
+    }
+    let uniq_ptrs: BTreeSet<u32> = auto_tiles.iter().map(|t| t.0).collect();
+    let uniq_px: BTreeSet<&[u8]> = auto_tiles.iter().map(|t| t.1.as_slice()).collect();
+    r.check(
+        uniq_ptrs.len() == 4 && uniq_px.len() == 4,
+        "QS dynamic Auto paper renders 4 distinct cached tiles for Portra / Vision3 / Acros / SD LUT",
+    );
+    m.load_nv_defaults();
     Ok(true)
 }

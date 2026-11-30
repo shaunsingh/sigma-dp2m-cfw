@@ -24,6 +24,8 @@ stock stock_flush_rect,    0xA0041C7B
 stock stock_accel_x,       0xA001A38F
 stock stock_accel_y,       0xA001A3A3
 stock stock_b2y_set_mat,   0xA009C334
+stock stock_b2y_set_mcas,  0xA009C3EC
+stock stock_b2y_set_mono,  0xA009CD7C
 stock stock_b2y_set_gamma, 0xA009D940
 stock stock_icon,          0xA0042AAD
 stock stock_nor_write,     0xA00206FB
@@ -76,3 +78,7 @@ stock stock_ev_steps_f32,  0xA0001FCB
 stock stock_qv_black,      0xA003362D
 stock stock_pb_resize,     0xA0128509
 stock stock_pb_clear_buf,  0xA0057BEF
+stock stock_rtc_get,       0xA0080684
+stock stock_mdf_create,    0xA01113D9
+stock stock_mdf_write,     0xA01112ED
+stock stock_osd_fb,        0xA00418FF

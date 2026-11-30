@@ -158,6 +158,8 @@ pub(crate) struct HwState {
     pub(crate) free_list: Vec<HeapBlock>,
     pub(crate) alloc_caps: Vec<(u32, u32, bool)>,
     pub(crate) b2y_mat: [i32; 9],
+    pub(crate) b2y_mcas_en: bool,
+    pub(crate) b2y_mcas: [[i32; 9]; 12],
     pub(crate) b2y_gamma: [u8; 1024],
     pub(crate) b2y_mono_en: bool,
     pub(crate) b2y_mono_cb: i8,
@@ -189,6 +191,8 @@ impl HwState {
             free_list: Vec::new(),
             alloc_caps: Vec::new(),
             b2y_mat: [128, 0, 0, 0, 128, 0, 0, 0, 128],
+            b2y_mcas_en: false,
+            b2y_mcas: [[1024, 0, 0, 0, 1024, 0, 0, 0, 1024]; 12],
             b2y_gamma,
             b2y_mono_en: false,
             b2y_mono_cb: 0,
@@ -648,17 +652,15 @@ impl Camera {
     }
 
     fn develop_lv_planes(&mut self, exp: ExposureParams) {
-        let (mat, gamma, mono_en, mono_cb, mono_cr, chroma_gain) = {
-            let st = self.hw.borrow();
-            (
-                st.b2y_mat,
-                st.b2y_gamma,
-                st.b2y_mono_en,
-                st.b2y_mono_cb,
-                st.b2y_mono_cr,
-                st.b2y_chroma_gain,
-            )
-        };
+        let st = self.hw.borrow();
+        let mat = &st.b2y_mat;
+        let mcas_en = st.b2y_mcas_en;
+        let mcas = &st.b2y_mcas;
+        let gamma = &st.b2y_gamma;
+        let mono_en = st.b2y_mono_en;
+        let mono_cb = st.b2y_mono_cb;
+        let mono_cr = st.b2y_mono_cr;
+        let chroma_gain = st.b2y_chroma_gain;
         let sharp = self.cpu.r8(NV_SHARP).min(10) as i32;
         let contrast = self.cpu.r8(NV_CONTRAST).min(10) as i32;
         let sat = self.cpu.r8(NV_SAT).min(10) as i32;
@@ -692,13 +694,22 @@ impl Camera {
                     g_in = g_in.clamp(0, 1023);
                     b_in = b_in.clamp(0, 1023);
 
-                    let r_m = ((mat[0] * r_in + mat[1] * g_in + mat[2] * b_in + 64) >> 7).clamp(0, 1023) as usize;
-                    let g_m = ((mat[3] * r_in + mat[4] * g_in + mat[5] * b_in + 64) >> 7).clamp(0, 1023) as usize;
-                    let b_m = ((mat[6] * r_in + mat[7] * g_in + mat[8] * b_in + 64) >> 7).clamp(0, 1023) as usize;
+                    let mut r_m = ((mat[0] * r_in + mat[1] * g_in + mat[2] * b_in + 64) >> 7).clamp(0, 1023);
+                    let mut g_m = ((mat[3] * r_in + mat[4] * g_in + mat[5] * b_in + 64) >> 7).clamp(0, 1023);
+                    let mut b_m = ((mat[6] * r_in + mat[7] * g_in + mat[8] * b_in + 64) >> 7).clamp(0, 1023);
+                    if mcas_en {
+                        let m = &mcas[hue_sector_12(r_m, g_m, b_m)];
+                        let rm = ((m[0] * r_m + m[1] * g_m + m[2] * b_m + 512) >> 10).clamp(0, 1023);
+                        let gm = ((m[3] * r_m + m[4] * g_m + m[5] * b_m + 512) >> 10).clamp(0, 1023);
+                        let bm = ((m[6] * r_m + m[7] * g_m + m[8] * b_m + 512) >> 10).clamp(0, 1023);
+                        r_m = rm;
+                        g_m = gm;
+                        b_m = bm;
+                    }
 
-                    let mut r = gamma[r_m] as i32;
-                    let mut g = gamma[g_m] as i32;
-                    let mut b = gamma[b_m] as i32;
+                    let mut r = gamma[r_m as usize] as i32;
+                    let mut g = gamma[g_m as usize] as i32;
+                    let mut b = gamma[b_m as usize] as i32;
                     if contrast_q8 != 256 {
                         r = apply_contrast_u8(r, contrast_q8);
                         g = apply_contrast_u8(g, contrast_q8);

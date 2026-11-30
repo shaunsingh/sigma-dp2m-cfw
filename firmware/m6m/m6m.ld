@@ -15,6 +15,11 @@ SECTIONS {
     */expcomp.o(.text .text.*)
   } > LVCODE
 
+  .lv_mcas : {
+    */lv.o(.text .text.*)
+    *(.lv_mcas .lv_mcas.*)
+  } > MCAS
+
   .text : {
     KEEP(*(.text.dp2m_ret0))
     *(.text .text.*)

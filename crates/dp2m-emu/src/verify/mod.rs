@@ -16,6 +16,7 @@ pub struct LookEntry {
     pub cmcm: [i32; 9],
     pub knots: [u8; 18],
     pub flags: u32,
+    pub aux: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -24,6 +25,7 @@ pub struct FilmEntry {
     pub packed: u32,
     pub paper_cls: u32,
     pub auto_paper: u32,
+    pub off_paper: u32,
     pub mono: u32,
 }
 
@@ -33,6 +35,8 @@ pub struct Generated {
     pub strings: Vec<String>,
     pub films: Vec<FilmEntry>,
     pub looks: Vec<LookEntry>,
+    pub lv_mcas: Vec<[i8; 72]>,
+    pub bw_tints: Vec<[i8; 2]>,
     pub tv_min: Vec<i32>,
     pub menus: BTreeMap<String, Vec<Vec<String>>>,
 }
@@ -119,7 +123,8 @@ impl Generated {
                     cm: 9 + idx as u32,
                     packed: v[0] as u32,
                     paper_cls: v[1] as u32,
-                    auto_paper: v[2] as u32,
+                    auto_paper: (v[2] as u32) & 7,
+                    off_paper: (v[2] as u32) >> 4,
                     mono: v[3] as u32,
                 });
             }
@@ -128,7 +133,7 @@ impl Generated {
         let mut looks = Vec::new();
         for line in extract_block(text, "dp2m_lv_looks[")? {
             let v = extract_ints(line);
-            if v.len() >= 28 {
+            if v.len() >= 29 {
                 let mut cmcm = [0i32; 9];
                 for k in 0..9 {
                     cmcm[k] = v[k] as i32;
@@ -137,7 +142,27 @@ impl Generated {
                 for k in 0..18 {
                     knots[k] = v[9 + k] as u8;
                 }
-                looks.push(LookEntry { cmcm, knots, flags: v[27] as u32 });
+                looks.push(LookEntry { cmcm, knots, flags: v[27] as u32, aux: v[28] as u8 });
+            }
+        }
+
+        let mut bw_tints = Vec::new();
+        for line in extract_block(text, "dp2m_bw_tint[")? {
+            let v = extract_ints(line);
+            if v.len() >= 2 {
+                bw_tints.push([v[0] as i8, v[1] as i8]);
+            }
+        }
+
+        let mut lv_mcas = Vec::new();
+        for line in extract_block(text, "dp2m_lv_mcas[")? {
+            let v = extract_ints(line);
+            if v.len() >= 72 {
+                let mut q = [0i8; 72];
+                for k in 0..72 {
+                    q[k] = v[k] as i8;
+                }
+                lv_mcas.push(q);
             }
         }
 
@@ -171,7 +196,7 @@ impl Generated {
             }
         }
 
-        Ok(Self { strings, films, looks, tv_min, menus })
+        Ok(Self { strings, films, looks, lv_mcas, bw_tints, tv_min, menus })
     }
 }
 

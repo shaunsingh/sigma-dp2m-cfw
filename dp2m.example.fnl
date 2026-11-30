@@ -10,7 +10,7 @@
 ;; "Auto" print paper per film (negatives: color paper, bw: darkroom paper, sd-lut: slot)
 (local papers {:portra-400 :portra-endura :portra-800 :portra-endura :portra-800-p2 :portra-endura
                :gold-200 :ektacolor-edge :ektar-100 :supra-endura :verita-200d :endura-premier
-               :vision3-250d :kodak-2383 :vision3-200t :kodak-2383 :pro-400h :crystal-archive
+               :vision3-250d :kodak-2393 :vision3-200t :kodak-2393 :pro-400h :crystal-archive
                :ilford-hp5-plus :neutral-fiber :fuji-acros-100 :selenium-tone})
 
 {:firmware "data/DP2MV105.bin"

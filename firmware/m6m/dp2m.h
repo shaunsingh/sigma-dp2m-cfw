@@ -29,6 +29,8 @@ void stock_flush_rect(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 uint32_t stock_accel_x(void);
 uint32_t stock_accel_y(void);
 void stock_b2y_set_mat(void *mat);                                   /* ARM */
+int32_t stock_b2y_set_mcas(uint32_t enable, const void *param);      /* ARM */
+int32_t stock_b2y_set_mono(const void *param);                       /* ARM */
 void stock_b2y_set_gamma(uint32_t ch, const void *lut, uint32_t sz); /* ARM */
 const struct icon *stock_icon(uint32_t id);                          /* 0 = unknown id */
 void stock_nor_write(uint32_t off, uint32_t n, const void *buf);     /* NOR bank 0 read-modify-write */
@@ -83,6 +85,10 @@ struct ycc_desc { uint16_t w, h, stride, align_w; uint32_t y, cb, cr; };
 void stock_qv_black(const uint32_t *planes, uint32_t w, uint32_t h);
 uint32_t stock_pb_resize(const struct ycc_desc *src, uint32_t src_fmt, struct ycc_desc *dst, uint32_t dst_fmt);
 void stock_pb_clear_buf(uint32_t y_base);
+void stock_rtc_get(void *rtc8); /* ARM: { u16 y; u8 m, d, H, M, S, wday; } */
+int32_t stock_mdf_create(const char *path, uint32_t flags);
+int32_t stock_mdf_write(int32_t fd, const void *buf, uint32_t len, uint32_t *got);
+const void *stock_osd_fb(void);
 
 /* ITCM SWI 9 (0x20C, image 0xA07FBE28): clean 16 KB D-cache by index and drain write buffer */
 static inline void hw_dcache_clean(void) {
@@ -111,14 +117,14 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define REG32(a) (*(volatile uint32_t *)(a))
 
 /* NVRAM block 0xA0939684 (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x10..+0x13 unused */
-#define NV_COLOR_PAPER 0xA0939688u /* 0 = film's Auto paper, 1..8 */
+#define NV_COLOR_PAPER 0xA0939688u /* 0 = Auto, 1..8 = papers, 9 = Off (no paper MCAS/3D LUT) */
 #define NV_ENGINE      0xA0939689u /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        0xA093968Au /* X3 fill 0..3 */
 #define NV_MINSHUTTER  0xA093968Bu /* 0..6 */
 #define NV_PEAKCOL     0xA093968Cu /* 0 red, 1 yellow, 2 white, 3 black */
 #define NV_GRAIN       0xA093968Du /* 0/1 */
 #define NV_HALATION    0xA093968Eu /* 0/1 */
-#define NV_BW_PAPER    0xA093968Fu /* 0 = Auto, 1..8 */
+#define NV_BW_PAPER    0xA093968Fu /* 0 = Auto, 1..8 = papers, 9 = Off (neutral untoned) */
 #define NV_LUT_SLOT    0xA0939690u /* 0 = Auto, 1..8 */
 #define NV_PEAKSENS    0xA0939691u /* 0 = Med (PEAKING_THRESH, def 44), 1 = High (24), 2 = Low (72), 3 = Auto (MF High / 1x Med) */
 #define NV_ZEBRALVL    0xA0939692u /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
@@ -147,7 +153,7 @@ struct menu_row {
 struct film_info {
     uint8_t packed;     /* M5 packed mode at paper 0 */
     uint8_t paper_cls;  /* 0 none, 1 color, 2 bw, 3 lut */
-    uint8_t auto_paper; /* 0-based */
+    uint8_t auto_paper; /* [2:0] Auto paper, [6:4] Paper Off base paper */
     uint8_t mono;
 };
 
@@ -156,16 +162,20 @@ struct lv_look {
     int16_t cmcm[9];   /* q10 left-multiply, or q7 direct weights when LV_MONO_Q7 */
     uint8_t knots[18]; /* 18-knot gamma spline; all-zero keeps stock gamma */
     uint8_t flags;
-    uint8_t _pad;
+    uint8_t aux;       /* dp2m_lv_mcas idx (LV_MCAS) or dp2m_bw_tint idx (LV_TINT) */
 };
 #define LV_CMCM    1u
 #define LV_MONO_Q7 2u
 #define LV_KNOTS   4u
+#define LV_MCAS    8u
+#define LV_TINT    16u
 
 /* generated tables (catalog.c) */
 extern const struct film_info dp2m_films[];
 extern const uint32_t dp2m_film_count;
 extern const struct lv_look dp2m_lv_looks[];
+extern const int8_t dp2m_lv_mcas[][72];
+extern const int8_t dp2m_bw_tint[8][2];
 extern const char *const dp2m_strings[];
 extern const uint32_t dp2m_string_count;
 extern const uint32_t dp2m_tv_min_q16[7];
@@ -177,6 +187,7 @@ extern const uint32_t dp2m_qs_slot_gs[8][2];
 #define DP2M_SID0 672u
 
 uint32_t packed_cm(uint32_t cm);
+uint32_t paper_auto_off(void);
 const struct menu_row *menu_lookup(uint32_t id);
 
 /* build-time patches: verified against `expect` then applied by the builder */
@@ -206,6 +217,11 @@ extern volatile struct lv_planes lv_planes;
 
 static inline const struct film_info *film_of(uint32_t cm) {
     return (cm - FILM_MODE0 < dp2m_film_count) ? &dp2m_films[cm - FILM_MODE0] : 0;
+}
+
+static inline uint32_t color_paper_off(uint32_t cm) {
+    const struct film_info *f = film_of(cm);
+    return f && f->paper_cls == 1u && REG8(NV_COLOR_PAPER) == 9u;
 }
 
 const struct icon *label_icon(uint32_t id);

@@ -308,61 +308,66 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 }
             }
 
-            let mut e = Emulator::new(s2, DELTA);
-            e.r[14] = 0x8008_0200;
-            e.r[15] = 0x8008_0180;
-            e.w32(0x8008_0200 + 16, 1);
-            e.w32(0x8000_1B88, cs_val);
-            let sentinel: [u8; 18] = core::array::from_fn(|i| (0x11 + i) as u8);
-            for (i, &b) in sentinel.iter().enumerate() {
-                e.w8(0x8001_2E46 + i as u32, b);
-            }
-            let mcas_src = std::rc::Rc::new(std::cell::Cell::new(0u32));
-            let shadow_ok = std::rc::Rc::new(std::cell::Cell::new(false));
-            let ms = mcas_src.clone();
-            let so = shadow_ok.clone();
-            e.set_handler(0x004B_3546, |em| em.rp);
-            e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
-            e.set_handler(0x004A_201C, move |em| {
-                let (dst, src, n) = (em.r[4], em.r[5], em.r[6]);
-                if n == 0x1AE {
-                    ms.set(src);
+            for no_paper in [0u32, 0x80u32] {
+                let mut e = Emulator::new(s2, DELTA);
+                e.r[14] = 0x8008_0200;
+                e.r[15] = 0x8008_0180;
+                e.w32(0x8008_0200 + 16, 1);
+                e.w32(0x8000_1B88, cs_val);
+                let sentinel: [u8; 18] = core::array::from_fn(|i| (0x11 + i) as u8);
+                for (i, &b) in sentinel.iter().enumerate() {
+                    e.w8(0x8001_2E46 + i as u32, b);
                 }
-                for i in 0..n {
-                    let b = em.r8(src + i);
-                    em.w8(dst + i, b);
+                let mcas_src = std::rc::Rc::new(std::cell::Cell::new(0u32));
+                let shadow_ok = std::rc::Rc::new(std::cell::Cell::new(false));
+                let ms = mcas_src.clone();
+                let so = shadow_ok.clone();
+                e.set_handler(0x004B_3546, |em| em.rp);
+                e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
+                e.set_handler(SYM_GET_JOB_1D, move |em| { em.r[4] = cs_val | no_paper; em.rp });
+                e.set_handler(0x004A_201C, move |em| {
+                    let (dst, src, n) = (em.r[4], em.r[5], em.r[6]);
+                    if n == 0x1AE {
+                        ms.set(src);
+                    }
+                    for i in 0..n {
+                        let b = em.r8(src + i);
+                        em.w8(dst + i, b);
+                    }
+                    em.rp
+                });
+                e.set_handler(0x004B_2088, move |em| {
+                    let got: [u8; 18] = core::array::from_fn(|i| em.r8(em.r[5] + 0x14 + i as u32));
+                    so.set(em.r[4] == 1 && got == sentinel);
+                    em.rp
+                });
+                e.run(VA_MCAS_HOOK, 20_000)?;
+                let exp_m = if cm <= 8 || cm >= 151 || no_paper != 0 {
+                    VA_MCAS_IDENT
+                } else {
+                    (if cs_val == 2 { VA_MCAS_ARGB } else { VA_MCAS_SRGB }) + (cm - u32::from(FILM_MODE0)) * MCAS_STRIDE
+                };
+                if e.r[15] != 0x8008_0180 || !shadow_ok.get() || mcas_src.get() != exp_m {
+                    return Err(format!("MCAS mode {} cs={} no_paper={:#x} failed", cm, cs_val, no_paper));
                 }
-                em.rp
-            });
-            e.set_handler(0x004B_2088, move |em| {
-                let got: [u8; 18] = core::array::from_fn(|i| em.r8(em.r[5] + 0x14 + i as u32));
-                so.set(em.r[4] == 1 && got == sentinel);
-                em.rp
-            });
-            e.run(VA_MCAS_HOOK, 20_000)?;
-            let exp_m = if cm <= 8 || cm >= 151 {
-                VA_MCAS_IDENT
-            } else {
-                (if cs_val == 2 { VA_MCAS_ARGB } else { VA_MCAS_SRGB }) + (cm - u32::from(FILM_MODE0)) * MCAS_STRIDE
-            };
-            if e.r[15] != 0x8008_0180 || !shadow_ok.get() || mcas_src.get() != exp_m {
-                return Err(format!("MCAS mode {} cs={} failed", cm, cs_val));
             }
         }
     }
 
-    for &(cm_v, fx_v, fill_v, cs_v, crop_v) in &[
-        (1u32, 0u32, 0u32, 1u32, 0u32),
-        (8, 0, 0, 2, 1),
-        (22, 7, 2, 2, 2),
-        (124, 1, 0, 2, 3),
-        (198, 6, 3, 2, 4),
-        (3, 0, 0, 1, 5),
+    for &(cm_v, fx_v, fill_v, cs_v, crop_v, np_v) in &[
+        (1u32, 0u32, 0u32, 1u32, 0u32, 0u32),
+        (8, 0, 0, 2, 1, 0),
+        (22, 7, 2, 2, 2, 0),
+        (116, 6, 1, 2, 2, 0x80),
+        (124, 0, 0, 1, 0, 0x80),
+        (124, 1, 0, 2, 3, 0),
+        (198, 6, 3, 2, 4, 0),
+        (3, 0, 0, 1, 5, 0),
     ] {
         let mut e = Emulator::new(s2, DELTA);
         let cmd_va = 0x8008_1000;
         let slot_va = 0x8008_1200;
-        let p1d = (fill_v << 5) | (fx_v << 2) | cs_v;
+        let p1d = np_v | (fill_v << 5) | (fx_v << 2) | cs_v;
         let exp_p1d = p1d | (crop_v << 8);
         e.w8(cmd_va + 5, cm_v as u8);
         e.w8(cmd_va + 6, p1d as u8);
@@ -543,6 +548,21 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     // full-width capture (80x53 pyramid grids), then every fx combo over a 4704x8 strip
     let (big, strip) = (Ycc::synth(FULL_W, FULL_H), Ycc::synth(FULL_W, 8));
     let cm_c = COLOR_TEST_MODE;
+
+    // paper off (bit 7): fast-path bypasses ycc engine when fx=0/fill=0, and suppresses 3d lut even if fx bit 0 is set
+    let no_paper_fast = run_driver(s2, cm_c, 0x80 | 1, &big, None, false)?;
+    if no_paper_fast.call.is_some() {
+        return Err("no_paper (0x80) with fx=0/fill=0 did not bypass ycc engine".into());
+    }
+    let no_paper_3d = run_driver(s2, cm_c, 0x80 | (1 << 2) | 1, &big, None, false)?;
+    if no_paper_3d.call.is_some() {
+        return Err("no_paper (0x80) with only 3D LUT bit set did not skip ycc engine".into());
+    }
+    let no_paper_grain = run_driver(s2, cm_c, 0x80 | (3 << 2) | 1, &big, None, false)?;
+    let np_ctx = no_paper_grain.call.ok_or("no_paper + grain did not invoke ycc engine")?.ctx;
+    if np_ctx[7] != 2 || np_ctx[9] != 0 {
+        return Err(format!("no_paper + 3D + grain: expected fx=2 and lut3d=0, got fx={} lut3d={:#x}", np_ctx[7], np_ctx[9]));
+    }
     let tint = s2[va_off(VA_MODE_META + (cm_c - 9) * 4) + 3];
     let fxs: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
     let strip_res = par_map(&fxs, |&fx| -> Result<(Ycc, u64, (u64, u64)), String> {

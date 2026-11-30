@@ -167,7 +167,7 @@ fn film_menu_osd_golden() {
         fnv = fnv.wrapping_mul(0x0000_0100_0000_01b3);
     }
     println!("arm9 OSD FNV1a64 = {fnv:#018x}");
-    assert_eq!(fnv, 0xbc8b_d9b8_cfc7_996b, "Film menu OSD plane differs from the golden hash");
+    assert_eq!(fnv, 0xfa14_df65_f8ff_322d, "Film menu OSD plane differs from the golden hash");
 
     // Closing Menu via 2D DMA rect fill must clear the menu backdrop back to Live View OSD
     let menu_nz = osd.iter().filter(|&&b| b != 0).count();
@@ -281,11 +281,15 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 24, "expected Portra 400");
 
-    // Open Print Paper (row 1): paper_cls() == 1 must expose all 9 paper choices (Auto + 8 stocks)
+    // open Print Paper (row 1): paper_cls() == 1 exposes 10 choices (Auto, Off, 8 stocks)
     cam.press(Key::Down);
     cam.press(Key::Right);
+    cam.press(Key::Down); // row 1 = Off (9)
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(0xA093_9688), 9, "Print Paper submenu row 1 must select Off (9)");
+    cam.press(Key::Right);
     for _ in 0..5 {
-        cam.press(Key::Down);
+        cam.press(Key::Down); // row 1 -> row 6 = paper 5
     }
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(0xA093_9688), 5, "Print Paper submenu must update NV_COLOR_PAPER to 5");
@@ -734,4 +738,62 @@ fn exp_comp_5ev_dial_and_capture_flow() {
         m_hi[1],
         m_lo[1]
     );
+}
+
+#[test]
+fn live_view_mcas_and_bw_paper_tint_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_COLOR_PAPER: u32 = 0xA093_9688;
+    const NV_BW_PAPER: u32 = 0xA093_968F;
+
+    assert_eq!(cam.screen_id(), 0x15);
+    let lv_std0 = mean_lv_rgb(cam.render_lcd());
+
+    // Vision3 200T (cm 34): switching color negative paper updates 12-sector MCAS + gamma in Live View
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 1); // paper 0: Endura Premier
+    cam.set_color_mode(34);
+    let lv_p0 = mean_lv_rgb(cam.render_lcd());
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 6); // paper 5 (Kodak 2383 with MCAS)
+    cam.set_color_mode(34);
+    let lv_p5 = mean_lv_rgb(cam.render_lcd());
+    let delta_paper = (lv_p0[0] - lv_p5[0]).abs() + (lv_p0[1] - lv_p5[1]).abs() + (lv_p0[2] - lv_p5[2]).abs();
+    assert!(
+        delta_paper > 1.0,
+        "switching negative paper must change live LV preview (p0={lv_p0:?}, p5={lv_p5:?})"
+    );
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 9); // paper off: same base curve/CMCM, MCAS disabled
+    cam.set_color_mode(34);
+    let lv_off = mean_lv_rgb(cam.render_lcd());
+    let delta_off = (lv_p5[0] - lv_off[0]).abs() + (lv_p5[1] - lv_off[1]).abs() + (lv_p5[2] - lv_off[2]).abs();
+    assert!(
+        delta_off > 1.0,
+        "Color Negative Paper Off must disable MCAS in live LV preview (p5={lv_p5:?}, off={lv_off:?})"
+    );
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 0);
+
+    // returning to Standard (cm 0) must restore exact stock LV with zero stale MCAS sector-0 tint
+    cam.set_color_mode(0);
+    let lv_std1 = mean_lv_rgb(cam.render_lcd());
+    let delta_std = (lv_std0[0] - lv_std1[0]).abs() + (lv_std0[1] - lv_std1[1]).abs() + (lv_std0[2] - lv_std1[2]).abs();
+    assert!(
+        delta_std < 0.05,
+        "returning from MCAS film to Standard must restore exact stock LV (before={lv_std0:?}, after={lv_std1:?})"
+    );
+
+    // Kodak Tri-X 400 (cm 39): Neutral Glossy stays neutral grey, Gold Sepia warms LV via B2Y_SET_MONO
+    cam.cpu_mut().w8(NV_BW_PAPER, 1); // Neutral Glossy (0, 0)
+    cam.set_color_mode(39);
+    let lv_neutral = mean_lv_rgb(cam.render_lcd());
+    assert!(
+        (lv_neutral[0] - lv_neutral[2]).abs() < 2.0,
+        "Neutral Glossy B&W LV must stay neutral grey (got {lv_neutral:?})"
+    );
+    cam.cpu_mut().w8(NV_BW_PAPER, 8); // Gold Sepia (-6, +6)
+    cam.set_color_mode(39);
+    let lv_sepia = mean_lv_rgb(cam.render_lcd());
+    assert!(
+        lv_sepia[0] > lv_sepia[2] + 8.0,
+        "Gold Sepia B&W LV must tint warm (R > B + 8, got {lv_sepia:?})"
+    );
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }

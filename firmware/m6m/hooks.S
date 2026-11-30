@@ -257,15 +257,18 @@ fn icon_hook
     pop  {r4, r5, r6, pc}
     hook HOOK_BL, 0xA0042AAE, icon_hook, 0x000422FF
 
-// QS strip 0xA0043E9C (`ldr r1,=iso getter; ldr r0,[r0,#0x14]`): color mode joins ISO on the scrolling strip
+// QS strip 0xA0043E9C: route any >8-row icon menu (ISO, Colour Mode, Grid, Paper, Expo, LUT) to the 8-tile scroll strip
 fn qs_strip_hook
+    ldrh r1, [r0, #0x0A]
     ldr  r0, [r0, #0x14]
-    ldr  r1, =stock_get_cm
-    cmp  r0, r1
+    cmp  r6, #8
+    bls  1f
+    cmp  r1, #0
     beq  1f
-    ldr  r1, =stock_get_iso
-1:  bx   lr
-    .ltorg
+    movs r1, r0
+    bx   lr
+1:  mvns r1, r0
+    bx   lr
     hook HOOK_BL, 0xA0043E9C, qs_strip_hook, 0x49F36940
 
 // QS scroll call 0xA0043EAA: ISO and Colour Mode share QS_STATE+6, clamp foreign scroll before 8-tile loop

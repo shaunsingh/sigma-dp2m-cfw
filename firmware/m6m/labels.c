@@ -264,6 +264,7 @@ static uint8_t *render(const struct cls *c, const char *src) {
 // icon lookup for ids >= ICON_LABEL_L (icon_hook); UI task only, as it shares the stock line buffer
 const struct icon *label_icon(uint32_t id) {
     uint32_t k = (id >> 10) - 1u, i = id & 0x3FFu;
+    if (i == SID_PAPER_AUTO - DP2M_SID0) i += paper_auto_off();
     if (k >= N_CLASSES || i >= dp2m_string_count) return 0;
     if (cache.magic != MAGIC) reset();
     const struct cls *c = &classes[k];

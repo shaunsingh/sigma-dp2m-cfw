@@ -19,7 +19,18 @@
     ldi:8   #150, r0
     cmp     r0, r4
     bgt     use_ident
+    mov     r4, r8
 
+    // bit 7 of packed_1d (paper off) bypasses 12-sector mcas -> identity
+    ld      @(r14, #16), r4
+    extsh   r4
+    ldi:32  #SYM_GET_JOB_1D, r12
+    call    @r12
+    ldi:8   #0x80, r0
+    and     r4, r0
+    bne     use_ident
+
+    mov     r8, r4
     add2    #-9, r4
     lsl     #9, r4
 

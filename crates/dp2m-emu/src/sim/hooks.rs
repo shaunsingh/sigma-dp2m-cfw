@@ -9,8 +9,8 @@ use super::{
     PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name,
 };
 use crate::stock::{
-    ACCEL_X, ACCEL_Y, AE_SENSOR_EV100, B2Y_SET_CHROMA, B2Y_SET_GAMMA, B2Y_SET_MAT, B2Y_SET_MONO,
-    B2Y_SET_SHARP_LUT, CALLOC, DCF_COUNT_IMAGES, DCF_DIR_COUNTS, DCF_GET_CUR, DCF_GET_ENTRY,
+    ACCEL_X, ACCEL_Y, AE_SENSOR_EV100, B2Y_SET_CHROMA, B2Y_SET_GAMMA, B2Y_SET_MAT, B2Y_SET_MCAS,
+    B2Y_SET_MONO, B2Y_SET_SHARP_LUT, CALLOC, DCF_COUNT_IMAGES, DCF_DIR_COUNTS, DCF_GET_CUR, DCF_GET_ENTRY,
     DCF_GET_FILE_INFO, DCF_GET_TOTAL, DCF_READ_JPEG_EXIF, DCF_READ_X3F_EXIF, DCF_SCAN_READY,
     DCF_SET_CUR, DCF_STEP_NEXT, DCF_STEP_PREV, DCF_SYNC_CUR, DIAG_LOG_A, DIAG_LOG_B, DLY_TSK,
     DMA_2D_COPY, DMA_2D_COPY_MODE, DMA_MEM_COPY, DMA_RECT_FILL, FREE, GET_LV_CC7, GET_LV_CCN,
@@ -265,6 +265,24 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
                 };
             }
             st.borrow_mut().b2y_mat = m;
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(B2Y_SET_MCAS, move |c| {
+            let en = c.r[0] != 0;
+            let ptr = c.r[1];
+            let mut s = st.borrow_mut();
+            s.b2y_mcas_en = en;
+            if en && ptr != 0 {
+                for sec in 0..12 {
+                    let base = ptr + 0x40 + (sec as u32) * 0x1E;
+                    for k in 0..9 {
+                        s.b2y_mcas[sec][k] = c.r16_be(base + (k as u32) * 2) as i16 as i32;
+                    }
+                }
+            }
             HookAction::Return(Some(0))
         });
     }

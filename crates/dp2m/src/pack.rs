@@ -272,6 +272,39 @@ fn interp_4096(x: f64, lut: &[u8; 4096]) -> f64 {
     (lut[i0] as f64) * (1.0 - frac) + (lut[i0 + 1] as f64) * frac
 }
 
+pub fn pack_lv_mcas_q7(mck_q10: &[i16; 108]) -> [i8; 72] {
+    let mut out = [0i8; 72];
+    let mut dst = 0;
+    for s in 0..12 {
+        let base = s * 9;
+        for r in 0..3 {
+            for c in 0..3 {
+                if c == r {
+                    continue;
+                }
+                let q = rint_even((mck_q10[base + r * 3 + c] as f64) / 8.0).clamp(-128.0, 127.0) as i8;
+                out[dst] = q;
+                dst += 1;
+            }
+        }
+    }
+    out
+}
+
+// mean signed (cb, cr) offset over midtones Y=32..=224 for B2Y flat mono toning
+pub fn bw_paper_tint(toner_cb_cr: &[u8; 512]) -> [i8; 2] {
+    let (mut cb, mut cr) = (0i32, 0i32);
+    for y in 32..=224 {
+        cb += toner_cb_cr[y * 2] as i8 as i32;
+        cr += toner_cb_cr[y * 2 + 1] as i8 as i32;
+    }
+    let n = (224 - 32 + 1) as f64;
+    [
+        rint_even((cb as f64) / n).clamp(-128.0, 127.0) as i8,
+        rint_even((cr as f64) / n).clamp(-128.0, 127.0) as i8,
+    ]
+}
+
 pub fn build_mcas_struct(mck_q10: &[i16; 108], stock_mcb: &[u8], stock_mcid: &[u8]) -> [u8; 0x1AE] {
     let mut buf = [0u8; 0x1AE];
     buf[0x000..0x014].copy_from_slice(&stock_mcid[0..20]);

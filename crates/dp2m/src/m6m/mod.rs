@@ -31,9 +31,11 @@ const REGIONS: &[(&str, u32, u32)] = &[
     // factory service menus 0x18..0x22 + their submenus; menu 0xA3 at 0xA07EDC0C stays
     ("MENU", 0xA07E_C9CC, 0xA07E_DC0C),
     // verified zero-xref stock-orphan code runs outside 0xA0070000..0xA00B8000:
-    // the D2AP applet loader (applet.c) and the overlay code that does not fit in CODE
+    // the D2AP applet loader (applet.c), overlay code, and 12-sector LV MCAS tables
     ("APPLET", 0xA002_A834, 0xA002_B5E0),
     ("LVCODE", 0xA014_0CB0, 0xA014_15B0),
+    // uncalled fj_gpio_select_ex..fj_gpio_get_pud_enable_ex HAL fns (0 external callers/branches/ptrs)
+    ("MCAS", 0xA010_A4B0, 0xA010_E038),
 ];
 // unreferenced SDRAM between the uITRON task stacks (0xA1B5717C) and the OSD planes (0xA2130000)
 const RAM: (u32, u32) = (0xA1C0_0000, 0xA1E0_0000);

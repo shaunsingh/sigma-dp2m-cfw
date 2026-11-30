@@ -18,6 +18,8 @@ const LV_DIRTY: (u32, u32) = (0xA07B_1398, 0xA07B_139C);
 const LV_CMCM: u32 = 1;
 const LV_MONO_Q7: u32 = 2;
 const LV_KNOTS: u32 = 4;
+const LV_MCAS: u32 = 8;
+const LV_TINT: u32 = 16;
 const PAGE_RESET: u32 = 0xA005_8A0A;
 const PAGE_LIST: u32 = 0xA07F_230E;
 const MN_SWITCH_SETUP: u32 = 0xA014_8CE4;
@@ -67,6 +69,9 @@ fn packed_of(f: &FilmEntry, nv: &HashMap<&str, u32>) -> u32 {
         return f.packed;
     }
     let p = nv.get(paper_nv(f.paper_cls)).copied().unwrap_or(0);
+    if p == 9 && (f.paper_cls == 1 || f.paper_cls == 2) {
+        return f.packed + f.off_paper;
+    }
     f.packed + if (1..=8).contains(&p) { p - 1 } else { f.auto_paper }
 }
 
@@ -429,25 +434,53 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
 
     let strs = &b.catalog.strings;
     r.eq(b.img.u32(b.sym("dp2m_string_count")), strs.len() as u32, "dp2m_string_count = catalog.c");
-    let (sid0, title) = (stock::STOCK_SIDS, b.cat("SID_PAPER_TITLE"));
+    let (sid0, title, auto_sid) = (stock::STOCK_SIDS, b.cat("SID_PAPER_TITLE"), b.cat("SID_PAPER_AUTO"));
     let mut bad = Vec::new();
     for (i, s) in strs.iter().enumerate() {
         let sid = sid0 + i as u32;
-        let exp = if sid == title { &strs[i + 1] } else { s };
         for lang in [0u32, 1, 16] {
-            if m.ui_string(sid, lang)?.as_deref() != Some(exp.as_str()) {
+            if m.ui_string(sid, lang)?.as_deref() != Some(s.as_str()) {
                 bad.push((sid, lang));
             }
         }
     }
     r.eq(bad, vec![], format!("UI string lookup of all {} dp2m strings (languages 0, 1, 16)", strs.len()));
 
-    for cls in 0..4u32 {
-        let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls).map_or(0, |f| f.cm);
+    let exp_titles = ["Print Paper", "Print Paper", "Darkroom Paper", "LUT Slot"];
+    for (cls, exp) in exp_titles.iter().enumerate() {
+        let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls as u32).map_or(0, |f| f.cm);
         m.w8(stock::NV_CM, cm as u8);
-        let exp = &strs[(title - sid0 + 1 + cls) as usize];
-        r.eq(m.ui_string(title, 0)?, Some(exp.clone()), format!("paper title for cm {cm} (class {cls})"));
+        r.eq(m.ui_string(title, 0)?, Some((*exp).to_owned()), format!("paper title for cm {cm} (class {cls}) -> {exp}"));
     }
+
+    let auto_base = (auto_sid - sid0) as usize;
+    let mut bad_auto = Vec::new();
+    for f in &b.catalog.films {
+        m.w8(stock::NV_CM, f.cm as u8);
+        let exp_idx = if (1..=3).contains(&f.paper_cls) {
+            auto_base + 1 + ((f.paper_cls - 1) * 8 + f.auto_paper) as usize
+        } else {
+            auto_base
+        };
+        let exp = strs[exp_idx].as_str();
+        if m.ui_string(auto_sid, 0)?.as_deref() != Some(exp) {
+            bad_auto.push((f.cm, exp.to_owned()));
+        }
+    }
+    r.eq(bad_auto, vec![], format!("SID_PAPER_AUTO resolves to active film auto paper for all {} films", b.catalog.films.len()));
+    let v3_bad: Vec<_> = b
+        .catalog
+        .films
+        .iter()
+        .filter(|f| strs[(f.cm - 9) as usize].starts_with("Vision3 "))
+        .filter_map(|f| {
+            let name = &strs[(f.cm - 9) as usize];
+            m.w8(stock::NV_CM, f.cm as u8);
+            let got = m.ui_string(auto_sid, 0).ok().flatten();
+            (f.auto_paper != 6 || got.as_deref() != Some("Auto: Kodak 2393")).then_some((name.clone(), f.auto_paper, got))
+        })
+        .collect();
+    r.eq(v3_bad, vec![], "all Vision3 stocks default to Kodak 2393 (auto_paper=6, Auto: Kodak 2393)");
     m.load_nv_defaults();
 
     let mut diff = Vec::new();
@@ -864,6 +897,39 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         }
     }
     r.eq(bad_p1d, vec![], "cmd[6] = colorspace | (3d | grain<<1 | halation<<2) << 2 | fill << 5 (128 combos)");
+    if let Some(nf) = b.catalog.films.iter().find(|f| f.paper_cls == 1) {
+        let mut bad_off = Vec::new();
+        for e in 0..2u32 {
+            for g in 0..2u32 {
+                for h in 0..2u32 {
+                    for fill in 0..4u32 {
+                        let mut nv = zero.clone();
+                        nv.insert("color_paper", 9);
+                        nv.insert("engine", e);
+                        nv.insert("grain", g);
+                        nv.insert("halation", h);
+                        nv.insert("fill", fill);
+                        let (got_cm, got_p1d) = pack(nf.cm, 1, &nv)?;
+                        let exp_cm = (nf.packed + nf.off_paper) as u8;
+                        // paper off sets bit 7 (no MCAS) and clears fx bit 0 (3D LUT) while keeping grain/halation/fill
+                        let exp_p1d = (1u32 | (((g << 1) | (h << 2)) << 2) | (fill << 5) | 0x80) as u8;
+                        if got_cm != exp_cm || got_p1d != exp_p1d {
+                            bad_off.push((e, g, h, fill, got_cm, got_p1d));
+                        }
+                    }
+                }
+            }
+        }
+        // non-negative film must not set bit 7 even when NV_COLOR_PAPER == 9
+        let mut nv = zero.clone();
+        nv.insert("color_paper", 9);
+        nv.insert("engine", 1);
+        let non_neg_p1d = pack(f0.cm, 1, &nv)?.1;
+        r.check(
+            bad_off.is_empty() && non_neg_p1d == (1 | (1 << 2)),
+            "color negative Paper Off (9): cmd[5]=off_base, cmd[6] sets bit 7 and clears 3D LUT (non-negative unaffected)",
+        );
+    }
     r.eq(regs_bad, vec![], "IPC hook keeps live r1 (1.0f) and returns r0 = 0");
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {
@@ -1032,14 +1098,20 @@ fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
 
 fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result<(), String> {
     let qv_fn = b.sym("qv_crop_fill");
-    for site in [0xA003_4DD6u32, 0xA016_60D4, 0xA016_61DC, 0xA016_6334, 0xA016_640E] {
-        r.eq(b.img.bl_target(site), Some(qv_fn), format!("BL @ {site:#x} -> qv_crop_fill"));
+    for site in [0xA003_4DD6u32, 0xA016_60D4] {
+        r.eq(b.img.bl_target(site), Some(qv_fn), format!("BL @ {site:#x} -> qv_crop_fill (post-capture QV)"));
     }
-    r.eq(
-        b.img.bl_target(0xA005_297E),
-        Some(b.sym("pb_hires_resize")),
-        "BL @ 0xA005297E -> pb_hires_resize",
-    );
+    // live view frame renderers keep stock_qv_black so LV stays translucent via draw_mask
+    for site in [0xA016_61DCu32, 0xA016_6334, 0xA016_640E] {
+        r.eq(b.img.bl_target(site), Some(0xA003_362C), format!("BL @ {site:#x} -> stock_qv_black (LV untouched)"));
+    }
+    for site in [0xA005_297Eu32, 0xA005_3F9E] {
+        r.eq(
+            b.img.bl_target(site),
+            Some(b.sym("pb_hires_resize")),
+            format!("BL @ {site:#x} -> pb_hires_resize"),
+        );
+    }
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
@@ -1287,6 +1359,86 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         && (resizes.borrow()[0].4 & 15) == 0
         && (resizes.borrow()[0].5 & 15) == 0;
     r.check(s656_ok, "pb_hires_resize stride=656 aligns oy to 4 so chroma ptrs stay 16 B aligned");
+
+    // playback zoom resampler (0xA0053F9E): 1280x832 zoom box w/ stride=1600
+    let zm_y = 0xA260_0000u32;
+    let zm_cb = 0xA280_0000u32;
+    let zm_cr = 0xA290_0000u32;
+    let zm_st = 1600u32;
+    let zm_cst = zm_st / 2;
+
+    // stock 3:2 in rounded-to-32 zoom box passes straight through (within 6.25% tolerance)
+    clears.borrow_mut().clear();
+    resizes.borrow_mut().clear();
+    write_desc(&mut m, src_d, 4704, 3136, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
+    write_desc(&mut m, dst_d, 1280, 832, zm_st as u16, 1280, zm_y, zm_cb, zm_cr);
+    m.run_slice(0xA005_3F9E, 0xA005_3FA2, 500_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    r.eq(
+        (m.cpu.r[0], clears.borrow().len(), resizes.borrow().clone()),
+        (0, 0, vec![(1280, 832, 1280, zm_y, zm_cb, zm_cr)]),
+        "pb_hires_resize zoom 3:2 passthrough (1280x832)",
+    );
+
+    // 21:9 letterbox and 7:6 pillarbox (32B-aligned ox, margin-only clear) via zoom hook 0xA0053F9E
+    let zm_y_fill = vec![0x77u8; (zm_st * 832) as usize];
+    let zm_cb_fill = vec![0x33u8; (zm_cst * 416) as usize];
+    let zm_cr_fill = vec![0xCCu8; (zm_cst * 416) as usize];
+    for (sw, sh, exp_fw, exp_fh, exp_ox, exp_oy, label) in [
+        (4704u16, 2016u16, 1280u16, 548u16, 0u32, 142u32, "zoom 21:9"),
+        (3648, 3136, 968, 832, 160, 0, "zoom 7:6"),
+    ] {
+        m.wr(zm_y, &zm_y_fill);
+        m.wr(zm_cb, &zm_cb_fill);
+        m.wr(zm_cr, &zm_cr_fill);
+        clears.borrow_mut().clear();
+        resizes.borrow_mut().clear();
+        write_desc(&mut m, src_d, sw, sh, sw, sw, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
+        write_desc(&mut m, dst_d, 1280, 832, zm_st as u16, 1280, zm_y, zm_cb, zm_cr);
+        m.run_slice(0xA005_3F9E, 0xA005_3FA2, 80_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+        let rc = m.cpu.r[0];
+        let restored = (
+            m.u16(dst_d),
+            m.u16(dst_d + 2),
+            m.u32(dst_d + 8),
+            m.u32(dst_d + 12),
+            m.u32(dst_d + 16),
+        ) == (1280, 832, zm_y, zm_cb, zm_cr);
+        let call_ok = clears.borrow().is_empty()
+            && resizes.borrow().len() == 1
+            && resizes.borrow()[0].0 == exp_fw
+            && resizes.borrow()[0].1 == exp_fh
+            && resizes.borrow()[0].3 == zm_y + exp_oy * zm_st + exp_ox
+            && resizes.borrow()[0].4 == zm_cb + (exp_oy / 2) * zm_cst + exp_ox / 2
+            && resizes.borrow()[0].5 == zm_cr + (exp_oy / 2) * zm_cst + exp_ox / 2;
+        let exp_y: Vec<u8> = (0..exp_fw as usize).map(|x| (0x10 + (x & 0x7F)) as u8).collect();
+        let exp_cb: Vec<u8> = (0..(exp_fw / 2) as usize).map(|x| (0x20 + (x & 0x3F)) as u8).collect();
+        let exp_cr: Vec<u8> = (0..(exp_fw / 2) as usize).map(|x| (0xA0 + (x & 0x3F)) as u8).collect();
+        let row_eq = |m: &Machine, addr: u32, exp: &[u8]| exp.iter().enumerate().all(|(i, &b)| m.u8(addr + i as u32) == b);
+        let last_y = exp_oy + exp_fh as u32 - 1;
+        let last_c = (exp_oy + exp_fh as u32) / 2 - 1;
+        let img_ok = row_eq(&m, zm_y + exp_oy * zm_st + exp_ox, &exp_y)
+            && row_eq(&m, zm_y + last_y * zm_st + exp_ox, &exp_y)
+            && row_eq(&m, zm_cb + (exp_oy / 2) * zm_cst + exp_ox / 2, &exp_cb)
+            && row_eq(&m, zm_cr + (exp_oy / 2) * zm_cst + exp_ox / 2, &exp_cr)
+            && row_eq(&m, zm_cb + last_c * zm_cst + exp_ox / 2, &exp_cb)
+            && row_eq(&m, zm_cr + last_c * zm_cst + exp_ox / 2, &exp_cr);
+        let bars_ok = if exp_oy > 0 {
+            let by = exp_oy + exp_fh as u32;
+            m.u8(zm_y) == 0 && m.u8(zm_y + (exp_oy - 1) * zm_st + 1279) == 0
+                && m.u8(zm_y + by * zm_st) == 0 && m.u8(zm_y + 831 * zm_st + 1279) == 0
+                && m.u8(zm_cb) == 0x80 && m.u8(zm_cr + (by / 2) * zm_cst + 639) == 0x80
+        } else {
+            let rx = exp_ox + exp_fw as u32;
+            m.u8(zm_y) == 0 && m.u8(zm_y + exp_ox - 1) == 0
+                && m.u8(zm_y + rx) == 0 && m.u8(zm_y + 831 * zm_st + 1279) == 0
+                && m.u8(zm_cb) == 0x80 && m.u8(zm_cb + exp_ox / 2 - 1) == 0x80
+                && m.u8(zm_cr + rx / 2) == 0x80 && m.u8(zm_cr + 415 * zm_cst + 639) == 0x80
+        };
+        r.check(
+            rc == 0 && restored && call_ok && img_ok && bars_ok,
+            format!("pb_hires_resize {label} ({sw}x{sh} -> {exp_fw}x{exp_fh} @ {exp_ox},{exp_oy})"),
+        );
+    }
     Ok(())
 }
 
@@ -1294,8 +1446,40 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
 enum LvCall {
     Gamma(u32, Vec<u8>),
     Mono(u32, u32),
+    MonoTint(u8, i8, i8),
+    Mcas(u32, Vec<u8>),
     Cmcm(u32, u32),
     Mat([u16; 14]),
+}
+
+fn expected_mcas_buf(q7: Option<&[i8; 72]>) -> Vec<u8> {
+    const MCID: [u8; 20] = [0, 1, 2, 3, 3, 3, 4, 5, 6, 6, 6, 7, 8, 9, 9, 9, 10, 11, 0, 0];
+    const MCYC: [u16; 6] = [0x01D5, 0x01AB, 0x0080, 0x0080, 0x0195, 0x01EB];
+    const MCB4: [u16; 4] = [0x0800, 0x0512, 0x02ED, 0x02ED];
+    let mut buf = vec![0u8; 0x1A8];
+    buf[0..20].copy_from_slice(&MCID);
+    for (i, &w) in MCYC.iter().enumerate() {
+        buf[0x14 + i * 2..0x16 + i * 2].copy_from_slice(&w.to_be_bytes());
+    }
+    for i in 0..16 {
+        buf[0x20 + i * 2..0x22 + i * 2].copy_from_slice(&MCB4[i & 3].to_be_bytes());
+    }
+    for s in 0..12 {
+        let base = 0x40 + s * 30;
+        let m: [i16; 9] = if let Some(q) = q7 {
+            let p = &q[s * 6..s * 6 + 6];
+            let (o0, o1) = (p[0] as i16 * 8, p[1] as i16 * 8);
+            let (o2, o3) = (p[2] as i16 * 8, p[3] as i16 * 8);
+            let (o4, o5) = (p[4] as i16 * 8, p[5] as i16 * 8);
+            [1024 - o0 - o1, o0, o1, o2, 1024 - o2 - o3, o3, o4, o5, 1024 - o4 - o5]
+        } else {
+            [1024, 0, 0, 0, 1024, 0, 0, 0, 1024]
+        };
+        for (k, &v) in m.iter().enumerate() {
+            buf[base + k * 2..base + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+        }
+    }
+    buf
 }
 
 fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
@@ -1306,6 +1490,17 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     ] {
         r.eq(b.img.bl_target(site), Some(b.sym(name)), format!("BL @ {site:#x} -> {name}"));
     }
+
+    // verify generated ROM tables match catalog.c byte-for-byte
+    let mcas_va = b.sym("dp2m_lv_mcas");
+    let mcas_rom = b.img.rd(mcas_va, b.catalog.lv_mcas.len() * 72);
+    let mcas_exp: Vec<u8> = b.catalog.lv_mcas.iter().flat_map(|q| q.iter().map(|&v| v as u8)).collect();
+    r.eq(mcas_rom, mcas_exp.as_slice(), format!("dp2m_lv_mcas ({} x 72 B) matches catalog.c", b.catalog.lv_mcas.len()));
+    let tint_va = b.sym("dp2m_bw_tint");
+    let tint_rom = b.img.rd(tint_va, b.catalog.bw_tints.len() * 2);
+    let tint_exp: Vec<u8> = b.catalog.bw_tints.iter().flat_map(|t| [t[0] as u8, t[1] as u8]).collect();
+    r.eq(tint_rom, tint_exp.as_slice(), "dp2m_bw_tint (8 x 2 B) matches catalog.c");
+
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let calls: Rc<RefCell<Vec<LvCall>>> = Rc::new(RefCell::new(Vec::new()));
@@ -1318,6 +1513,24 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             cpu.read_bytes(p, &mut buf);
             c.borrow_mut().push(LvCall::Gamma(p, buf));
             None
+        });
+    }
+    {
+        let c = calls.clone();
+        m.stub_on(b.sym("stock_b2y_set_mcas"), move |cpu| {
+            let (en, p) = (cpu.r[0], cpu.r[1]);
+            let mut buf = vec![0u8; 0x1A8];
+            cpu.read_bytes(p, &mut buf);
+            c.borrow_mut().push(LvCall::Mcas(en, buf));
+            Some(0)
+        });
+    }
+    {
+        let c = calls.clone();
+        m.stub_on(b.sym("stock_b2y_set_mono"), move |cpu| {
+            let p = cpu.r[0];
+            c.borrow_mut().push(LvCall::MonoTint(cpu.r8(p + 1), cpu.r8(p + 6) as i8, cpu.r8(p + 7) as i8));
+            Some(0)
         });
     }
     {
@@ -1358,7 +1571,8 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     }
 
     let empty = HashMap::new();
-    let look = |f: &FilmEntry| &b.catalog.looks[(packed_of(f, &empty) - FILM_MODE0) as usize];
+    let look_packed = |p: u32| &b.catalog.looks[(p - FILM_MODE0) as usize];
+    let look = |f: &FilmEntry| look_packed(packed_of(f, &empty));
     let call_lv = |m: &mut Machine, fn_name: &str, args: &[u32]| -> Result<Vec<LvCall>, String> {
         calls.borrow_mut().clear();
         m.call(b.sym(fn_name), args)?;
@@ -1371,10 +1585,12 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     let gbuf = b.sym("gamma_buf");
     let kf = b.catalog.films.iter().find(|f| look(f).flags & LV_KNOTS != 0).unwrap();
     let curve = expand_knots(&look(kf).knots);
+    let kf_mcas = expected_mcas_buf(Some(&b.catalog.lv_mcas[look(kf).aux as usize]));
+    let ident_mcas = expected_mcas_buf(None);
 
     // Dirty-.bss boot regression: before lv_gamma_hook runs, nonzero garbage in payload .bss
-    // (including lut = 0xDEADBEEF) must NOT fool lv_mono_hook into dereferencing gamma.lut,
-    // and labels_boot must clear stale GAMMA_MAGIC retained across warm power cycles.
+    // (including lut = 0xDEADBEEF) must NOT fool lv_mono_hook into dereferencing gamma.lut or
+    // resetting MCAS, and labels_boot must clear stale magic retained across warm power cycles.
     {
         let gamma_sym = b.sym_info("gamma");
         m.wr(gamma_sym.va(), &vec![0xFFu8; gamma_sym.size as usize]);
@@ -1383,43 +1599,178 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         r.eq(
             call_lv(&mut m, "lv_mono_hook", &[1, 0])?,
             vec![LvCall::Mono(1, 0)],
-            "dirty .bss (0xFF) before lv_gamma_hook: lv_mono_hook compares full 32-bit magic and skips garbage lut",
+            "dirty .bss (0xFF) before lv_gamma_hook: lv_mono_hook skips garbage lut & inactive MCAS",
         );
         m.w32(gamma_sym.va(), 0x474D_4131);
         m.w32(gamma_sym.va() + 4, lut);
         m.w32(gamma_sym.va() + 8, 0x400);
+        m.w32(gamma_sym.va() + 16, 0x4D43_4153);
         m.stub_on(b.sym("stock_disp_init"), |_| None);
         m.call(b.sym("labels_boot"), &[])?;
         r.eq(
-            m.u32(gamma_sym.va()),
-            0,
-            "labels_boot resets gamma.magic across warm reboots",
+            (m.u32(gamma_sym.va()), m.u32(gamma_sym.va() + 16)),
+            (0, 0),
+            "labels_boot resets gamma.magic and mcas_magic across warm reboots",
         );
     }
 
     m.w8(stock::NV_CM, 0);
-    r.eq(call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?, vec![LvCall::Gamma(lut, stock_lut.clone())], "gamma hook, stock color mode: stock LUT");
+    r.eq(call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?, vec![LvCall::Gamma(lut, stock_lut.clone())], "gamma hook, stock color mode: stock LUT, no MCAS");
     m.w8(stock::NV_CM, kf.cm as u8);
-    r.eq(call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?, vec![LvCall::Gamma(gbuf, curve.clone())], format!("gamma hook, film cm {}: expanded film knots", kf.cm));
+    r.eq(
+        call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
+        vec![LvCall::Gamma(gbuf, curve.clone()), LvCall::Mcas(1, kf_mcas.clone())],
+        format!("gamma hook, film cm {}: expanded knots + 12-sector MCAS", kf.cm),
+    );
     m.w8(stock::NV_CM, 0);
-    call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?;
+    r.eq(
+        call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
+        vec![LvCall::Gamma(lut, stock_lut.clone()), LvCall::Mcas(1, ident_mcas.clone()), LvCall::Mcas(0, ident_mcas.clone())],
+        "gamma hook back to stock: stock LUT + identity MCAS reset + MCID clear",
+    );
     let mono_cm = if kf.mono != 0 { 2 } else { 3 };
     r.eq(
         call_lv(&mut m, "lv_mono_hook", &[1, kf.cm])?,
-        vec![LvCall::Mono(1, mono_cm), LvCall::Gamma(gbuf, curve)],
-        format!("color mode 0 -> {}: mono routing + gamma re-applied", kf.cm),
+        vec![LvCall::Mono(1, mono_cm), LvCall::Gamma(gbuf, curve), LvCall::Mcas(1, kf_mcas)],
+        format!("color mode 0 -> {}: mono routing + gamma + MCAS applied", kf.cm),
     );
-    r.eq(call_lv(&mut m, "lv_mono_hook", &[1, kf.cm])?, vec![LvCall::Mono(1, mono_cm)], "same color mode: gamma not re-applied");
+    r.eq(call_lv(&mut m, "lv_mono_hook", &[1, kf.cm])?, vec![LvCall::Mono(1, mono_cm)], "same color mode: gamma & MCAS not re-applied");
     r.eq(
         call_lv(&mut m, "lv_mono_hook", &[1, 0])?,
-        vec![LvCall::Mono(1, 0), LvCall::Gamma(lut, stock_lut)],
-        format!("color mode {} -> 0: stock gamma restored", kf.cm),
+        vec![LvCall::Mono(1, 0), LvCall::Gamma(lut, stock_lut.clone()), LvCall::Mcas(1, ident_mcas.clone()), LvCall::Mcas(0, ident_mcas.clone())],
+        format!("color mode {} -> 0: stock gamma & identity MCAS restored", kf.cm),
     );
+    r.eq(
+        call_lv(&mut m, "lv_mono_hook", &[1, 0])?,
+        vec![LvCall::Mono(1, 0)],
+        "stock mode steady state: MCAS stays idle",
+    );
+
+    // color negative paper switch updates both 18-knot gamma and 12-sector MCAS live
+    if let Some(nf) = b.catalog.films.iter().find(|f| f.paper_cls == 1) {
+        let nv_cp = stock::NV_BLOCK + 0x04;
+        m.w8(nv_cp, 1); // paper 0
+        let p0 = nf.packed;
+        let l0 = look_packed(p0);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
+            vec![
+                LvCall::Mono(1, 3),
+                LvCall::Gamma(gbuf, expand_knots(&l0.knots)),
+                LvCall::Mcas(1, expected_mcas_buf(Some(&b.catalog.lv_mcas[l0.aux as usize]))),
+            ],
+            format!("negative cm {} paper 0: gamma + paper-0 MCAS", nf.cm),
+        );
+        m.w8(nv_cp, 2); // paper 1
+        let p1 = nf.packed + 1;
+        let l1 = look_packed(p1);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
+            vec![
+                LvCall::Mono(1, 3),
+                LvCall::Gamma(gbuf, expand_knots(&l1.knots)),
+                LvCall::Mcas(1, expected_mcas_buf(Some(&b.catalog.lv_mcas[l1.aux as usize]))),
+            ],
+            format!("negative cm {} paper 0 -> 1: live gamma + MCAS paper switch", nf.cm),
+        );
+        // same packed mode (off_paper) toggling MCAS on -> Off (9) -> on again must invalidate gamma.applied
+        m.w8(nv_cp, nf.off_paper as u8 + 1);
+        let l_off = look_packed(nf.packed + nf.off_paper);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
+            vec![
+                LvCall::Mono(1, 3),
+                LvCall::Gamma(gbuf, expand_knots(&l_off.knots)),
+                LvCall::Mcas(1, expected_mcas_buf(Some(&b.catalog.lv_mcas[l_off.aux as usize]))),
+            ],
+            format!("negative cm {} explicit base paper {}: gamma + MCAS on", nf.cm, nf.off_paper),
+        );
+        m.w8(nv_cp, 9); // paper off: same packed base curve, disables MCAS without rewriting gamma
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
+            vec![
+                LvCall::Mono(1, 3),
+                LvCall::Mcas(1, ident_mcas.clone()),
+                LvCall::Mcas(0, ident_mcas.clone()),
+            ],
+            format!("negative cm {} Paper Off (9): keeps base gamma, disables MCAS", nf.cm),
+        );
+        // steady state with paper off: no redundant gamma/MCAS calls
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
+            vec![LvCall::Mono(1, 3)],
+            format!("negative cm {} Paper Off (9) steady state: MCAS stays idle", nf.cm),
+        );
+        // lv_gamma_hook with paper off keeps MCAS disabled
+        m.w8(stock::NV_CM, nf.cm as u8);
+        r.eq(
+            call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
+            vec![LvCall::Gamma(gbuf, expand_knots(&l_off.knots))],
+            format!("negative cm {} lv_gamma_hook under Paper Off (9): gamma only, no MCAS", nf.cm),
+        );
+        m.w8(stock::NV_CM, 0);
+        // switching back from paper off -> explicit base paper re-enables MCAS without rewriting gamma
+        m.w8(nv_cp, nf.off_paper as u8 + 1);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
+            vec![
+                LvCall::Mono(1, 3),
+                LvCall::Mcas(1, expected_mcas_buf(Some(&b.catalog.lv_mcas[l_off.aux as usize]))),
+            ],
+            format!("negative cm {} Paper Off -> base paper {}: MCAS re-enabled", nf.cm, nf.off_paper),
+        );
+        m.w8(nv_cp, 0);
+        // return to stock so subsequent checks start clean
+        call_lv(&mut m, "lv_mono_hook", &[1, 0])?;
+    }
+
+    // B&W silver paper toning: neutral papers keep stock mono (0,0), toned papers write (cb,cr) via B2Y_SET_MONO
+    if let Some(bf) = b.catalog.films.iter().find(|f| f.paper_cls == 2) {
+        let nv_bp = stock::NV_BLOCK + 0x0B;
+        m.w8(nv_bp, 1); // paper 0: Neutral Glossy (0, 0)
+        let l0 = look_packed(bf.packed);
+        r.eq(l0.flags & LV_TINT, 0, "B&W paper 0 (Neutral Glossy) leaves LV_TINT clear");
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?,
+            vec![LvCall::Mono(1, 2), LvCall::Gamma(gbuf, expand_knots(&l0.knots))],
+            format!("B&W cm {} paper 0 (neutral): no extra tint call", bf.cm),
+        );
+        m.w8(nv_bp, 8); // paper 7: Gold Sepia (non-zero tint)
+        let l7 = look_packed(bf.packed + 7);
+        let t7 = b.catalog.bw_tints[7];
+        r.check(l7.flags & LV_TINT != 0 && l7.aux == 7 && (t7[0] != 0 || t7[1] != 0), "B&W paper 7 (Gold Sepia) sets LV_TINT with non-zero (cb, cr)");
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?,
+            vec![LvCall::Mono(1, 2), LvCall::MonoTint(1, t7[0], t7[1]), LvCall::Gamma(gbuf, expand_knots(&l7.knots))],
+            format!("B&W cm {} paper 7 (Gold Sepia): B2Y mono tint ({}, {}) + gamma", bf.cm, t7[0], t7[1]),
+        );
+        // same toned paper refreshes tint after stock_lv_mono clears it, without rewriting gamma
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?,
+            vec![LvCall::Mono(1, 2), LvCall::MonoTint(1, t7[0], t7[1])],
+            "B&W toned paper steady state: re-applies tint without rewriting gamma",
+        );
+        // paper Off (9) forces neutral base film (paper 0, untoned)
+        m.w8(nv_bp, 9);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?,
+            vec![LvCall::Mono(1, 2), LvCall::Gamma(gbuf, expand_knots(&l0.knots))],
+            format!("B&W cm {} paper Off (9): reverts to neutral base with no tint", bf.cm),
+        );
+        m.w8(nv_bp, 0);
+        call_lv(&mut m, "lv_mono_hook", &[1, 0])?;
+    }
+
     r.eq(call_lv(&mut m, "lv_cmcm_hook", &[1, 0])?, vec![LvCall::Cmcm(1, 0)], "CMCM hook, stock color mode: stock path");
     let cf = b.catalog.films.iter().find(|f| f.cm == 13).unwrap();
     let official_teal = [1092, 59, -127, 257, 392, 375, -17, -43, 1084];
     r.eq(look(cf).cmcm, official_teal, "Teal & Orange LV uses official DP2Q CMCM entry 10 in Q10");
-    r.eq(look(cf).flags, LV_CMCM, "Teal & Orange LV enables CMCM without mono weights or gamma knots");
+    r.eq(look(cf).flags, LV_CMCM | LV_MCAS, "Teal & Orange LV enables CMCM + MCAS without mono weights or gamma knots");
+    r.eq(
+        call_lv(&mut m, "lv_mono_hook", &[1, cf.cm])?,
+        vec![LvCall::Mono(1, 3), LvCall::Gamma(lut, stock_lut), LvCall::Mcas(1, expected_mcas_buf(Some(&b.catalog.lv_mcas[0])))],
+        "Teal & Orange LV programs dp2q_to_mcas without gamma knots",
+    );
     for (mode, cc) in [(7u32, &cc7), (1, &ccn)] {
         let exp = lv_matrix(&look(cf).cmcm, look(cf).flags, cc);
         r.eq(call_lv(&mut m, "lv_cmcm_hook", &[mode, cf.cm])?, vec![LvCall::Mat(exp)], format!("CMCM hook, film cm {}, LV mode {mode}: q10 film x live q7", cf.cm));
@@ -1427,6 +1778,53 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     if let Some(mf) = b.catalog.films.iter().find(|f| look(f).flags & LV_MONO_Q7 != 0) {
         let exp = lv_matrix(&look(mf).cmcm, look(mf).flags, &ccn);
         r.eq(call_lv(&mut m, "lv_cmcm_hook", &[1, mf.cm])?, vec![LvCall::Mat(exp)], format!("CMCM hook, mono film cm {}: direct q7 weights", mf.cm));
+    }
+
+    // execute unmodified stock ARM B2Y drivers (Im_B2Y_Ctrl_Multi_Axis + Im_B2Y_Ctrl_Tone) against virtual MMIO
+    {
+        let mut hw = Machine::new(&b.img, 0);
+        hw.stub_on(b.sym("stock_lv_mono"), |_| None);
+        hw.stub_on(b.sym("stock_b2y_set_gamma"), |_| None);
+        let hw_lut = lut;
+        hw.w8(stock::NV_CM, 0);
+        hw.call(b.sym("lv_gamma_hook"), &[0, hw_lut, 0x400])?;
+
+        // Teal & Orange -> programs MCYC, MCB, MCID, and all 12 Q12 MCK sectors in B2Y MMIO
+        hw.call(b.sym("lv_mono_hook"), &[1, cf.cm])?;
+        let mcyc: Vec<u16> = (0..6).map(|i| hw.cpu.r16(0x6002_0506 + i * 2)).collect();
+        r.eq(mcyc, vec![0x01D5, 0x01AB, 0x0080, 0x0080, 0x0195, 0x01EB], "stock ARM Im_B2Y_Ctrl_Multi_Axis writes BT.601 MCYC MMIO");
+        let mcb0: Vec<u16> = (0..4).map(|i| hw.cpu.r16(0x6002_0520 + i * 2)).collect();
+        r.eq(mcb0, vec![0x0800, 0x0512, 0x02ED, 0x02ED], "stock ARM Im_B2Y_Ctrl_Multi_Axis writes MCB0 MMIO");
+        let mcid_on: Vec<u32> = (0..4).map(|i| hw.cpu.r32(0x6002_0540 + i * 4)).collect();
+        r.eq(mcid_on, vec![0x0123_3000, 0x3456_6000, 0x6789_9000, 0x9AB0_0000], "stock ARM Im_B2Y_Ctrl_Multi_Axis packs 12-sector MCID MMIO");
+        let q7 = &b.catalog.lv_mcas[0];
+        let mut s0_exp = Vec::with_capacity(9);
+        for row in 0..3 {
+            let o0 = (q7[row * 2] as i32) * 8;
+            let o1 = (q7[row * 2 + 1] as i32) * 8;
+            let d = 1024 - o0 - o1;
+            let vals = match row { 0 => [d, o0, o1], 1 => [o0, d, o1], _ => [o0, o1, d] };
+            for v in vals { s0_exp.push(((v << 2) & 0xFFFC) as u16); }
+        }
+        let s0_mmio: Vec<u16> = (0..9).map(|i| hw.cpu.r16(0x6002_0560 + i * 2)).collect();
+        r.eq(s0_mmio, s0_exp, "stock ARM Im_B2Y_Ctrl_Multi_Axis shifts Q10->Q12 in MCK0 MMIO");
+
+        // return to stock -> resets sector 0..11 MCK to Q12 identity (0x1000 diag, 0 off-diag) and zeroes MCID
+        hw.call(b.sym("lv_mono_hook"), &[1, 0])?;
+        let mcid_off: Vec<u32> = (0..4).map(|i| hw.cpu.r32(0x6002_0540 + i * 4)).collect();
+        r.eq(mcid_off, vec![0, 0, 0, 0], "stock ARM Im_B2Y_Ctrl_Multi_Axis zeroes MCID MMIO on disable");
+        let s0_ident: Vec<u16> = (0..9).map(|i| hw.cpu.r16(0x6002_0560 + i * 2)).collect();
+        r.eq(s0_ident, vec![0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000], "MCAS disable resets MCK0 MMIO to Q12 identity before clearing MCID");
+
+        // B&W Gold Sepia -> stock ARM Im_B2Y_Ctrl_Tone sets MONO bit (0x4000) and signed (cb, cr) in 0x60020C00..0x60020C02
+        if let Some(bf) = b.catalog.films.iter().find(|f| f.paper_cls == 2) {
+            hw.w8(stock::NV_BLOCK + 0x0B, 8);
+            hw.call(b.sym("lv_mono_hook"), &[1, bf.cm])?;
+            let t7 = b.catalog.bw_tints[7];
+            let exp_cbcr = ((t7[0] as u8 as u16) << 8) | (t7[1] as u8 as u16);
+            r.eq(hw.cpu.r16(0x6002_0C00), 0x4000, "stock ARM Im_B2Y_Ctrl_Tone sets mono enable bit in 0x60020C00");
+            r.eq(hw.cpu.r16(0x6002_0C02), exp_cbcr, "stock ARM Im_B2Y_Ctrl_Tone writes signed (cb, cr) to 0x60020C02");
+        }
     }
     Ok(())
 }
@@ -1471,10 +1869,10 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
-    let st = Rc::new(RefCell::new((0x15u32, 1u32, 0i8, 64i8, Vec::<u32>::new())));
+    let st = Rc::new(RefCell::new((0x15u32, 1u32, 0i8, 64i8, Vec::<u32>::new(), 0u32)));
     { let s = st.clone(); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(s.borrow().0)); }
     { let s = st.clone(); m.stub_on(b.sym("stock_lv_active"), move |_| Some(s.borrow().1)); }
-    { let s = st.clone(); m.stub_on(b.sym("stock_accel_x"), move |_| Some(s.borrow().2 as u8 as u32)); }
+    { let s = st.clone(); m.stub_on(b.sym("stock_accel_x"), move |_| { let mut b = s.borrow_mut(); b.5 += 1; Some(b.2 as u8 as u32) }); }
     { let s = st.clone(); m.stub_on(b.sym("stock_accel_y"), move |_| Some(s.borrow().3 as u8 as u32)); }
     { let s = st.clone(); m.stub_on(b.sym("stock_grid_draw"), move |c| { s.borrow_mut().4.push(c.r[0]); None }); }
 
@@ -1498,13 +1896,18 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
 
     let lp = b.sym("lv_planes");
     let k0 = m.call(wget, &[])?;
-    st.borrow_mut().2 = 1;
+    st.borrow_mut().2 = 2;
     let k_dead = m.call(wget, &[])?;
+    st.borrow_mut().2 = 3;
+    let k_edge = m.call(wget, &[])?;
     st.borrow_mut().2 = 20;
     let k_tilt = m.call(wget, &[])?;
     { let mut s = st.borrow_mut(); s.2 = 64; s.3 = 0; }
     let k_port = m.call(wget, &[])?;
-    r.check(k0 == k_dead && k_tilt != k0 && ((k_port >> 8) & 1) == 1, "grid_widget_get tilt: deadband |slope|<=1, landscape vs portrait");
+    r.check(
+        k0 == k_dead && k_edge != k0 && k_tilt != k0 && ((k_port >> 8) & 1) == 1,
+        "grid_widget_get tilt: deadband |slope|<=2 matches green level, landscape vs portrait",
+    );
     { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
 
     let mut fkeys = Vec::new();
@@ -1557,13 +1960,25 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
     draw(&mut m, 7)?;
     r.check(px(&m, 212, 211) == 0x1F3E && px(&m, 319, 211) == 0x1F3E && px(&m, 10, 10) == 0, "grid 7 level: green horizon & center tick");
-    st.borrow_mut().2 = 20;
+    { let mut s = st.borrow_mut(); s.2 = 20; s.5 = 0; }
+    let _ = m.call(wget, &[])?;
     draw(&mut m, 7)?;
-    r.eq(px(&m, 212, 211), 0xFFFE, "grid 7 tilted: white horizon");
+    r.check(
+        px(&m, 212, 211) == 0xFFFE && st.borrow().5 == 1,
+        "grid 7 tilted: white horizon & grid_widget_get -> grid_draw_hook shares single I2C accel read",
+    );
     { let mut s = st.borrow_mut(); s.2 = 64; s.3 = 0; }
     draw(&mut m, 7)?;
-    r.eq(px(&m, 319, 112), 0x1F3E, "grid 7 portrait: vertical end-cap");
+    r.check(
+        px(&m, 319, 112) == 0x1F3E && px(&m, 212, 211) == 0,
+        "grid 7 portrait: vertical end-cap & landscape wings cleared",
+    );
     { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
+    draw(&mut m, 7)?;
+    r.check(
+        px(&m, 212, 211) == 0x1F3E && px(&m, 319, 112) == 0 && px(&m, 319, 300) == 0,
+        "grid 7 portrait -> landscape: horizontal wings restored & portrait wings cleared",
+    );
 
     for (mode, vert, alpha, s) in [(8u8, false, 10u16, 74usize), (9, false, 10, 31), (10, true, 10, 107), (15, true, 9, 70), (16, true, 9, 37)] {
         draw(&mut m, mode)?;
@@ -1574,6 +1989,14 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         };
         r.check(ok, format!("grid {mode} aspect mask ({} {s}px): matte, 1px white guide, clean interior", if vert { "vert" } else { "horiz" }));
     }
+    // steady-state tilt tick skips static mask refill, but an ARGB_FB wipe triggers full redraw
+    m.w16(stock::ARGB_FB + 2, 0x1234);
+    draw(&mut m, 16)?;
+    let skipped = px(&m, 1, 0) == 0x1234;
+    m.w16(stock::ARGB_FB, 0);
+    draw(&mut m, 16)?;
+    let redrawn = px(&m, 0, 0) == 9 && px(&m, 1, 0) == 9;
+    r.check(skipped && redrawn, "aspect mask skips refill on steady-state tilt ticks and redraws after ARGB_FB wipe");
 
     m.w16(stock::ARGB_FB, 0xDEAD);
     m.w16(stock::ARGB_FB + ((423 * 640 + 10) * 2) as u32, 0xDEAD);
@@ -2552,10 +2975,11 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     r.check(m.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&b| b == 0), "HUD transition 7 -> 0 clears entire 640x424 RGBA4444 plane");
 
     // warm boot: labels_boot() resets prev_grid so stale grid state does not skip cleanup on next draw
-    m.w8(b.sym("prev_grid"), 7);
+    let prev_grid_addr = b.sym_info("prev_grid").addr;
+    m.w8(prev_grid_addr, 7);
     m.stub_on(b.sym("stock_disp_init"), |_| None);
     m.call(b.sym("labels_boot"), &[])?;
-    r.eq(m.cpu.r8(b.sym("prev_grid")), 0xFF, "labels_boot resets HUD prev_grid to 0xFF");
+    r.eq(m.cpu.r8(prev_grid_addr), 0xFF, "labels_boot resets HUD prev_grid to 0xFF");
     Ok(())
 }
 
@@ -2944,6 +3368,151 @@ fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
+    use crate::arm9::HookAction;
+    const DISPATCHER: u32 = 0xA004_314D;
+    const SCREEN_STACK: u32 = 0xA07D_EB20;
+    const AEL_EN: u32 = 0xA093_9AC8;
+    const RTC_GET: u32 = 0xA008_0684;
+    const MDF_CREATE: u32 = 0xA011_13D8;
+    const MDF_WRITE: u32 = 0xA011_12EC;
+    const MDF_CLOSE: u32 = 0xA011_125A;
+    const BMP_HDR: u32 = 0xA04F_2820;
+
+    #[derive(Default)]
+    struct IoLog {
+        create_rc: i32,
+        write_fail_at: Option<usize>,
+        created: Vec<(String, u32)>,
+        writes: Vec<(i32, u32, u32)>,
+        closed: Vec<i32>,
+    }
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let io = Rc::new(RefCell::new(IoLog { create_rc: 7, ..IoLog::default() }));
+
+    m.cpu.add_hook(RTC_GET, |cpu| {
+        let p = cpu.r[0];
+        cpu.w16(p, 2026);
+        cpu.w8(p + 2, 11);
+        cpu.w8(p + 3, 29);
+        cpu.w8(p + 4, 14);
+        cpu.w8(p + 5, 5);
+        cpu.w8(p + 6, 9);
+        cpu.w8(p + 7, 0);
+        HookAction::Return(Some(0))
+    });
+    {
+        let io = io.clone();
+        m.cpu.add_hook(MDF_CREATE, move |cpu| {
+            let mut s = Vec::new();
+            let mut a = cpu.r[0];
+            while s.len() < 64 {
+                let c = cpu.r8(a);
+                if c == 0 {
+                    break;
+                }
+                s.push(c);
+                a += 1;
+            }
+            let path = String::from_utf8_lossy(&s).into_owned();
+            let mut st = io.borrow_mut();
+            st.created.push((path, cpu.r[1]));
+            HookAction::Return(Some(st.create_rc as u32))
+        });
+    }
+    {
+        let io = io.clone();
+        m.cpu.add_hook(MDF_WRITE, move |cpu| {
+            let mut st = io.borrow_mut();
+            let idx = st.writes.len();
+            st.writes.push((cpu.r[0] as i32, cpu.r[1], cpu.r[2]));
+            if st.write_fail_at == Some(idx) {
+                HookAction::Return(Some(-1i32 as u32))
+            } else {
+                cpu.w32(cpu.r[3], cpu.r[2]);
+                HookAction::Return(Some(0))
+            }
+        });
+    }
+    {
+        let io = io.clone();
+        m.cpu.add_hook(MDF_CLOSE, move |cpu| {
+            io.borrow_mut().closed.push(cpu.r[0] as i32);
+            HookAction::Return(Some(0))
+        });
+    }
+
+    // Active screen = 0x10 (non-LV menu); stub its handler so Off test returns cleanly
+    m.w8(SCREEN_STACK, 0x10);
+    let h10 = m.u32(SCREEN_STACK + 8 + 0x10 * 4);
+    m.cpu.add_hook(h10, |_| HookAction::Return(Some(0)));
+
+    // 1. Setting Off (0): pressing AEL (event=5, key=8) must not touch SD
+    m.w8(AEL_EN, 0);
+    m.call(DISPATCHER, &[5, 8])?;
+    r.check(
+        io.borrow().created.is_empty() && io.borrow().writes.is_empty(),
+        "AEL screenshot Off: pressing AEL key performs no SD I/O",
+    );
+
+    // 2. Setting On (1): pressing AEL saves I:\2026-11-29_14_05_09.bmp (BMP hdr + active OSD FB) and closes fd
+    let exp_fb = m.call(0xA004_18FF, &[])?;
+    m.w8(AEL_EN, 1);
+    m.call(DISPATCHER, &[5, 8])?;
+    {
+        let st = io.borrow();
+        r.eq(
+            st.created.as_slice(),
+            &[("I:\\2026-11-29_14_05_09.bmp".to_owned(), 0u32)],
+            "AEL screenshot On: creates SD-rooted BMP path with RTC timestamp",
+        );
+        r.eq(
+            st.writes.as_slice(),
+            &[(7, BMP_HDR, 0x436), (7, exp_fb, 0x4B000)],
+            "AEL screenshot On: writes 1078 B BMP header + 307200 B active OSD buffer",
+        );
+        r.eq(st.closed.as_slice(), &[7], "AEL screenshot On: closes fd after write");
+    }
+
+    // 3. Header write failure: skips FB write AND still closes fd (no leak)
+    {
+        let mut st = io.borrow_mut();
+        st.created.clear();
+        st.writes.clear();
+        st.closed.clear();
+        st.write_fail_at = Some(0);
+    }
+    m.call(DISPATCHER, &[5, 8])?;
+    {
+        let st = io.borrow();
+        r.check(
+            st.writes.len() == 1 && st.closed == [7],
+            "AEL screenshot header write failure: skips FB write and closes fd",
+        );
+    }
+
+    // 4. Create failure (e.g. no card / write-protect): skips write and close
+    {
+        let mut st = io.borrow_mut();
+        st.created.clear();
+        st.writes.clear();
+        st.closed.clear();
+        st.create_rc = -30;
+        st.write_fail_at = None;
+    }
+    m.call(DISPATCHER, &[5, 8])?;
+    {
+        let st = io.borrow();
+        r.check(
+            st.created.len() == 1 && st.writes.is_empty() && st.closed.is_empty(),
+            "AEL screenshot create failure (-30): bails cleanly with no write/close",
+        );
+    }
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -2962,6 +3531,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_ycap(b, r)?;
     check_hud(b, r, addrs["peakcol"], addrs["peaksens"], addrs["zebralvl"])?;
     check_exp_comp(b, r)?;
+    check_ael_screenshot(b, r)?;
     check_updater_and_package(b, r)?;
     Ok(true)
 }

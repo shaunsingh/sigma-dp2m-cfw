@@ -180,6 +180,7 @@ pub(crate) const LV_YCAP_END: u32 = 0xA003_3F20;
 pub(crate) const GET_LV_CC7: u32 = 0xA016_33CA;
 pub(crate) const GET_LV_CCN: u32 = 0xA016_339A;
 pub(crate) const B2Y_SET_MAT: u32 = 0xA009_C334;
+pub(crate) const B2Y_SET_MCAS: u32 = 0xA009_C3EC;
 pub(crate) const B2Y_SET_MONO: u32 = 0xA009_CD7C;
 pub(crate) const B2Y_SET_CHROMA: u32 = 0xA009_CF84;
 pub(crate) const B2Y_SET_SHARP_LUT: u32 = 0xA009_D650;
@@ -266,6 +267,8 @@ pub const NAMES: &[(u32, &str)] = &[
     (0xA003_9864, "lv_gamma"),
     (B2Y_SET_GAMMA, "b2y_set_gamma"),
     (B2Y_SET_MAT, "b2y_set_mat"),
+    (B2Y_SET_MCAS, "b2y_set_mcas"),
+    (B2Y_SET_MONO, "b2y_set_mono"),
     (GET_LV_CC7, "get_lv_cc7"),
     (GET_LV_CCN, "get_lv_ccn"),
     (0xA004_4392, "qs_screen"),

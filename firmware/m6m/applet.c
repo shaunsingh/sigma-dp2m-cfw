@@ -16,7 +16,7 @@ static struct {
 } app_rt;
 
 static void app_present_argb(void) {
-    hw_dcache_sync();
+    hw_dcache_clean();
     stock_flush_rect(0, 0, 640, 480);
     stock_argb_commit();
 }

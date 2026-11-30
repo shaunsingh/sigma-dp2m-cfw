@@ -50,9 +50,13 @@ do_work:
     st      r0, @(r14, #-12)
     st      r4, @(r14, #-16)
 
-    // packed_1d: cs=[1:0], fx=[4:2] (b0 3d lut, b1 grain, b2 halation), fill=[6:5]
+    // packed_1d: cs=[1:0], fx=[4:2] (b0 3d lut, b1 grain, b2 halation), fill=[6:5], no_paper=[7]
     mov     r2, r0 ; ldi:8 #3, r5 ; and r5, r0 ; st r0, @(r14, #-20)
-    mov     r2, r0 ; lsr #2, r0 ; ldi:8 #7, r5 ; and r5, r0 ; st r0, @(r14, #-24)
+    mov     r2, r0 ; lsr #2, r0 ; ldi:8 #7, r5 ; and r5, r0
+    ldi:8   #0x80, r5 ; and r2, r5 ; beq fx_keep_3d
+    ldi:8   #6, r5 ; and r5, r0
+fx_keep_3d:
+    st      r0, @(r14, #-24)
     mov     r2, r0 ; lsr #5, r0 ; ldi:8 #3, r5 ; and r5, r0 ; st r0, @(r14, #-28)
 
     ldi:8   #0, r0

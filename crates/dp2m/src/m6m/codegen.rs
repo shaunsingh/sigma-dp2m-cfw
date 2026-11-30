@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::catalog::{self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_MAX};
 use crate::config::Config;
-use crate::pack::{norm_lv_cmcm, pack_lv_18_knots, FilmPack};
+use crate::pack::{bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots, pack_lv_mcas_q7, FilmPack};
 
 use super::{read_u32s, S3};
 
@@ -12,7 +12,6 @@ const SID0: u32 = 672;
 // stock (localized) strings
 const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
-const SID_AUTO: u32 = 0x55;
 const SID_COLOR_MODE: u32 = 93;
 const SID_ISO50: u32 = 53;
 const SID_GRID: u32 = 399;
@@ -215,6 +214,13 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     for t in ["Print Paper", "Darkroom Paper", "LUT Slot"] {
         st.add(t);
     }
+    // paper auto labels: fallback at paper_auto, then contiguous 8 color + 8 bw + 8 lut ("Auto: <Paper>")
+    let paper_auto = st.add("Paper Auto");
+    for papers in [catalog::COLOR_PAPERS, catalog::BW_PAPERS, catalog::LUT_SLOTS] {
+        for p in papers {
+            st.add(&format!("Auto: {}", p.label));
+        }
+    }
     let paper_sets: [(Option<&[Paper]>, &str); 4] = [
         (None, "none"),
         (Some(catalog::COLOR_PAPERS), "color_paper"),
@@ -223,7 +229,10 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     ];
     for (cls, (papers, nv)) in paper_sets.iter().enumerate() {
         let (get, set) = (Fp::Sym(nv_get(nv)), Fp::Sym(nv_set(nv)));
-        let mut rows = vec![value_row(SID_AUTO, 0, get, set)];
+        let mut rows = vec![value_row(if cls == 0 { SID_OFF } else { paper_auto }, 0, get, set)];
+        if cls == 1 || cls == 2 {
+            rows.push(value_row(SID_OFF, 9, get, set));
+        }
         for (k, p) in papers.unwrap_or(&[]).iter().enumerate() {
             rows.push(value_row(st.add(p.label), k as u32 + 1, get, set));
         }
@@ -289,9 +298,12 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     ];
     let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
         let pair: Option<(&str, &str)> = match menu_id {
-            id if (MENU_PAPER_CLS0..MENU_PAPER_CLS0 + 4).contains(&id) => {
-                if val == 0 { Some(("Paper Auto", "Auto")) } else { None }
-            }
+            id if id == MENU_PAPER_CLS0 => Some(("Paper Off", "Off")),
+            id if (MENU_PAPER_CLS0 + 1..=MENU_PAPER_CLS0 + 3).contains(&id) => match val {
+                0 => return (paper_auto - SID0, st.intern("Auto") - SID0),
+                9 => Some(("Paper Off", "Off")),
+                _ => None,
+            },
             MENU_ENGINE => Some(match val {
                 0 => ("Engine Fast", "HW Fast"),
                 1 => ("Engine 3D", "3D Spec"),
@@ -450,7 +462,7 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     }
     menus.push((0x05, ".data.menu", expo_rows));
 
-    let looks = lv_looks(s3, pack)?;
+    let LvLooks { looks, mcas, bw_tints } = lv_looks(s3, pack)?;
     let films = film_infos(pack, cfg);
 
     let mut h = String::new();
@@ -461,6 +473,7 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
         ("MENU_FILM_PAGE", MENU_FILM_PAGE),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("SID_PAPER_TITLE", paper_title),
+        ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
         ("SID_F2", c_label[1]),
         ("ICON_LABEL_L", ICON_LABEL_L),
@@ -504,11 +517,36 @@ pub fn generate(s3: &S3, pack: &FilmPack, cfg: &Config) -> Result<Generated, Str
     }
     writeln!(c, "}};\nconst uint32_t dp2m_film_count = {};", FILMS.len()).unwrap();
 
+    fn write_csv<T: std::fmt::Display>(out: &mut String, xs: &[T]) {
+        for (i, x) in xs.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            write!(out, "{x}").unwrap();
+        }
+    }
+
     writeln!(c, "\nconst struct lv_look dp2m_lv_looks[] __attribute__((section(\".lv\"))) = {{").unwrap();
     for (p, l) in looks.iter().enumerate() {
-        let m: Vec<String> = l.0.iter().map(|v| v.to_string()).collect();
-        let k: Vec<String> = l.1.iter().map(|v| v.to_string()).collect();
-        writeln!(c, "    {{ {{{}}}, {{{}}}, {}, 0 }}, /* {} */", m.join(","), k.join(","), l.2, p + FILM_MODE0 as usize).unwrap();
+        c.push_str("    { {");
+        write_csv(&mut c, &l.0);
+        c.push_str("}, {");
+        write_csv(&mut c, &l.1);
+        writeln!(c, "}}, {}, {} }}, /* {} */", l.2, l.3, p + FILM_MODE0 as usize).unwrap();
+    }
+    writeln!(c, "}};").unwrap();
+
+    writeln!(c, "\nconst int8_t dp2m_bw_tint[8][2] __attribute__((section(\".lv\"))) = {{").unwrap();
+    for (p, t) in bw_tints.iter().enumerate() {
+        writeln!(c, "    {{ {}, {} }}, /* bw paper {} */", t[0], t[1], p).unwrap();
+    }
+    writeln!(c, "}};").unwrap();
+
+    writeln!(c, "\nconst int8_t dp2m_lv_mcas[{}][72] __attribute__((section(\".lv_mcas\"))) = {{", mcas.len()).unwrap();
+    for (i, q) in mcas.iter().enumerate() {
+        c.push_str("    { ");
+        write_csv(&mut c, q);
+        writeln!(c, " }}, /* {} */", i).unwrap();
     }
     writeln!(c, "}};").unwrap();
 
@@ -604,7 +642,7 @@ fn nv_set(nv: &str) -> &'static str {
     }
 }
 
-/// `[packed base, paper class, auto paper, mono]` per film.
+/// `[packed base, paper class, (off_base << 4) | auto_paper, mono]` per film.
 fn film_infos(pack: &FilmPack, cfg: &Config) -> Vec<[u8; 4]> {
     FILMS
         .iter()
@@ -617,47 +655,80 @@ fn film_infos(pack: &FilmPack, cfg: &Config) -> Vec<[u8; 4]> {
                 FilmKind::SdLut => 3,
                 _ => 0,
             };
-            let default = if f.kind == FilmKind::Negative { pack.neg_default_paper[sub] } else { 0 };
+            let (off_base, default) = if f.kind == FilmKind::Negative {
+                let p = pack.neg_default_paper[sub];
+                (p, if p == 5 { 6 } else { p }) // off uses stock neutral base; auto maps 2383 -> 2393
+            } else {
+                (0, 0)
+            };
             let auto = cfg.film_paper(f.slug).unwrap_or(default);
-            [catalog::packed_mode(i, 0), cls, auto, f.kind.is_mono() as u8]
+            [catalog::packed_mode(i, 0), cls, (off_base << 4) | (auto & 7), f.kind.is_mono() as u8]
         })
         .collect()
 }
 
-type Look = ([i16; 9], [u8; 18], u8);
+type Look = ([i16; 9], [u8; 18], u8, u8);
+
+struct LvLooks {
+    looks: Vec<Look>,
+    mcas: Vec<[i8; 72]>,
+    bw_tints: [[i8; 2]; 8],
+}
 
 const LV_CMCM: u8 = 1;
 const LV_MONO_Q7: u8 = 2;
 const LV_KNOTS: u8 = 4;
+const LV_MCAS: u8 = 8;
+const LV_TINT: u8 = 16;
 
-/// One look per packed mode 9..=198, mirroring the capture recipe the M5 applies.
-fn lv_looks(s3: &S3, pack: &FilmPack) -> Result<Vec<Look>, String> {
+/// One look per packed mode 9..=198, plus quantized 12-sector MCAS and B&W paper tints.
+fn lv_looks(s3: &S3, pack: &FilmPack) -> Result<LvLooks, String> {
     let stock_lv = super::read(s3, STOCK_LV_GAMMA, 1024);
-    let with = |cmcm: &[i16; 9], curve: &[u8; 4096]| -> Look {
+    let with = |cmcm: &[i16; 9], curve: &[u8; 4096], extra_flags: u8, aux: u8| -> Look {
         let (m, g) = norm_lv_cmcm(cmcm);
-        (m, pack_lv_18_knots(curve, stock_lv, g), LV_CMCM | LV_KNOTS)
+        (m, pack_lv_18_knots(curve, stock_lv, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
     };
-    let mut out: Vec<Look> = vec![([0; 9], [0; 18], 0); (PACKED_MAX - FILM_MODE0 + 1) as usize];
+    let mut out: Vec<Look> = vec![([0; 9], [0; 18], 0, 0); (PACKED_MAX - FILM_MODE0 + 1) as usize];
     let at = |p: u8| (p - FILM_MODE0) as usize;
 
-    for (i, m) in pack.dp2q_cmcm_4.iter().enumerate() {
-        out[at(FILM_MODE0 + i as u8)] = (*m, [0; 18], LV_CMCM);
+    let mut mcas: Vec<[i8; 72]> = Vec::with_capacity(1 + pack.color_recipes.len());
+    mcas.push(pack_lv_mcas_q7(&pack.dp2q_to_mcas));
+    for r in &pack.color_recipes {
+        mcas.push(pack_lv_mcas_q7(&r.mck_srgb_q10));
     }
-    out[at(FILM_MODE0 + 4)] = (crate::m5::DP2Q_TEAL_ORANGE_CMCM_Q10, [0; 18], LV_CMCM);
+
+    let mut bw_tints = [[0i8; 2]; 8];
+    for (p, slot) in bw_tints.iter_mut().enumerate() {
+        let base = &pack.bw_recipes[p].toner_cb_cr;
+        for k in 1..5usize {
+            if pack.bw_recipes[k * 8 + p].toner_cb_cr != *base {
+                return Err(format!("B&W paper {p} toner differs on stock {k}"));
+            }
+        }
+        *slot = bw_paper_tint(base);
+    }
+
+    for (i, m) in pack.dp2q_cmcm_4.iter().enumerate() {
+        out[at(FILM_MODE0 + i as u8)] = (*m, [0; 18], LV_CMCM, 0);
+    }
+    out[at(FILM_MODE0 + 4)] = (crate::m5::DP2Q_TEAL_ORANGE_CMCM_Q10, [0; 18], LV_CMCM | LV_MCAS, 0);
     for (i, &(r, g, b)) in catalog::MONO_FILTER_Q7.iter().enumerate() {
         let (fi, _) = catalog::films_of(FilmKind::OpticalMono).nth(i).unwrap();
-        out[at(catalog::packed_mode(fi, 0))] = ([r, g, b, r, g, b, r, g, b], [0; 18], LV_MONO_Q7);
+        out[at(catalog::packed_mode(fi, 0))] = ([r, g, b, r, g, b, r, g, b], [0; 18], LV_MONO_Q7, 0);
     }
     for (k, (fi, _)) in catalog::films_of(FilmKind::Reversal).enumerate() {
-        out[at(catalog::packed_mode(fi, 0))] = with(&pack.lv_color_cmcm[k], &pack.lv_color_curves[k]);
+        let mcas_idx = (1 + k) as u8;
+        out[at(catalog::packed_mode(fi, 0))] = with(&pack.lv_color_cmcm[k], &pack.lv_color_curves[k], LV_MCAS, mcas_idx);
     }
     for (k, (fi, _)) in catalog::films_of(FilmKind::Negative).enumerate() {
         for p in 0..8u8 {
+            let rec_idx = 4 + k * 8 + p as usize;
+            let mcas_idx = (1 + rec_idx) as u8;
             let look = if p == pack.neg_default_paper[k] {
-                with(&pack.lv_color_cmcm[4 + k], &pack.lv_color_curves[4 + k])
+                with(&pack.lv_color_cmcm[4 + k], &pack.lv_color_curves[4 + k], LV_MCAS, mcas_idx)
             } else {
-                let r = &pack.color_recipes[4 + k * 8 + p as usize];
-                with(&r.cmcm_q10, &r.lut_srgb_raw)
+                let r = &pack.color_recipes[rec_idx];
+                with(&r.cmcm_q10, &r.lut_srgb_raw, LV_MCAS, mcas_idx)
             };
             out[at(catalog::packed_mode(fi, p))] = look;
         }
@@ -665,7 +736,9 @@ fn lv_looks(s3: &S3, pack: &FilmPack) -> Result<Vec<Look>, String> {
     for (k, (fi, _)) in catalog::films_of(FilmKind::BwSilver).enumerate() {
         for p in 0..8u8 {
             let r = &pack.bw_recipes[k * 8 + p as usize];
-            out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &r.lut_srgb_raw);
+            let has_tint = bw_tints[p as usize][0] != 0 || bw_tints[p as usize][1] != 0;
+            let extra = if has_tint { LV_TINT } else { 0 };
+            out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &r.lut_srgb_raw, extra, if has_tint { p } else { 0 });
         }
     }
     for (i, l) in out.iter().enumerate() {
@@ -673,7 +746,7 @@ fn lv_looks(s3: &S3, pack: &FilmPack) -> Result<Vec<Look>, String> {
             return Err(format!("non-monotonic LV knots for packed mode {}", i + FILM_MODE0 as usize));
         }
     }
-    Ok(out)
+    Ok(LvLooks { looks: out, mcas, bw_tints })
 }
 
 #[cfg(test)]

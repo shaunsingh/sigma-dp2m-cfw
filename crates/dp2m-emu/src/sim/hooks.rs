@@ -276,10 +276,10 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
             let mut s = st.borrow_mut();
             s.b2y_mcas_en = en;
             if en && ptr != 0 {
-                for sec in 0..12 {
+                for (sec, m) in s.b2y_mcas.iter_mut().enumerate() {
                     let base = ptr + 0x40 + (sec as u32) * 0x1E;
-                    for k in 0..9 {
-                        s.b2y_mcas[sec][k] = c.r16_be(base + (k as u32) * 2) as i16 as i32;
+                    for (k, dst) in m.iter_mut().enumerate() {
+                        *dst = c.r16_be(base + (k as u32) * 2) as i16 as i32;
                     }
                 }
             }

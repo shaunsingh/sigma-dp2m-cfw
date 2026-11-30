@@ -149,8 +149,8 @@ impl<'a> Emulator<'a> {
         if size > 0 && base >= 0x8000_0000 {
             let first = ((base - 0x8000_0000) >> 16) as usize;
             let last = ((base.saturating_add(size as u32 - 1) - 0x8000_0000) >> 16) as usize;
-            for p in first..=last.min(TLB_PAGES - 1) {
-                self.sdram_tlb[p] = if self.sdram_tlb[p] == TLB_NONE && idx < TLB_MULTI as usize {
+            for slot in &mut self.sdram_tlb[first..=last.min(TLB_PAGES - 1)] {
+                *slot = if *slot == TLB_NONE && idx < TLB_MULTI as usize {
                     idx as u8
                 } else {
                     TLB_MULTI

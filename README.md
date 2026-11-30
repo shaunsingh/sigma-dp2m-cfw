@@ -12,11 +12,8 @@ I take no responsibilty for your camera use at your own (slight) risk etc. etc.
 
 ## Features
 
-<p align="center">
-  <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
-  <img src="docs/screenshots/setup-menu.png" alt="Setup Menu" width="49%" />
-</p>
-
+<img width="4032" height="3024" alt="IMG_2037" src="https://github.com/user-attachments/assets/a5a387a9-3874-4b9b-bfa5-46be07a7cbe6" />
+<img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
 
 - Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
 - Physically accurate film simulation (dedicated `Film` menu tab)
@@ -30,6 +27,22 @@ I take no responsibilty for your camera use at your own (slight) risk etc. etc.
   - focus peaking (configurable color & sensitivity/Auto), zebras (90%/95%/100% IRE & dual Hi+Lo), RGB histogram, false colour
 - Imager temperature readout
 - DOOM
+
+<p align="center">
+  <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
+  <img src="docs/screenshots/setup-menu.png" alt="Setup Menu" width="49%" />
+</p>
+
+<details>
+<summary>Sim/Emu (QS &amp; Live View)</summary>
+<p align="center">
+  <img src="docs/screenshots/qs-film-strip.png" alt="QS Film Strip" width="49%" />
+  <img src="docs/screenshots/lv-xpan-level.png" alt="Live View 21:9 XPan and Level" width="49%" />
+  <img src="docs/screenshots/lv-rgb-histogram.png" alt="Live View RGB Histogram" width="49%" />
+  <img src="docs/screenshots/lv-peaking-bw.png" alt="Live View Focus Peaking B&amp;W" width="49%" />
+  <img src="docs/screenshots/lv-false-color.png" alt="Live View False Color" width="49%" />
+</p>
+</details>
 
 See `dp2m.example.fnl` for additional configration
 
@@ -169,16 +182,3 @@ cargo run --release -- verify-m5 out/Firm.bin
 - [Kalpanika/x3f](https://github.com/Kalpanika/x3f) for the X3F CAMF decoding reference
 - Calvin Rose & contributors for [Fennel](https://fennel-lang.org/); Mike Pall & contributors for [LuaJIT](https://luajit.org/)
 - id Software for DOOM & ozkl & contributors for [doomgeneric](https://github.com/ozkl/doomgeneric)
-
-<details>
-<summary>Screenshots (QS &amp; Live View)</summary>
-
-<p align="center">
-  <img src="docs/screenshots/qs-film-strip.png" alt="QS Film Strip" width="49%" />
-  <img src="docs/screenshots/lv-xpan-level.png" alt="Live View 21:9 XPan and Level" width="49%" />
-  <img src="docs/screenshots/lv-rgb-histogram.png" alt="Live View RGB Histogram" width="49%" />
-  <img src="docs/screenshots/lv-peaking-bw.png" alt="Live View Focus Peaking B&amp;W" width="49%" />
-  <img src="docs/screenshots/lv-false-color.png" alt="Live View False Color" width="49%" />
-</p>
-
-</details>

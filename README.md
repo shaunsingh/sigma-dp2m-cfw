@@ -2,14 +2,21 @@
 
 <img width="1392" height="3264" alt="SDIM0038" src="https://github.com/user-attachments/assets/00054d82-88f5-4dcf-8022-a4368d78b267" />
 
-Custom Firmare for Merrill series Sigma cameras
+Custom Firmare for Merrill mirrorless series Sigma cameras
+
+## Disclaimer
+
+While it is incredibly unlikely this will brick your camera, while the software is well-verified, & while in near-zero chance a brick does happen it is entirely recoverable
+
+I take no responsibilty for your camera use at your own (slight) risk etc. etc.
+
+## Features
 
 <p align="center">
   <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
   <img src="docs/screenshots/setup-menu.png" alt="Setup Menu" width="49%" />
 </p>
 
-## Features
 
 - Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
 - Physically accurate film simulation (dedicated `Film` menu tab)

@@ -39,7 +39,7 @@ const M5_RAM_CC_ACTIVE: u32 = 0x8000_CC44;
 const M5_RAM_CS_FLAG: u32 = 0x8000_1B88;
 const M5_SCRATCH_BASE: u32 = 0x8010_0000;
 const M5_SCRATCH_STRENGTH: u32 = 0x8010_4548;
-const M5_SCRATCH_LEN: usize = 0x11220;
+const M5_SCRATCH_LEN: usize = 0x13A00;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
 impl Camera {

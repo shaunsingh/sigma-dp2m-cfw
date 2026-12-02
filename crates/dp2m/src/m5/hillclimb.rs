@@ -12,7 +12,7 @@ use super::verify::{
 use super::{
     m5_checksum, pack_lut1d_512, stored_checksum, unpack_lut1d_512, va_off, CHECKSUM_START, FP_MODE_COUNT,
     NEG_FLAT_COUNT, NOR_END_OFF, S2_LEN, VA_BANK_A_START, VA_BANK_A_USED_END, VA_NOR_END, VA_SPATIAL_DRV,
-    VA_YCC_SUB,
+    VA_GRAIN_FAST, VA_GRAIN_FAST_END, VA_QUARTZ_IMPRINT, VA_SCATTER_FAST, VA_YCC_SUB,
 };
 use crate::catalog::{PACKED_BW0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
 use crate::fp_profiles::fp_profiles;
@@ -67,6 +67,7 @@ pub struct M5BenchRow {
     pub driver_insns: u64,
     pub insns_per_pair: f64,
     pub sdram_per_pair: f64,
+    pub rom_per_pair: f64,
     pub full_res_m_insns: f64,
 }
 
@@ -322,6 +323,8 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         ("B&W Silver Toner", u32::from(PACKED_BW0) + 1, 1, 0),
         ("Film + Grain (Auto)", COLOR_TEST_MODE, (2 << 2) | 1, 0),
         ("Film + Halation (Auto)", COLOR_TEST_MODE, (4 << 2) | 1, 0),
+        ("GR HDF 1/4 (Standalone)", COLOR_TEST_MODE, (2 << 19) | 1, 0),
+        ("Halation + GR HDF 1/4", COLOR_TEST_MODE, (2 << 19) | (4 << 2) | 1, 0),
         ("Film + Halo + Grain (HW)", COLOR_TEST_MODE, (6 << 2) | 1, 0),
         ("3D Spectral Slow (fx=1)", COLOR_TEST_MODE, (1 << 2) | 1, 0),
         ("3D + Halo + Grain (fx=7)", COLOR_TEST_MODE, (7 << 2) | 1, 0),
@@ -336,15 +339,16 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         let mut sc = vec![0u8; SCRATCH_LEN];
         let str_off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
         sc[str_off..str_off + 4].copy_from_slice(&strength.to_be_bytes());
-        let drv = run_driver_with_scratch(firm, cm, p1d, &img, None, false, Some(&sc))?;
-        let (eng_insns, sdram) = if let Some(call) = &drv.call {
-            let (_, steps, mem) = run_engine(firm, call, &img, None)?;
-            (steps, mem[0])
+        let drv = run_driver_with_scratch(firm, cm, p1d, &img, None, false, Some(&sc)).map_err(|e| format!("{label} drv: {e}"))?;
+        let (eng_insns, sdram, rom) = if let Some(call) = &drv.call {
+            let (_, steps, mem) = run_engine(firm, call, &img, None).map_err(|e| format!("{label} eng: {e}"))?;
+            (steps, mem[0], mem[1])
         } else {
-            (0, 0)
+            (0, 0, 0)
         };
         let ipp = eng_insns as f64 / pairs;
         let spp = sdram as f64 / pairs;
+        let rpp = rom as f64 / pairs;
         // extrapolate to 4704x3136: engine scales with pixel-pairs, driver pyramid scales ~3x (772k insns)
         let full_res_m = (ipp * FULL_RES_PAIRS + 772_506.0 * f64::from(u8::from(drv.call.is_some()))) / 1e6;
         rows.push(M5BenchRow {
@@ -352,6 +356,7 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
             driver_insns: drv.steps,
             insns_per_pair: ipp,
             sdram_per_pair: spp,
+            rom_per_pair: rpp,
             full_res_m_insns: full_res_m,
         });
     }
@@ -362,31 +367,54 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         .1;
     labels.insert(0, (VA_YCC_SUB, "<entry>".into()));
 
-    let profile_fx = |fx: u32| -> Result<Vec<Fr80Hotspot>, String> {
+    let profile_fx = |fx: u32, bank_a: bool| -> Result<Vec<Fr80Hotspot>, String> {
         let p1d = (fx << 2) | 1;
         let drv = run_driver(firm, COLOR_TEST_MODE, p1d, &img, None, false)?;
         let call = drv.call.ok_or("expected ycc engine call for profile")?;
         let mut hits = Vec::new();
-        let (_, steps, _) = run_engine(firm, &call, &img, Some(&mut hits))?;
+        let (lo, hi) = if bank_a {
+            (VA_SCATTER_FAST, VA_GRAIN_FAST_END)
+        } else {
+            (VA_YCC_SUB, VA_SPATIAL_DRV)
+        };
+        let (_, steps, _) = super::verify::run_engine_range(firm, &call, &img, Some((lo, hi, &mut hits)))?;
         let mut out = Vec::new();
-        for (k, (va, name)) in labels.iter().enumerate() {
-            let end = labels.get(k + 1).map_or(VA_SPATIAL_DRV, |l| l.0);
-            let n: u64 = hits[((va - VA_YCC_SUB) / 2) as usize..((end - VA_YCC_SUB) / 2) as usize].iter().sum();
-            let pct = 100.0 * (n as f64) / (steps.max(1) as f64);
-            if pct >= 1.0 {
-                out.push(Fr80Hotspot {
-                    label: name.clone(),
-                    va: *va,
-                    insns_per_pair: n as f64 / pairs,
-                    pct,
-                });
+        if bank_a {
+            for &(start, end, name) in &[
+                (VA_SCATTER_FAST, VA_QUARTZ_IMPRINT, "scatter_fast (Bank A)"),
+                (VA_GRAIN_FAST, VA_GRAIN_FAST_END, "grain_fast (Bank A)"),
+            ] {
+                let n: u64 = hits[((start - lo) / 2) as usize..((end - lo) / 2) as usize].iter().sum();
+                let pct = 100.0 * (n as f64) / (steps.max(1) as f64);
+                if pct >= 1.0 {
+                    out.push(Fr80Hotspot {
+                        label: name.into(),
+                        va: start,
+                        insns_per_pair: n as f64 / pairs,
+                        pct,
+                    });
+                }
+            }
+        } else {
+            for (k, (va, name)) in labels.iter().enumerate() {
+                let end = labels.get(k + 1).map_or(VA_SPATIAL_DRV, |l| l.0);
+                let n: u64 = hits[((va - VA_YCC_SUB) / 2) as usize..((end - VA_YCC_SUB) / 2) as usize].iter().sum();
+                let pct = 100.0 * (n as f64) / (steps.max(1) as f64);
+                if pct >= 1.0 {
+                    out.push(Fr80Hotspot {
+                        label: name.clone(),
+                        va: *va,
+                        insns_per_pair: n as f64 / pairs,
+                        pct,
+                    });
+                }
             }
         }
         out.sort_by(|a, b| b.pct.partial_cmp(&a.pct).unwrap_or(std::cmp::Ordering::Equal));
         Ok(out)
     };
 
-    let prof_fx6 = profile_fx(6)?;
-    let prof_fx7 = profile_fx(7)?;
+    let prof_fx6 = profile_fx(6, true)?;
+    let prof_fx7 = profile_fx(7, false)?;
     Ok(M5BenchSuite { rows, prof_fx6, prof_fx7 })
 }

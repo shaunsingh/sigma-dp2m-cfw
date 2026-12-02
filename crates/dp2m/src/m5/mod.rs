@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub mod hillclimb;
+pub mod quartz;
 mod verify;
 pub use verify::verify_m5;
 
@@ -180,10 +181,22 @@ const VA_FP_LUT3D_SRGB: u32 = 0x0074_3A00;
 const VA_FP_LUT3D_ARGB: u32 = 0x0074_5A50;
 const VA_FP_LUTS_SRGB: u32 = 0x0074_8000;
 const VA_FP_LUTS_ARGB: u32 = 0x0074_9600;
+const VA_HDF_OPT_LUT: u32 = 0x0074_AC00;
+const VA_HDF_LEVELS: u32 = 0x0074_AD00;
+const VA_IPC_UNPK_EXT: u32 = 0x0074_AD20;
+const VA_SCATTER_BLUR121: u32 = 0x0074_AE00;
+const VA_SCATTER_BLUR5SYM: u32 = 0x0074_B000;
+const VA_SCATTER_HDF_PYR: u32 = 0x0074_B280;
+pub(super) const VA_SCATTER_FAST: u32 = 0x0074_B900;
+pub(super) const VA_QUARTZ_IMPRINT: u32 = 0x0074_C000;
+const VA_QUARTZ_LUT: u32 = 0x0074_C800;
+const VA_QUARTZ_GLYPHS: u32 = 0x0074_CC00;
+pub(super) const VA_GRAIN_FAST: u32 = 0x0075_0E00;
+pub(super) const VA_GRAIN_FAST_END: u32 = 0x0075_1600;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 11; // 3 FP color (220..=222) + 8 DuoTone palettes (223..=230)
-const VA_BANK_A_USED_END: u32 = VA_FP_LUTS_ARGB + (FP_MODE_COUNT * LUT1D_PACKED_STRIDE) as u32;
+const VA_BANK_A_USED_END: u32 = VA_GRAIN_FAST_END;
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -268,6 +281,14 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("fp_lut3d_argb", VA_FP_LUT3D_ARGB, 2 * LUT3D_STRIDE),
         ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
         ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
+        ("hdf_opt_lut", VA_HDF_OPT_LUT, 256),
+        ("hdf_levels", VA_HDF_LEVELS, 4),
+        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, (VA_SCATTER_BLUR121 - VA_IPC_UNPK_EXT) as usize),
+        ("scatter_helper", VA_SCATTER_BLUR121, (VA_QUARTZ_IMPRINT - VA_SCATTER_BLUR121) as usize),
+        ("quartz_imprint", VA_QUARTZ_IMPRINT, (VA_QUARTZ_LUT - VA_QUARTZ_IMPRINT) as usize),
+        ("quartz_lut", VA_QUARTZ_LUT, 1024),
+        ("quartz_glyphs", VA_QUARTZ_GLYPHS, quartz::QUARTZ_GLYPH_COUNT * quartz::QUARTZ_GLYPH_W * quartz::QUARTZ_GLYPH_H),
+        ("grain_fast", VA_GRAIN_FAST, (VA_GRAIN_FAST_END - VA_GRAIN_FAST) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -360,6 +381,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("cs_set".into(), VA_CS_SET_HOOK),
         ("cs_exf".into(), VA_CS_EXF_HOOK),
         ("ipc_unpack".into(), VA_IPC_UNPK_HOOK),
+        ("ipc_unpack_ext".into(), VA_IPC_UNPK_EXT),
         ("exif_cs".into(), VA_EXIF_CS_HOOK),
     ]);
     let misc = assemble_sections(&asm_dir.join("hook_ipc_exif.fr80"), &misc_vas, &empty)
@@ -394,6 +416,17 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     ]);
     let str_code = assemble_sections(&asm_dir.join("strength_helper.fr80"), &str_vas, &empty)
         .map_err(|e| format!("strength_helper.fr80: {}", e))?;
+    let scatter_vas = HashMap::from([
+        ("blur_121".into(), VA_SCATTER_BLUR121),
+        ("blur_5tap_sym".into(), VA_SCATTER_BLUR5SYM),
+        ("hdf_pyr".into(), VA_SCATTER_HDF_PYR),
+        ("scatter_fast".into(), VA_SCATTER_FAST),
+        ("grain_fast".into(), VA_GRAIN_FAST),
+    ]);
+    let scatter_code = assemble_sections(&asm_dir.join("scatter_helper.fr80"), &scatter_vas, &empty)
+        .map_err(|e| format!("scatter_helper.fr80: {}", e))?;
+    let quartz_code = assemble_file(&asm_dir.join("quartz_date.fr80"), VA_QUARTZ_IMPRINT, &empty)
+        .map_err(|e| format!("quartz_date.fr80: {}", e))?;
 
     let placements: &[(&str, u32, u32, &[u8])] = &[
         ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, &mat_code),
@@ -419,6 +452,13 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, str_code.get("str_blend_toner").ok_or("strength_helper.fr80: missing str_blend_toner")?),
         ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, str_code.get("str_sepia_scale").ok_or("strength_helper.fr80: missing str_sepia_scale")?),
         ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, str_code.get("str_fp_spatial").ok_or("strength_helper.fr80: missing str_fp_spatial")?),
+        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, misc.get("ipc_unpack_ext").ok_or("hook_ipc_exif.fr80: missing ipc_unpack_ext")?),
+        ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, scatter_code.get("blur_121").ok_or("scatter_helper.fr80: missing blur_121")?),
+        ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, scatter_code.get("blur_5tap_sym").ok_or("scatter_helper.fr80: missing blur_5tap_sym")?),
+        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_SCATTER_FAST, scatter_code.get("hdf_pyr").ok_or("scatter_helper.fr80: missing hdf_pyr")?),
+        ("scatter_fast", VA_SCATTER_FAST, VA_QUARTZ_IMPRINT, scatter_code.get("scatter_fast").ok_or("scatter_helper.fr80: missing scatter_fast")?),
+        ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, &quartz_code),
+        ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, scatter_code.get("grain_fast").ok_or("scatter_helper.fr80: missing grain_fast")?),
     ];
     for &(name, va, limit, code) in placements {
         if va < VA_BANK_A_START || limit > VA_NOR_END {
@@ -431,7 +471,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),
@@ -441,6 +481,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         drv_code.len(),
         neg.values().map(|v| v.len()).sum::<usize>(),
         str_code.values().map(|v| v.len()).sum::<usize>(),
+        scatter_code.values().map(|v| v.len()).sum::<usize>(),
+        quartz_code.len(),
         VA_BANK_A_USED_END - VA_BANK_A_START,
         VA_NOR_END - VA_BANK_A_START,
         (VA_NOR_END - VA_BANK_A_USED_END) / 1024
@@ -486,6 +528,11 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         cfg.m5.halo_levels[2].max(1),
     ];
     s2[va_off(VA_FX_LEVELS)..va_off(VA_FX_LEVELS) + 8].copy_from_slice(&fx_levels);
+    s2[va_off(VA_HDF_OPT_LUT)..va_off(VA_HDF_OPT_LUT) + 256].copy_from_slice(&quartz::build_hdf_opt_lut());
+    s2[va_off(VA_HDF_LEVELS)..va_off(VA_HDF_LEVELS) + 4].copy_from_slice(&quartz::HDF_LEVELS);
+    s2[va_off(VA_QUARTZ_LUT)..va_off(VA_QUARTZ_LUT) + 1024].copy_from_slice(&quartz::build_quartz_lut());
+    let qz_atlas = quartz::build_quartz_atlas();
+    s2[va_off(VA_QUARTZ_GLYPHS)..va_off(VA_QUARTZ_GLYPHS) + qz_atlas.len()].copy_from_slice(&qz_atlas);
     let (aff_a, aff_b) = build_neg_affine_q8(cfg.m5.neg_mask.base, cfg.m5.neg_mask.dmax);
     let aff_off = va_off(VA_NEG_AFFINE);
     for (k, v) in aff_a.iter().enumerate() {

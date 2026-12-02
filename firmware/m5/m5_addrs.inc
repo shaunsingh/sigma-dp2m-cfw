@@ -36,7 +36,7 @@
 .equ SYM_STRIDE_4,        0x00490B06
 .equ SYM_STRIDE_5,        0x00490CA4
 
-// scratch 0x80100000..0x80111220 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
+// scratch 0x80100000..0x80113600 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
 .equ SCRATCH_HALO_GRID,   0x80100000
 .equ SCRATCH_HALO_CORE,   0x80101100
 .equ SCRATCH_FILL_GRID,   0x80102200
@@ -46,6 +46,7 @@
 .equ SCRATCH_SD_NREAD,    0x80104540
 .equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..5) passed from spatial_driver -> crop_enc
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
+.equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
 .equ SCRATCH_SD_PATH,     0x80104550
 .equ SCRATCH_SAK_STR,     0x801047F4  // cached strength for SCRATCH_SAK_VERTS
 .equ SCRATCH_SAK_MAGIC,   0x801047F8  // +0 magic 'SAK2', +4 cached lut3d VA
@@ -54,6 +55,12 @@
 .equ SCRATCH_LUT1D_BUF,   0x80110000  // 4096 B blended 1D tone LUT
 .equ SCRATCH_TONER_BUF,   0x80111000  // 512 B scaled B&W toner LUT
 .equ SCRATCH_MAT_TMP,     0x80111200  // 32 B blended Q10 CMCM or Q7 mono commit block
+.equ SCRATCH_HDF_CB,      0x80111300  // 4352 B 128-biased 80x53 HDF Cb grid
+.equ SCRATCH_HDF_CR,      0x80112400  // 4352 B 128-biased 80x53 HDF Cr grid
+.equ SCRATCH_HDF_CB_1D,   0x80113500  // 128 B 1D vertically blended HDF Cb row
+.equ SCRATCH_HDF_CR_1D,   0x80113580  // 128 B 1D vertically blended HDF Cr row
+.equ SCRATCH_CLAMP_LUT,   0x80113600  // 1024 B SDRAM copy of VA_CLAMP_LUT (0 NOR reads during pixel loops!)
+.equ SCRATCH_CLAMP_CENTER,0x80113700  // SCRATCH_CLAMP_LUT + 256
 
 // rom map (must stay < 0x00800000, 8 MB NOR limit)
 .equ VA_YCC_SUB,          0x005D03C0
@@ -64,6 +71,7 @@
 .equ VA_MCAS_IDENT,       0x005D2900
 .equ VA_SD_PATH_TMPL,     0x005D2B00
 .equ VA_FX_LEVELS,        0x005D2B10  // 8 B: [0, g_low, g_med, g_high, 0, h_low, h_med, h_high]
+.equ VA_CLAMP_LUT,        0x005D2C00
 .equ VA_CLAMP_CENTER,     0x005D2D00  // 0x5D2C00 + 256: saturating LUT for [-256..+767] -> [0..255]
 .equ VA_CMCM_TABLE,       0x005D3000
 .equ VA_CROP_SIZES,       0x005D4900  // 4 x (u16 w, u16 h) supported 3:2 capture resolutions
@@ -105,3 +113,14 @@
 .equ VA_FP_LUT3D_ARGB,    0x00745A50  // 2 x 0x1028 B Q1 3D LUT AdobeRGB (220..=221)
 .equ VA_FP_LUTS_SRGB,     0x00748000  // 11 x 512 B packed 1D LUT sRGB (220..=230)
 .equ VA_FP_LUTS_ARGB,     0x00749600  // 11 x 512 B packed 1D LUT AdobeRGB (220..=230)
+.equ VA_HDF_OPT_LUT,      0x0074AC00  // 256 B GR HDF highlight energy curve
+.equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 128, 205, 255]
+.equ VA_IPC_UNPK_EXT,     0x0074AD20  // ipc_unpack extension: HDF [20:19] + validated quartz date
+.equ VA_SCATTER_BLUR121,  0x0074AE00  // 2-pass zero-mul [1,2,1]/4 binomial gaussian (bias 0 or 128)
+.equ VA_SCATTER_BLUR5SYM, 0x0074B000  // 5-tap separable box blur with exact neutral-128 rounding
+.equ VA_SCATTER_HDF_PYR,  0x0074B280  // 80x53 peak_rgb HDF pyramid + halation pre-fusion + 3-plane blur
+.equ VA_SCATTER_FAST,     0x0074B900  // standalone aligned 4x2 SWAR scatter fast path (halation / HDF / fused)
+.equ VA_QUARTZ_IMPRINT,   0x0074C000  // crop-aware 4:2:2 quartz date back optical imprinter
+.equ VA_QUARTZ_LUT,       0x0074C800  // 256 x 4 B [Y, Cb, Cr, alpha] optical phosphor ramp
+.equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
+.equ VA_GRAIN_FAST,       0x00750E00  // 8x2 register-resident SWAR pure-grain fast path (0 NOR reads!)

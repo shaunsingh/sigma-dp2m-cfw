@@ -1,0 +1,348 @@
+// crop-aware 4:2:2 quartz date back optical imprinter @ VA_QUARTZ_IMPRINT
+// in: r4 = &ctx (+0 Y, +4 Cb, +8 Cr, +12 W, +16 H, +20 y_str, +24 c_str), r5 = packed 19-bit quartz word
+// packed: [2:0]=fmt (1='YY MM DD, 2=YYYY MM DD, 3=MM DD 'YY, 4=DD MM 'YY), [9:3]=yy_off (0..127), [13:10]=mm (1..12), [18:14]=dd (1..31)
+
+.include "m5_addrs.inc"
+
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    st      RP, @-r15
+    enter   #104
+
+    st      r4, @(r14, #-4)
+
+    // validate fmt (1..4), mm (1..12), dd (1..31) and upper bits == 0
+    mov     r5, r0 ; lsr2 #19, r0 ; cmp #0, r0 ; bne.far qz_ret
+    mov     r5, r6 ; ldi:8 #7, r1 ; and r1, r6
+    cmp     #1, r6 ; blt.far qz_ret ; cmp #4, r6 ; bgt.far qz_ret
+    mov     r5, r7 ; lsr #10, r7 ; ldi:8 #0xF, r1 ; and r1, r7
+    cmp     #1, r7 ; blt.far qz_ret ; cmp #12, r7 ; bgt.far qz_ret
+    mov     r5, r8 ; lsr #14, r8 ; ldi:8 #0x1F, r1 ; and r1, r8
+    cmp     #1, r8 ; blt.far qz_ret
+
+    // validate ROI dims W >= 128, H >= 64
+    ldi:8   #12, r13 ; ld @(r13, r4), r9
+    ldi:8   #128, r0 ; cmp r0, r9 ; blt.far qz_ret
+    ldi:8   #16, r13 ; ld @(r13, r4), r10
+    ldi:8   #64, r0 ; cmp r0, r10 ; blt.far qz_ret
+
+    // unpack yy_off (0..127) -> y_hun (0/1), y_ten, y_one; mm -> m_ten, m_one; dd -> d_ten, d_one
+    mov     r5, r0 ; lsr #3, r0 ; ldi:8 #0x7F, r1 ; and r1, r0
+    ldi:8   #0, r11
+    ldi:8   #100, r1 ; cmp r1, r0 ; blt qz_y100
+    sub     r1, r0 ; ldi:8 #1, r11
+qz_y100:
+    call    qz_div10
+    st      r11, @(r14, #-76)      // y_hun
+    st      r1, @(r14, #-80)       // y_ten
+    st      r0, @(r14, #-84)       // y_one
+
+    mov     r7, r0 ; call qz_div10
+    mov     r1, r4                 // m_ten
+    mov     r0, r5                 // m_one
+
+    mov     r8, r0 ; call qz_div10
+    mov     r1, r7                 // d_ten
+    mov     r0, r8                 // d_one
+
+    // build glyph buffer at r2 = r14 - 100 (0..9=digit, 10=apos, 11=space)
+    mov     r14, r2 ; ldi:8 #100, r0 ; sub r0, r2
+    ldi:8   #10, r11               // apos
+    ldi:8   #11, r12               // space
+    ld      @(r14, #-80), r3       // y_ten
+    ld      @(r14, #-84), r1       // y_one
+
+    cmp     #2, r6 ; beq qz_fmt2
+    cmp     #3, r6 ; beq qz_fmt3
+    cmp     #4, r6 ; beq qz_fmt4
+
+    // fmt 1: 'YY MM DD (9 chars)
+    stb     r11, @r2 ; ldi:8 #1, r13 ; stb r3, @(r13, r2) ; add #1, r13 ; stb r1, @(r13, r2)
+    add     #1, r13 ; stb r12, @(r13, r2) ; add #1, r13 ; stb r4, @(r13, r2) ; add #1, r13 ; stb r5, @(r13, r2)
+    add     #1, r13 ; stb r12, @(r13, r2) ; add #1, r13 ; stb r7, @(r13, r2) ; add #1, r13 ; stb r8, @(r13, r2)
+    ldi:8   #9, r0 ; st r0, @(r14, #-32)
+    bra     qz_geom
+
+qz_fmt2:
+    // fmt 2: YYYY MM DD (10 chars)
+    ldi:8   #2, r0 ; stb r0, @r2
+    ld      @(r14, #-76), r0 ; ldi:8 #1, r13 ; stb r0, @(r13, r2)
+    add     #1, r13 ; stb r3, @(r13, r2) ; add #1, r13 ; stb r1, @(r13, r2)
+    add     #1, r13 ; stb r12, @(r13, r2) ; add #1, r13 ; stb r4, @(r13, r2) ; add #1, r13 ; stb r5, @(r13, r2)
+    add     #1, r13 ; stb r12, @(r13, r2) ; add #1, r13 ; stb r7, @(r13, r2) ; add #1, r13 ; stb r8, @(r13, r2)
+    ldi:8   #10, r0 ; st r0, @(r14, #-32)
+    bra     qz_geom
+
+qz_fmt3:
+    // fmt 3: MM DD 'YY (9 chars)
+    stb     r4, @r2 ; ldi:8 #1, r13 ; stb r5, @(r13, r2) ; add #1, r13 ; stb r12, @(r13, r2)
+    add     #1, r13 ; stb r7, @(r13, r2) ; add #1, r13 ; stb r8, @(r13, r2) ; add #1, r13 ; stb r12, @(r13, r2)
+    add     #1, r13 ; stb r11, @(r13, r2) ; add #1, r13 ; stb r3, @(r13, r2) ; add #1, r13 ; stb r1, @(r13, r2)
+    ldi:8   #9, r0 ; st r0, @(r14, #-32)
+    bra     qz_geom
+
+qz_fmt4:
+    // fmt 4: DD MM 'YY (9 chars)
+    stb     r7, @r2 ; ldi:8 #1, r13 ; stb r8, @(r13, r2) ; add #1, r13 ; stb r12, @(r13, r2)
+    add     #1, r13 ; stb r4, @(r13, r2) ; add #1, r13 ; stb r5, @(r13, r2) ; add #1, r13 ; stb r12, @(r13, r2)
+    add     #1, r13 ; stb r11, @(r13, r2) ; add #1, r13 ; stb r3, @(r13, r2) ; add #1, r13 ; stb r1, @(r13, r2)
+    ldi:8   #9, r0 ; st r0, @(r14, #-32)
+
+qz_geom:
+    // r9 = W, r10 = H; gh_px = clamp(((H * 39) >> 10) & ~1, 16, 144)
+    ldi:8   #39, r0 ; mul r10, r0 ; mov MDL, r0 ; lsr #10, r0
+    ldi:8   #0xFE, r1 ; and r1, r0
+    ldi:8   #16, r1 ; cmp r1, r0 ; bge qz_gh_lo ; mov r1, r0
+qz_gh_lo:
+    ldi:8   #144, r1 ; cmp r1, r0 ; ble qz_gh_ok ; mov r1, r0
+qz_gh_ok:
+    st      r0, @(r14, #-8)        // gh_px
+    mov     r0, r4
+
+    // gw_px = max(((gh_px * 171) >> 8) & ~1, 8)
+    ldi:8   #171, r1 ; mul r4, r1 ; mov MDL, r5 ; lsr #8, r5
+    ldi:8   #0xFE, r1 ; and r1, r5
+    ldi:8   #8, r1 ; cmp r1, r5 ; bge qz_gw_ok ; mov r1, r5
+qz_gw_ok:
+    st      r5, @(r14, #-12)       // gw_px
+
+    // even-aligned advances
+    ldi:20  #276, r1 ; mul r5, r1 ; mov MDL, r0 ; lsr #8, r0 ; ldi:8 #0xFE, r1 ; and r1, r0
+    cmp     r5, r0 ; bge qz_ad_ok ; mov r5, r0
+qz_ad_ok:
+    st      r0, @(r14, #-36)       // adv_digit
+
+    ldi:8   #133, r1 ; mul r5, r1 ; mov MDL, r0 ; lsr #8, r0 ; ldi:8 #0xFE, r1 ; and r1, r0
+    ldi:8   #4, r1 ; cmp r1, r0 ; bge qz_aa_ok ; mov r1, r0
+qz_aa_ok:
+    st      r0, @(r14, #-40)       // adv_apos
+
+    ldi:8   #159, r1 ; mul r5, r1 ; mov MDL, r0 ; lsr #8, r0 ; ldi:8 #0xFE, r1 ; and r1, r0
+    ldi:8   #4, r1 ; cmp r1, r0 ; bge qz_as_ok ; mov r1, r0
+qz_as_ok:
+    st      r0, @(r14, #-44)       // adv_space
+
+    // u_step = (32 << 12) / gw_px, v_step = (48 << 12) / gh_px
+    ldi:20  #0x20000, r0 ; mov r5, r1 ; call qz_udiv ; st r2, @(r14, #-16)
+    ldi:20  #0x30000, r0 ; mov r4, r1 ; call qz_udiv ; st r2, @(r14, #-20)
+
+    // total_w = sum(adv[0..len-2]) + gw_px
+    mov     r14, r8 ; ldi:8 #100, r0 ; sub r0, r8
+    ld      @(r14, #-32), r7 ; add2 #-1, r7
+    ldi:8   #0, r6                 // total_w
+    ldi:8   #0, r13
+qz_tw_lp:
+    cmp     r7, r13 ; bge qz_tw_done
+    ldub    @(r13, r8), r0
+    cmp     #11, r0 ; beq qz_tw_sp
+    cmp     #10, r0 ; beq qz_tw_ap
+    ld      @(r14, #-36), r1 ; bra qz_tw_add
+qz_tw_sp:
+    ld      @(r14, #-44), r1 ; bra qz_tw_add
+qz_tw_ap:
+    ld      @(r14, #-40), r1
+qz_tw_add:
+    add     r1, r6 ; add #1, r13 ; bra qz_tw_lp
+qz_tw_done:
+    add     r5, r6                 // + gw_px for last char
+
+    // margins: max((dim * 43) >> 10, gh_px >> 1)
+    mov     r4, r3 ; lsr #1, r3
+    ldi:8   #43, r0 ; mul r9, r0 ; mov MDL, r1 ; lsr #10, r1
+    cmp     r3, r1 ; bge qz_mr_ok ; mov r3, r1
+qz_mr_ok:
+    // x0 = (W - margin_r - total_w) & ~1, clamped to [0, W - total_w]
+    mov     r9, r0 ; sub r1, r0 ; sub r6, r0
+    cmp     #0, r0 ; bge qz_x0_pos ; ldi:8 #0, r0
+qz_x0_pos:
+    ldi:8   #0xFE, r1 ; extsb r1 ; and r1, r0
+    st      r0, @(r14, #-24)       // x_cur
+
+    ldi:8   #43, r0 ; mul r10, r0 ; mov MDL, r1 ; lsr #10, r1
+    cmp     r3, r1 ; bge qz_mb_ok ; mov r3, r1
+qz_mb_ok:
+    mov     r10, r0 ; sub r1, r0 ; sub r4, r0
+    cmp     #0, r0 ; bge qz_y0_pos ; ldi:8 #0, r0
+qz_y0_pos:
+    st      r0, @(r14, #-28)       // y0
+
+    // render each glyph k = 0..str_len-1
+    ldi:8   #0, r0 ; st r0, @(r14, #-48)
+qz_glyph_lp:
+    ld      @(r14, #-48), r0
+    ld      @(r14, #-32), r1
+    cmp     r1, r0 ; bge.far qz_ret
+
+    mov     r14, r2 ; ldi:8 #100, r1 ; sub r1, r2
+    mov     r0, r13 ; ldub @(r13, r2), r6
+    cmp     #11, r6 ; bne qz_not_space
+    ld      @(r14, #-24), r0 ; ld @(r14, #-44), r1 ; add r1, r0 ; st r0, @(r14, #-24)
+    jmp.far qz_glyph_next
+
+qz_not_space:
+    // glyph_base = VA_QUARTZ_GLYPHS + g * 1536 (g * 3 * 512)
+    mov     r6, r0 ; lsl #1, r0 ; add r6, r0 ; lsl #9, r0
+    ldi:32  #VA_QUARTZ_GLYPHS, r1 ; add r1, r0
+    st      r0, @(r14, #-68)
+
+    // x_draw = x_cur (for apos, center slightly left by (gw - adv_apos)/2 rounded even)
+    ld      @(r14, #-24), r3
+    cmp     #10, r6 ; bne qz_xd_ok
+    ld      @(r14, #-12), r0 ; ld @(r14, #-40), r1 ; sub r1, r0 ; lsr #1, r0
+    ldi:8   #0xFE, r1 ; and r1, r0
+    sub     r0, r3
+    cmp     #0, r3 ; bge qz_xd_ok ; ldi:8 #0, r3
+qz_xd_ok:
+    // clamp x_draw + gw_px <= W
+    ld      @(r14, #-4), r12
+    ldi:8   #12, r13 ; ld @(r13, r12), r0
+    ld      @(r14, #-12), r1 ; sub r1, r0
+    cmp     r0, r3 ; ble qz_xd_fit
+    jmp.far qz_adv_glyph
+qz_xd_fit:
+    // compute start pointers for (x_draw, y0)
+    ld      @(r14, #-28), r2
+    ldi:8   #20, r13 ; ld @(r13, r12), r1 ; mul r2, r1 ; mov MDL, r0
+    ld      @r12, r1 ; add r1, r0 ; add r3, r0 ; st r0, @(r14, #-52)
+
+    lsr     #1, r3
+    ldi:8   #24, r13 ; ld @(r13, r12), r1 ; mul r2, r1 ; mov MDL, r0 ; add r3, r0
+    ldi:8   #4, r13 ; ld @(r13, r12), r1 ; add r0, r1 ; st r1, @(r14, #-56)
+    ldi:8   #8, r13 ; ld @(r13, r12), r1 ; add r0, r1 ; st r1, @(r14, #-60)
+
+    ldi:8   #0, r0 ; st r0, @(r14, #-64) ; st r0, @(r14, #-72)
+    ldi:32  #VA_QUARTZ_LUT, r11
+
+qz_row_lp:
+    ld      @(r14, #-64), r0
+    ld      @(r14, #-8), r1
+    cmp     r1, r0 ; bge.far qz_adv_glyph
+
+    ld      @(r14, #-72), r0 ; lsr #12, r0
+    ldi:8   #47, r1 ; cmp r1, r0 ; ble qz_v_ok ; mov r1, r0
+qz_v_ok:
+    lsl     #5, r0
+    ld      @(r14, #-68), r1 ; add r1, r0
+    mov     r0, r8                 // r8 = glyph_row (32 B)
+
+    ld      @(r14, #-52), r9       // r9 = Y ptr
+    ld      @(r14, #-56), r10      // r10 = Cb ptr
+    ld      @(r14, #-60), r7       // r7 = Cr ptr
+    ldi:8   #0, r4                 // r4 = u_acc
+    ld      @(r14, #-12), r5       // r5 = remaining pixels (even, step 2)
+
+qz_pair_lp:
+    // sample i0, i1 from glyph_row[u >> 12]
+    mov     r4, r13 ; lsr #12, r13 ; ldub @(r13, r8), r2
+    ld      @(r14, #-16), r0 ; add r0, r4
+    mov     r4, r13 ; lsr #12, r13 ; ldub @(r13, r8), r3
+    add     r0, r4
+
+    mov     r2, r0 ; or r3, r0 ; beq.far qz_pair_next
+
+    // blend Y pixel 0 (if i0 != 0)
+    cmp     #0, r2 ; beq qz_skip_y0
+    mov     r2, r12 ; lsl #2, r12 ; add r11, r12
+    ldub    @r12, r0               // tY
+    ldi:8   #3, r13 ; ldub @(r13, r12), r1 // alpha
+    ldub    @r9, r13               // y_bg
+    ldi:8   #224, r6 ; cmp r6, r13 ; ble qz_y0_nb
+    ldi:8   #160, r6 ; cmp r6, r2 ; ble qz_y0_nb
+    mov     r13, r6 ; ldi:8 #224, r12 ; sub r12, r6 ; lsr #1, r6 ; sub r6, r13
+qz_y0_nb:
+    sub     r13, r0 ; mul r1, r0 ; mov MDL, r0 ; asr #8, r0 ; add r13, r0
+    stb     r0, @r9
+qz_skip_y0:
+
+    // blend Y pixel 1 (if i1 != 0)
+    cmp     #0, r3 ; beq qz_skip_y1
+    mov     r3, r12 ; lsl #2, r12 ; add r11, r12
+    ldub    @r12, r0               // tY
+    ldi:8   #3, r13 ; ldub @(r13, r12), r1 // alpha
+    ldi:8   #1, r13 ; ldub @(r13, r9), r12 ; mov r12, r13 // y_bg
+    ldi:8   #224, r6 ; cmp r6, r13 ; ble qz_y1_nb
+    ldi:8   #160, r6 ; cmp r6, r3 ; ble qz_y1_nb
+    mov     r13, r6 ; ldi:8 #224, r12 ; sub r12, r6 ; lsr #1, r6 ; sub r6, r13
+qz_y1_nb:
+    sub     r13, r0 ; mul r1, r0 ; mov MDL, r0 ; asr #8, r0 ; add r13, r0
+    ldi:8   #1, r13 ; stb r0, @(r13, r9)
+qz_skip_y1:
+
+    // blend chroma pair at ip = max((i0 + i1) >> 1, 1)
+    add     r3, r2 ; lsr #1, r2
+    cmp     #0, r2 ; bne qz_ip_ok ; ldi:8 #1, r2
+qz_ip_ok:
+    mov     r2, r12 ; lsl #2, r12 ; add r11, r12
+    ldi:8   #3, r13 ; ldub @(r13, r12), r1 // alpha
+
+    ldi:8   #1, r13 ; ldub @(r13, r12), r0 // tCb
+    ldub    @r10, r6               // cb_bg
+    sub     r6, r0 ; mul r1, r0 ; mov MDL, r0 ; asr #8, r0 ; add r6, r0
+    stb     r0, @r10
+
+    ldi:8   #2, r13 ; ldub @(r13, r12), r0 // tCr
+    ldub    @r7, r6                // cr_bg
+    sub     r6, r0 ; mul r1, r0 ; mov MDL, r0 ; asr #8, r0 ; add r6, r0
+    stb     r0, @r7
+
+qz_pair_next:
+    add     #2, r9 ; add #1, r10 ; add #1, r7
+    add2    #-2, r5 ; cmp #0, r5 ; bgt.far qz_pair_lp
+
+    // advance row pointers
+    ld      @(r14, #-4), r12
+    ldi:8   #20, r13 ; ld @(r13, r12), r0 ; ld @(r14, #-52), r1 ; add r0, r1 ; st r1, @(r14, #-52)
+    ldi:8   #24, r13 ; ld @(r13, r12), r0
+    ld      @(r14, #-56), r1 ; add r0, r1 ; st r1, @(r14, #-56)
+    ld      @(r14, #-60), r1 ; add r0, r1 ; st r1, @(r14, #-60)
+    ld      @(r14, #-72), r0 ; ld @(r14, #-20), r1 ; add r1, r0 ; st r0, @(r14, #-72)
+    ld      @(r14, #-64), r0 ; add #1, r0 ; st r0, @(r14, #-64)
+    jmp.far qz_row_lp
+
+qz_adv_glyph:
+    ld      @(r14, #-48), r0
+    mov     r14, r2 ; ldi:8 #100, r1 ; sub r1, r2
+    mov     r0, r13 ; ldub @(r13, r2), r6
+    cmp     #10, r6 ; beq qz_adv_ap
+    ld      @(r14, #-36), r1 ; bra qz_adv_do
+qz_adv_ap:
+    ld      @(r14, #-40), r1
+qz_adv_do:
+    ld      @(r14, #-24), r0 ; add r1, r0 ; st r0, @(r14, #-24)
+
+qz_glyph_next:
+    ld      @(r14, #-48), r0 ; add #1, r0 ; st r0, @(r14, #-48)
+    jmp.far qz_glyph_lp
+
+qz_ret:
+    leave
+    ld      @r15+, RP
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ret
+
+// in: r0 (0..99) -> r1 = r0 / 10, r0 = r0 % 10; clobbers r12
+qz_div10:
+    ldi:8   #0, r1
+    ldi:8   #10, r12
+qzd_lp:
+    cmp     r12, r0 ; blt qzd_done
+    sub     r12, r0 ; add #1, r1 ; bra qzd_lp
+qzd_done:
+    ret
+
+// unsigned shift-sub divide: r0 = num (< 2^20), r1 = den (> 0) -> r2 = num / den; preserves r4..r11
+qz_udiv:
+    ldi:8   #0, r2
+    ldi:20  #0x8000, r3
+    lsl     #15, r1
+qzu_lp:
+    cmp     r1, r0 ; blo qzu_s
+    sub     r1, r0 ; or r3, r2
+qzu_s:
+    lsr     #1, r1 ; lsr #1, r3 ; cmp #0, r3 ; bgt qzu_lp
+    ret

@@ -346,9 +346,9 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     );
     let _ = writeln!(
         md,
-        "| Capture Profile | Driver Insns (256×128) | Engine Insns/Pair | SDRAM/Pair | 14.8 MP Total (M insns) | Est. HW Time (`fx=7`=10s) | Est. HW Time (`fx=6`=10s) |"
+        "| Capture Profile | Driver Insns (256×128) | Engine Insns/Pair | SDRAM/Pair | NOR/Pair | 14.8 MP Total (M insns) | Est. HW Time (`fx=7`=10s) | Est. HW Time (`fx=6`=10s) |"
     );
-    let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|---:|");
     for r in &m5_rows {
         let est7 = if r.full_res_m_insns > 0.0 {
             format!("{:.2} s", r.full_res_m_insns / mips_fx7)
@@ -362,8 +362,8 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         };
         let _ = writeln!(
             md,
-            "| {} | {} | {:.1} | {:.1} | {:.1} | {} | {} |",
-            r.label, r.driver_insns, r.insns_per_pair, r.sdram_per_pair, r.full_res_m_insns, est7, est6
+            "| {} | {} | {:.1} | {:.1} | {:.2} | {:.1} | {} | {} |",
+            r.label, r.driver_insns, r.insns_per_pair, r.sdram_per_pair, r.rom_per_pair, r.full_res_m_insns, est7, est6
         );
     }
 

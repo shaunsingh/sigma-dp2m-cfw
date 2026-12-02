@@ -25,6 +25,8 @@ const SYM_GET_JOB_1D: u32 = 0x004D_D72A;
 const SCRATCH_SD_LUT: u32 = 0x8010_3500;
 const SCRATCH_CROP_MODE: u32 = 0x8010_4544;
 pub(super) const SCRATCH_STRENGTH: u32 = 0x8010_4548;
+#[cfg(test)]
+pub(super) const SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const SCRATCH_SAK_STR: u32 = 0x8010_47F4;
 const SCRATCH_LUT1D_BUF: u32 = 0x8011_0000;
 const SCRATCH_TONER_BUF: u32 = 0x8011_1000;
@@ -35,7 +37,7 @@ const EMU_SP: u32 = 0x8008_0100;
 const EMU_PLANES: u32 = 0x8009_0000;
 const EMU_CTX: u32 = 0x8008_5000;
 const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
-pub(super) const SCRATCH_LEN: usize = 0x11220;
+pub(super) const SCRATCH_LEN: usize = 0x13A00;
 // PREVIEW_Y, THUMB_Y/CB/CR & RAW buffers that must stay untouched
 const GUARDS: [(u32, usize, u8); 3] = [(0x80FB_0580, 0x1000, 0x5A), (0x8104_6580, 0x5010, 0x6B), (0x8104_B590, 0x4000, 0xA5)];
 const EMU_STEPS: u64 = 200_000_000;
@@ -74,7 +76,7 @@ impl Ycc {
 }
 
 pub(super) struct EngineCall {
-    pub(super) ctx: [u32; 22],
+    pub(super) ctx: [u32; 24],
     pub(super) scratch: Vec<u8>,
 }
 
@@ -195,10 +197,20 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
 /// runs the ycc engine on `img` with a captured driver ctx & scratch (planes, dims & strides rebound to `img`);
 /// `prof` receives per-halfword hits over `VA_YCC_SUB..VA_SPATIAL_DRV`
 pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&mut Vec<u64>>) -> Result<(Ycc, u64, [u64; 2]), String> {
+    run_engine_range(s2, call, img, prof.map(|p| (VA_YCC_SUB, VA_SPATIAL_DRV, p)))
+}
+
+pub(super) fn run_engine_range(
+    s2: &[u8],
+    call: &EngineCall,
+    img: &Ycc,
+    prof: Option<(u32, u32, &mut Vec<u64>)>,
+) -> Result<(Ycc, u64, [u64; 2]), String> {
     let (mut e, planes, si) = emu_job(s2, img);
-    if prof.is_some() {
-        e.prof = Some((VA_YCC_SUB, vec![0; ((VA_SPATIAL_DRV - VA_YCC_SUB) / 2) as usize]));
-    }
+    let prof_out = prof.map(|(lo, hi, out)| {
+        e.prof = Some((lo, vec![0; ((hi - lo) / 2) as usize]));
+        out
+    });
     e.sdram[si].data.copy_from_slice(&call.scratch);
     let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
     for (i, v) in planes_and_dims.into_iter().chain(call.ctx[7..].iter().copied()).enumerate() {
@@ -209,7 +221,7 @@ pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&
     if e.r[15] != EMU_SP {
         return Err(format!("ycc engine stack imbalance (fx={})", call.ctx[7]));
     }
-    if let (Some(p), Some((_, hits))) = (prof, e.prof.take()) {
+    if let (Some(p), Some((_, hits))) = (prof_out, e.prof.take()) {
         *p = hits;
     }
     Ok((emu_out(&e, planes, img)?, steps, e.mem))
@@ -396,6 +408,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         (3, 0, 0, 1, 5, 0, 2, 2),
     ] {
         let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         let cmd_va = 0x8008_1000;
         let slot_va = 0x8008_1200;
         let p1d = np_v | (fill_v << 5) | (fx_v << 2) | cs_v;
@@ -421,6 +434,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
 
         // cmd[6]==0 keeps stock slot[+0x14C] cs while still carrying crop_mode + fx levels
         let mut e0 = Emulator::new(s2, DELTA);
+        e0.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         e0.w8(cmd_va + 5, 3);
         e0.w8(cmd_va + 6, 0);
         e0.w8(cmd_va + 0x0C, cmd0c);

@@ -851,7 +851,247 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
     for s in &seams {
         assert!(s.y_ratio_8x8.is_finite() && s.y_ratio_16x16.is_finite(), "{}: non-finite Y ratio", s.label);
         assert!(s.cr_ratio_8x8.is_finite() && s.cr_ratio_16x16.is_finite(), "{}: non-finite Cr ratio", s.label);
+        // isotropic 2x[1,2,1]/4 Gaussian + per-pair 8-bit lerp regression guard (was 2.72x/2.97x Cr 8x8 before)
+        assert!(s.y_ratio_8x8 < 1.06, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
+        assert!(s.cr_ratio_8x8 < 1.10, "{}: Cr 8x8 seam regressed to {:.3}x", s.label, s.cr_ratio_8x8);
+        assert!(s.cr_ratio_16x16 < 1.10, "{}: Cr 16x16 seam regressed to {:.3}x", s.label, s.cr_ratio_16x16);
     }
+}
+
+#[test]
+fn gr_hdf_neutral_white_colored_neon_and_prefused_halation() {
+    let (w, h) = (128u32, 64u32);
+    let make_spot = |y_hi: u8, cb_hi: u8, cr_hi: u8| {
+        let mut p = [vec![24u8; (w * h) as usize], vec![128u8; (w * h / 2) as usize], vec![128u8; (w * h / 2) as usize]];
+        for y in 24..40 {
+            for x in 56..72 {
+                p[0][(y * w + x) as usize] = y_hi;
+                p[1][(y * (w / 2) + x / 2) as usize] = cb_hi;
+                p[2][(y * (w / 2) + x / 2) as usize] = cr_hi;
+            }
+        }
+        Ycc { w, h, p }
+    };
+
+    // 1. neutral white highlight with standalone GR HDF 1/4 & 1/2: brightens surrounding dark ring with zero warm drift
+    let white = make_spot(252, 128, 128);
+    let out_q = run_driver(&FIRM, 3, (1 << 19) | 1, &white, None, true).unwrap().out.unwrap();
+    let out_h = run_driver(&FIRM, 3, (2 << 19) | 1, &white, None, true).unwrap().out.unwrap();
+    let ring_y_q = out_q.p[0][(32 * w + 46) as usize];
+    let ring_y_h = out_h.p[0][(32 * w + 46) as usize];
+    assert!(ring_y_q > 28, "HDF 1/4 must bloom dark ring around neutral white highlight, got Y={ring_y_q}");
+    assert!(ring_y_h > ring_y_q, "HDF 1/2 ({ring_y_h}) must bloom stronger than HDF 1/4 ({ring_y_q})");
+    let ring_cb_q = out_q.p[1][(32 * (w / 2) + 23) as usize];
+    let ring_cr_q = out_q.p[2][(32 * (w / 2) + 23) as usize];
+    assert!(ring_cb_q.abs_diff(128) <= 2 && ring_cr_q.abs_diff(128) <= 2,
+        "neutral white HDF must preserve neutral chroma, got Cb={ring_cb_q} Cr={ring_cr_q}");
+
+    // 2. colored neon cyan/magenta highlight: peak_rgb chroma preservation carries highlight color into halo
+    let neon = make_spot(244, 210, 52);
+    let out_n = run_driver(&FIRM, 3, (2 << 19) | 1, &neon, None, true).unwrap().out.unwrap();
+    let neon_cb = out_n.p[1][(32 * (w / 2) + 23) as usize];
+    let neon_cr = out_n.p[2][(32 * (w / 2) + 23) as usize];
+    assert!(neon_cb > 132 && neon_cr < 124,
+        "colored neon HDF must preserve source chroma in halo ring, got Cb={neon_cb} Cr={neon_cr}");
+
+    // 3. dark shadow frame stays completely untouched
+    let dark = Ycc {
+        w,
+        h,
+        p: [vec![40u8; (w * h) as usize], vec![128u8; (w * h / 2) as usize], vec![128u8; (w * h / 2) as usize]],
+    };
+    let out_dark = run_driver(&FIRM, 3, (2 << 19) | 1, &dark, None, true).unwrap().out.unwrap();
+    assert_eq!(out_dark.p, dark.p, "dark shadow frame must be untouched by GR HDF");
+
+    // 4. pre-fused Halation + GR HDF 1/4 runs in single scatter pass and produces warm + luminous bloom
+    let out_both = run_driver(&FIRM, 3, (1 << 19) | (4 << 2) | 1, &white, None, true).unwrap().out.unwrap();
+    let both_y = out_both.p[0][(32 * w + 46) as usize];
+    let both_cr = out_both.p[2][(32 * (w / 2) + 23) as usize];
+    assert!(both_y > ring_y_q, "pre-fused Halation+HDF Y ({both_y}) must exceed standalone HDF Y ({ring_y_q})");
+    assert!(both_cr > 134, "pre-fused Halation+HDF must carry warm crimson Cr halo, got Cr={both_cr}");
+}
+
+#[test]
+fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
+    // packed: [2:0]=fmt (1='YY MM DD, 2=YYYY MM DD, 3=MM DD 'YY, 4=DD MM 'YY), [9:3]=yy_off, [13:10]=mm, [18:14]=dd
+    let pack_date = |fmt: u32, yr_off: u32, mon: u32, day: u32| -> u32 {
+        (fmt & 7) | ((yr_off & 0x7F) << 3) | ((mon & 0xF) << 10) | ((day & 0x1F) << 14)
+    };
+    let (w, h) = (320u32, 240u32);
+    let base = Ycc {
+        w,
+        h,
+        p: [vec![24u8; (w * h) as usize], vec![128u8; (w * h / 2) as usize], vec![128u8; (w * h / 2) as usize]],
+    };
+    let qoff = (SCRATCH_QUARTZ_DATE - SCRATCH_BASE) as usize;
+
+    // 1. date off -> 0 pixel diff (and driver skips quartz imprint)
+    let off_shot = run_driver(&FIRM, 3, 1, &base, None, true).unwrap().out.unwrap();
+    assert_eq!(off_shot.p, base.p, "quartz date off must not touch image");
+
+    // 2. all 4 formats (1..=4) on 2026-04-17: distinct bitmaps, strictly in bottom-right, warm orange LED YCbCr
+    let mut outs = Vec::new();
+    for fmt in 1u32..=4 {
+        let mut sc = vec![0u8; SCRATCH_LEN];
+        sc[qoff..qoff + 4].copy_from_slice(&pack_date(fmt, 26, 4, 17).to_be_bytes());
+        let out = run_driver_with_scratch(&FIRM, 3, 1, &base, None, true, Some(&sc)).unwrap().out.unwrap();
+        let mut changed = 0usize;
+        let (mut max_y, mut min_cb, mut max_cr) = (0u8, 255u8, 0u8);
+        for y in 0..h {
+            for x in 0..w {
+                let py = out.p[0][(y * w + x) as usize];
+                if py != 24 {
+                    changed += 1;
+                    assert!(y >= h / 2 && x >= w / 3, "fmt={fmt}: date pixel at ({x},{y}) outside bottom-right");
+                    max_y = max_y.max(py);
+                    min_cb = min_cb.min(out.p[1][(y * (w / 2) + x / 2) as usize]);
+                    max_cr = max_cr.max(out.p[2][(y * (w / 2) + x / 2) as usize]);
+                }
+            }
+        }
+        assert!(changed > 50, "fmt={fmt}: expected visible quartz imprint, got {changed} changed px");
+        assert!(max_y > 150 && max_cr > 140 && min_cb < 120,
+            "fmt={fmt}: expected warm orange LED YCbCr, got max_y={max_y} min_cb={min_cb} max_cr={max_cr}");
+        outs.push(out.p[0].clone());
+    }
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            assert_ne!(outs[i], outs[j], "quartz formats {} and {} must render distinct strings", i + 1, j + 1);
+        }
+    }
+
+    // 3. crop-aware placement on real JPEG S (1632x1088) with 16:9 crop (crop_mode=2):
+    //    must imprint strictly inside active crop rect and leave letterbox bars completely untouched
+    {
+        let (cw, ch) = (1632u32, 1088u32);
+        let rect = crop_rect(cw as u16, ch as u16, 2).expect("16:9 crop rect for 1632x1088");
+        let (rx, ry, rw, rh) = (u32::from(rect[0]), u32::from(rect[1]), u32::from(rect[2]), u32::from(rect[3]));
+        let cimg = Ycc {
+            w: cw,
+            h: ch,
+            p: [vec![24u8; (cw * ch) as usize], vec![128u8; (cw * ch / 2) as usize], vec![128u8; (cw * ch / 2) as usize]],
+        };
+        let mut sc = vec![0u8; SCRATCH_LEN];
+        sc[qoff..qoff + 4].copy_from_slice(&pack_date(1, 26, 4, 17).to_be_bytes());
+        let out = run_driver_with_scratch(&FIRM, 3, (2 << 8) | 1, &cimg, None, true, Some(&sc)).unwrap().out.unwrap();
+        let mut in_crop_changed = 0usize;
+        for y in 0..ch {
+            for x in 0..cw {
+                let py = out.p[0][(y * cw + x) as usize];
+                let inside = x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+                if !inside {
+                    assert_eq!(py, 24, "16:9 crop quartz date bled outside crop box at ({x},{y})");
+                } else if py != 24 {
+                    in_crop_changed += 1;
+                }
+            }
+        }
+        assert!(in_crop_changed > 500, "16:9 cropped quartz date must imprint inside crop window, got {in_crop_changed}");
+    }
+
+    // 4. Raw Negative (post_mode==1) must skip quartz date imprint completely
+    {
+        let mut sc = vec![0u8; SCRATCH_LEN];
+        sc[qoff..qoff + 4].copy_from_slice(&pack_date(1, 26, 4, 17).to_be_bytes());
+        let raw_p1d = 0x85; // (packed_1d & 0x84) == 0x84 -> Raw Negative (post_mode == 1)
+        let no_date = run_driver(&FIRM, u32::from(PACKED_NEG_FLAT0), raw_p1d, &base, None, true).unwrap().out.unwrap();
+        let with_date = run_driver_with_scratch(&FIRM, u32::from(PACKED_NEG_FLAT0), raw_p1d, &base, None, true, Some(&sc)).unwrap().out.unwrap();
+        assert_eq!(with_date.p, no_date.p, "Raw Negative must skip quartz date imprint");
+    }
+
+    // 5. IPC unpack validation (cmd[0x23][2:1] -> hdf_lvl, cmd[0x2E..=0x30] LE -> SCRATCH_QUARTZ_DATE)
+    let run_ipc = |b23: u8, b2e: u8, b2f: u8, b30: u8| -> (u32, u32) {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let (cmd_va, slot_va) = (0x8008_1000u32, 0x8008_1200u32);
+        e.w8(cmd_va + 5, 3);
+        e.w8(cmd_va + 6, 1);
+        e.w8(cmd_va + 0x0C, 0);
+        e.w8(cmd_va + 0x23, b23);
+        e.w8(cmd_va + 0x2E, b2e);
+        e.w8(cmd_va + 0x2F, b2f);
+        e.w8(cmd_va + 0x30, b30);
+        e.w32(slot_va + 0x150, 3);
+        e.w32(slot_va + 0x14C, 1);
+        e.r[14] = 0x8008_0800;
+        e.r[15] = 0x8008_0400;
+        e.w32(0x8008_0800 + 8, cmd_va);
+        e.r[4] = 5;
+        e.r[5] = slot_va;
+        e.set_handler(0x004D_CC48, |em| em.rp);
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        (e.r32(slot_va + 0x14C), e.r32(SCRATCH_QUARTZ_DATE))
+    };
+    let packed = pack_date(2, 26, 4, 17);
+    let le = packed.to_le_bytes();
+    let (slot_ok, q_ok) = run_ipc(2 << 1, le[0], le[1], le[2]);
+    assert_eq!((slot_ok >> 19) & 3, 2, "IPC must unpack hdf_lvl=2 into slot[+0x14C][20:19]");
+    assert_eq!(q_ok, packed, "IPC must unpack valid 19-bit quartz date");
+    // stock M6M all-zero bytes -> hdf=0, quartz=0
+    let (slot_z, q_z) = run_ipc(0, 0, 0, 0);
+    assert_eq!((slot_z >> 19) & 3, 0);
+    assert_eq!(q_z, 0);
+    // invalid fmt=0/5, month=0/13, day=0, or nonzero upper bits -> rejected to 0; day=31 -> accepted
+    let valid_31 = pack_date(1, 26, 4, 31);
+    for (word, expect_ok) in [
+        (pack_date(0, 26, 4, 17), false),
+        (pack_date(5, 26, 4, 17), false),
+        (pack_date(1, 26, 0, 17), false),
+        (pack_date(1, 26, 13, 17), false),
+        (pack_date(1, 26, 4, 0), false),
+        (valid_31 | (1 << 19), false),
+        (valid_31, true),
+    ] {
+        let b = word.to_le_bytes();
+        let (_, q_got) = run_ipc(0, b[0], b[1], b[2]);
+        if expect_ok {
+            assert_eq!(q_got, word, "valid quartz date {word:#x} must pass");
+        } else {
+            assert_eq!(q_got, 0, "invalid quartz date {word:#x} must be rejected to 0");
+        }
+    }
+}
+
+#[test]
+fn grain_fast_swar_saturation_and_scatter_grain_fx6() {
+    let (w, h) = (64u32, 32u32);
+    // 1. pure grain (fx=2 -> VA_GRAIN_FAST 8x2 SWAR) on Y=0, Y=128, Y=255: no byte-lane wrap/carry!
+    for &(y_in, label) in &[(0u8, "black"), (128u8, "midgrey"), (255u8, "white")] {
+        let img = Ycc {
+            w,
+            h,
+            p: [vec![y_in; (w * h) as usize], vec![128u8; (w * h / 2) as usize], vec![128u8; (w * h / 2) as usize]],
+        };
+        let out = run_driver(&FIRM, 3, (3 << 11) | (2 << 2) | 1, &img, None, true).unwrap().out.unwrap();
+        match y_in {
+            0 => assert!(out.p[0].iter().all(|&v| v < 40), "{label}: dark pixel wrapped high!"),
+            255 => assert!(out.p[0].iter().all(|&v| v > 215), "{label}: bright pixel wrapped low!"),
+            128 => {
+                let diff = out.p[0].iter().filter(|&&v| v != 128).count();
+                assert!(diff > (w * h / 2) as usize, "{label}: expected visible grain texture, diff={diff}");
+            }
+            _ => {}
+        }
+        assert!(out.p[1].iter().all(|&v| (80..=176).contains(&v)), "{label}: Cb wrapped out of band");
+        assert!(out.p[2].iter().all(|&v| (80..=176).contains(&v)), "{label}: Cr wrapped out of band");
+    }
+
+    // 2. fx=6 (Film + Halo + Grain -> Bank A VA_SCATTER_FAST + VA_GRAIN_FAST): blooms Cr AND adds grain
+    let mut spot = Ycc {
+        w: 128,
+        h: 64,
+        p: [vec![40u8; 128 * 64], vec![128u8; 64 * 64], vec![128u8; 64 * 64]],
+    };
+    for y in 24..40 {
+        for x in 56..72 {
+            spot.p[0][y * 128 + x] = 252;
+        }
+    }
+    let out6 = run_driver(&FIRM, 3, (6 << 2) | 1, &spot, None, true).unwrap().out.unwrap();
+    let ring_cr = out6.p[2][32 * 64 + 23];
+    assert!(ring_cr > 134, "fx=6 Bank A path must bloom crimson Cr halo, got {ring_cr}");
+    let bg_diff = out6.p[0][..128 * 8].iter().filter(|&&v| v != 40).count();
+    assert!(bg_diff > 200, "fx=6 Bank A path must add silver grain across background, got {bg_diff}");
 }
 
 #[test]
@@ -864,6 +1104,8 @@ fn pbt_m5_randomized_captures_and_effects() {
         fill: u32,
         grain_lvl: u32,
         halo_lvl: u32,
+        hdf_lvl: u32,
+        quartz: u32,
         no_paper: u32,
         strength: u32,
     }
@@ -892,6 +1134,12 @@ fn pbt_m5_randomized_captures_and_effects() {
             fill: rng.range(0, 4),
             grain_lvl: rng.range(0, 4),
             halo_lvl: rng.range(0, 4),
+            hdf_lvl: rng.range(0, 3),
+            quartz: if rng.range(0, 2) == 1 {
+                rng.range(1, 5) | (26 << 3) | (4 << 10) | (17 << 14)
+            } else {
+                0
+            },
             no_paper: rng.range(0, 2),
             strength: rng.range(0, 11),
         },
@@ -900,7 +1148,10 @@ fn pbt_m5_randomized_captures_and_effects() {
             let mut sc = vec![0u8; SCRATCH_LEN];
             let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
             sc[off..off + 4].copy_from_slice(&c.strength.to_be_bytes());
-            let p1d = (c.halo_lvl << 13)
+            let qoff = (SCRATCH_QUARTZ_DATE - SCRATCH_BASE) as usize;
+            sc[qoff..qoff + 4].copy_from_slice(&c.quartz.to_be_bytes());
+            let p1d = (c.hdf_lvl << 19)
+                | (c.halo_lvl << 13)
                 | (c.grain_lvl << 11)
                 | (c.no_paper << 7)
                 | (c.fill << 5)

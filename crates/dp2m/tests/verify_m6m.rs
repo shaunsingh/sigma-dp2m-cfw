@@ -165,7 +165,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Play);
             assert!(!cam.in_playback());
 
-            // QS auto-hide on multi-model: QS -> QS2 -> Down (Color Mode) clears main LV & draws upper-right vertical guide
+            // QS auto-hide on multi-model: QS -> QS2 -> Down (Color Mode) clears main LV & draws centered right-edge guide
             cam.press(Key::Qs);
             cam.press(Key::Qs);
             cam.press(Key::Down);
@@ -173,11 +173,11 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             let main_nz: usize = (0..424usize)
                 .map(|y| osd[y * 640..y * 640 + 556].iter().filter(|&&b| b != 0).count())
                 .sum();
-            let guide_nz: usize = (0..186usize)
+            let guide_nz: usize = (146..318usize)
                 .map(|y| osd[y * 640 + 556..y * 640 + 640].iter().filter(|&&b| b != 0).count())
                 .sum();
             assert_eq!(main_nz, 0, "{} QS Color Mode must clear main LV area", model.name());
-            assert!((1_500..=6_500).contains(&guide_nz), "{} QS upper-right guide nz={guide_nz}", model.name());
+            assert!((1_500..=6_500).contains(&guide_nz), "{} QS centered right-edge guide nz={guide_nz}", model.name());
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x15);
 

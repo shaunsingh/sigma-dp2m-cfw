@@ -167,7 +167,7 @@ fn film_menu_osd_golden() {
         fnv = fnv.wrapping_mul(0x0000_0100_0000_01b3);
     }
     println!("arm9 OSD FNV1a64 = {fnv:#018x}");
-    assert_eq!(fnv, 0xfd3c_c08b_7ef9_7bac, "Film menu OSD plane differs from the golden hash");
+    assert_eq!(fnv, 0xfa14_df65_f8ff_322d, "Film menu OSD plane differs from the golden hash");
 
     // Closing Menu via 2D DMA rect fill must clear the menu backdrop back to Live View OSD
     let menu_nz = osd.iter().filter(|&&b| b != 0).count();
@@ -281,18 +281,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 24, "expected Portra 400");
 
-    // row 1 is Color Effect (-5..0..+5): default 0 (row 5), stepping down reaches +1 (raw 1), then reset to 0
-    cam.press(Key::Down);
-    cam.press(Key::Right);
-    cam.press(Key::Down);
-    cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(0xA093_9694), 1, "Color Effect row +1 must set NV_CM_EFFECT to 1");
-    cam.press(Key::Right);
-    cam.press(Key::Up);
-    cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(0xA093_9694), 0, "Color Effect back to 0 must reset NV_CM_EFFECT to 0");
-
-    // open Print Paper (row 2): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
+    // open Print Paper (row 1): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
     cam.press(Key::Down);
     cam.press(Key::Right);
     cam.press(Key::Down); // row 1 = Flat Scan (9)
@@ -968,18 +957,21 @@ fn qs_live_preview_autohide_flow() {
         let left_clean: usize = (0..424usize)
             .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
             .sum();
-        let lower_right_clean: usize = (186..424usize)
+        let upper_right_clean: usize = (0..146usize)
             .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
-        left_clean + lower_right_clean
+        let lower_right_clean: usize = (318..424usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum();
+        left_clean + upper_right_clean + lower_right_clean
     };
     let right_dpad_slots_ok = |c: &Camera| -> bool {
         let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES];
-        let total: usize = (0..186usize)
+        let total: usize = (146..318usize)
             .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
         let all_four = (0..4usize).all(|i| {
-            let y0 = 14 + i * 44;
+            let y0 = 148 + i * 44;
             (y0..y0 + 34).any(|y| osd[y * LCD_W + 562..y * LCD_W + 634].iter().any(|&b| b != 0))
         });
         (1_500..=6_500).contains(&total) && all_four
@@ -1170,10 +1162,13 @@ fn color_effect_slider_live_view_and_capture_flow() {
         let left: usize = (0..424usize)
             .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
             .sum();
-        let lower_right: usize = (186..424usize)
+        let upper_right: usize = (0..146usize)
             .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
-        left + lower_right
+        let lower_right: usize = (318..424usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum();
+        left + upper_right + lower_right
     };
 
     // Bind Color Effect (0x32B) to QS1 UP and select Vision3 200T (cm 34)
@@ -1334,7 +1329,10 @@ fn fp_bf_color_looks_and_duotone_flow() {
     let lv_main_nz: usize = (0..424usize)
         .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
         .sum::<usize>()
-        + (186..424usize)
+        + (0..146usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum::<usize>()
+        + (318..424usize)
             .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum::<usize>();
     assert_eq!(lv_main_nz, 0, "QS DuoTone Palette must auto-hide x=0..555 and lower-right");
@@ -1370,5 +1368,110 @@ fn fp_bf_color_looks_and_duotone_flow() {
         (m_p5[2] - m_p5[0]) > (m_m5[2] - m_m5[0]) + 15.0,
         "DuoTone +5 chroma must exceed -5 chroma: p5={m_p5:?}, m5={m_m5:?}"
     );
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn qs_v20_nvram_upgrade_and_corrupt_slot_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_QS_SLOTS: u32 = 0xA093_978C; // M_NV_BLOCK (0xA093_9684) + 0x108
+
+    // 1. Seed legacy v2.0 custom QS IDs (0x2F0..0x2FA) directly into NVRAM, then exercise QS + Custom QS without crash
+    // Belt-and-suspenders: even before qs_sanitize_nv runs, menu_lookup aliases 0x2F0..0x2FA -> 0x320..0x32A
+    let v20 = [0x0001u32, 0x02F0, 0x02F1, 0x02F5, 0x0237, 0x02F6, 0x02F2, 0x02FA];
+    for (k, &v) in v20.iter().enumerate() {
+        cam.cpu_mut().w32(NV_QS_SLOTS + k as u32 * 4, v);
+    }
+    cam.press(Key::Qs);
+    assert_eq!(cam.screen_id(), 0x1A, "QS1 must open cleanly with legacy v2.0 NVRAM slots");
+    for key in [Key::Up, Key::Left, Key::Right, Key::Down] {
+        cam.press(key);
+        assert!(cam.cpu().last_error.is_none(), "QS1 legacy v2.0 slot {key:?} crashed: {:?}", cam.cpu().last_error);
+    }
+    cam.press(Key::Qs); // flip to QS2
+    for key in [Key::Up, Key::Left, Key::Right, Key::Down] {
+        cam.press(key);
+        assert!(cam.cpu().last_error.is_none(), "QS2 legacy v2.0 slot {key:?} crashed: {:?}", cam.cpu().last_error);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 2. Open Setup P1 -> Custom QS (Screen 0x44) with legacy v2.0 slots: must render cleanly without crash
+    cam.press(Key::Menu);
+    for _ in 0..4 {
+        cam.press(Key::DialLeft);
+    }
+    cam.press(Key::Down);
+    cam.press(Key::Down); // row 1 = Custom QS
+    cam.press(Key::Right);
+    assert_eq!(cam.screen_id(), 0x44, "Custom QS (Screen 0x44) must open cleanly");
+    assert!(cam.cpu().last_error.is_none(), "Custom QS crashed on v2.0 slots: {:?}", cam.cpu().last_error);
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+}
+
+#[test]
+fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_CM_EFFECT: u32 = 0xA093_9694;
+    const NV_ENGINE: u32 = 0xA093_9689;
+
+    // 1. Film Menu (tab 2) has Film Engine at row 2 (0=Color Mode, 1=Print Paper, 2=Film Engine)
+    cam.press(Key::Menu);
+    cam.press(Key::DialRight);
+    cam.press(Key::DialRight); // Film menu
+    cam.press(Key::Down); // row 0 = Color Mode
+    cam.press(Key::Down); // row 1 = Print Paper
+    cam.press(Key::Down); // row 2 = Film Engine
+    cam.press(Key::Right);
+    cam.press(Key::Down); // 3D Spectral (1)
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(NV_ENGINE), 1, "Film menu row 2 must toggle Film Engine to 3D Spectral (1)");
+    cam.press(Key::Right);
+    cam.press(Key::Up); // back to HW Fast (0)
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(NV_ENGINE), 0);
+
+    // 2. Switch to Vision3 200T (cm 34) and open Shoot P2 -> Picture Settings (Screen 0x43)
+    cam.press(Key::Menu);
+    cam.set_color_mode(34);
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
+
+    cam.press(Key::Menu); // re-opens at last tab (Tab 2 = Film)
+    cam.press(Key::DialLeft); // Tab 1 = Shoot P2
+    for _ in 0..4 {
+        cam.press(Key::Down); // row 3 = Picture Settings
+    }
+    cam.press(Key::Right);
+    assert_eq!(cam.screen_id(), 0x43, "Picture Settings (Screen 0x43) must open");
+
+    // Step Down x3 to Row 3 (Color Effect), slide Right x4 (+4) -> live LV change, then Menu cancels & reverts to 0
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    let lv_before = mean_lv_rgb(cam.render_lcd());
+    for expected in [1u8, 2, 3, 4] {
+        cam.press(Key::Right);
+        assert_eq!(cam.cpu().r8(NV_CM_EFFECT), expected, "Picture Settings Color Effect Right -> +{expected}");
+    }
+    let lv_p4 = mean_lv_rgb(cam.render_lcd());
+    let delta = (lv_before[0] - lv_p4[0]).abs() + (lv_before[1] - lv_p4[1]).abs() + (lv_before[2] - lv_p4[2]).abs();
+    assert!(delta > 0.5, "Picture Settings Color Effect slider must update Live View live (delta={delta:.2})");
+
+    cam.press(Key::Menu); // Cancel
+    assert_eq!(cam.screen_id(), 0x1B, "Menu cancel must return to Menu");
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0, "Menu cancel must revert uncommitted Color Effect to 0");
+
+    // Re-open Picture Settings, Row 3 is remembered in PIC_STATE+4, slide DialLeft x3 (-3, raw 8), OK commits & exits
+    cam.press(Key::Right);
+    assert_eq!(cam.screen_id(), 0x43);
+    for expected in [6u8, 7, 8] {
+        cam.press(Key::DialLeft);
+        assert_eq!(cam.cpu().r8(NV_CM_EFFECT), expected, "Picture Settings DialLeft -> raw {expected}");
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x1B, "Single OK must commit Color Effect and return to Menu");
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 8, "Committed Color Effect -3 (raw 8) must persist");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }

@@ -93,10 +93,15 @@ const void *stock_osd_fb(void);
 void stock_osd_blit(const uint8_t *data, int32_t x, int32_t y, uint32_t w, uint32_t h,
                     uint32_t hi, uint32_t lo, uint32_t trans, uint32_t flag);
 void stock_osd_rect(const uint16_t *rect, uint32_t fg, uint32_t bg, uint32_t border);
+void stock_osd_focus_box(const uint16_t *rect, uint32_t style);
+void stock_qs_draw_bar_bg(uint32_t a, uint32_t b);
 void stock_qs_draw_bottom(void);
 void stock_qs_key_handler(uint32_t key);
 void stock_qs_draw(void);
 void stock_qs_close_sub(uint32_t arg);
+void stock_pic_draw(void);
+void stock_pic_key(uint32_t key);
+void stock_pic_open(void);
 void stock_menu_refresh_flags(void);
 const struct menu_row *stock_get_menu_table(uint32_t id);
 int32_t stock_menu_cur_idx(const struct menu_row *rows);
@@ -147,6 +152,8 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
+#define NV_QS_SLOTS_OFF 0x108u              /* 8 big-endian u32 QS slot assignments */
+#define ROM_QS_SLOTS    (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
 #define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu) /* stock MF magnification active flag */
 #define DP2M_RLS_STATE M_RLS_STATE
@@ -262,6 +269,7 @@ const char *ev_osd_str(int32_t idx, uint32_t *warn);
 void lv_boot_reset(void);
 void doom_boot_reset(void);
 void qs_slots_reset(void);
+void qs_sanitize_nv(uint8_t *nv_base);
 void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);

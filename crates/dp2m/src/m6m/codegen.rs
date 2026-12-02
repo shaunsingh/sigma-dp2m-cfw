@@ -277,8 +277,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ".data.menu",
         vec![
             Row::page(0x09, SID_COLOR_MODE),
-            Row::page(MENU_CM_EFFECT, t_cm_effect),
             Row::page(MENU_PAPER, paper_title),
+            Row::page(MENU_ENGINE, t_engine),
             Row::page(MENU_GRAIN, t_grain),
             Row::page(MENU_HALATION, t_halation),
             Row::page(MENU_FILL, t_fill),
@@ -440,7 +440,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ".data.menu",
         page(sm.setup_p1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
     ));
-    menus.push((0x15, ".menu.setup_p2", page(sm.setup_p2, u32::MAX, &[Row::page(MENU_ENGINE, t_engine)])?));
     let doom_entry = cfg.m6m.doom;
     let mut setup_p4_add = vec![
         Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),

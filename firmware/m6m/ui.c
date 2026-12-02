@@ -277,11 +277,30 @@ static struct {
     uint8_t hud_active;
 } qs_ui __attribute__((section(".data.qs_ui"))) = { 1u, 0u, 0u };
 
+static uint32_t qs_slot_valid(uint32_t v) {
+    for (uint32_t i = 0; i + 1u < DP2M_QS_SLOT_LEN; i++)
+        if (m_qs_slot_tmpl[i].value == v) return 1u;
+    return 0u;
+}
+
+// migrate v2.0 custom qs ids (0x2f0..0x2fa -> 0x320..0x32a) and replace unknown/corrupt slots with stock defaults
+void qs_sanitize_nv(uint8_t *nv_base) {
+    volatile uint32_t *slots = (volatile uint32_t *)(nv_base + NV_QS_SLOTS_OFF);
+    const uint32_t *def = (const uint32_t *)ROM_QS_SLOTS;
+    for (uint32_t k = 0; k < 8u; k++) {
+        uint32_t v = slots[k];
+        if (v >= 0x2F0u && v <= 0x2FAu) v += 0x30u;
+        if (!qs_slot_valid(v)) v = def[k];
+        slots[k] = v;
+    }
+}
+
 void qs_slots_reset(void) {
     qs_slots_magic = 0;
     qs_ui.overview = 1u;
     qs_ui.hidden = 0u;
     qs_ui.hud_active = 0u;
+    qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
 }
 
 static const struct menu_row *qs_slot_table(uint32_t k) {
@@ -301,6 +320,7 @@ static const struct menu_row *qs_slot_table(uint32_t k) {
 }
 
 const struct menu_row *menu_lookup(uint32_t id) {
+    if (id >= 0x2F0u && id <= 0x2FAu) id += 0x30u;
     if (id - M_MENU_QS_SLOT0 < 8u) return qs_slot_table(id - M_MENU_QS_SLOT0);
     if ((id & ~MENU_QS_COPY) == MENU_PAPER) id += MENU_PAPER_CLS0 - MENU_PAPER + paper_cls();
     for (const struct menu_map *m = dp2m_menus; m->rows; m++)
@@ -429,8 +449,8 @@ static MCAS_TEXT const struct icon *qs_slot_icon(uint32_t page, uint32_t slot) {
     const struct menu_row *r = stock_get_menu_table(cfg_id);
     if (!r) return 0;
     int32_t idx = stock_menu_cur_idx(r);
-    if (idx >= 0) r += idx;
-    return stock_icon(r->flags & 0xFFFFu);
+    if (idx < 0 || !r[idx].id) return 0;
+    return stock_icon(r[idx].flags & 0xFFFFu);
 }
 
 static MCAS_TEXT void qs_draw_slot_icon(uint32_t page, uint32_t slot) {
@@ -438,11 +458,45 @@ static MCAS_TEXT void qs_draw_slot_icon(uint32_t page, uint32_t slot) {
     if (ic) stock_osd_blit(ic->data, 12, 439, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
 }
 
-// transparent upper-right vertical d-pad guide (x=562..631, y=13..180, above level y=212 & hist y=288)
+static uint32_t cm_effect_to_pos(uint32_t v) {
+    return v <= 5u ? 5u + v : v <= 10u ? 10u - v : 5u;
+}
+
+static uint32_t pos_to_cm_effect(uint32_t pos) {
+    return pos >= 5u ? pos - 5u : 10u - pos;
+}
+
+// 11-step (-5..+5) slider ticks, pointer icon 0x95 & value text shared by Picture Settings & QS
+static void draw_effect_slider(
+    int32_t x0, int32_t y_bot, uint32_t cur, uint32_t orig, uint32_t mark_col, uint16_t vx, uint16_t vy) {
+    static const char vals[] = "-5-4-3-2-1$0+1+2+3+4+5";
+    for (uint32_t i = 0; i <= 10u; i++) {
+        uint32_t th = (i == 5u) ? 26u : 18u;
+        uint16_t t[4] = { (uint16_t)(x0 + (int32_t)(i * 18u)), (uint16_t)(y_bot - (int32_t)th), 4u, (uint16_t)th };
+        uint32_t c = (i == orig) ? mark_col : 0xC8u;
+        stock_osd_rect(t, c, c, 0u);
+    }
+    const struct icon *pt = stock_icon(0x95u);
+    if (pt) {
+        int32_t py = y_bot - ((cur == 5u) ? 26 : 18) - (int32_t)pt->h - 2;
+        stock_osd_blit(pt->data, x0 - 5 + (int32_t)(cur * 18u), py, pt->w, pt->h, 0xC8u, 0xB9u, 1u, 1u);
+    }
+    uint16_t vr[4] = { vx, vy, 70u, 40u };
+    stock_text(0u, vals + cur * 2u, 2, 40u, 3u, 1u, 1u, vr, 0x1004u, 1u);
+}
+
+static void qs_draw_effect_slider(uint32_t page, uint32_t slot) {
+    stock_qs_draw_bar_bg(0u, 0u);
+    qs_draw_slot_icon(page, slot);
+    uint32_t pos = cm_effect_to_pos(REG8(NV_CM_EFFECT));
+    draw_effect_slider(210, 470, pos, pos, page ? 0x33u : 0x27u, 424u, 434u);
+}
+
+// transparent right-edge vertical d-pad guide centered beside the physical d-pad (x=562..631, y=147..314)
 static MCAS_TEXT void qs_draw_dpad_bar(uint32_t page, uint32_t slot) {
     uint32_t accent = page ? 0x33u : 0x27u;
     for (uint32_t i = 0; i < 4u; i++) {
-        int32_t y0 = (int32_t)(14u + i * 44u);
+        int32_t y0 = (int32_t)(148u + i * 44u);
         uint32_t act = (i == slot);
         if (act) {
             uint16_t bd[4] = { 562u, (uint16_t)(y0 - 1), 4u, 36u };
@@ -454,11 +508,11 @@ static MCAS_TEXT void qs_draw_dpad_bar(uint32_t page, uint32_t slot) {
         if (ar) {
             int32_t ax = 568 + (int32_t)((20u - ar->w) >> 1);
             int32_t ay = y0 + (int32_t)((34u - ar->h) >> 1);
-            stock_osd_blit(ar->data, ax, ay, ar->w, ar->h, act ? accent : 0xA8u, act ? 0xB9u : 0x99u, 1u, 0u);
+            stock_osd_blit(ar->data, ax, ay, ar->w, ar->h, act ? accent : 0xC8u, 0xB9u, 1u, 0u);
         }
         const struct icon *ic = qs_slot_icon(page, i);
         if (ic) {
-            stock_osd_blit(ic->data, 590, y0, ic->w, ic->h, act ? 0xC8u : 0xA8u, act ? 0xB9u : 0x99u, 1u, 1u);
+            stock_osd_blit(ic->data, 590, y0, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
         }
     }
 }
@@ -469,14 +523,11 @@ static MCAS_TEXT void qs_draw_mini_cross(uint32_t page, uint32_t slot) {
     };
     uint32_t accent = page ? 0x33u : 0x27u;
     for (uint32_t i = 0; i < 4u; i++) {
+        uint16_t b[4] = { (uint16_t)(pos[i][0] - 1u), (uint16_t)(pos[i][1] - 1u), 10u, 10u };
         uint16_t r[4] = { pos[i][0], pos[i][1], 8u, 8u };
-        if (i == slot) {
-            uint16_t b[4] = { (uint16_t)(pos[i][0] - 1u), (uint16_t)(pos[i][1] - 1u), 10u, 10u };
-            stock_osd_rect(b, 0xC8u, 0xC8u, 0u);
-            stock_osd_rect(r, accent, accent, 0u);
-        } else {
-            stock_osd_rect(r, 0x69u, 0x69u, 0u);
-        }
+        stock_osd_rect(b, 0xC8u, 0xC8u, 0u);
+        uint32_t fill = (i == slot) ? accent : 0xB9u;
+        stock_osd_rect(r, fill, fill, 0u);
     }
 }
 
@@ -509,6 +560,9 @@ MCAS_TEXT void qs_draw_open(void) {
         qs_ui.hud_active = 0u;
     }
     stock_qs_draw();
+    uint32_t page = REG16(M_QS_STATE + 4u);
+    uint32_t slot = page <= 1u ? REG16(M_QS_STATE + 8u + page * 2u) : 0xFFFFu;
+    if (qs_slot_menu_id(page, slot) == MENU_CM_EFFECT) qs_draw_effect_slider(page, slot);
 }
 HOOK_CALL(M_QS_DRAW_OPEN_HOOK, qs_draw_open, M_QS_DRAW_EXPECT);
 
@@ -519,8 +573,12 @@ MCAS_TEXT void qs_draw_hook(void) {
     if (!qs_ui.overview && qs_is_preview_item(id)) {
         stock_osd_clear();
         stock_menu_refresh_flags();
-        stock_qs_draw_bottom();
-        if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(page, slot);
+        if (id == MENU_CM_EFFECT) {
+            qs_draw_effect_slider(page, slot);
+        } else {
+            stock_qs_draw_bottom();
+            if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(page, slot);
+        }
         qs_draw_dpad_bar(page, slot);
         qs_draw_mini_cross(page, slot);
         if (id == M_MENU_GRID) {
@@ -542,8 +600,88 @@ MCAS_TEXT void qs_draw_hook(void) {
         qs_ui.hud_active = 0u;
     }
     stock_qs_draw();
+    if (id == MENU_CM_EFFECT) qs_draw_effect_slider(page, slot);
 }
 HOOK_CALL(M_QS_DRAW_HOOK, qs_draw_hook, M_QS_DRAW_EXPECT);
+
+// Picture Settings (Screen 0x43): extend panel height 192 -> 248 and append Row 3 (Color Effect -5..+5)
+static struct {
+    uint8_t orig;
+    uint8_t cur;
+} pic_eff;
+
+HOOK_HALF(M_PIC_BG_RECT + 6u, 248u, 192u);
+
+void pic_open_hook(void) {
+    stock_pic_open();
+    if (REG32(M_PIC_STATE + 4u) > 3u) REG32(M_PIC_STATE + 4u) = 0u;
+    uint8_t p = (uint8_t)cm_effect_to_pos(REG8(NV_CM_EFFECT));
+    pic_eff.orig = p;
+    pic_eff.cur = p;
+}
+HOOK_CALL(M_PIC_BASE + 0x18Eu, pic_open_hook, M_PIC_BASE + 0x1A4u);
+
+void pic_draw_hook(void) {
+    uint16_t box[4] = { 12u, 298u, 289u, 56u };
+    if (REG32(M_PIC_STATE + 4u) == 3u)
+        stock_osd_focus_box(box, 4u);
+    else
+        stock_osd_rect(box, 0x16u, 0x16u, 0u);
+    uint16_t tr[4] = { 36u, 306u, 208u, 40u };
+    stock_text(0u, "Color Effect", 12, 40u, 5u, 0u, 1u, tr, 0x21u, 0u);
+    const struct icon *ic = stock_icon(0x9Bu);
+    if (ic) {
+        int32_t ix = 247 + ((32 - (int32_t)ic->w) >> 1);
+        int32_t iy = 310 + ((32 - (int32_t)ic->h) >> 1);
+        stock_osd_blit(ic->data, ix, iy, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
+    }
+    draw_effect_slider(331, 340, pic_eff.cur, pic_eff.orig, 0x2Au, 536u, 307u);
+    stock_osd_commit();
+}
+HOOK_CALL(M_PIC_BASE + 0x54u, pic_draw_hook, M_OSD_COMMIT_OLD);
+
+void pic_key_hook(uint32_t key) {
+    uint32_t row = REG32(M_PIC_STATE + 4u);
+    if (key == 2u) {
+        REG32(M_PIC_STATE + 4u) = row ? row - 1u : 3u;
+        stock_pic_draw();
+        return;
+    }
+    if (key == 3u) {
+        REG32(M_PIC_STATE + 4u) = row < 3u ? row + 1u : 0u;
+        stock_pic_draw();
+        return;
+    }
+    if (row == 3u && (key == 4u || key == 0x20u)) {
+        if (pic_eff.cur > 0u) {
+            pic_eff.cur--;
+            nv_set_cm_effect(pos_to_cm_effect(pic_eff.cur));
+            stock_pic_draw();
+        }
+        return;
+    }
+    if (row == 3u && (key == 5u || key == 0x40u)) {
+        if (pic_eff.cur < 10u) {
+            pic_eff.cur++;
+            nv_set_cm_effect(pos_to_cm_effect(pic_eff.cur));
+            stock_pic_draw();
+        }
+        return;
+    }
+    if (key == 1u) {
+        if (pic_eff.cur != pic_eff.orig) {
+            nv_set_cm_effect(pos_to_cm_effect(pic_eff.cur));
+            pic_eff.orig = pic_eff.cur;
+        }
+    } else if (key == 6u || key == 9u || key == 0xAu || key == 0xCu) {
+        if (pic_eff.cur != pic_eff.orig) {
+            pic_eff.cur = pic_eff.orig;
+            nv_set_cm_effect(pos_to_cm_effect(pic_eff.orig));
+        }
+    }
+    stock_pic_key(key);
+}
+HOOK_CALL(M_PIC_BASE + 0x176u, pic_key_hook, M_PIC_BASE + 0x5Au);
 
 #ifdef M_AF_LIMIT_UNLOCK
 // adjustable af limit (screen 0x1c): wire menu 0x39 row 1 extra to stock screen 0x1c poster

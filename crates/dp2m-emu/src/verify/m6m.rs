@@ -361,9 +361,14 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         page_ids(&mut m, 0x14)?.contains(&0x129) && page_ids(&mut m, 0x14)?.contains(&0x128),
         "Setup P1 (0x14) has Zebra Level (0x129) and Peaking Level (0x128)",
     );
+    let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.check(
-        page_ids(&mut m, 0x15)?.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has Film Engine (0x121)",
+        film_ids.contains(&stock::MENU_ENGINE) && !film_ids.contains(&stock::MENU_CM_EFFECT),
+        "Film menu includes Film Engine (0x121) and delegates Color Effect to Picture Settings (0x43)",
+    );
+    r.check(
+        !page_ids(&mut m, 0x15)?.contains(&stock::MENU_ENGINE),
+        "Setup P2 (0x15) remains stock untouched",
     );
     let eff_tbl = m.menu_table(stock::MENU_CM_EFFECT)?;
     let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(|row| row.value()).collect();
@@ -3804,13 +3809,15 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
-    let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32, 0u32))); // (osd_clr, full_draw, bottom_draw, blit, rect, close_sub)
+    let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32))); // (osd_clr, full_draw, bottom_draw, blit, rect, close_sub, bar_bg)
     { let st = st.clone(); m.stub_on(b.sym("stock_osd_clear"), move |_| { st.borrow_mut().0 += 1; None }); }
     { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw"), move |_| { st.borrow_mut().1 += 1; None }); }
     { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw_bottom"), move |_| { st.borrow_mut().2 += 1; None }); }
     { let st = st.clone(); m.stub_on(b.sym("stock_osd_blit"), move |_| { st.borrow_mut().3 += 1; None }); }
     { let st = st.clone(); m.stub_on(b.sym("stock_osd_rect"), move |_| { st.borrow_mut().4 += 1; None }); }
     { let st = st.clone(); m.stub_on(b.sym("stock_qs_close_sub"), move |_| { st.borrow_mut().5 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw_bar_bg"), move |_| { st.borrow_mut().6 += 1; None }); }
+    m.stub_on(b.sym("stock_text"), |_| Some(0));
     m.stub_on(b.sym("stock_menu_refresh_flags"), |_| None);
     m.stub_on(b.sym("stock_qs_key_handler"), |_| None);
     m.stub_on(b.sym("stock_get_menu_table"), |_| Some(0));
@@ -3832,18 +3839,19 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut preview_ok = true;
     for id in [0x06u32, 0x09, 0x0A, 0x0B, 0x0C, grid_qs, 0x320, 0x32B] {
         m.w32(qs1_up, id);
-        *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
+        *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
         m.call(qkey, &[0x40])?; // DialRight -> clears overview
         m.call(qdraw, &[])?;
         let c = *st.borrow();
-        preview_ok &= c.0 == 1 && c.1 == 0 && c.2 == 1 && c.3 >= 4 && c.4 >= 7;
+        let bar_ok = if id == 0x32B { c.2 == 0 && c.6 == 1 } else { c.2 == 1 && c.6 == 0 };
+        preview_ok &= c.0 == 1 && c.1 == 0 && bar_ok && c.3 >= 4 && c.4 >= 10;
     }
-    r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items (WB, CM, Effect, Contrast/Sharp/Sat, Grid, Paper)");
+    r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items (WB, CM, Effect live slider, Contrast/Sharp/Sat, Grid, Paper)");
 
     let mut non_preview_ok = true;
     for id in [0x01u32, 0x03, 0x04, 0x07, 0x08, 0x321, 0x325, 0x32A] {
         m.w32(qs1_up, id);
-        *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
+        *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
         m.call(qdraw, &[])?;
         let c = *st.borrow();
         non_preview_ok &= c.1 == 1 && c.2 == 0;
@@ -3852,7 +3860,7 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // 3. QS page toggle (key 9) restores overview even on a preview item
     m.w32(qs1_up, 0x09);
-    *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
+    *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
     m.call(qkey, &[9])?;
     m.call(qdraw, &[])?;
     r.eq((st.borrow().1, st.borrow().2), (1, 0), "QS key (9) page flip restores full overview");
@@ -3958,6 +3966,104 @@ fn check_af_limit(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+fn check_qs_v20_migration(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let sanitize = b.sym("qs_sanitize_nv");
+    let lookup = b.sym("menu_lookup");
+    let qs_slots = s.nv_block + 0x108;
+    let grid_qs = 0x200 | s.menu_grid;
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let rom_defs: Vec<u32> = (0..8u32).map(|k| m.u32(s.nv_defaults + 0x108 + k * 4)).collect();
+
+    // 1. v2.0 custom QS IDs (0x2F0..0x2FA) migrate in-place to v2.1 (0x320..0x32A)
+    let v20 = [0x0001u32, 0x02F0, 0x02F1, 0x02F5, grid_qs, 0x02F6, 0x02F2, 0x02FA];
+    let exp = [0x0001u32, 0x0320, 0x0321, 0x0325, grid_qs, 0x0326, 0x0322, 0x032A];
+    for (k, &v) in v20.iter().enumerate() {
+        m.w32(qs_slots + k as u32 * 4, v);
+    }
+    m.call(sanitize, &[s.nv_block])?;
+    let got: Vec<u32> = (0..8u32).map(|k| m.u32(qs_slots + k * 4)).collect();
+    r.eq(got, exp.to_vec(), "qs_sanitize_nv migrates v2.0 custom QS IDs (0x2F0..0x2FA) -> v2.1 (0x320..0x32A)");
+
+    // 2. Corrupt / removed / unknown QS IDs reset cleanly to stock ROM defaults
+    let corrupt = [0xFFFF_FFFFu32, 0xDEAD, 0x02F3, 0x02F7, 0x0000, 0x9999, s.menu_grid, 0x02FF];
+    for (k, &v) in corrupt.iter().enumerate() {
+        m.w32(qs_slots + k as u32 * 4, v);
+    }
+    m.call(sanitize, &[s.nv_block])?;
+    let sanitized: Vec<u32> = (0..8u32).map(|k| m.u32(qs_slots + k * 4)).collect();
+    r.eq(sanitized, rom_defs, "qs_sanitize_nv resets corrupt/unknown QS slots to stock ROM defaults");
+
+    // 3. menu_lookup belt-and-suspenders aliases legacy v2.0 IDs (0x2F0..0x2FA) to v2.1 tables
+    let mut alias_ok = true;
+    for legacy in [0x2F0u32, 0x2F1, 0x2F2, 0x2F5, 0x2F6, 0x2FA] {
+        let a = m.call(lookup, &[legacy])?;
+        let b_ptr = m.call(lookup, &[legacy + 0x30])?;
+        alias_ok &= a != 0 && a == b_ptr;
+    }
+    r.check(alias_ok, "menu_lookup aliases legacy v2.0 QS IDs (0x2F0..0x2FA) to valid v2.1 tables");
+    Ok(())
+}
+
+fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let p_open = b.sym("pic_open_hook");
+    let p_draw = b.sym("pic_draw_hook");
+    let p_key = b.sym("pic_key_hook");
+    let nv_ce = s.nv_block + 0x10;
+
+    r.check(
+        b.img.u16(s.pic_bg_rect + 6) == 248
+            && b.img.bl_target(s.pic_base + 0x18E) == Some(p_open)
+            && b.img.bl_target(s.pic_base + 0x54) == Some(p_draw)
+            && b.img.bl_target(s.pic_base + 0x176) == Some(p_key),
+        format!("Picture Settings (0x43) Color Effect slider hooks wired at {:#X}", s.pic_base),
+    );
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32))); // (pic_draw, pic_key, lv_refresh, focus_box, osd_commit)
+    m.stub_on(b.sym("stock_pic_open"), |_| None);
+    { let st = st.clone(); m.stub_on(b.sym("stock_pic_draw"), move |_| { st.borrow_mut().0 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_pic_key"), move |_| { st.borrow_mut().1 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_lv_refresh"), move |_| { st.borrow_mut().2 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_osd_focus_box"), move |_| { st.borrow_mut().3 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_osd_commit"), move |_| { st.borrow_mut().4 += 1; None }); }
+    m.stub_on(b.sym("stock_osd_rect"), |_| None);
+    m.stub_on(b.sym("stock_osd_blit"), |_| None);
+    m.stub_on(b.sym("stock_text"), |_| Some(0));
+
+    // Open at NV_CM_EFFECT = 0 (pos 5), wrap Up 0 -> 3, step Right x3 -> +3 (raw 3), Cancel (Menu=6) reverts to 0
+    m.w32(s.pic_state + 4, 0);
+    m.w8(nv_ce, 0);
+    m.call(p_open, &[])?;
+    m.call(p_key, &[2])?; // Up from 0 -> wraps to row 3
+    r.eq(m.u32(s.pic_state + 4), 3, "Picture Settings Up from row 0 wraps to row 3 (Color Effect)");
+    for _ in 0..3 {
+        m.call(p_key, &[5])?; // Right
+    }
+    r.eq(m.u8(nv_ce), 3, "Picture Settings row 3 Right x3 sets NV_CM_EFFECT=+3 live");
+    r.check(st.borrow().2 >= 3, "Picture Settings row 3 adjustment calls stock_lv_refresh live");
+    m.call(p_draw, &[])?;
+    r.check(st.borrow().3 == 1 && st.borrow().4 == 1, "pic_draw_hook draws Row 3 focus box and calls stock_osd_commit");
+    m.call(p_key, &[6])?; // Menu cancel -> reverts to 0 and delegates to stock_pic_key
+    r.eq((m.u8(nv_ce), st.borrow().1), (0, 1), "Picture Settings Menu cancel reverts NV_CM_EFFECT to orig and delegates");
+
+    // Re-open, step to row 3, Left x5 -> -5 (raw 10), OK (1) commits and delegates
+    m.w32(s.pic_state + 4, 0);
+    m.call(p_open, &[])?;
+    m.call(p_key, &[2])?;
+    for _ in 0..6 {
+        m.call(p_key, &[4])?; // 6 Left presses clamp cleanly at -5 (raw 10)
+    }
+    r.eq(m.u8(nv_ce), 10, "Picture Settings row 3 Left clamps at -5 (raw 10)");
+    m.call(p_key, &[1])?; // OK
+    r.eq(m.u8(nv_ce), 10, "Picture Settings OK persists NV_CM_EFFECT=-5 (raw 10)");
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -3979,6 +4085,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_af_limit(b, r)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
+    check_qs_v20_migration(b, r)?;
+    check_pic_settings_color_effect(b, r)?;
     check_updater_and_package(b, r)?;
     Ok(true)
 }

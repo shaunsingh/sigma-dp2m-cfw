@@ -480,7 +480,7 @@ impl Camera {
                 st.events.push_back((4, 3));
             }
             insns += self.drain_events();
-        } else if matches!(new_scr, 0x16 | 0x17 | 0x1A) {
+        } else if matches!(new_scr, 0x16 | 0x17 | 0x1A | 0x43) {
             insns += self.refresh_lv_isp_and_ycap();
         }
         insns
@@ -529,7 +529,7 @@ impl Camera {
 
     pub fn write_u8(&mut self, va: u32, val: u8) {
         self.cpu.w8(va, val);
-        if matches!(self.last_screen_id, 0x15..=0x17 | 0x1A) {
+        if matches!(self.last_screen_id, 0x15..=0x17 | 0x1A | 0x43) {
             self.refresh_lv_pipeline();
         } else {
             self.lcd_dirty = true;
@@ -932,7 +932,7 @@ impl Camera {
             }
         }
 
-        let show_lv_video = matches!(scr, 0x15..=0x17 | 0x1A);
+        let show_lv_video = matches!(scr, 0x15..=0x17 | 0x1A | 0x43);
         let pb_y_off = (pb_vbuf_va.saturating_sub(SDRAM_BASE)) as usize;
         let pb_cb_off = pb_y_off + PB_PLANE_Y_LEN;
         let pb_cr_off = pb_cb_off + PB_PLANE_C_LEN;

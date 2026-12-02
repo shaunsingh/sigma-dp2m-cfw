@@ -348,7 +348,11 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         let t = m.menu_table(mid)?;
         Ok(read_rows_mach(m, t, 16).into_iter().map(|r| r.id()).collect())
     };
-    r.check(page_ids(&mut m, 0x0F)?.contains(&0x23), "Shoot P2 (0x0F) preserves AEL Button Settings (0x23)");
+    let shoot_p2_ids = page_ids(&mut m, 0x0F)?;
+    r.check(
+        shoot_p2_ids.first() == Some(&0x09) && shoot_p2_ids.len() == 6 && !shoot_p2_ids.contains(&0x23),
+        "Shoot P2 (0x0F) puts Color Mode (0x09) at row 0 with 6 stock rows and no AEL Button Settings",
+    );
     r.check(
         page_ids(&mut m, 0x10)?.contains(&s.menu_grid) && page_ids(&mut m, 0x10)?.contains(&0x12A),
         "Shoot P3 (0x10) has Grid Segment Display and Match LV Mask (0x12A)",
@@ -362,13 +366,24 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Setup P1 (0x14) has Zebra Level (0x129) and Peaking Level (0x128)",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
-    r.check(
-        film_ids.contains(&stock::MENU_ENGINE) && !film_ids.contains(&stock::MENU_CM_EFFECT),
-        "Film menu includes Film Engine (0x121) and delegates Color Effect to Picture Settings (0x43)",
+    r.eq(
+        film_ids,
+        vec![
+            stock::MENU_PAPER,
+            stock::MENU_ENGINE,
+            stock::MENU_GRAIN,
+            stock::MENU_HALATION,
+            stock::MENU_DIFFUSION,
+            stock::MENU_FILL,
+        ],
+        "Film menu has [Paper, Engine, Grain, Halation, Highlight Diffusion, Fill]",
     );
+    let setup_p2_ids = page_ids(&mut m, 0x15)?;
     r.check(
-        page_ids(&mut m, 0x15)?.contains(&stock::MENU_DIFFUSION) && !page_ids(&mut m, 0x15)?.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has Diffusion (HDF) (0x12D)",
+        setup_p2_ids.last() == Some(&0x23)
+            && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
+            && !setup_p2_ids.contains(&stock::MENU_ENGINE),
+        "Setup P2 (0x15) has AEL Button Settings (0x23) at row 5",
     );
     r.check(
         page_ids(&mut m, 0x16)?.contains(&stock::MENU_QUARTZ_DATE),

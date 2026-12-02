@@ -18,7 +18,7 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
 </p>
 
 - Full Merrill lineup support: **DP1 Merrill** (`DP1MV104.bin`), **DP2 Merrill** (`DP2MV105.bin`), and **DP3 Merrill** (`DP3MV102.bin`)
-- 40 built-in color & film modes (dedicated `Film` menu tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+- 40 built-in color & film modes (`Color Mode` at top of `Shoot P2`; paper/engine/grain/halation/highlight diffusion/fill in dedicated `Film` tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
   - HW-accelerated LUTs + 3D spectral processing, 11-row Print/Darkroom Paper (`Auto`, 8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
   - 5-state film grain & halation (`Off / Auto / Low / Medium / High`), X3 Fill Light, and `-1.0..±0.0..+1.0` Color Mode Effect live slider (in `Picture Settings` row 4 & Quick Set)
   - Backported Quattro modes & Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, and `DuoTone` w/ 8 curated palettes) grouped before `True Mono` / optical filter mono & analog film stocks

@@ -779,7 +779,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
     for cm in [4, film_cm("Velvia 100")] {
         m.w8(s.nv_cm, cm as u8);
-        let i = m.call(s.row_osd_icon, &[b.sym("m_127"), 0])?;
+        let i = m.call(s.row_osd_icon, &[b.sym("m_f"), 0])?;
         let res = m.call(s.icon_get, &[i])?;
         let (p, w, h) = if res != 0 {
             (m.u32(res), m.u16(res + 4), m.u16(res + 6))
@@ -789,7 +789,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         let exp = if cm >= 9 { b.cat("ICON_LABEL_OSD") + cm - 9 } else { 0x28 };
         r.check(
             i == exp && (w, h) == (76, 26) && in_arena(p) == (cm >= 9),
-            format!("Film page row 0 OSD icon cm {cm}: {i:#x} -> {w}x{h}"),
+            format!("Shoot P2 row 0 (Color Mode) OSD icon cm {cm}: {i:#x} -> {w}x{h}"),
         );
     }
 

@@ -26,7 +26,6 @@ const SID0: u32 = 672;
 // stock (localized) strings
 const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
-const SID_COLOR_MODE: u32 = 93;
 const SID_ISO50: u32 = 53;
 const SID_GRID: u32 = 399;
 const SID_IMAGER_TEMP: u32 = 463;
@@ -292,11 +291,11 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         MENU_FILM_PAGE,
         ".data.menu",
         vec![
-            Row::page(0x09, SID_COLOR_MODE),
             Row::page(MENU_PAPER, paper_title),
             Row::page(MENU_ENGINE, t_engine),
             Row::page(MENU_GRAIN, t_grain),
             Row::page(MENU_HALATION, t_halation),
+            Row::page(MENU_DIFFUSION, t_diffusion),
             Row::page(MENU_FILL, t_fill),
         ],
     ));
@@ -468,7 +467,17 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             .find(|w| w[0] == 0x23)
             .ok_or("missing AEL Button Settings row (0x23) in Shoot P4")?,
     );
-    menus.push((0x0F, ".data.menu", page(sm.shoot_p2, 0x09, &[ael_btn_row])?));
+    let shoot_p2_stock = stock_rows(s3, sm.shoot_p2, 1)?;
+    let cm_row = Row::stock(
+        shoot_p2_stock
+            .iter()
+            .copied()
+            .find(|w| w[0] == 0x09)
+            .ok_or("missing Color Mode row (0x09) in Shoot P2")?,
+    );
+    let mut shoot_p2_rows = vec![cm_row];
+    shoot_p2_rows.extend(shoot_p2_stock.into_iter().filter(|w| w[0] != 0x09).map(Row::stock));
+    menus.push((0x0F, ".data.menu", shoot_p2_rows));
     menus.push((0x10, ".data.menu", page(sm.shoot_p3, u32::MAX, &[Row::page(MENU_SAVED_CROP, t_saved_crop)])?));
     menus.push((0x11, ".data.menu", page(sm.shoot_p4, 0x23, &[Row::page(MENU_PEAKCOL, t_peak)])?));
     menus.push((
@@ -476,7 +485,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ".data.menu",
         page(sm.setup_p1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
     ));
-    menus.push((0x15, ".qsmenu.menu", page(sm.setup_p2, u32::MAX, &[Row::page(MENU_DIFFUSION, t_diffusion)])?));
+    menus.push((0x15, ".qsmenu.menu", page(sm.setup_p2, u32::MAX, &[ael_btn_row])?));
     menus.push((0x16, ".data.menu", page(sm.setup_p3, u32::MAX, &[Row::page(MENU_QUARTZ_DATE, t_qdate)])?));
     let doom_entry = cfg.m6m.doom;
     let mut setup_p4_add = vec![

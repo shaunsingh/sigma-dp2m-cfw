@@ -15,7 +15,9 @@
 #define NOR_REC  0x400u                /* bank 0 offset; the stock record ends at 0x3E4 */
 #define CS_MAGIC 0x43344335u           /* "C4C5" */
 #define FX_MAGIC 0x46583034u           /* "FX04" */
+#define QS_MAGIC 0x51533034u           /* "QS04" */
 #define FX_N     12u
+#define APPLET_TEXT __attribute__((section(".cqs_text")))
 
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
@@ -29,6 +31,18 @@ static const uint8_t fx_off[FX_N] = {
 };
 _Static_assert(NV_BW_AUTO_ISO_MAX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 
+// QS3 & QS4 defaults in stock slot order (0=Down, 1=Left, 2=Right, 3=Up per bank)
+static const uint16_t qs_ext_def[8] __attribute__((section(".qsmenu.def"))) = {
+    MENU_GRAIN | MENU_QS_COPY,      /* QS3 Down:  Film Grain */
+    MENU_PAPER | MENU_QS_COPY,      /* QS3 Left:  Print Paper / LUT / DuoTone */
+    M_MENU_GRID | MENU_QS_COPY,     /* QS3 Right: Grid / HUD / Aspect Mask */
+    MENU_CM_EFFECT | MENU_QS_COPY,  /* QS3 Up:    Color Effect */
+    MENU_SAVED_CROP | MENU_QS_COPY, /* QS4 Down:  Match LV Mask */
+    MENU_FILL | MENU_QS_COPY,       /* QS4 Left:  X3 Fill Light */
+    MENU_ENGINE | MENU_QS_COPY,     /* QS4 Right: Film Engine */
+    MENU_HALATION | MENU_QS_COPY,   /* QS4 Up:    Halation */
+};
+
 // RAM image of the NOR record
 static struct {
     volatile uint32_t magic;
@@ -36,6 +50,8 @@ static struct {
     volatile uint32_t fx_magic;
     uint8_t fx[5][FX_N];               /* C1..C3, F1, F2 */
     uint8_t fx_bak[FX_N];              /* pre-custom backup */
+    volatile uint32_t qs_magic;
+    uint16_t qs[8];                    /* QS3 (0..3) & QS4 (4..7) menu IDs */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
@@ -49,19 +65,61 @@ static void fx_reset(void) {
     memset(cs.fx_bak, 0, sizeof cs.fx_bak);
 }
 
+static APPLET_TEXT void qs_ext_reset(void) {
+    cs.qs_magic = QS_MAGIC;
+    memcpy(cs.qs, qs_ext_def, sizeof cs.qs);
+}
+
+static APPLET_TEXT void qs_ext_sanitize(void) {
+    if (cs.qs_magic != QS_MAGIC) {
+        qs_ext_reset();
+        return;
+    }
+    for (uint32_t i = 0; i < 8u; i++) {
+        uint32_t v = cs.qs[i];
+        if (!qs_slot_valid(v)) cs.qs[i] = qs_ext_def[i];
+    }
+}
+
 static void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
     memcpy(cs.slot[0], (const void *)ROM_CUR, SLOT_SZ);
     memcpy(cs.slot[1], (const void *)ROM_CUR, SLOT_SZ);
     cs.fx_magic = FX_MAGIC;
+    qs_ext_reset();
 }
 
 // payload RAM is not cleared at boot and the boot load skips the copy if its buffer allocation fails
 static void cs_ready(void) {
-    if (cs.magic != CS_MAGIC) cs_reset();
-    else if (cs.fx_magic != FX_MAGIC) fx_reset();
+    if (cs.magic != CS_MAGIC) {
+        cs_reset();
+        return;
+    }
+    if (cs.fx_magic != FX_MAGIC) fx_reset();
+    if (cs.qs_magic != QS_MAGIC) qs_ext_reset();
 }
+
+APPLET_TEXT uint32_t qs_ext_get(uint32_t i) {
+    cs_ready();
+    return i < 8u ? (uint32_t)cs.qs[i] : 0u;
+}
+
+APPLET_TEXT void qs_ext_set(uint32_t i, uint32_t v) {
+    cs_ready();
+    if (i < 8u) cs.qs[i] = (uint16_t)v;
+}
+
+#define QS_EXT_THUNK(i)     static APPLET_TEXT uint32_t qs_ext_g##i(void) { return qs_ext_get(i##u); }     static APPLET_TEXT void qs_ext_s##i(uint32_t v) { qs_ext_set(i##u, v); }
+QS_EXT_THUNK(0) QS_EXT_THUNK(1) QS_EXT_THUNK(2) QS_EXT_THUNK(3)
+QS_EXT_THUNK(4) QS_EXT_THUNK(5) QS_EXT_THUNK(6) QS_EXT_THUNK(7)
+
+uint32_t (*const qs_ext_get_fn[8])(void) __attribute__((section(".qsmenu.gs"))) = {
+    qs_ext_g0, qs_ext_g1, qs_ext_g2, qs_ext_g3, qs_ext_g4, qs_ext_g5, qs_ext_g6, qs_ext_g7,
+};
+void (*const qs_ext_set_fn[8])(uint32_t) __attribute__((section(".qsmenu.gs"))) = {
+    qs_ext_s0, qs_ext_s1, qs_ext_s2, qs_ext_s3, qs_ext_s4, qs_ext_s5, qs_ext_s6, qs_ext_s7,
+};
 
 static void fx_capture(uint8_t *dst) {
     for (uint32_t i = 0; i < FX_N; i++) dst[i] = REG8(NV_COLOR_PAPER + fx_off[i]);
@@ -212,6 +270,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
     cs_ready();
+    qs_ext_sanitize();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);
 

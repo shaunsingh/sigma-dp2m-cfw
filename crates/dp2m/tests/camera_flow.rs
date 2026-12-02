@@ -974,8 +974,9 @@ fn qs_live_preview_autohide_flow() {
             let y0 = 92 + i * 62;
             (y0..y0 + 54).any(|y| osd[y * LCD_W + 550..y * LCD_W + 639].iter().any(|&b| b != 0))
         });
-        let right_accent_bar = (92..332usize).any(|y| osd[y * LCD_W + 636] == 0x27 || osd[y * LCD_W + 636] == 0x33);
-        (12_000..=22_000).contains(&total) && all_four && right_accent_bar
+        let right_accent_bar = (92..332usize).any(|y| matches!(osd[y * LCD_W + 636], 0x27 | 0x33 | 0x34 | 0x2B));
+        let borderless = (92..332usize).all(|y| osd[y * LCD_W + 551] == 0);
+        (1_200..=10_000).contains(&total) && all_four && right_accent_bar && borderless
     };
     let bar_osd_nz = |c: &Camera| -> usize {
         c.cpu().sdram()[0x0213_0000 + LV_OSD_BYTES..0x0213_0000 + LCD_W * LCD_H]
@@ -1038,9 +1039,11 @@ fn qs_live_preview_autohide_flow() {
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Print Paper
     cam.set_color_mode(28); // Portra 400 (paper_cls = 1)
 
-    // Enter QS (reopens last page QS2 -> flip back to QS1 overview), press Up (keeps overview), DialRight x7 -> Grid 8 (21:9)
+    // Enter QS (reopens last bank QS2 -> cycle QS2 -> QS3 -> QS4 -> QS1 overview), press Up (keeps overview), DialRight x7 -> Grid 8 (21:9)
     cam.press(Key::Qs);
-    cam.press(Key::Qs); // flip QS2 -> QS1
+    cam.press(Key::Qs); // QS2 -> QS3
+    cam.press(Key::Qs); // QS3 -> QS4
+    cam.press(Key::Qs); // QS4 -> QS1
     assert!(lv_osd_nz(&cam) > 50_000, "QS1 overview visible on flip");
     cam.press(Key::Up); // selects/steps Grid -> 1 (W4), keeps full overview
     assert!(lv_osd_nz(&cam) > 50_000, "D-pad Up on Grid must keep full overview");
@@ -1110,6 +1113,75 @@ fn qs_live_preview_autohide_flow() {
     assert_eq!(argb_px(&cam, 10, 10), 0, "exiting QS to Menu must clear ARGB_FB");
     cam.advance_ms(2_500);
     assert_eq!(cam.screen_id(), 0x1B, "closing QS to Menu must cancel idle auto-restore cleanly");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn qs_four_banks_and_cqs_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_CM_EFFECT: u32 = 0xA093_9694;
+    const NV_HALATION: u32 = 0xA093_968E;
+    const LV_OSD_BYTES: usize = LCD_W * 424;
+
+    let tab_bar_color = |c: &Camera, bank: usize| -> u8 {
+        let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
+        osd[428 * LCD_W + bank * 160 + 80]
+    };
+    let right_edge_color = |c: &Camera| -> Option<u8> {
+        let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES];
+        (92..332usize).map(|y| osd[y * LCD_W + 636]).find(|&b| b != 0)
+    };
+
+    // 1. Cycle all 4 QS banks: QS1 (Blue 0x27) -> QS2 (Orange 0x33) -> QS3 (Green 0x35) -> QS4 (Red 0x2B) -> QS1
+    cam.press(Key::Qs);
+    assert_eq!(cam.screen_id(), 0x1A);
+    assert_eq!(tab_bar_color(&cam, 0), 0x27, "QS1 active tab underline must be Blue (0x27)");
+
+    cam.press(Key::Qs);
+    assert_eq!(tab_bar_color(&cam, 1), 0x33, "QS2 active tab underline must be Orange (0x33)");
+
+    cam.press(Key::Qs);
+    assert_eq!(tab_bar_color(&cam, 2), 0x35, "QS3 active tab underline must be bright Green (0x35)");
+
+    // On QS3: Up = Color Effect; DialRight steps +0.2 (NV=1) and enters borderless live-preview auto-hide with Green right-edge bar (0x34)
+    cam.press(Key::DialRight);
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 1, "QS3 Up (Color Effect) DialRight must step to +0.2");
+    assert_eq!(right_edge_color(&cam), Some(0x34), "QS3 auto-hide right-edge accent bar must be Green (0x34)");
+
+    // Cycle QS3 -> QS4 (Red 0x2B): Up = Halation; DialRight steps Off (0) -> Auto (1)
+    cam.press(Key::Qs);
+    assert_eq!(tab_bar_color(&cam, 3), 0x2B, "QS4 active tab underline must be Red (0x2B)");
+    cam.press(Key::DialRight);
+    assert_eq!(cam.cpu().r8(NV_HALATION), 1, "QS4 Up (Halation) DialRight must step to Auto (1)");
+
+    // Cycle QS4 -> QS1 wrap and exit cleanly
+    cam.press(Key::Qs);
+    assert_eq!(tab_bar_color(&cam, 0), 0x27, "QS4 -> QS1 wrap must restore Blue (0x27)");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 2. Open Custom QS (Screen 0x44) via Menu -> Setup P1 -> row 1, cycle QS1 -> QS2 -> QS3 -> QS4 -> QS1
+    cam.press(Key::Menu);
+    for _ in 0..4 {
+        cam.press(Key::Left);
+    }
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x44, "Setup P1 row 1 must open Custom QS (Screen 0x44)");
+    let cqs_bank = |c: &Camera| c.cpu().r8(0xA07F_2E31);
+    assert_eq!(cqs_bank(&cam), 0);
+    for expected in [1u8, 2, 3, 0] {
+        cam.press(Key::Right);
+        assert_eq!(cqs_bank(&cam), expected, "CQS Right must cycle bank to {expected}");
+    }
+    cam.press(Key::Left);
+    assert_eq!(cqs_bank(&cam), 3, "CQS Left from QS1 must wrap to QS4 (bank 3)");
+    // Edit QS4 Up Key (Halation -> ISO Sensitivity): Ok enters slot list, Down/Ok opens item picker, Ok confirms
+    cam.press(Key::Ok);
+    cam.press(Key::Ok);
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
 

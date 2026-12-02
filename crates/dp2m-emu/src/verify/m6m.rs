@@ -3848,9 +3848,10 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
         m.call(qdraw, &[])?;
         let c = *st.borrow();
         let bar_ok = if id == 0x32B { c.2 == 0 && c.6 == 1 } else { c.2 == 1 && c.6 == 0 };
-        preview_ok &= c.0 == 1 && c.1 == 0 && bar_ok && c.3 >= 4 && c.4 >= 10;
+        let rect_ok = if id == 0x32B { c.4 == 20 } else { c.4 == 9 }; // borderless right-edge guide: 1 accent bar + 8 mini-cross (+ 11 slider ticks)
+        preview_ok &= c.0 == 1 && c.1 == 0 && bar_ok && c.3 >= 4 && rect_ok;
     }
-    r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items (WB, CM, Effect live slider, Contrast/Sharp/Sat, Grid, Paper)");
+    r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items with borderless right-edge guide");
 
     let mut non_preview_ok = true;
     for id in [0x01u32, 0x03, 0x04, 0x07, 0x08, 0x321, 0x325, 0x32A] {
@@ -3862,12 +3863,39 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     r.check(non_preview_ok, "qs_draw_hook keeps full QS menu for non-preview items");
 
-    // 3. QS page toggle (key 9) restores overview even on a preview item
+    // 3. QS page toggle (key 9) cycles all 4 banks (QS1 -> QS2 -> QS3 -> QS4 -> QS1) and restores overview
     m.w32(qs1_up, 0x09);
-    *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
-    m.call(qkey, &[9])?;
-    m.call(qdraw, &[])?;
-    r.eq((st.borrow().1, st.borrow().2), (1, 0), "QS key (9) page flip restores full overview");
+    let mut flip_ok = true;
+    for _ in 0..4 {
+        *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
+        m.call(qkey, &[9])?;
+        m.call(qdraw, &[])?;
+        flip_ok &= st.borrow().1 == 1 && st.borrow().2 == 0;
+    }
+    r.check(flip_ok, "QS key (9) cycles QS1 -> QS2 -> QS3 -> QS4 -> QS1 and restores full overview");
+
+    // 3b. Verify 4-bank slot lookup (QS3 & QS4 defaults) on an unstubbed machine with real stock_get_menu_table
+    {
+        let mut m4 = Machine::new(&b.img, 0);
+        m4.load_nv_defaults();
+        let qs_rows_fn = b.sym("qs_slot_rows_hook");
+        let qs_ext_set = b.sym("qs_ext_set");
+        let qs_ext_get = b.sym("qs_ext_get");
+        let qs3_up = m4.call(qs_rows_fn, &[2, 0])?;
+        let qs3_right = m4.call(qs_rows_fn, &[2, 2])?;
+        let qs4_up = m4.call(qs_rows_fn, &[3, 0])?;
+        let qs4_down = m4.call(qs_rows_fn, &[3, 3])?;
+        r.check(
+            qs3_up != 0 && qs3_right != 0 && qs4_up != 0 && qs4_down != 0
+                && m4.call(qs_ext_get, &[3])? == 0x32B
+                && m4.call(qs_ext_get, &[2])? == grid_qs
+                && m4.call(qs_ext_get, &[7])? == 0x326
+                && m4.call(qs_ext_get, &[4])? == 0x32A,
+            "QS3 & QS4 defaults resolve valid menu tables via qs_slot_rows_hook",
+        );
+        m4.call(qs_ext_set, &[0, 0x0009])?;
+        r.eq(m4.call(qs_ext_get, &[0])?, 0x0009, "qs_ext_set/qs_ext_get updates QS3/QS4 slot assignments");
+    }
 
     // 4. hud_qs_preview renders stock grids (1..6) and custom masks (8) in ARGB_FB; qs_close_hook clears ARGB_FB
     let px = |m: &Machine, x: usize, y: usize| m.u16(stock::ARGB_FB + ((y * 640 + x) * 2) as u32);

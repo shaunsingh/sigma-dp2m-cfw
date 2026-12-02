@@ -195,7 +195,8 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `MENU` | `0xA07EC9CC..0xA07EDC0C` | 4,672 B | `.menu` | factory service menus 0x18..0x22 |
 | `APPLET` | `0xA002A834..0xA002B5E0` | 3,500 B | `.applet` | zero-xref orphaned S3 code |
 | `LVCODE` | `0xA0140CB0..0xA01415B0` | 2,304 B | `.lv_text` | zero-xref orphaned S3 code |
-| `MCAS` | `0xA010A4B0..0xA010E038` | 15,240 B | `.lv_mcas`, `lv.o(.text)`, `expcomp.o(.text)` | uncalled `fj_gpio_*_ex` HAL fns |
+| `MCAS` | `0xA010A4B0..0xA010E038` | 15,240 B | `.lv_mcas`, `.cqs_text`, `lv.o(.text)`, `expcomp.o(.text)` | uncalled `fj_gpio_*_ex` HAL fns |
+| `QSMENU` | `0xA07EFD8C..0xA07F0C8C` | 3,840 B | `.qsmenu` (data only) | superseded stock QS slot tables 0xE5..0xEC |
 | `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss`, not cleared at boot | unreferenced SDRAM |
 
 - `REGIONS` in `crates/dp2m/src/m6m/mod.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions. The builder rejects sections outside them & rejects executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS` overlaps `Camera`'s HLE driver stub range)

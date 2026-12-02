@@ -253,6 +253,8 @@ NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
 
 #define APPLET_TEXT __attribute__((section(".applet.text")))
+#define QS_TEXT __attribute__((section(".qs_text")))
+#define CQS_TEXT __attribute__((section(".cqs_text")))
 #define LV_TEXT     __attribute__((section(".lv_text")))
 
 static APPLET_TEXT uint32_t is_bw_cm(uint32_t cm) {
@@ -331,11 +333,13 @@ uint32_t paper_auto_off(void) {
 
 #define QS_SLOT_MAGIC 0x5153534Cu /* "QSSL" */
 static volatile uint32_t qs_slots_magic;
-static struct menu_row qs_slots_ram[8][DP2M_QS_SLOT_LEN];
+static volatile uint32_t cqs_ext_magic;
+static struct menu_row qs_slots_ram[16][DP2M_QS_SLOT_LEN];
+static struct menu_row cqs_ext_rows[2][5];
 
-/* QS live-preview auto-hide state (in .bss, guarded by 32-bit magic for dirty cold boot) */
+/* QS 4-bank & live-preview auto-hide state (in .bss, guarded by 32-bit magic for dirty cold boot) */
 #define QS_IDLE_MS  1800u
-#define QS_UI_MAGIC 0x51535531u /* "QSU1" */
+#define QS_UI_MAGIC 0x51535532u /* "QSU2" */
 static struct {
     volatile uint32_t magic;
     volatile uint8_t overview;
@@ -343,6 +347,8 @@ static struct {
     uint8_t hud_active;
     volatile uint8_t restore_armed;
     volatile uint32_t hide_ms;
+    uint8_t bank;
+    uint8_t slot[4];
 } qs_ui;
 
 static inline void qs_ui_reset_state(void) {
@@ -351,6 +357,8 @@ static inline void qs_ui_reset_state(void) {
     qs_ui.hud_active = 0u;
     qs_ui.restore_armed = 0u;
     qs_ui.hide_ms = 0u;
+    qs_ui.bank = 0u;
+    qs_ui.slot[0] = qs_ui.slot[1] = qs_ui.slot[2] = qs_ui.slot[3] = 0u;
     qs_ui.magic = QS_UI_MAGIC;
 }
 
@@ -358,7 +366,7 @@ static __attribute__((noinline)) void qs_ui_ensure(void) {
     if (qs_ui.magic != QS_UI_MAGIC) qs_ui_reset_state();
 }
 
-static LV_TEXT uint32_t qs_slot_valid(uint32_t v) {
+LV_TEXT uint32_t qs_slot_valid(uint32_t v) {
     for (uint32_t i = 0; i + 1u < DP2M_QS_SLOT_LEN; i++)
         if (m_qs_slot_tmpl[i].value == v) return 1u;
     return 0u;
@@ -378,15 +386,16 @@ LV_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
 
 LV_TEXT void qs_slots_reset(void) {
     qs_slots_magic = 0;
+    cqs_ext_magic = 0;
     qs_ui_reset_state();
     qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
 }
 
-static const struct menu_row *qs_slot_table(uint32_t k) {
+static LV_TEXT const struct menu_row *qs_slot_table(uint32_t k) {
     if (qs_slots_magic != QS_SLOT_MAGIC) {
-        for (uint32_t s = 0; s < 8u; s++) {
-            uint32_t (*g)(void) = (uint32_t (*)(void))dp2m_qs_slot_gs[s][0];
-            void (*st)(uint32_t) = (void (*)(uint32_t))dp2m_qs_slot_gs[s][1];
+        for (uint32_t s = 0; s < 16u; s++) {
+            uint32_t (*g)(void) = s < 8u ? (uint32_t (*)(void))dp2m_qs_slot_gs[s][0] : qs_ext_get_fn[s - 8u];
+            void (*st)(uint32_t) = s < 8u ? (void (*)(uint32_t))dp2m_qs_slot_gs[s][1] : qs_ext_set_fn[s - 8u];
             memcpy(qs_slots_ram[s], m_qs_slot_tmpl, sizeof qs_slots_ram[s]);
             for (uint32_t i = 0; i + 1u < DP2M_QS_SLOT_LEN; i++) {
                 qs_slots_ram[s][i].get = g;
@@ -401,6 +410,7 @@ static const struct menu_row *qs_slot_table(uint32_t k) {
 const struct menu_row *menu_lookup(uint32_t id) {
     if (id >= 0x2F0u && id <= 0x2FAu) id += 0x30u;
     if (id - M_MENU_QS_SLOT0 < 8u) return qs_slot_table(id - M_MENU_QS_SLOT0);
+    if (id - MENU_QS3_SLOT0 < 8u) return qs_slot_table(8u + (id - MENU_QS3_SLOT0));
     if ((id & ~MENU_QS_COPY) == MENU_PAPER) id += MENU_PAPER_CLS0 - MENU_PAPER + paper_cls();
     for (const struct menu_map *m = dp2m_menus; m->rows; m++)
         if (m->id == id) return m->rows;
@@ -511,29 +521,39 @@ HOOK_HALF(M_TAB_GEOM + 0x38u, 481, 0x1D0);
 
 #define MCAS_TEXT __attribute__((section(".lv_mcas")))
 
-static MCAS_TEXT uint32_t qs_slot_menu_id(uint32_t page, uint32_t slot) {
-    if (page > 1u || slot > 3u) return 0u;
-    uint32_t k = REG16(M_QS_STATE + 0xACu + page * 8u + slot * 2u) - M_MENU_QS_SLOT0;
-    if (k >= 8u) return 0u;
-    return ((uint32_t (*)(void))dp2m_qs_slot_gs[k][0])() & ~MENU_QS_COPY;
+static const uint8_t qs_slot_to_k[4] __attribute__((section(".qsmenu.tbl"))) = { 3u, 1u, 2u, 0u }; /* Up, Left, Right, Down */
+static const uint8_t qs_accent[4] __attribute__((section(".qsmenu.tbl"))) = { 0x27u, 0x33u, 0x34u, 0x2Bu }; /* Blue, Orange, Green, Red */
+
+static QS_TEXT uint32_t qs_slot_get_raw(uint32_t bank, uint32_t slot) {
+    if (bank > 3u || slot > 3u) return 0u;
+    uint32_t k = bank * 4u + qs_slot_to_k[slot];
+    return k < 8u ? ((uint32_t (*)(void))dp2m_qs_slot_gs[k][0])() : qs_ext_get(k - 8u);
 }
 
-static uint32_t qs_is_preview_item(uint32_t id) {
+static QS_TEXT uint32_t qs_slot_menu_id(uint32_t bank, uint32_t slot) {
+    return qs_slot_get_raw(bank, slot) & ~MENU_QS_COPY;
+}
+
+static QS_TEXT uint32_t qs_is_preview_item(uint32_t id) {
     return id == 0x06u || id == 0x09u || id == 0x0Au || id == 0x0Bu ||
            id == 0x0Cu || id == M_MENU_GRID || id == MENU_PAPER || id == MENU_CM_EFFECT;
 }
 
-static MCAS_TEXT const struct icon *qs_slot_icon(uint32_t page, uint32_t slot) {
-    uint32_t cfg_id = REG16(M_QS_STATE + 0xACu + page * 8u + slot * 2u);
-    const struct menu_row *r = stock_get_menu_table(cfg_id);
+static QS_TEXT const struct icon *qs_slot_icon(uint32_t bank, uint32_t slot) {
+    if (bank > 3u || slot > 3u) return 0;
+    const struct menu_row *r = qs_slot_table(bank * 4u + qs_slot_to_k[slot]);
     if (!r) return 0;
     int32_t idx = stock_menu_cur_idx(r);
     if (idx < 0 || !r[idx].id) return 0;
     return stock_icon(r[idx].flags & 0xFFFFu);
 }
 
-static void qs_draw_slot_icon(uint32_t page, uint32_t slot) {
-    const struct icon *ic = qs_slot_icon(page, slot);
+static QS_TEXT const struct icon *qs_bank_icon(uint32_t bank) {
+    return stock_icon(ICON_LABEL_MODE + (SID_QS1 - DP2M_SID0) + (bank & 3u));
+}
+
+static CQS_TEXT void qs_draw_slot_icon(uint32_t bank, uint32_t slot) {
+    const struct icon *ic = qs_slot_icon(bank, slot);
     if (ic) stock_osd_blit(ic->data, 12, 439, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
 }
 
@@ -564,31 +584,48 @@ static void draw_effect_slider(
     stock_text(0u, vals + cur * 4u, 4, 40u, 3u, 1u, 1u, vr, 0x1004u, 1u);
 }
 
-static void qs_draw_effect_slider(uint32_t page, uint32_t slot) {
-    stock_qs_draw_bar_bg(0u, 0u);
-    qs_draw_slot_icon(page, slot);
-    uint32_t pos = cm_effect_to_pos(REG8(NV_CM_EFFECT));
-    draw_effect_slider(210, 470, pos, pos, page ? 0x33u : 0x27u, 424u, 434u);
+static CQS_TEXT void qs_draw_tab_lines(uint32_t bank) {
+    static const uint8_t hi[4]  __attribute__((section(".qsmenu.tbl"))) = { 0x27u, 0x33u, 0x35u, 0x2Bu };
+    static const uint8_t lo[4]  __attribute__((section(".qsmenu.tbl"))) = { 0x26u, 0x32u, 0x34u, 0x2Au };
+    static const uint8_t dhi[4] __attribute__((section(".qsmenu.tbl"))) = { 0x25u, 0x31u, 0x34u, 0x29u };
+    static const uint8_t dlo[4] __attribute__((section(".qsmenu.tbl"))) = { 0x24u, 0x30u, 0x02u, 0x28u };
+    for (uint32_t i = 0; i < 4u; i++) {
+        uint32_t act = (i == bank);
+        uint32_t c0 = act ? hi[i] : dhi[i];
+        uint32_t c1 = act ? lo[i] : dlo[i];
+        uint16_t r0[4] = { (uint16_t)(i * 160u), 428u, 160u, 2u };
+        uint16_t r1[4] = { (uint16_t)(i * 160u), 430u, 160u, 2u };
+        stock_osd_rect(r0, c0, c0, 0u);
+        stock_osd_rect(r1, c1, c1, 0u);
+    }
 }
 
-// right-edge translucent 4-slot d-pad guide centered vertically beside live view (x=550..639, y=92..332)
-static MCAS_TEXT void qs_draw_dpad_bar(uint32_t page, uint32_t slot) {
-    uint32_t accent = page ? 0x33u : 0x27u;
+static CQS_TEXT void qs_draw_effect_slider(uint32_t bank, uint32_t slot) {
+    stock_qs_draw_bar_bg(0u, 0u);
+    if (qs_ui.overview) qs_draw_tab_lines(bank & 3u);
+    qs_draw_slot_icon(bank, slot);
+    uint32_t pos = cm_effect_to_pos(REG8(NV_CM_EFFECT));
+    draw_effect_slider(210, 470, pos, pos, qs_accent[bank & 3u], 424u, 434u);
+}
+
+// borderless right-edge 4-slot d-pad guide beside live view (x=550..639, y=92..332)
+static CQS_TEXT void qs_draw_dpad_bar(uint32_t bank, uint32_t slot) {
+    uint32_t accent = qs_accent[bank & 3u];
     for (uint32_t i = 0; i < 4u; i++) {
         int32_t y0 = (int32_t)(92u + i * 62u);
         uint32_t act = (i == slot);
-        uint16_t card[4] = { 550u, (uint16_t)y0, 89u, 54u };
-        stock_osd_rect(card, 0x16u, act ? accent : 0xB9u, act ? 2u : 1u);
+        uint32_t fg = act ? 0xC8u : 0xA8u;
+        uint32_t bg = act ? 0xB9u : 0x99u;
         const struct icon *ar = stock_icon(REG32(M_QS_STATE + 0x9Cu + i * 4u) & 0xFFFFu);
         if (ar) {
             int32_t ax = 558 + (int32_t)((20u - ar->w) >> 1);
             int32_t ay = y0 + (int32_t)((54u - ar->h) >> 1);
-            stock_osd_blit(ar->data, ax, ay, ar->w, ar->h, act ? accent : 0xC8u, 0xB9u, 1u, 0u);
+            stock_osd_blit(ar->data, ax, ay, ar->w, ar->h, fg, bg, 1u, 1u);
         }
-        const struct icon *ic = qs_slot_icon(page, i);
+        const struct icon *ic = qs_slot_icon(bank, i);
         if (ic) {
             int32_t iy = y0 + (int32_t)((54u - ic->h) >> 1);
-            stock_osd_blit(ic->data, 584, iy, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
+            stock_osd_blit(ic->data, 584, iy, ic->w, ic->h, fg, bg, 1u, 1u);
         }
         if (act) {
             uint16_t bar[4] = { 634u, (uint16_t)y0, 6u, 54u };
@@ -597,11 +634,11 @@ static MCAS_TEXT void qs_draw_dpad_bar(uint32_t page, uint32_t slot) {
     }
 }
 
-static void qs_draw_mini_cross(uint32_t page, uint32_t slot) {
+static CQS_TEXT void qs_draw_mini_cross(uint32_t bank, uint32_t slot) {
     static const uint16_t pos[4][2] = {
         { 604, 438 }, { 594, 448 }, { 614, 448 }, { 604, 458 },
     };
-    uint32_t accent = page ? 0x33u : 0x27u;
+    uint32_t accent = qs_accent[bank & 3u];
     for (uint32_t i = 0; i < 4u; i++) {
         uint16_t b[4] = { (uint16_t)(pos[i][0] - 1u), (uint16_t)(pos[i][1] - 1u), 10u, 10u };
         uint16_t r[4] = { pos[i][0], pos[i][1], 8u, 8u };
@@ -610,6 +647,42 @@ static void qs_draw_mini_cross(uint32_t page, uint32_t slot) {
         stock_osd_rect(r, fill, fill, 0u);
     }
 }
+
+// 4-bank slot lookup: explicit page != 0 honors direct calls (tests); Screen 0x1A keeps page == 0 and routes via qs_ui.bank
+CQS_TEXT const struct menu_row *qs_slot_rows_hook(uint32_t page, uint32_t slot) {
+    uint32_t bank = page ? page : (qs_ui.magic == QS_UI_MAGIC ? (uint32_t)(qs_ui.bank & 3u) : 0u);
+    if (bank > 3u || slot > 3u) return 0;
+    return stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu);
+}
+HOOK_HALF(M_QS_SLOT_ROWS, 0xB510u, 0x0002u);
+HOOK_BL(M_QS_SLOT_ROWS + 2u, qs_slot_rows_hook, 0x2000B510u);
+HOOK_HALF(M_QS_SLOT_ROWS + 6u, 0xBD10u, 0x2A00u);
+
+// center D-pad cross icon table lookup in Screen 0x1A -> active bank's slot table
+CQS_TEXT const struct menu_row *qs_center_cfg_table(uint32_t cfg_id) {
+    uint32_t k = cfg_id - M_MENU_QS_SLOT0;
+    if (k < 4u && qs_ui.magic == QS_UI_MAGIC) k += (uint32_t)(qs_ui.bank & 3u) * 4u;
+    return k < 16u ? qs_slot_table(k) : stock_get_menu_table(cfg_id);
+}
+HOOK_CALL(M_QS_CENTER_CFG_HOOK, qs_center_cfg_table, M_MENU_GET_OLD);
+
+// 4-bank tab bar (QS1 Blue | QS2 Orange | QS3 Green | QS4 Red) replacing stock 2-tab bar
+CQS_TEXT void qs_draw_page_tabs_hook(void) {
+    uint32_t bank = qs_ui.magic == QS_UI_MAGIC ? (uint32_t)(qs_ui.bank & 3u) : 0u;
+    stock_osd_rect((const uint16_t *)(M_QS_STATE + 0x0Cu), 0x15u, 0x15u, 0u);
+    stock_osd_rect((const uint16_t *)(M_QS_STATE + 0x14u), 0x0Fu, 0x0Fu, 0u);
+    qs_draw_tab_lines(bank);
+    for (uint32_t i = 0; i < 4u; i++) {
+        uint32_t act = (i == bank);
+        const struct icon *ic = qs_bank_icon(i);
+        if (ic) {
+            int32_t ix = (int32_t)(i * 160u) + (int32_t)((160u - ic->w) >> 1);
+            int32_t iy = 391 + (int32_t)((35u - ic->h) >> 1);
+            stock_osd_blit(ic->data, ix, iy, ic->w, ic->h, act ? 0xC8u : 0xA8u, act ? 0xB9u : 0x99u, 1u, 1u);
+        }
+    }
+}
+HOOK_CALL(M_QS_TABS_HOOK, qs_draw_page_tabs_hook, M_QS_TABS_EXPECT);
 
 APPLET_TEXT void qs_idle_poll(void) {
     if (qs_ui.magic != QS_UI_MAGIC || !qs_ui.restore_armed) return;
@@ -624,12 +697,25 @@ APPLET_TEXT void qs_idle_poll(void) {
     }
 }
 
-MCAS_TEXT void qs_key_hook(uint32_t key) {
+QS_TEXT void qs_key_hook(uint32_t key) {
     qs_ui_ensure();
+    uint32_t bank = qs_ui.bank & 3u;
+    if (key == 9u) {
+        qs_ui.slot[bank] = (uint8_t)REG16(M_QS_STATE + 8u);
+        bank = (bank + 1u) & 3u;
+        qs_ui.bank = (uint8_t)bank;
+        REG16(M_QS_STATE + 4u) = 1u; /* stock bics 1, page -> stores 0 */
+        REG16(M_QS_STATE + 6u) = 0u;
+        REG16(M_QS_STATE + 8u) = qs_ui.slot[bank];
+        qs_ui.restore_armed = 0u;
+        qs_ui.overview = 1u;
+        stock_qs_key_handler(9u);
+        return;
+    }
+    REG16(M_QS_STATE + 4u) = 0u;
     if (key == 0x20u || key == 0x40u) {
-        uint32_t page = REG16(M_QS_STATE + 4u);
-        uint32_t slot = page <= 1u ? REG16(M_QS_STATE + 8u + page * 2u) : 0xFFFFu;
-        if (qs_is_preview_item(qs_slot_menu_id(page, slot))) {
+        uint32_t slot = REG16(M_QS_STATE + 8u);
+        if (qs_is_preview_item(qs_slot_menu_id(bank, slot))) {
             qs_ui.hide_ms = app_get_ms();
             qs_ui.overview = 0u;
             qs_ui.restore_armed = 1u;
@@ -637,11 +723,12 @@ MCAS_TEXT void qs_key_hook(uint32_t key) {
             qs_ui.restore_armed = 0u;
             qs_ui.overview = 1u;
         }
-    } else if (key == 9u || (key >= 2u && key <= 5u)) {
+    } else if (key >= 2u && key <= 5u) {
         qs_ui.restore_armed = 0u;
         qs_ui.overview = 1u;
     }
     stock_qs_key_handler(key);
+    qs_ui.slot[bank] = (uint8_t)REG16(M_QS_STATE + 8u);
 }
 HOOK_CALL(M_QS_KEY_HOOK, qs_key_hook, M_QS_KEY_EXPECT);
 
@@ -658,7 +745,7 @@ APPLET_TEXT void qs_close_hook(uint32_t arg) {
 }
 HOOK_CALL(M_QS_CLOSE_HOOK, qs_close_hook, M_QS_CLOSE_EXPECT);
 
-MCAS_TEXT void qs_draw_open(void) {
+QS_TEXT void qs_draw_open(void) {
     qs_ui_ensure();
     qs_ui.restore_armed = 0u;
     qs_ui.overview = 1u;
@@ -667,29 +754,32 @@ MCAS_TEXT void qs_draw_open(void) {
         hud_qs_clear();
         qs_ui.hud_active = 0u;
     }
+    uint32_t bank = qs_ui.bank & 3u;
+    REG16(M_QS_STATE + 4u) = 0u;
+    REG16(M_QS_STATE + 8u) = qs_ui.slot[bank];
     stock_qs_draw();
-    uint32_t page = REG16(M_QS_STATE + 4u);
-    uint32_t slot = page <= 1u ? REG16(M_QS_STATE + 8u + page * 2u) : 0xFFFFu;
-    if (qs_slot_menu_id(page, slot) == MENU_CM_EFFECT) qs_draw_effect_slider(page, slot);
+    if (qs_slot_menu_id(bank, qs_ui.slot[bank]) == MENU_CM_EFFECT) qs_draw_effect_slider(bank, qs_ui.slot[bank]);
 }
 HOOK_CALL(M_QS_DRAW_OPEN_HOOK, qs_draw_open, M_QS_DRAW_EXPECT);
 
-MCAS_TEXT void qs_draw_hook(void) {
+QS_TEXT void qs_draw_hook(void) {
     qs_ui_ensure();
-    uint32_t page = REG16(M_QS_STATE + 4u);
-    uint32_t slot = page <= 1u ? REG16(M_QS_STATE + 8u + page * 2u) : 0xFFFFu;
-    uint32_t id = qs_slot_menu_id(page, slot);
+    uint32_t bank = qs_ui.bank & 3u;
+    REG16(M_QS_STATE + 4u) = 0u;
+    uint32_t slot = REG16(M_QS_STATE + 8u);
+    qs_ui.slot[bank] = (uint8_t)slot;
+    uint32_t id = qs_slot_menu_id(bank, slot);
     if (!qs_ui.overview && qs_is_preview_item(id)) {
         stock_osd_clear();
         stock_menu_refresh_flags();
         if (id == MENU_CM_EFFECT) {
-            qs_draw_effect_slider(page, slot);
+            qs_draw_effect_slider(bank, slot);
         } else {
             stock_qs_draw_bottom();
-            if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(page, slot);
+            if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(bank, slot);
         }
-        qs_draw_dpad_bar(page, slot);
-        qs_draw_mini_cross(page, slot);
+        qs_draw_dpad_bar(bank, slot);
+        qs_draw_mini_cross(bank, slot);
         if (id == M_MENU_GRID) {
             hud_qs_preview();
             qs_ui.hud_active = 1u;
@@ -709,9 +799,54 @@ MCAS_TEXT void qs_draw_hook(void) {
         qs_ui.hud_active = 0u;
     }
     stock_qs_draw();
-    if (id == MENU_CM_EFFECT) qs_draw_effect_slider(page, slot);
+    if (id == MENU_CM_EFFECT) qs_draw_effect_slider(bank, slot);
 }
 HOOK_CALL(M_QS_DRAW_HOOK, qs_draw_hook, M_QS_DRAW_EXPECT);
+
+// Custom QS (Screen 0x44): extend bank selector from QS1..QS2 to QS1..QS4
+CQS_TEXT const struct menu_row *cqs_page_table_hook(uint32_t id) {
+    (void)id;
+    uint32_t bank = REG8(M_CQS_STATE + 1u) & 3u;
+    if (bank < 2u) return stock_get_menu_table((M_MENU_QS_SLOT0 - 2u) + bank);
+    if (cqs_ext_magic != QS_SLOT_MAGIC) {
+        const struct menu_row *base = stock_get_menu_table(M_MENU_QS_SLOT0 - 2u);
+        for (uint32_t b = 0; b < 2u; b++) {
+            memcpy(cqs_ext_rows[b], base, sizeof cqs_ext_rows[b]);
+            for (uint32_t s = 0; s < 4u; s++)
+                cqs_ext_rows[b][s].id = MENU_QS3_SLOT0 + b * 4u + qs_slot_to_k[s];
+        }
+        cqs_ext_magic = QS_SLOT_MAGIC;
+    }
+    return cqs_ext_rows[bank - 2u];
+}
+HOOK_CALL(M_CQS_DRAW_TBL_HOOK, cqs_page_table_hook, M_MENU_GET_OLD);
+HOOK_CALL(M_CQS_KEY_TBL_HOOK, cqs_page_table_hook, M_MENU_GET_OLD);
+
+CQS_TEXT const struct icon *cqs_bank_icon_hook(uint32_t id) {
+    (void)id;
+    return qs_bank_icon(REG8(M_CQS_STATE + 1u));
+}
+HOOK_CALL(M_CQS_ICON_HOOK, cqs_bank_icon_hook, M_ICON_OLD);
+
+CQS_TEXT void cqs_key_hook(uint32_t key) {
+    if (REG8(M_CQS_STATE) == 0u && REG16(M_CQS_STATE + 4u) == 0u) {
+        uint32_t bank = REG8(M_CQS_STATE + 1u) & 3u;
+        if (key == 4u || key == 0x20u) {
+            REG8(M_CQS_STATE + 1u) = (uint8_t)((bank + 3u) & 3u);
+            REG16(M_CQS_STATE + 2u) = 1u;
+            stock_cqs_draw();
+            return;
+        }
+        if (key == 5u || key == 0x40u) {
+            REG8(M_CQS_STATE + 1u) = (uint8_t)((bank + 1u) & 3u);
+            REG16(M_CQS_STATE + 2u) = 1u;
+            stock_cqs_draw();
+            return;
+        }
+    }
+    stock_cqs_key(key);
+}
+HOOK_CALL(M_CQS_KEY_HOOK, cqs_key_hook, M_CQS_KEY_EXPECT);
 
 // Picture Settings (Screen 0x43): extend panel height 192 -> 248 and append Row 3 (Color Effect -5..+5)
 static struct {

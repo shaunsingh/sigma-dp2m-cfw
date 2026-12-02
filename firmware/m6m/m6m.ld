@@ -9,6 +9,7 @@ SECTIONS {
     */applet.o(.text .text.*)
     */applet.o(.rodata .rodata.* .data .data.*)
     *(.applet.text .applet.text.*)
+    *(.qs_text .qs_text.*)
     *(.applet.menu .applet.menu.*)
   } > APPLET
 
@@ -21,6 +22,7 @@ SECTIONS {
     */lv.o(.text .text.*)
     */expcomp.o(.text .text.*)
     *(.lv_mcas .lv_mcas.*)
+    *(.cqs_text .cqs_text.*)
   } > MCAS
 
   .text : {
@@ -29,6 +31,8 @@ SECTIONS {
   } > CODE
 
   .menu : { *(.menu .menu.*) } > MENU
+
+  .qsmenu : { *(.qsmenu .qsmenu.*) } > QSMENU
 
   .lv : { *(.lv .lv.*) } > LOOKS
 

@@ -12,6 +12,7 @@ use super::{Build, Report};
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = 0x4334_4335;
 const FX_MAGIC: u32 = 0x4658_3034;
+const QS_MAGIC: u32 = 0x5153_3034;
 const FX_N: usize = 12;
 const NV_MAGIC: u32 = 0x2012_0918;
 const FAKE_ICON: u32 = 0xA1F0_0000;
@@ -130,10 +131,37 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let nor_end = 0x400 + cs_sz;
     let nor_wlen = 0x3F8 + cs_sz;
 
+    let qs_ext_def: [u16; 8] = [
+        0x325,
+        0x320,
+        (0x200 | s.menu_grid) as u16,
+        0x32B,
+        0x32A,
+        0x322,
+        0x321,
+        0x326,
+    ];
+    let qs_ext_custom: [u16; 8] = [
+        0x0009,
+        0x0006,
+        0x0001,
+        0x032B,
+        0x000A,
+        0x000B,
+        0x000C,
+        0x0320,
+    ];
+    let qs_off = 4 + 2 * SZ + 4 + 6 * FX_N;
+
     let mut cs_rom = CS_MAGIC.to_be_bytes().to_vec();
     cs_rom.extend_from_slice(&rom_cur);
     cs_rom.extend_from_slice(&rom_cur);
     cs_rom.extend_from_slice(&FX_MAGIC.to_be_bytes());
+    cs_rom.resize(qs_off, 0);
+    cs_rom.extend_from_slice(&QS_MAGIC.to_be_bytes());
+    for v in qs_ext_def {
+        cs_rom.extend_from_slice(&v.to_be_bytes());
+    }
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -152,6 +180,10 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         cs_test.extend_from_slice(s);
     }
     cs_test.extend_from_slice(&fx_bak_init);
+    cs_test.extend_from_slice(&QS_MAGIC.to_be_bytes());
+    for v in qs_ext_custom {
+        cs_test.extend_from_slice(&v.to_be_bytes());
+    }
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] { core::array::from_fn(|k| m.u8(fx_nv[k])) };
@@ -215,6 +247,27 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.u32(cs + 0x11C) == FX_MAGIC
             && m.rd(cs + 0x120, 6 * FX_N).iter().all(|&b| b == 0),
         "load: legacy C4C5 without FX01 preserves F1/F2 and zeroes FX slots",
+    );
+    // legacy NOR record (valid C4C5 + FX04, missing QS04 magic): preserves F1/F2 + FX and seeds QS3/QS4 defaults
+    nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
+    nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 4].fill(0xFF);
+    call(&mut m, s.nv_load, &[s.nv_block])?;
+    r.check(
+        m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
+            && m.u32(cs + 0x11C) == FX_MAGIC
+            && m.rd(cs + 0x120, 6 * FX_N) == cs_test[0x120..0x120 + 6 * FX_N]
+            && m.u32(cs + qs_off as u32) == QS_MAGIC
+            && m.rd(cs + qs_off as u32 + 4, 16) == cs_rom[qs_off + 4..qs_off + 20],
+        "load: legacy C4C5+FX04 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
+    );
+    // corrupt QS3 slot id with valid QS04 magic sanitizes only the corrupt slot to default
+    nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
+    nor.data.borrow_mut()[0x400 + qs_off + 4..0x400 + qs_off + 6].copy_from_slice(&0xDEADu16.to_be_bytes());
+    call(&mut m, s.nv_load, &[s.nv_block])?;
+    r.check(
+        m.u16(cs + qs_off as u32 + 4) == qs_ext_def[0]
+            && m.u16(cs + qs_off as u32 + 6) == qs_ext_custom[1],
+        "load: corrupt QS3 slot id sanitizes to default while keeping valid custom slots",
     );
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     call(&mut m, s.nv_load, &[s.nv_block])?;

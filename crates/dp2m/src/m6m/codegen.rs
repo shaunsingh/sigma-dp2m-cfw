@@ -188,8 +188,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         min50[3] = SID_ISO50 << 16;
         min50[4] = 1;
         for (name, sec, stock, va, pool) in [
-            ("iso_min_1ev", ".lv_text.menu.iso_min_1ev", &min_1ev, sm.iso_min_1ev, sm.iso_min_pool),
-            ("iso_min_3ev", ".applet.menu.iso_min_3ev", &min_3ev, sm.iso_min_3ev, sm.iso_min_pool + 4),
+            ("iso_min_1ev", ".qsmenu.iso_min_1ev", &min_1ev, sm.iso_min_1ev, sm.iso_min_pool),
+            ("iso_min_3ev", ".qsmenu.iso_min_3ev", &min_3ev, sm.iso_min_3ev, sm.iso_min_pool + 4),
         ] {
             let mut rows: Vec<Row> = stock.iter().copied().map(Row::stock).collect();
             rows.insert(0, Row::stock(min50));
@@ -229,7 +229,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         for (k, p) in papers.unwrap_or(&[]).iter().enumerate() {
             rows.push(value_row(st.add(p.label), k as u32 + 1, get, set));
         }
-        let sec = if cls == 4 { ".applet.menu" } else { ".data.menu" };
+        let sec = if cls == 4 { ".qsmenu.menu" } else { ".data.menu" };
         menus.push((MENU_PAPER_CLS0 + cls as u32, sec, rows));
     }
 
@@ -272,7 +272,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("bw_iso_max")), Fp::Sym(nv_set("bw_iso_max"))))
         .collect();
-    menus.push((MENU_BW_ISO_MAX, ".menu.bw_iso", bw_iso_rows));
+    menus.push((MENU_BW_ISO_MAX, ".qsmenu.menu", bw_iso_rows));
     let t_cm_effect = st.add("Color Effect");
     let eff_rows: Vec<Row> = [
         ("-1.0", 10u32), ("-0.8", 9), ("-0.6", 8), ("-0.4", 7), ("-0.2", 6), ("$0.0", 0),
@@ -281,7 +281,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .into_iter()
     .map(|(lbl, val)| value_row(st.intern(lbl), val, Fp::Sym(nv_get("cm_effect")), Fp::Sym(nv_set("cm_effect"))))
     .collect();
-    menus.push((MENU_CM_EFFECT, ".lv_mcas.menu", eff_rows));
+    menus.push((MENU_CM_EFFECT, ".qsmenu.menu", eff_rows));
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
@@ -351,7 +351,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 8 => ("Eff -0.6", "-0.6"),
                 7 => ("Eff -0.4", "-0.4"),
                 6 => ("Eff -0.2", "-0.2"),
-                0 => ("Eff $0.0", "$0.0"),
+                0 => ("Eff 0.0", "0.0"),
                 1 => ("Eff +0.2", "+0.2"),
                 2 => ("Eff +0.4", "+0.4"),
                 3 => ("Eff +0.6", "+0.6"),
@@ -405,10 +405,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                     Row { w: [r.w[0], 0x0100_0000 | (ICON_LABEL_L + tile_si), ICON_LABEL_S + strip_si, r.w[3], r.w[4]], ..*r }
                 })
                 .collect();
-            let sec = if *id == MENU_CM_EFFECT {
-                ".lv_mcas.menu"
-            } else if *id == MENU_PAPER_CLS0 + 4 || *id == MENU_SAVED_CROP {
-                ".applet.menu"
+            let sec = if *id == MENU_CM_EFFECT || *id == MENU_PAPER_CLS0 + 4 || *id == MENU_SAVED_CROP {
+                ".qsmenu.menu"
             } else {
                 ".data.menu"
             };
@@ -417,7 +415,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .collect();
     menus.extend(qs_copies);
 
-    // 8 custom QS slot menus (0xE5..0xEC) share identical rows except get/set; ui.c materializes them in RAM
+    // 8 stock + 8 extended QS slot menus share identical rows except get/set; ui.c materializes them in RAM
     let mut qs_slot_gs = [[0u32; 2]; 8];
     let mut qs_slot_tmpl = Vec::new();
     for (k, &va) in sm.qs_slots.iter().enumerate() {
@@ -432,7 +430,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         }
     }
     let qs_slot_len = qs_slot_tmpl.len() + 1;
-    menus.push((0, ".data.qs_slot_tmpl", qs_slot_tmpl));
+    menus.push((0, ".qsmenu.qs_slot_tmpl", qs_slot_tmpl));
 
     let page = |va: u32, drop: u32, add: &[Row]| -> Result<Vec<Row>, String> {
         let mut rows: Vec<Row> = stock_rows(s3, va, 1)?.into_iter().filter(|w| w[0] != drop).map(Row::stock).collect();
@@ -506,6 +504,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     menus.push((0x05, ".data.menu", expo_rows));
 
+    let sid_qs1 = st.add("QS1");
+    let _ = [st.add("QS2"), st.add("QS3"), st.add("QS4")];
+
     let LvLooks { looks, mcas, bw_tints } = lv_looks(s3, sm.lv_gamma, pack)?;
     let films = film_infos(pack, cfg);
 
@@ -515,12 +516,19 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_PAPER", MENU_PAPER),
         ("MENU_PAPER_CLS0", MENU_PAPER_CLS0),
         ("MENU_FILM_PAGE", MENU_FILM_PAGE),
+        ("MENU_ENGINE", MENU_ENGINE),
+        ("MENU_GRAIN", MENU_GRAIN),
+        ("MENU_HALATION", MENU_HALATION),
+        ("MENU_FILL", MENU_FILL),
+        ("MENU_SAVED_CROP", MENU_SAVED_CROP),
         ("MENU_CM_EFFECT", MENU_CM_EFFECT),
         ("MENU_QS_COPY", MENU_QS_COPY),
+        ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
         ("SID_F2", c_label[1]),
+        ("SID_QS1", sid_qs1),
         ("ICON_LABEL_L", ICON_LABEL_L),
         ("ICON_LABEL_S", ICON_LABEL_S),
         ("ICON_LABEL_OSD", ICON_LABEL_OSD),
@@ -627,6 +635,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             section
                 .trim_start_matches(".lv_text.menu.")
                 .trim_start_matches(".applet.menu.")
+                .trim_start_matches(".qsmenu.")
                 .trim_start_matches(".menu.")
                 .trim_start_matches(".data.")
                 .to_owned()

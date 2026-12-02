@@ -90,6 +90,21 @@ void stock_rtc_get(void *rtc8); /* ARM: { u16 y; u8 m, d, H, M, S, wday; } */
 int32_t stock_mdf_create(const char *path, uint32_t flags);
 int32_t stock_mdf_write(int32_t fd, const void *buf, uint32_t len, uint32_t *got);
 const void *stock_osd_fb(void);
+void stock_osd_blit(const uint8_t *data, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                    uint32_t hi, uint32_t lo, uint32_t trans, uint32_t flag);
+void stock_osd_rect(const uint16_t *rect, uint32_t fg, uint32_t bg, uint32_t border);
+void stock_qs_draw_bottom(void);
+void stock_qs_key_handler(uint32_t key);
+void stock_qs_draw(void);
+void stock_qs_close_sub(uint32_t arg);
+void stock_menu_refresh_flags(void);
+const struct menu_row *stock_get_menu_table(uint32_t id);
+int32_t stock_menu_cur_idx(const struct menu_row *rows);
+#ifdef M_AF_LIMIT_UNLOCK
+uint32_t stock_get_focus_mode(void);
+int32_t stock_get_custom_near(void);
+int32_t stock_get_custom_far(void);
+#endif
 
 /* ITCM SWI 9 (0x20C, image 0xA07FBE28): clean 16 KB D-cache by index and drain write buffer */
 static inline void hw_dcache_clean(void) {
@@ -137,6 +152,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define ARGB_FB        ((uint16_t *)0xA21D8C00u)
 
 #define SCREEN_LV      0x15u
+#define SCREEN_QS      0x1Au
 #define SCREEN_DOOM    0x21u
 #define FILM_MODE0     9u
 
@@ -244,5 +260,7 @@ void lv_boot_reset(void);
 void doom_boot_reset(void);
 void qs_slots_reset(void);
 void hud_boot_reset(void);
+void hud_qs_preview(void);
+void hud_qs_clear(void);
 
 #endif

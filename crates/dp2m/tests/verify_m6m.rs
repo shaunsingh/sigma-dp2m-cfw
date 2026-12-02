@@ -164,6 +164,51 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert!(cap.m5_insns > 500_000);
             cam.press(Key::Play);
             assert!(!cam.in_playback());
+
+            // QS auto-hide on multi-model: QS -> QS2 -> Down (Color Mode) clears main LV & draws upper-right vertical guide
+            cam.press(Key::Qs);
+            cam.press(Key::Qs);
+            cam.press(Key::Down);
+            let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + 640 * 424];
+            let main_nz: usize = (0..424usize)
+                .map(|y| osd[y * 640..y * 640 + 556].iter().filter(|&&b| b != 0).count())
+                .sum();
+            let guide_nz: usize = (0..186usize)
+                .map(|y| osd[y * 640 + 556..y * 640 + 640].iter().filter(|&&b| b != 0).count())
+                .sum();
+            assert_eq!(main_nz, 0, "{} QS Color Mode must clear main LV area", model.name());
+            assert!((1_500..=6_500).contains(&guide_nz), "{} QS upper-right guide nz={guide_nz}", model.name());
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x15);
+
+            // AF Limit Screen 0x1C launch on DP1M (unlocked) & DP3M (stock); Menu remembers page 2 from above, so +2 Right -> page 4
+            cam.press(Key::Menu);
+            for _ in 0..2 {
+                cam.press(Key::Right);
+            }
+            for _ in 0..3 {
+                cam.press(Key::Down);
+            }
+            cam.press(Key::Ok);
+            if model == CameraModel::Dp1m {
+                // DP1M defaults AF Limit Mode to Off (0); DP3M defaults to On (1)
+                cam.press(Key::Down);
+            }
+            cam.press(Key::Right);
+            assert_eq!(cam.screen_id(), 0x1C, "{} AF Limit Mode -> On -> Right must launch Screen 0x1C", model.name());
+            cam.press(Key::Right);
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x1B);
+            let exp_step1 = if model == CameraModel::Dp1m { -357i16 } else { -1678i16 };
+            assert_eq!(
+                cam.cpu().r16_be(s.nv_block + 0x96) as i16,
+                exp_step1,
+                "{} Screen 0x1C 1 step right must save {exp_step1}",
+                model.name()
+            );
+            cam.press(Key::Menu);
+            assert_eq!(cam.screen_id(), 0x15);
+            assert!(cam.cpu().last_error.is_none(), "{} {:?}", model.name(), cam.cpu().last_error);
         });
     }
 }

@@ -266,8 +266,18 @@ uint32_t paper_auto_off(void) {
 static volatile uint32_t qs_slots_magic;
 static struct menu_row qs_slots_ram[8][DP2M_QS_SLOT_LEN];
 
+/* QS live-preview auto-hide state (seeded in .data so cold boot starts clean) */
+static struct {
+    uint8_t overview;
+    uint8_t hidden;
+    uint8_t hud_active;
+} qs_ui __attribute__((section(".data.qs_ui"))) = { 1u, 0u, 0u };
+
 void qs_slots_reset(void) {
     qs_slots_magic = 0;
+    qs_ui.overview = 1u;
+    qs_ui.hidden = 0u;
+    qs_ui.hud_active = 0u;
 }
 
 static const struct menu_row *qs_slot_table(uint32_t k) {
@@ -296,6 +306,9 @@ const struct menu_row *menu_lookup(uint32_t id) {
 
 const char *dp2m_str(uint32_t sid, uint32_t lang) {
     (void)lang;
+#ifdef M_AF_LIMIT_UNLOCK
+    if (sid == 658u) return M_AF_MFD_STR; // model mfd (stock shares dp3m 0.226m/0.741ft)
+#endif
     if (sid == SID_PAPER_TITLE) sid += paper_cls();
     else if (sid == SID_PAPER_AUTO) sid += paper_auto_off();
     uint32_t i = sid - DP2M_SID0;
@@ -392,3 +405,181 @@ HOOK_HALF(M_TAB_GEOM + 0x24u, 208, 0xE0);
 HOOK_HALF(M_TAB_GEOM + 0x28u, 143, 0x84);
 HOOK_HALF(M_TAB_GEOM + 0x30u, 325, 0x12A);
 HOOK_HALF(M_TAB_GEOM + 0x38u, 481, 0x1D0);
+
+#define MCAS_TEXT __attribute__((section(".lv_mcas")))
+
+static MCAS_TEXT uint32_t qs_slot_menu_id(uint32_t page, uint32_t slot) {
+    if (page > 1u || slot > 3u) return 0u;
+    uint32_t k = REG16(M_QS_STATE + 0xACu + page * 8u + slot * 2u) - M_MENU_QS_SLOT0;
+    if (k >= 8u) return 0u;
+    return ((uint32_t (*)(void))dp2m_qs_slot_gs[k][0])() & ~MENU_QS_COPY;
+}
+
+static uint32_t qs_is_preview_item(uint32_t id) {
+    return id == 0x06u || id == 0x09u || id == 0x0Au || id == 0x0Bu ||
+           id == 0x0Cu || id == M_MENU_GRID || id == MENU_PAPER;
+}
+
+static MCAS_TEXT const struct icon *qs_slot_icon(uint32_t page, uint32_t slot) {
+    uint32_t cfg_id = REG16(M_QS_STATE + 0xACu + page * 8u + slot * 2u);
+    const struct menu_row *r = stock_get_menu_table(cfg_id);
+    if (!r) return 0;
+    int32_t idx = stock_menu_cur_idx(r);
+    if (idx >= 0) r += idx;
+    return stock_icon(r->flags & 0xFFFFu);
+}
+
+static MCAS_TEXT void qs_draw_slot_icon(uint32_t page, uint32_t slot) {
+    const struct icon *ic = qs_slot_icon(page, slot);
+    if (ic) stock_osd_blit(ic->data, 12, 439, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
+}
+
+// transparent upper-right vertical d-pad guide (x=562..631, y=13..180, above level y=212 & hist y=288)
+static MCAS_TEXT void qs_draw_dpad_bar(uint32_t page, uint32_t slot) {
+    uint32_t accent = page ? 0x33u : 0x27u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        int32_t y0 = (int32_t)(14u + i * 44u);
+        uint32_t act = (i == slot);
+        if (act) {
+            uint16_t bd[4] = { 562u, (uint16_t)(y0 - 1), 4u, 36u };
+            uint16_t ln[4] = { 563u, (uint16_t)y0, 2u, 34u };
+            stock_osd_rect(bd, 0xB9u, 0xB9u, 0u);
+            stock_osd_rect(ln, accent, accent, 0u);
+        }
+        const struct icon *ar = stock_icon(REG32(M_QS_STATE + 0x9Cu + i * 4u) & 0xFFFFu);
+        if (ar) {
+            int32_t ax = 568 + (int32_t)((20u - ar->w) >> 1);
+            int32_t ay = y0 + (int32_t)((34u - ar->h) >> 1);
+            stock_osd_blit(ar->data, ax, ay, ar->w, ar->h, act ? accent : 0xA8u, act ? 0xB9u : 0x99u, 1u, 0u);
+        }
+        const struct icon *ic = qs_slot_icon(page, i);
+        if (ic) {
+            stock_osd_blit(ic->data, 590, y0, ic->w, ic->h, act ? 0xC8u : 0xA8u, act ? 0xB9u : 0x99u, 1u, 1u);
+        }
+    }
+}
+
+static MCAS_TEXT void qs_draw_mini_cross(uint32_t page, uint32_t slot) {
+    static const uint16_t pos[4][2] = {
+        { 604, 438 }, { 594, 448 }, { 614, 448 }, { 604, 458 },
+    };
+    uint32_t accent = page ? 0x33u : 0x27u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        uint16_t r[4] = { pos[i][0], pos[i][1], 8u, 8u };
+        if (i == slot) {
+            uint16_t b[4] = { (uint16_t)(pos[i][0] - 1u), (uint16_t)(pos[i][1] - 1u), 10u, 10u };
+            stock_osd_rect(b, 0xC8u, 0xC8u, 0u);
+            stock_osd_rect(r, accent, accent, 0u);
+        } else {
+            stock_osd_rect(r, 0x69u, 0x69u, 0u);
+        }
+    }
+}
+
+MCAS_TEXT void qs_key_hook(uint32_t key) {
+    if (key == 9u) {
+        qs_ui.overview = 1u;
+    } else if (key == 2u || key == 3u || key == 4u || key == 5u || key == 0x20u || key == 0x40u) {
+        qs_ui.overview = 0u;
+    }
+    stock_qs_key_handler(key);
+}
+HOOK_CALL(M_QS_KEY_HOOK, qs_key_hook, M_QS_KEY_EXPECT);
+
+MCAS_TEXT void qs_close_hook(uint32_t arg) {
+    if (qs_ui.hud_active) {
+        hud_qs_clear();
+        qs_ui.hud_active = 0u;
+    }
+    qs_ui.hidden = 0u;
+    qs_ui.overview = 1u;
+    stock_qs_close_sub(arg);
+}
+HOOK_CALL(M_QS_CLOSE_HOOK, qs_close_hook, M_QS_CLOSE_EXPECT);
+
+MCAS_TEXT void qs_draw_open(void) {
+    qs_ui.overview = 1u;
+    qs_ui.hidden = 0u;
+    if (qs_ui.hud_active) {
+        hud_qs_clear();
+        qs_ui.hud_active = 0u;
+    }
+    stock_qs_draw();
+}
+HOOK_CALL(M_QS_DRAW_OPEN_HOOK, qs_draw_open, M_QS_DRAW_EXPECT);
+
+MCAS_TEXT void qs_draw_hook(void) {
+    uint32_t page = REG16(M_QS_STATE + 4u);
+    uint32_t slot = page <= 1u ? REG16(M_QS_STATE + 8u + page * 2u) : 0xFFFFu;
+    uint32_t id = qs_slot_menu_id(page, slot);
+    if (!qs_ui.overview && qs_is_preview_item(id)) {
+        stock_osd_clear();
+        stock_menu_refresh_flags();
+        stock_qs_draw_bottom();
+        if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(page, slot);
+        qs_draw_dpad_bar(page, slot);
+        qs_draw_mini_cross(page, slot);
+        if (id == M_MENU_GRID) {
+            hud_qs_preview();
+            qs_ui.hud_active = 1u;
+        } else if (qs_ui.hud_active) {
+            hud_qs_clear();
+            qs_ui.hud_active = 0u;
+        }
+        qs_ui.hidden = 1u;
+        return;
+    }
+    if (qs_ui.hidden) {
+        stock_osd_clear();
+        qs_ui.hidden = 0u;
+    }
+    if (qs_ui.hud_active) {
+        hud_qs_clear();
+        qs_ui.hud_active = 0u;
+    }
+    stock_qs_draw();
+}
+HOOK_CALL(M_QS_DRAW_HOOK, qs_draw_hook, M_QS_DRAW_EXPECT);
+
+#ifdef M_AF_LIMIT_UNLOCK
+// adjustable af limit (screen 0x1c): wire menu 0x39 row 1 extra to stock screen 0x1c poster
+// and hook get_af_near_limit / get_af_far_limit to return clamped nv+0x96 / nv+0x98 when active
+#define AF_NEAR_MAX (-40) // infinity-side cap for near limit (preserves near < far <= 0; dp1m 2m=-42, dp2m 2m=-80)
+
+HOOK_WORD(M_AF_LIMIT_ROW_EXTRA, M_AF_LIMIT_POSTER, 0x00000000u);
+
+static MCAS_TEXT int32_t af_clamp(int32_t v, int32_t lo, int32_t hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static MCAS_TEXT void af_custom_bounds(int32_t *near_out, int32_t *far_out) {
+    int32_t a = af_clamp(stock_get_custom_near(), M_AF_MFD_PULSE, 0);
+    int32_t b = af_clamp(stock_get_custom_far(),  M_AF_MFD_PULSE, 0);
+    int32_t lo = a < b ? a : b;
+    int32_t hi = a < b ? b : a;
+    lo = af_clamp(lo, M_AF_MFD_PULSE, AF_NEAR_MAX);
+    hi = af_clamp(hi, lo + 1, 0);
+    *near_out = lo;
+    *far_out = hi;
+}
+
+MCAS_TEXT int32_t af_near_limit_hook(void) {
+    if (stock_get_focus_mode() != 1u) return M_AF_MFD_PULSE;
+    int32_t near, far;
+    af_custom_bounds(&near, &far);
+    return near;
+}
+
+MCAS_TEXT int32_t af_far_limit_hook(void) {
+    if (stock_get_focus_mode() != 1u) return 0;
+    int32_t near, far;
+    af_custom_bounds(&near, &far);
+    return far;
+}
+
+HOOK_CALL(M_AF_NEAR_HOOK, af_near_limit_hook, M_AF_FOCUS_EXPECT);
+HOOK_HALF(M_AF_NEAR_HOOK + 4u, 0xBD00u, 0x2801u);
+
+HOOK_CALL(M_AF_FAR_HOOK, af_far_limit_hook, M_AF_FOCUS_EXPECT);
+HOOK_HALF(M_AF_FAR_HOOK + 4u, 0xBD00u, 0x0008u);
+#endif

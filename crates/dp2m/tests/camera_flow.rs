@@ -846,3 +846,211 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
     cam.cpu_mut().w8(0xA093_968D, 0);
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
+
+#[test]
+fn qs_live_preview_autohide_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const LV_OSD_BYTES: usize = LCD_W * 424;
+
+    let lv_osd_nz = |c: &Camera| -> usize {
+        c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES]
+            .iter()
+            .filter(|&&b| b != 0)
+            .count()
+    };
+    let lv_main_osd_nz = |c: &Camera| -> usize {
+        let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES];
+        let left_clean: usize = (0..424usize)
+            .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
+            .sum();
+        let lower_right_clean: usize = (186..424usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum();
+        left_clean + lower_right_clean
+    };
+    let right_dpad_slots_ok = |c: &Camera| -> bool {
+        let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES];
+        let total: usize = (0..186usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum();
+        let all_four = (0..4usize).all(|i| {
+            let y0 = 14 + i * 44;
+            (y0..y0 + 34).any(|y| osd[y * LCD_W + 562..y * LCD_W + 634].iter().any(|&b| b != 0))
+        });
+        (1_500..=6_500).contains(&total) && all_four
+    };
+    let bar_osd_nz = |c: &Camera| -> usize {
+        c.cpu().sdram()[0x0213_0000 + LV_OSD_BYTES..0x0213_0000 + LCD_W * LCD_H]
+            .iter()
+            .filter(|&&b| b != 0)
+            .count()
+    };
+    let argb_px = |c: &Camera, x: usize, y: usize| -> u16 {
+        let off = 0x021D_8C00 + (y * LCD_W + x) * 2;
+        let sd = c.cpu().sdram();
+        u16::from_be_bytes([sd[off], sd[off + 1]])
+    };
+
+    // 1. Opening QS1 and flipping to QS2 show full 4-slot overview for orientation
+    cam.press(Key::Qs);
+    assert_eq!(cam.screen_id(), 0x1A);
+    assert!(lv_osd_nz(&cam) > 50_000, "QS1 open must show full 4-slot overview");
+    cam.press(Key::Qs);
+    assert_eq!(cam.screen_id(), 0x1A);
+    assert!(lv_osd_nz(&cam) > 50_000, "QS2 flip must show full 4-slot overview");
+
+    // 2. Selecting & adjusting Color Mode (Down on QS2) clears x=0..555 and lower-right, keeping vertical upper-right D-pad guide & bottom bar
+    cam.press(Key::Down);
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Color Mode selection must clear x=0..555 and lower-right");
+    assert!(right_dpad_slots_ok(&cam), "upper-right transparent D-pad guide must render all 4 QS2 slots");
+    assert_eq!(bar_osd_nz(&cam), LCD_W * 56, "bottom selector bar must remain drawn");
+    cam.press(Key::DialRight);
+    assert_eq!(cam.color_mode(), 4, "DialRight must step to Vivid");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Color Mode dial step must keep x=0..555 and lower-right clear");
+    assert!(right_dpad_slots_ok(&cam), "upper-right transparent D-pad guide must remain on dial step");
+
+    // 3. Switching to non-preview slot (Left = Quality) restores full 4-slot QS grid
+    cam.press(Key::Left);
+    assert!(lv_osd_nz(&cam) > 50_000, "non-preview slot (Quality) must restore full QS grid");
+
+    // 4. Selecting White Balance (Up on QS2) clears x=0..555 and lower-right again
+    cam.press(Key::Up);
+    assert_eq!(lv_main_osd_nz(&cam), 0, "White Balance must clear x=0..555 and lower-right");
+    assert!(right_dpad_slots_ok(&cam), "White Balance must show all 4 QS2 D-pad slots");
+
+    // 5. Flipping back to QS1 restores overview
+    cam.press(Key::Qs);
+    assert!(lv_osd_nz(&cam) > 50_000, "QS page toggle must restore full overview");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 6. Configure QS1 UP = Grid (0x237), LEFT = Film Grain (0x325), RIGHT = Print Paper (0x320)
+    // QS1 slots live at 0xA0939784 + 0x08 (UP=+0x08, LEFT=+0x0C, RIGHT=+0x10, DOWN=+0x14)
+    cam.cpu_mut().w32(0xA093_978C, 0x237); // QS1 UP = Grid
+    cam.cpu_mut().w32(0xA093_9790, 0x325); // QS1 LEFT = Film Grain (capture-only, non-preview)
+    cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Print Paper
+    cam.set_color_mode(24); // Portra 400 (paper_cls = 1)
+
+    // Enter QS (QS1 overview), press Up -> Grid auto-hides + live ARGB preview
+    cam.press(Key::Qs);
+    assert!(lv_osd_nz(&cam) > 50_000, "QS1 overview visible on open");
+    cam.press(Key::Up); // selects/steps Grid -> 1 (W4)
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Grid must clear x=0..555 and lower-right");
+    assert!(right_dpad_slots_ok(&cam), "Grid must show all 4 custom QS1 D-pad slots");
+    for _ in 0..7 {
+        cam.press(Key::DialRight); // step to grid 8 (21:9 aspect mask)
+    }
+    assert_eq!(cam.grid_mode(), 8, "DialRight must reach 21:9 aspect mask (grid 8)");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Grid 21:9 must keep x=0..555 and lower-right clear");
+    assert_eq!(
+        argb_px(&cam, 10, 10),
+        10,
+        "21:9 matte alpha=10 must render in ARGB_FB during QS (got {:#x}, line={:#x})",
+        argb_px(&cam, 10, 10),
+        argb_px(&cam, 10, 74)
+    );
+    assert_eq!(argb_px(&cam, 10, 74), 0xFFFC, "21:9 1px white guide line must render at y=74");
+
+    // Verify rendered LCD actually composites the 21:9 matte bar on SCREEN_QS
+    let fb_grid = cam.render_lcd().to_vec();
+    let p_line = (74 * LCD_W + 10) * 4;
+    assert!(
+        fb_grid[p_line] > 180 && fb_grid[p_line + 1] > 180 && fb_grid[p_line + 2] > 180,
+        "rendered LCD on SCREEN_QS must show 21:9 white guide line, got {:?}",
+        &fb_grid[p_line..p_line + 3]
+    );
+
+    // 7. Switching to Print Paper (Right on QS1) clears Grid ARGB overlay & stays auto-hidden through Flat Scan (9) & Raw Negative (10)
+    cam.press(Key::Right);
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper must clear x=0..555 and lower-right");
+    assert!(right_dpad_slots_ok(&cam), "Print Paper must show all 4 custom QS1 D-pad slots");
+    assert_eq!(argb_px(&cam, 10, 10), 0, "switching from Grid to Paper must clear ARGB_FB");
+    let before_paper = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::DialRight); // Auto (0) -> Flat Scan (9)
+    assert_eq!(cam.cpu().r8(0xA093_9688), 9, "Print Paper DialRight #1 must select Flat Scan (9)");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper Flat Scan must keep x=0..555 and lower-right clear");
+    cam.press(Key::DialRight); // Flat Scan (9) -> Raw Negative (10)
+    assert_eq!(cam.cpu().r8(0xA093_9688), 10, "Print Paper DialRight #2 must select Raw Negative (10)");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper Raw Negative must keep x=0..555 and lower-right clear");
+    cam.press(Key::DialRight); // Raw Negative (10) -> Paper 1
+    assert_eq!(cam.cpu().r8(0xA093_9688), 1, "Print Paper DialRight #3 must select Paper 1");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper dial step must keep x=0..555 and lower-right clear");
+    let after_paper = mean_lv_rgb(cam.render_lcd());
+    let paper_delta = (before_paper[0] - after_paper[0]).abs()
+        + (before_paper[1] - after_paper[1]).abs()
+        + (before_paper[2] - after_paper[2]).abs();
+    assert!(paper_delta > 0.5, "Print Paper dial step must visibly change live preview: {before_paper:?} -> {after_paper:?}");
+
+    // 8. Switching to Film Grain (Left on QS1, capture-only) restores full QS grid and steps 5 states (0..4)
+    cam.press(Key::Left);
+    assert!(lv_osd_nz(&cam) > 50_000, "Film Grain (capture-only) must restore full QS grid");
+    for expected in [1u8, 2, 3, 4] {
+        cam.press(Key::DialRight);
+        assert_eq!(cam.cpu().r8(0xA093_968D), expected, "QS Grain DialRight must step to state {expected}");
+    }
+    assert!(lv_osd_nz(&cam) > 50_000, "Film Grain dial steps must keep full QS grid visible");
+    cam.press(Key::Down);
+    assert!(lv_osd_nz(&cam) > 50_000, "Drive (non-preview) must keep full QS grid");
+
+    // 9. Select Grid (21:9) again and exit via Menu: ARGB must be cleared on QS close
+    cam.press(Key::Up);
+    assert_eq!(argb_px(&cam, 10, 10), 10, "re-selecting Grid restores 21:9 ARGB preview");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B);
+    assert_eq!(argb_px(&cam, 10, 10), 0, "exiting QS to Menu must clear ARGB_FB");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn af_limit_screen_and_clamp_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_AF_LIMIT_EN: u32 = 0xA093_9709;
+    const NV_CUSTOM_NEAR: u32 = 0xA093_971A;
+    const NV_CUSTOM_FAR: u32 = 0xA093_971C;
+
+    assert_eq!(cam.screen_id(), 0x15);
+    assert_eq!(cam.cpu().r8(NV_AF_LIMIT_EN), 0);
+    assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -691);
+    assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, 0);
+
+    // menu -> shoot page 5 (idx 4) -> row 3 (AF Limit Mode) -> submenu -> On -> Right -> Screen 0x1C
+    cam.press(Key::Menu);
+    for _ in 0..4 {
+        cam.press(Key::Right);
+    }
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Right);
+    assert_eq!(cam.screen_id(), 0x1C, "AF Limit Mode -> On -> Right must launch stock Screen 0x1C");
+    assert_eq!(cam.cpu().r8(NV_AF_LIMIT_EN), 1, "launching Screen 0x1C must enable NV AF Limit Mode");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+
+    // adjust Near to 0.5m (-349, 3 steps right) and Far to 2m (-80, 1 step left), then confirm with OK
+    for _ in 0..3 {
+        cam.press(Key::Right);
+    }
+    cam.press(Key::Down);
+    cam.press(Key::Left);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x1B, "OK on Screen 0x1C must return to Menu");
+    assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "Near stop must save 0.5m (-349)");
+    assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "Far stop must save 2m (-80)");
+
+    // re-enter Screen 0x1C, move slider, and cancel with Menu: saved NVRAM stops must not change
+    cam.press(Key::Right);
+    cam.press(Key::Right);
+    assert_eq!(cam.screen_id(), 0x1C, "re-entering AF Limit Mode -> On -> Right must reopen Screen 0x1C");
+    cam.press(Key::Right);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x1C must cancel back to Menu");
+    assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "cancel must preserve saved Near stop");
+    assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "cancel must preserve saved Far stop");
+
+    // return cleanly to Live View
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}

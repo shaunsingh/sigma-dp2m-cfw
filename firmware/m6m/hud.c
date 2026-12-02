@@ -465,6 +465,49 @@ void hud_boot_reset(void) {
     hud.tilt_fresh = 0u;
 }
 
+#define MCAS_TEXT __attribute__((section(".lv_mcas")))
+
+static MCAS_TEXT __attribute__((noinline)) void draw_stock_grid(uint32_t m) {
+    uint32_t n = (m + 1u) >> 1;
+    uint32_t dx = 636u / (n + 1u), dy = LV_H / (n + 1u);
+    uint32_t thick = (m & 1u) ? 4u : 2u;
+    clear_dma(0, 0, FB_W, LV_H);
+    for (uint32_t i = 1u; i <= n; i++) {
+        uint32_t x = i * dx, y = i * dy;
+        fill_argb(0, y, FB_W, thick, 0xFFF8u);
+        fill_argb(x, 0, thick, LV_H, 0xFFF8u);
+        if (!(m & 1u)) {
+            fill_argb(0, y + 2u, FB_W, 2u, 0x0008u);
+            fill_argb(x + 2u, 0, 2u, LV_H, 0x0008u);
+        }
+    }
+    hw_dcache_clean();
+}
+
+MCAS_TEXT void hud_qs_preview(void) {
+    if (stock_lv_active() != 1u) return;
+    uint32_t m = stock_get_grid();
+    if (m == 0u) {
+        clear_dma(0, 0, FB_W, LV_H);
+    } else if (m < GRID_LEVEL) {
+        draw_stock_grid(m);
+    } else if (m <= GRID_LAST) {
+        if (!is_full_frame_grid(m))
+            clear_dma(0, 0, FB_W, LV_H);
+        hud.lvl_port = 0xFFu;
+        hud.tilt_fresh = 0u;
+        grid_draw(m, 1u);
+    }
+    prev_grid = 0xFFu;
+}
+
+MCAS_TEXT void hud_qs_clear(void) {
+    clear_dma(0, 0, FB_W, LV_H);
+    prev_grid = 0xFFu;
+    hud.lvl_port = 0xFFu;
+    hud.tilt_fresh = 0u;
+}
+
 void grid_draw_hook(uint32_t arg) {
     uint32_t m = stock_get_grid();
     if (m - GRID_LEVEL > GRID_LAST - GRID_LEVEL) {

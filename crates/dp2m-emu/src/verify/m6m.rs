@@ -484,8 +484,19 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(v3_bad, vec![], "all Vision3 stocks default to Kodak 2393 (auto_paper=6, Auto: Kodak 2393)");
     m.load_nv_defaults();
 
+    let s = b.img.stock();
+    if let Some(af) = s.af_limit {
+        r.eq(
+            m.ui_string(658, 0)?.as_deref(),
+            Some(af.mfd_str),
+            format!("sid 658 relabeled from DP3M 0.226m to {} MFD {}", b.img.model.name(), af.mfd_str),
+        );
+    }
     let mut diff = Vec::new();
     for sid in 0..sid0 {
+        if s.af_limit.is_some() && sid == 658 {
+            continue;
+        }
         for lang in [0u32, 1] {
             let Ok(exp) = ms.ui_string(sid, lang) else { continue };
             if m.ui_string(sid, lang)? != exp {
@@ -493,7 +504,15 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
             }
         }
     }
-    r.eq(diff, vec![], format!("stock sids 0..{} unchanged (languages 0, 1)", sid0 - 1));
+    r.eq(
+        diff,
+        vec![],
+        if s.af_limit.is_some() {
+            format!("stock sids 0..{} (except 658) unchanged (languages 0, 1)", sid0 - 1)
+        } else {
+            format!("stock sids 0..{} unchanged (languages 0, 1)", sid0 - 1)
+        },
+    );
     Ok(())
 }
 
@@ -2958,8 +2977,10 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             let exp_box_b = hist_box(&exp_b);
             let gd = b.sym_info("grid_draw_hook");
             let mut scan_ranges = vec![(gd.va(), gd.size)];
-            if let Some(dh) = b.syms.get("draw_histogram") {
-                scan_ranges.push((dh.va(), dh.size));
+            for name in ["grid_draw", "draw_histogram"] {
+                if let Some(s) = b.syms.get(name) {
+                    scan_ranges.push((s.va(), s.size));
+                }
             }
             let mut torn_bad = Vec::new();
             for (tag, imm_op) in [("before-cb", 0x6840u16), ("before-cr", 0x6880u16)] {
@@ -3547,6 +3568,184 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let qkey = b.sym("qs_key_hook");
+    let qclose = b.sym("qs_close_hook");
+    let qopen = b.sym("qs_draw_open");
+    let qdraw = b.sym("qs_draw_hook");
+    let hud_prev = b.sym("hud_qs_preview");
+    let hud_clr = b.sym("hud_qs_clear");
+    let qs1_up = s.nv_block + 0x108;
+    let grid_qs = 0x200 | s.menu_grid;
+
+    r.check(
+        b.img.bl_target(s.qs_key_hook) == Some(qkey)
+            && b.img.bl_target(s.qs_close_hook) == Some(qclose)
+            && b.img.bl_target(s.qs_draw_open) == Some(qopen)
+            && b.img.bl_target(s.qs_draw_hook) == Some(qdraw),
+        format!(
+            "QS auto-hide hooks wired at {:#X}/{:#X}/{:#X}/{:#X}",
+            s.qs_key_hook, s.qs_close_hook, s.qs_draw_open, s.qs_draw_hook
+        ),
+    );
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32, 0u32))); // (osd_clr, full_draw, bottom_draw, blit, rect, close_sub)
+    { let st = st.clone(); m.stub_on(b.sym("stock_osd_clear"), move |_| { st.borrow_mut().0 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw"), move |_| { st.borrow_mut().1 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw_bottom"), move |_| { st.borrow_mut().2 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_osd_blit"), move |_| { st.borrow_mut().3 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_osd_rect"), move |_| { st.borrow_mut().4 += 1; None }); }
+    { let st = st.clone(); m.stub_on(b.sym("stock_qs_close_sub"), move |_| { st.borrow_mut().5 += 1; None }); }
+    m.stub_on(b.sym("stock_menu_refresh_flags"), |_| None);
+    m.stub_on(b.sym("stock_qs_key_handler"), |_| None);
+    m.stub_on(b.sym("stock_get_menu_table"), |_| Some(0));
+    m.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x1A));
+    m.stub_on(b.sym("stock_lv_active"), |_| Some(1));
+    m.stub_on(b.sym("stock_accel_x"), |_| Some(0));
+    m.stub_on(b.sym("stock_accel_y"), |_| Some(64));
+
+    // QS1 UP slot menu id lives at NV_BLOCK + 0x108 (QS_STATE page=0, slot=0)
+    m.w16(s.qs_state + 4, 0);
+    m.w16(s.qs_state + 8, 0);
+
+    // 1. Open on a preview item (Color Mode 0x09) keeps full overview until D-pad/dial input
+    m.w32(qs1_up, 0x09);
+    m.call(qopen, &[])?;
+    r.eq(st.borrow().1, 1, "qs_draw_open shows full overview even when remembered slot is Color Mode");
+
+    // 2. D-pad / dial clears overview: every preview item auto-hides, non-preview restores full draw
+    let mut preview_ok = true;
+    for id in [0x06u32, 0x09, 0x0A, 0x0B, 0x0C, grid_qs, 0x320] {
+        m.w32(qs1_up, id);
+        *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
+        m.call(qkey, &[0x40])?; // DialRight -> clears overview
+        m.call(qdraw, &[])?;
+        let c = *st.borrow();
+        preview_ok &= c.0 == 1 && c.1 == 0 && c.2 == 1 && c.3 >= 4 && c.4 >= 7;
+    }
+    r.check(preview_ok, "qs_draw_hook auto-hides all 7 live-preview items (WB, CM, Contrast/Sharp/Sat, Grid, Paper)");
+
+    let mut non_preview_ok = true;
+    for id in [0x01u32, 0x03, 0x04, 0x07, 0x08, 0x321, 0x325, 0x32A] {
+        m.w32(qs1_up, id);
+        *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
+        m.call(qdraw, &[])?;
+        let c = *st.borrow();
+        non_preview_ok &= c.1 == 1 && c.2 == 0;
+    }
+    r.check(non_preview_ok, "qs_draw_hook keeps full QS menu for non-preview items");
+
+    // 3. QS page toggle (key 9) restores overview even on a preview item
+    m.w32(qs1_up, 0x09);
+    *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
+    m.call(qkey, &[9])?;
+    m.call(qdraw, &[])?;
+    r.eq((st.borrow().1, st.borrow().2), (1, 0), "QS key (9) page flip restores full overview");
+
+    // 4. hud_qs_preview renders stock grids (1..6) and custom masks (8) in ARGB_FB; qs_close_hook clears ARGB_FB
+    let px = |m: &Machine, x: usize, y: usize| m.u16(stock::ARGB_FB + ((y * 640 + x) * 2) as u32);
+    m.w8(s.nv_grid, 1); // W4: x=318, y=212, 4px white (0xFFF8)
+    m.call(hud_prev, &[])?;
+    r.check(px(&m, 10, 212) == 0xFFF8 && px(&m, 318, 10) == 0xFFF8 && px(&m, 10, 10) == 0, "hud_qs_preview renders stock W4 grid into ARGB_FB");
+
+    m.w8(s.nv_grid, 2); // B4: 2px white + 2px dark shadow
+    m.call(hud_prev, &[])?;
+    r.check(px(&m, 10, 212) == 0xFFF8 && px(&m, 10, 214) == 0x0008, "hud_qs_preview renders stock B4 shadow grid into ARGB_FB");
+
+    m.w8(s.nv_grid, 8); // 21:9 aspect mask
+    m.w32(qs1_up, grid_qs);
+    m.call(qkey, &[2])?;
+    m.call(qdraw, &[])?;
+    r.check(px(&m, 10, 10) == 10 && px(&m, 10, 74) == 0xFFFC, format!("qs_draw_hook on Grid ({grid_qs:#X}) renders 21:9 mask in ARGB_FB"));
+
+    m.call(qclose, &[0])?;
+    r.check(
+        st.borrow().5 == 1 && m.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&byte| byte == 0),
+        "qs_close_hook clears ARGB_FB and delegates to stock_qs_close_sub",
+    );
+
+    m.w16(stock::ARGB_FB, 0xFFFF);
+    m.call(hud_clr, &[])?;
+    r.check(m.u16(stock::ARGB_FB) == 0, "hud_qs_clear wipes ARGB_FB");
+    Ok(())
+}
+
+fn check_af_limit(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let Some(af) = s.af_limit else {
+        // DP3M ships with adjustable AF Limit Mode (Screen 0x1C) already unlocked in stock ROM
+        r.eq(b.img.u32(0xA07E_FC98), 0xA004_3109, "DP3M stock AF Limit Mode -> On poster untouched");
+        let mut m = Machine::new(&b.img, 0);
+        m.load_nv_defaults();
+        r.eq(
+            m.ui_string(658, 0)?.as_deref(),
+            Some("0.226m/0.741ft"),
+            "DP3M stock MFD sid 658 (0.226m/0.741ft) untouched",
+        );
+        return Ok(());
+    };
+
+    let nv_focus_mode = s.nv_block + 0x73;
+    let nv_af_limit_en = s.nv_block + 0x85;
+    let nv_custom_near = s.nv_block + 0x96;
+    let nv_custom_far = s.nv_block + 0x98;
+
+    r.eq(b.img.u32(af.menu_on_extra), af.screen_1c_poster, "AF Limit Mode -> On extra ptr targets stock Screen 0x1C poster");
+    r.eq(b.img.bl_target(af.near_hook), Some(b.sym("af_near_limit_hook")), "get_af_near_limit BL -> af_near_limit_hook");
+    r.eq(b.img.bl_target(af.far_hook), Some(b.sym("af_far_limit_hook")), "get_af_far_limit BL -> af_far_limit_hook");
+
+    // all 4 AF Limit NVRAM fields sit inside NV_CUR (NV_BLOCK+0x3C..+0xC8), so C1..C3/F1..F2 persist them
+    let slot_range = (s.nv_block + 0x3C)..(s.nv_block + 0x3C + 0x8C);
+    r.check(
+        [nv_focus_mode, nv_af_limit_en, nv_custom_near, nv_custom_far + 1]
+            .into_iter()
+            .all(|a| slot_range.contains(&a)),
+        "AF Limit NVRAM fields lie inside custom slot NV_CUR (+0x3C..+0xC8)",
+    );
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let mfd = af.mfd_pulse;
+
+    // focus mode != 1 (3=AF, 4=MF): returns stock (mfd, 0) regardless of NV custom bounds
+    m.w16(nv_custom_near, (-349i16) as u16);
+    m.w16(nv_custom_far, (-80i16) as u16);
+    for (mode, label) in [(3u8, "AF"), (4, "MF")] {
+        m.w8(nv_focus_mode, mode);
+        let near = m.call(af.get_af_near, &[])? as i32;
+        let far = m.call(af.get_af_far, &[])? as i32;
+        r.eq((near, far), (mfd, 0), format!("AF Limit inactive ({label}): stock bounds ({mfd}, 0)"));
+    }
+
+    // focus mode == 1 (AF Limit active): valid, swapped, degenerate, and out-of-range mechanical MFD clamp cases
+    m.w8(nv_focus_mode, 1);
+    let cases = [
+        (mfd as i16, 0i16, mfd, 0i32, "stock defaults (mfd..0)"),
+        (-349, -80, -349, -80, "custom (-349..-80)"),
+        (mfd as i16, (mfd + 1) as i16, mfd, mfd + 1, "closest stop pair (mfd..mfd+1)"),
+        (-80, 0, -80, 0, "furthest stop pair (-80..0)"),
+        (-80, -357, -357, -80, "swapped near/far sorted to (-357..-80)"),
+        (-5000, -2000, mfd, mfd + 1, "corrupt below MFD clamped to (mfd..mfd+1)"),
+        (500, 1000, -40, 0, "corrupt above infinity clamped to (-40..0)"),
+        (-164, -164, -164, -163, "equal stops keep near < far (-164..-163)"),
+        (-10, -10, -40, -10, "above near cap clamped to (-40..-10)"),
+    ];
+    for (raw_n, raw_f, exp_n, exp_f, label) in cases {
+        m.w16(nv_custom_near, raw_n as u16);
+        m.w16(nv_custom_far, raw_f as u16);
+        let near = m.call(af.get_af_near, &[])? as i32;
+        let far = m.call(af.get_af_far, &[])? as i32;
+        r.check(
+            near == exp_n && far == exp_f && (mfd..=-40).contains(&near) && near < far && far <= 0,
+            format!("AF Limit active {label}: got ({near}, {far}), expected ({exp_n}, {exp_f})"),
+        );
+    }
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -3565,7 +3764,9 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_ycap(b, r)?;
     check_hud(b, r, addrs["peakcol"], addrs["peaksens"], addrs["zebralvl"])?;
     check_exp_comp(b, r)?;
+    check_af_limit(b, r)?;
     check_ael_screenshot(b, r)?;
+    check_qs_autohide(b, r)?;
     check_updater_and_package(b, r)?;
     Ok(true)
 }

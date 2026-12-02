@@ -927,7 +927,7 @@ impl Camera {
         let pb_cb_off = pb_y_off + PB_PLANE_Y_LEN;
         let pb_cr_off = pb_cb_off + PB_PLANE_C_LEN;
         let show_pb_video = scr == 0x19 && has_captures && pb_vbuf_va >= SDRAM_BASE && pb_cr_off + PB_PLANE_C_LEN <= sdram.len();
-        let show_argb_hud = scr == 0x15 || scr == 0x21;
+        let show_argb_hud = matches!(scr, 0x15 | 0x1A | 0x21);
 
         if !show_lv_video && !show_pb_video && !show_argb_hud {
             // no lower plane visible, blend palette over black once

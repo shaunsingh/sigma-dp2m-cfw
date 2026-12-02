@@ -37,6 +37,18 @@ pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
 #[derive(Clone, Copy, Debug)]
+pub struct AfLimitMap {
+    pub menu_on_extra: u32,
+    pub screen_1c_poster: u32,
+    pub get_af_near: u32,
+    pub get_af_far: u32,
+    pub near_hook: u32,
+    pub far_hook: u32,
+    pub mfd_pulse: i32,
+    pub mfd_str: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct StockMap {
     pub get_menu_table: u32,
     pub ui_string: u32,
@@ -366,6 +378,11 @@ pub struct StockMap {
     pub qv_lv_untouched_sites: [u32; 3],
     pub pb_hires_sites: [u32; 2],
     pub grid_draw_sites: [u32; 2],
+    pub qs_key_hook: u32,
+    pub qs_close_hook: u32,
+    pub qs_draw_open: u32,
+    pub qs_draw_hook: u32,
+    pub af_limit: Option<AfLimitMap>,
     pub hdr_words: (u32, u32),
     pub custom_hooks: [(u32, &'static str); 13],
     pub custom_halfs: [(u32, u16); 13],
@@ -958,6 +975,20 @@ pub static DP1M: StockMap = StockMap {
     qv_lv_untouched_sites: [0xA016_63F4, 0xA016_654C, 0xA016_6626],
     pb_hires_sites: [0xA005_2B92, 0xA005_41B2],
     grid_draw_sites: [0xA016_C920, 0xA004_C7C2],
+    qs_key_hook: 0xA004_45BE,
+    qs_close_hook: 0xA004_45D0,
+    qs_draw_open: 0xA004_467C,
+    qs_draw_hook: 0xA004_44CC,
+    af_limit: Some(AfLimitMap {
+        menu_on_extra: 0xA07E_F8B8,
+        screen_1c_poster: 0xA004_2E0D,
+        get_af_near: 0xA016_8A3F,
+        get_af_far: 0xA016_8A53,
+        near_hook: 0xA016_8A40,
+        far_hook: 0xA016_8A56,
+        mfd_pulse: -516,
+        mfd_str: "0.20m/0.66ft",
+    }),
     hdr_words: (0xA07D_DE70, 0xA07D_DE78),
     custom_hooks: [
         (0xA005_9C92, "slot_save"),
@@ -1343,6 +1374,20 @@ pub static DP2M: StockMap = StockMap {
     qv_lv_untouched_sites: [0xA016_61DC, 0xA016_6334, 0xA016_640E],
     pb_hires_sites: [0xA005_297E, 0xA005_3F9E],
     grid_draw_sites: [0xA016_C708, 0xA004_C5AE],
+    qs_key_hook: 0xA004_43AA,
+    qs_close_hook: 0xA004_43BC,
+    qs_draw_open: 0xA004_4468,
+    qs_draw_hook: 0xA004_42B8,
+    af_limit: Some(AfLimitMap {
+        menu_on_extra: 0xA07E_F168,
+        screen_1c_poster: 0xA004_2BF9,
+        get_af_near: 0xA016_8827,
+        get_af_far: 0xA016_883B,
+        near_hook: 0xA016_8828,
+        far_hook: 0xA016_883E,
+        mfd_pulse: -691,
+        mfd_str: "0.28m/0.92ft",
+    }),
     hdr_words: (0xA07D_D720, 0xA07D_D728),
     custom_hooks: [
         (0xA005_9A7E, "slot_save"),
@@ -1728,6 +1773,11 @@ pub static DP3M: StockMap = StockMap {
     qv_lv_untouched_sites: [0xA016_66FC, 0xA016_6854, 0xA016_692E],
     pb_hires_sites: [0xA005_2E8E, 0xA005_44AE],
     grid_draw_sites: [0xA016_CC6C, 0xA004_CABA],
+    qs_key_hook: 0xA004_48BA,
+    qs_close_hook: 0xA004_48CC,
+    qs_draw_open: 0xA004_4978,
+    qs_draw_hook: 0xA004_47C8,
+    af_limit: None,
     hdr_words: (0xA07D_E250, 0xA07D_E258),
     custom_hooks: [
         (0xA005_9FA2, "slot_save"),

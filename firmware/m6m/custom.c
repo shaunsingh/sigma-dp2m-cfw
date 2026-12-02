@@ -13,10 +13,11 @@
 #define ROM_CUR  (M_NV_DEFAULTS + 0x3Cu) /* NVRAM defaults */
 #define SLOT_SZ  0x8Cu
 #define NOR_REC  0x400u                /* bank 0 offset; the stock record ends at 0x3E4 */
-#define CS_MAGIC 0x43344335u           /* "C4C5" */
-#define FX_MAGIC 0x46583034u           /* "FX04" */
-#define QS_MAGIC 0x51533034u           /* "QS04" */
-#define FX_N     12u
+#define CS_MAGIC   0x43344335u         /* "C4C5" */
+#define FX04_MAGIC 0x46583034u         /* "FX04" legacy 12-byte FX record */
+#define FX_MAGIC   0x46583035u         /* "FX05" */
+#define QS_MAGIC   0x51533034u         /* "QS04" */
+#define FX_N       13u
 #define APPLET_TEXT __attribute__((section(".cqs_text")))
 
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
@@ -27,9 +28,9 @@ static const uint8_t fx_off[FX_N] = {
     NV_MINSHUTTER - NV_COLOR_PAPER,  NV_GRAIN - NV_COLOR_PAPER,    NV_HALATION - NV_COLOR_PAPER,
     NV_BW_PAPER - NV_COLOR_PAPER,    NV_LUT_SLOT - NV_COLOR_PAPER, NV_SAVED_CROP - NV_COLOR_PAPER,
     NV_CM_EFFECT - NV_COLOR_PAPER,   NV_DUOTONE_PAL - NV_COLOR_PAPER,
-    NV_BW_AUTO_ISO_MAX - NV_COLOR_PAPER,
+    NV_BW_AUTO_ISO_MAX - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
 };
-_Static_assert(NV_BW_AUTO_ISO_MAX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
+_Static_assert(NV_EXTRA_FX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 
 // QS3 & QS4 defaults in stock slot order (0=Down, 1=Left, 2=Right, 3=Up per bank)
 static const uint16_t qs_ext_def[8] __attribute__((section(".qsmenu.def"))) = {
@@ -50,6 +51,7 @@ static struct {
     volatile uint32_t fx_magic;
     uint8_t fx[5][FX_N];               /* C1..C3, F1, F2 */
     uint8_t fx_bak[FX_N];              /* pre-custom backup */
+    uint16_t fx_pad;                   /* keeps qs_magic 4-byte aligned (+0x170) */
     volatile uint32_t qs_magic;
     uint16_t qs[8];                    /* QS3 (0..3) & QS4 (4..7) menu IDs */
 } cs;
@@ -63,6 +65,7 @@ static void fx_reset(void) {
     cs.fx_magic = FX_MAGIC;
     memset(cs.fx, 0, sizeof cs.fx);
     memset(cs.fx_bak, 0, sizeof cs.fx_bak);
+    cs.fx_pad = 0u;
 }
 
 static APPLET_TEXT void qs_ext_reset(void) {
@@ -268,7 +271,21 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     memcpy(dst, src, n);
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);
-    memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
+    const uint8_t *raw = src - 0x20 + NOR_REC;
+    memcpy(&cs, raw, sizeof cs);
+    if (cs.magic == CS_MAGIC && cs.fx_magic == FX04_MAGIC) {
+        /* migrate FX04+QS04 (qs_magic @ +0x168) -> FX05+QS04 (qs_magic @ +0x170), defaulting NV_EXTRA_FX to 0 */
+        uint32_t old_qsm;
+        uint16_t old_qs[8];
+        memcpy(&old_qsm, raw + 0x168u, 4u);
+        memcpy(old_qs, raw + 0x16Cu, sizeof old_qs);
+        fx_reset();
+        for (uint32_t i = 0; i < 5u; i++) memcpy(cs.fx[i], raw + 0x120u + i * 12u, 12u);
+        memcpy(cs.fx_bak, raw + 0x15Cu, 12u);
+        cs.fx_pad = 0u;
+        cs.qs_magic = old_qsm;
+        memcpy(cs.qs, old_qs, sizeof cs.qs);
+    }
     cs_ready();
     qs_ext_sanitize();
 }

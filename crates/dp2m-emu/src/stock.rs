@@ -35,6 +35,8 @@ pub const MENU_ZEBRALVL: u32 = 0x129;
 pub const MENU_SAVED_CROP: u32 = 0x12A;
 pub const MENU_CM_EFFECT: u32 = 0x12B;
 pub const MENU_BW_ISO_MAX: u32 = 0x12C;
+pub const MENU_DIFFUSION: u32 = 0x12D;
+pub const MENU_QUARTZ_DATE: u32 = 0x12E;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -295,6 +297,7 @@ pub struct StockMap {
     pub qs_slot_icons: u32,
     pub qs_tile_watch: u32,
     pub labels_boot_site: u32,
+    pub disp_init_old: u32,
     pub itcm_swi12_src: u32,
     pub set_auto_iso_min: u32,
     pub set_auto_iso_max: u32,
@@ -390,6 +393,7 @@ pub struct StockMap {
     pub pic_state: u32,
     pub pic_bg_rect: u32,
     pub ipc_fx23_site: u32,
+    pub ipc_cmd20_len_sites: [u32; 4],
     pub af_limit: Option<AfLimitMap>,
     pub hdr_words: (u32, u32),
     pub custom_hooks: [(u32, &'static str); 13],
@@ -898,6 +902,7 @@ pub static DP1M: StockMap = StockMap {
     qs_slot_icons: 0xA004_3B8A,
     qs_tile_watch: 0xA004_3F76,
     labels_boot_site: 0xA016_8BD6,
+    disp_init_old: 0xA016_8F24,
     itcm_swi12_src: 0xA07F_C620,
     set_auto_iso_min: 0xA016_F792,
     set_auto_iso_max: 0xA016_F73A,
@@ -993,6 +998,7 @@ pub static DP1M: StockMap = StockMap {
     pic_state: 0xA07F_32CC,
     pic_bg_rect: 0xA04F_3CCC,
     ipc_fx23_site: 0xA003_6388,
+    ipc_cmd20_len_sites: [0xA001_E150, 0xA001_E15C, 0xA001_E166, 0xA001_E168],
     af_limit: Some(AfLimitMap {
         menu_on_extra: 0xA07E_F8B8,
         screen_1c_poster: 0xA004_2E0D,
@@ -1303,6 +1309,7 @@ pub static DP2M: StockMap = StockMap {
     qs_slot_icons: 0xA004_3976,
     qs_tile_watch: 0xA004_3D62,
     labels_boot_site: 0xA016_89BE,
+    disp_init_old: 0xA016_8D0C,
     itcm_swi12_src: 0xA07F_BED0,
     set_auto_iso_min: 0xA016_F572,
     set_auto_iso_max: 0xA016_F51A,
@@ -1398,6 +1405,7 @@ pub static DP2M: StockMap = StockMap {
     pic_state: 0xA07F_2B7C,
     pic_bg_rect: 0xA04F_366C,
     ipc_fx23_site: 0xA003_6154,
+    ipc_cmd20_len_sites: [0xA001_DF80, 0xA001_DF8C, 0xA001_DF96, 0xA001_DF98],
     af_limit: Some(AfLimitMap {
         menu_on_extra: 0xA07E_F168,
         screen_1c_poster: 0xA004_2BF9,
@@ -1708,6 +1716,7 @@ pub static DP3M: StockMap = StockMap {
     qs_slot_icons: 0xA004_3E86,
     qs_tile_watch: 0xA004_4272,
     labels_boot_site: 0xA016_8F22,
+    disp_init_old: 0xA016_9270,
     itcm_swi12_src: 0xA07F_CA00,
     set_auto_iso_min: 0xA016_FADE,
     set_auto_iso_max: 0xA016_FA86,
@@ -1803,6 +1812,7 @@ pub static DP3M: StockMap = StockMap {
     pic_state: 0xA07F_36AC,
     pic_bg_rect: 0xA04F_40AC,
     ipc_fx23_site: 0xA003_666C,
+    ipc_cmd20_len_sites: [0xA001_E434, 0xA001_E440, 0xA001_E44A, 0xA001_E44C],
     af_limit: None,
     hdr_words: (0xA07D_E250, 0xA07D_E258),
     custom_hooks: [

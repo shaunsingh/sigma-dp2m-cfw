@@ -128,7 +128,7 @@ fn ipc_hook
     hook HOOK_BL, M_IPC_HOOK_SITE, ipc_hook, 0x20007160
     hook HOOK_HALF, M_IPC_HOOK_HALF, 0x46C0, 0x71A0
 
-// capture IPC cmd[0x23]: pack NV_CM_EFFECT (0..10) into [7:4] alongside stock boolean in [0]
+// capture IPC cmd[0x23]: pack NV_CM_EFFECT (0..10) into [7:4] & HDF (0..3 from NV_EXTRA_FX) into [2:1]
 // stock: cmp r0,#0; beq +0; movs r0,#1; strb r0,[r6,#3]; r1 is dead after this site
 fn ipc_fx23_hook
     cmp  r0, #0
@@ -141,10 +141,23 @@ fn ipc_fx23_hook
     movs r1, #0
 2:  lsls r1, r1, #4
     orrs r0, r1
-    bx   lr
+    ldr  r1, =M_NV_BLOCK + 0x13
+    ldrb r1, [r1]
+    cmp  r1, #0x13
+    bhi  3f
+    lsls r1, r1, #30
+    lsrs r1, r1, #29
+    orrs r0, r1
+3:  bx   lr
     .ltorg
     hook HOOK_BL, M_IPC_FX23_SITE, ipc_fx23_hook, 0x2800D000
     hook HOOK_HALF, M_IPC_FX23_SITE + 4, 0x46C0, 0x2001
+
+// extend IPC cmd 0x20 UART TX payload 0x2E -> 0x31 (+3 B LE quartz date at cmd[0x2E..0x30]; checksum @ sp+0x33)
+    hook HOOK_HALF, M_IPC_CMD20_LEN,  0x2031, 0x202E
+    hook HOOK_HALF, M_IPC_CMD20_CSUM, 0x2133, 0x2130
+    hook HOOK_HALF, M_IPC_CMD20_ST,   0x74D8, 0x7418
+    hook HOOK_HALF, M_IPC_CMD20_TX,   0x2134, 0x2131
 
 // maker note color mode switch (`blx __ARM_common_switch8`, r3 = cm, table at lr): films skip the
 // stock switch, whose default writes "Standard", and rejoin after its common tail memcpy

@@ -56,11 +56,11 @@ static struct {
     uint16_t raw_cc[9]; /* cached raw[10..27] from last stock_get_lv_cc{7,n} */
 } cmcm_cache;
 
-__attribute__((minsize))
-void lv_boot_reset(void) {
-    /* M_LV_CFG_MODE (stock .bss, zeroed by CRT0 on every boot) is non-zero only if lv_config
-     * already ran lv_gamma_hook on this boot; preserve live gamma/MCAS in that race */
-    if (REG8(M_LV_CFG_MODE) != 0u && gamma.boot_magic == LV_BOOT_MAGIC) return;
+/* NAND-loaded .data boot gate: 1 = fresh boot, 2 = early lv_gamma_hook captured stock LUT, 3 = ready */
+static volatile uint8_t lv_boot_state = 1u;
+
+__attribute__((section(".applet.text"), minsize, noinline))
+static void lv_force_reset(void) {
     gamma.magic = 0;
     gamma.lut = 0;
     gamma.sz = 0;
@@ -71,6 +71,29 @@ void lv_boot_reset(void) {
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     gamma.boot_magic = LV_BOOT_MAGIC;
+}
+
+__attribute__((section(".applet.text"), minsize))
+void lv_boot_reset(void) {
+    if (lv_boot_state == 2u && gamma.boot_magic == LV_BOOT_MAGIC && gamma.magic == GAMMA_MAGIC) {
+        gamma.applied = 0;
+        gamma.mcas_magic = 0;
+        gamma.mcas_idx = 0xFFu;
+        gamma.mcas_str = 0xFFu;
+        cmcm_cache.mat_key = 0u;
+        cmcm_cache.bcm_key = 0u;
+        return;
+    }
+    lv_force_reset();
+}
+
+__attribute__((section(".applet.text"), minsize))
+void lv_mark_ready(void) {
+    uint8_t was_early = lv_boot_state == 2u;
+    cmcm_cache.mat_key = 0u;
+    cmcm_cache.bcm_key = 0u;
+    lv_boot_state = 3u;
+    if (was_early) stock_lv_refresh();
 }
 
 static const struct lv_look *look_of(uint32_t packed) {
@@ -209,13 +232,19 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
 // 0xA0039890: stock programs gamma only on LV mode change (ch 0; GMACTL bit 0 stays clear)
 __attribute__((minsize))
 void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
-    (void)ch;
-    if (gamma.boot_magic != LV_BOOT_MAGIC) lv_boot_reset();
+    if (lv_boot_state == 1u || gamma.boot_magic != LV_BOOT_MAGIC) lv_force_reset();
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     gamma.magic = GAMMA_MAGIC;
     gamma.lut = lut;
     gamma.sz = sz;
+    if (lv_boot_state != 3u) {
+        /* defer custom gamma/MCAS until labels_boot completes after WaitLVStabization */
+        lv_boot_state = 2u;
+        gamma.applied = 0u;
+        stock_b2y_set_gamma(ch, lut, sz);
+        return;
+    }
     uint32_t cm = stock_get_cm();
     gamma_apply(packed_cm(cm), neg_no_paper(cm), lv_effect_str(), 1u);
 }
@@ -227,10 +256,11 @@ void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     uint32_t orig_cm = cm;
-    uint32_t packed = packed_cm(cm), no_mcas = neg_no_paper(cm), str = lv_effect_str();
     const struct film_info *f = film_of(cm);
     if (f) cm = f->mono ? 2u : 3u;
     stock_lv_mono(lv_mode, cm);
+    if (lv_boot_state != 3u) return;
+    uint32_t packed = packed_cm(orig_cm), no_mcas = neg_no_paper(orig_cm), str = lv_effect_str();
     const struct lv_look *l = look_of(packed);
     if (orig_cm == 1u && str) {
         int32_t alpha = (int32_t)effect_alpha_q8[str];
@@ -303,6 +333,13 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
 // 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
 __attribute__((minsize))
 void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
+    if (lv_boot_state != 3u) {
+        const struct film_info *f = film_of(cm);
+        if (f) cm = f->mono ? 2u : 3u;
+        cmcm_cache.mat_key = 0u;
+        stock_lv_cmcm(lv_mode, cm);
+        return;
+    }
     uint32_t str = lv_effect_str();
     uint32_t packed = packed_cm(cm);
     const struct lv_look *l = look_of(packed);

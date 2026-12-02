@@ -11,9 +11,10 @@ use super::{Build, Report};
 
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = 0x4334_4335;
-const FX_MAGIC: u32 = 0x4658_3034;
+const FX_MAGIC_V4: u32 = 0x4658_3034;
+const FX_MAGIC: u32 = 0x4658_3035;
 const QS_MAGIC: u32 = 0x5153_3034;
-const FX_N: usize = 12;
+const FX_N: usize = 13;
 const NV_MAGIC: u32 = 0x2012_0918;
 const FAKE_ICON: u32 = 0xA1F0_0000;
 
@@ -55,6 +56,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         s.nv_block + 0x10,
         s.nv_block + 0x11,
         s.nv_bw_auto_iso_max,
+        s.nv_block + 0x13,
     ];
     let cs_sym = b.sym_info("cs");
     let (cs, cs_end) = (cs_sym.va(), cs_sym.va() + cs_sym.size);
@@ -151,7 +153,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         0x000C,
         0x0320,
     ];
-    let qs_off = 4 + 2 * SZ + 4 + 6 * FX_N;
+    let qs_off = 4 + 2 * SZ + 4 + 6 * FX_N + 2;
 
     let mut cs_rom = CS_MAGIC.to_be_bytes().to_vec();
     cs_rom.extend_from_slice(&rom_cur);
@@ -169,17 +171,18 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&pat(0x60, 4));
     cs_test.extend_from_slice(&FX_MAGIC.to_be_bytes());
     let fx_slots: [[u8; FX_N]; 5] = [
-        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 5],
-        [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2, 0],
-        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 3],
-        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 6],
-        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 2],
+        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 5, 0x05],
+        [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2, 0, 0x0A],
+        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 3, 0x0F],
+        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 6, 0x13],
+        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 2, 0x02],
     ];
-    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3, 1];
+    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3, 1, 0x09];
     for s in &fx_slots {
         cs_test.extend_from_slice(s);
     }
     cs_test.extend_from_slice(&fx_bak_init);
+    cs_test.extend_from_slice(&[0u8; 2]); // fx_pad
     cs_test.extend_from_slice(&QS_MAGIC.to_be_bytes());
     for v in qs_ext_custom {
         cs_test.extend_from_slice(&v.to_be_bytes());
@@ -248,7 +251,40 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.rd(cs + 0x120, 6 * FX_N).iter().all(|&b| b == 0),
         "load: legacy C4C5 without FX01 preserves F1/F2 and zeroes FX slots",
     );
-    // legacy NOR record (valid C4C5 + FX04, missing QS04 magic): preserves F1/F2 + FX and seeds QS3/QS4 defaults
+    // legacy NOR record (valid C4C5 + FX04 + QS04 at old offset 0x168): migrates to FX05 + preserves all 12 FX bytes & QS3/QS4
+    {
+        let mut cs_v4 = CS_MAGIC.to_be_bytes().to_vec();
+        cs_v4.extend_from_slice(&pat(0x50, 3));
+        cs_v4.extend_from_slice(&pat(0x60, 4));
+        cs_v4.extend_from_slice(&FX_MAGIC_V4.to_be_bytes());
+        for s in &fx_slots {
+            cs_v4.extend_from_slice(&s[..12]);
+        }
+        cs_v4.extend_from_slice(&fx_bak_init[..12]);
+        cs_v4.extend_from_slice(&QS_MAGIC.to_be_bytes());
+        for v in qs_ext_custom {
+            cs_v4.extend_from_slice(&v.to_be_bytes());
+        }
+        cs_v4.resize(cs_sz, 0);
+        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_v4);
+        call(&mut m, s.nv_load, &[s.nv_block])?;
+        let mut mig_ok = m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
+            && m.u32(cs + 0x11C) == FX_MAGIC
+            && m.u32(cs + qs_off as u32) == QS_MAGIC
+            && m.rd(cs + qs_off as u32 + 4, 16) == cs_test[qs_off + 4..qs_off + 20];
+        for (i, slot) in fx_slots.iter().enumerate() {
+            let got = fx_slot_rd(&m, i);
+            if got[..12] != slot[..12] || got[12] != 0 {
+                mig_ok = false;
+            }
+        }
+        let got_bak = fx_slot_rd(&m, 5);
+        if got_bak[..12] != fx_bak_init[..12] || got_bak[12] != 0 {
+            mig_ok = false;
+        }
+        r.check(mig_ok, "load: legacy C4C5+FX04+QS04 migrates cleanly to FX05 preserving 12 FX bytes + QS3/QS4 with NV_EXTRA_FX=0");
+    }
+    // legacy NOR record (valid C4C5 + FX05, missing QS04 magic): preserves F1/F2 + FX and seeds QS3/QS4 defaults
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 4].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
@@ -258,7 +294,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.rd(cs + 0x120, 6 * FX_N) == cs_test[0x120..0x120 + 6 * FX_N]
             && m.u32(cs + qs_off as u32) == QS_MAGIC
             && m.rd(cs + qs_off as u32 + 4, 16) == cs_rom[qs_off + 4..qs_off + 20],
-        "load: legacy C4C5+FX04 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
+        "load: legacy C4C5+FX05 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
     );
     // corrupt QS3 slot id with valid QS04 magic sanitizes only the corrupt slot to default
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
@@ -376,7 +412,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.check(seq().is_empty() && m.rd(s.nv_cur, SZ) == p_set, "F1->F1 is a no-op");
 
     // Film FX per-slot save / switch / backup-restore / boot-reload / modified indicator
-    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 4];
+    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 4, 0x0D];
     fx_wr(&mut m, &p_fx);
     m.w8(s.nv_expo, 3);
     m.w8(s.expo_shadow, 3);

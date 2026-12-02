@@ -157,6 +157,9 @@ pub(crate) struct HwState {
     pub(crate) sleep_hook: Option<SleepHook>,
     pub(crate) sd_files: Vec<(String, Rc<Vec<u8>>)>,
     pub(crate) sd_fds: [Option<OpenSdFile>; 16],
+    pub(crate) rtc_date: (u16, u8, u8),
+    pub(crate) b2y_mcas_calls: usize,
+    pub(crate) early_boot_mcas_calls: usize,
 }
 
 impl HwState {
@@ -190,6 +193,9 @@ impl HwState {
             sleep_hook: None,
             sd_files: Vec::new(),
             sd_fds: std::array::from_fn(|_| None),
+            rtc_date: (2026, 4, 17),
+            b2y_mcas_calls: 0,
+            early_boot_mcas_calls: 0,
         }
     }
 }
@@ -247,6 +253,18 @@ impl Camera {
         self.hw.borrow().nor
     }
 
+    pub fn set_rtc_date(&mut self, year: u16, month: u8, day: u8) {
+        self.hw.borrow_mut().rtc_date = (year, month, day);
+    }
+
+    pub fn early_boot_mcas_calls(&self) -> usize {
+        self.hw.borrow().early_boot_mcas_calls
+    }
+
+    pub fn b2y_mcas_calls(&self) -> usize {
+        self.hw.borrow().b2y_mcas_calls
+    }
+
     /// Cold-boots from a package with optional persisted NOR snapshot, dirty payload `.bss` (`0xA5`),
     /// and an optional early `lv_config` (`lv_gamma_hook`) call before `ui_init` (`labels_boot`).
     pub fn from_package_cold_boot(
@@ -265,6 +283,18 @@ impl Camera {
         dirty_bss_fill: Option<u8>,
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
+        Self::from_package_cold_boot_custom(pkg, nor, dirty_bss_fill, &[], early_lv_gamma)
+    }
+
+    /// Cold-boots with dirty `.bss` plus explicit SDRAM `(va, u32)` pre-boot patches
+    /// (e.g. retained `cache.magic` / `gamma.boot_magic` / `gamma.mcas_magic` across a warm power cycle).
+    pub fn from_package_cold_boot_custom(
+        pkg: &[u8],
+        nor: Option<&[u8; 0x800]>,
+        dirty_bss_fill: Option<u8>,
+        bss_words: &[(u32, u32)],
+        early_lv_gamma: bool,
+    ) -> Result<Self, &'static str> {
         let model = CameraModel::from_pkg_bytes(pkg)
             .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
         if pkg.len() < model.s3_off() + PKG_C78_LEN {
@@ -272,11 +302,11 @@ impl Camera {
         }
         let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
         let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
-        Self::new_with_boot(c78, firm, nor, dirty_bss_fill, early_lv_gamma)
+        Self::new_with_boot(c78, firm, nor, dirty_bss_fill, bss_words, early_lv_gamma)
     }
 
     pub fn new(c78: &[u8], firm: &[u8]) -> Result<Self, &'static str> {
-        Self::new_with_boot(c78, firm, None, None, false)
+        Self::new_with_boot(c78, firm, None, None, &[], false)
     }
 
     fn new_with_boot(
@@ -284,6 +314,7 @@ impl Camera {
         firm: &[u8],
         nor: Option<&[u8; 0x800]>,
         dirty_bss_fill: Option<u8>,
+        bss_words: &[(u32, u32)],
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
         if c78.len() < IPL_LEN + S3_LEN {
@@ -320,6 +351,9 @@ impl Camera {
             let p_start = (0xA1C0_0000u32 - SDRAM_BASE) as usize;
             let p_end = (0xA1E0_0000u32 - SDRAM_BASE) as usize;
             cpu.sdram_mut()[p_start..p_end].fill(fill);
+        }
+        for &(va, val) in bss_words {
+            cpu.w32(va, val);
         }
         cpu.w32(s.font_scale, 1);
         cpu.w32(s.font_scale + 4, 1);
@@ -367,11 +401,33 @@ impl Camera {
         }
         self.call_thumb(s.nv_load, &[s.nv_block]);
         if early_lv_gamma {
-            // simulate B2Y gamma/MCAS running on LV task before ui_init_b/labels_boot completes
+            // faithful DP2M shooting-mode cold-boot order (0xA01658AC):
+            // 1. early PREPRO lv_config runs with persisted NV_CM BEFORE WaitLVStabization & labels_boot
             let (exp, _) = self.sync_ae_and_solve();
-            self.call_thumb(s.lv_config, &[2, 2, exp.iso_speed as u32]);
+            let boot_cm = self.call_thumb(s.get_cm, &[]);
+            self.call_thumb(s.lv_config, &[2, boot_cm, exp.iso_speed as u32]);
+            // 2. ui_init_a + early SCREEN_LV draw (osd_cm -> osd_icon + widget_icon) run BEFORE labels_boot
+            self.call_thumb(s.ui_init_a, &[]);
+            {
+                let mut st = self.hw.borrow_mut();
+                st.events.push_back((1, 0x15)); // open SCREEN_LV before labels_boot
+                st.events.push_back((4, 0));    // LV enter
+                st.events.push_back((4, 3));    // LV periodic widget refresh
+            }
+            self.drain_events();
+            let early_mcas = self.hw.borrow().b2y_mcas_calls;
+            self.hw.borrow_mut().early_boot_mcas_calls = early_mcas;
+        } else {
+            self.call_thumb(s.ui_init_a, &[]);
         }
-        self.call_thumb(s.ui_init_a, &[]);
+        // WaitLVStabization complete: 0xA01689BE calls labels_boot() on patched FW (or stock_disp_init on stock FW)
+        let hw1 = self.cpu.r16_be(s.labels_boot_site);
+        let hw2 = self.cpu.r16_be(s.labels_boot_site + 2);
+        if (hw1 & 0xF800) == 0xF000 && (hw2 & 0xF800) == 0xF800 {
+            let off = ((((hw1 as u32 & 0x7FF) << 12) | ((hw2 as u32 & 0x7FF) << 1)) as i32) << 9 >> 9;
+            let target = s.labels_boot_site.wrapping_add(4).wrapping_add(off as u32);
+            self.call_thumb(target, &[]);
+        }
         self.call_thumb(s.ui_init_b, &[]);
         // enable Live View AE metering path, mark flash detached (1), and mark SD card ready
         self.call_thumb(s.ae_enable_lv_meter, &[1, 1]);
@@ -870,7 +926,11 @@ impl Camera {
         let cmd_va = SCRATCH_VA + 0x100;
         let meta_va = SCRATCH_VA + 0x200;
         self.cpu.sdram_mut()[(cmd_va - SDRAM_BASE) as usize..(cmd_va - SDRAM_BASE) as usize + 64].fill(0);
-        self.cpu.sdram_mut()[(meta_va - SDRAM_BASE) as usize..(meta_va - SDRAM_BASE) as usize + 64].fill(0);
+        self.cpu.sdram_mut()[(meta_va - 0x22 - SDRAM_BASE) as usize..(meta_va - SDRAM_BASE) as usize + 64].fill(0);
+        let (ry, rm, rd) = self.hw.borrow().rtc_date;
+        self.cpu.w16(meta_va - 0x22, ry);
+        self.cpu.w8(meta_va - 0x20, rm);
+        self.cpu.w8(meta_va - 0x1F, rd);
         self.cpu.w8(meta_va + 0x1D, cs_meta);
         self.cpu.w8(meta_va + 0x1E, cm);
         self.cpu.w32(CALL_SP + 0x04, u32::from(cs_meta == 2));

@@ -150,6 +150,8 @@ static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint3
 
 /* film label for the LV color mode icon about to be looked up; 0 = stock icon */
 static uint32_t osd_label;
+/* NAND-loaded .data boot gate (1 = pre-init, 2 = ready): blocks early SCREEN_LV before labels_boot */
+static volatile uint8_t labels_boot_state = 1u;
 
 static void reset(void) {
     memset(&cache, 0, sizeof cache);
@@ -165,6 +167,7 @@ static uint8_t *alloc(uint32_t n) {
 }
 
 // split after the space whose blank column run gives the largest, then most balanced, 2 lines; 0 = 1 line
+__attribute__((minsize))
 static uint32_t best_split(const char *s, struct box b, uint32_t aw, uint32_t ah, uint32_t ring, uint32_t *px) {
     uint16_t g0[LEN_MAX], g1[LEN_MAX];
     uint32_t ng = 0, nsp = 0, split = 0, best = 0;
@@ -192,6 +195,7 @@ static uint32_t best_split(const char *s, struct box b, uint32_t aw, uint32_t ah
 }
 
 // uppercase, centred, as large as fits on 1 line or 2 balanced lines
+__attribute__((minsize))
 static uint8_t *render(const struct cls *c, const char *src) {
     char s[LEN_MAX];
     uint32_t n = 0, has_sp = 0;
@@ -262,7 +266,9 @@ static uint8_t *render(const struct cls *c, const char *src) {
 }
 
 // icon lookup for ids >= ICON_LABEL_L (icon_hook); UI task only, as it shares the stock line buffer
+__attribute__((minsize))
 const struct icon *label_icon(uint32_t id) {
+    if (labels_boot_state != 2u) return 0;
     uint32_t k = (id >> 10) - 1u, i = id & 0x3FFu;
     if (i == SID_PAPER_AUTO - DP2M_SID0) i += paper_auto_off();
     if (k >= N_CLASSES || i >= dp2m_string_count) return 0;
@@ -296,6 +302,8 @@ void labels_boot(void) {
     hud_boot_reset();
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
+    labels_boot_state = 2u;
+    lv_mark_ready();
 }
 HOOK_CALL(M_LABELS_BOOT_SITE, labels_boot, M_DISP_INIT_OLD);
 
@@ -307,7 +315,7 @@ uint32_t osd_map(uint32_t cm) {
 }
 
 const struct icon *osd_icon(uint32_t id) {
-    const struct icon *ic = (cache.magic == MAGIC && osd_label) ? stock_icon(osd_label) : 0;
+    const struct icon *ic = (labels_boot_state == 2u && cache.magic == MAGIC && osd_label) ? stock_icon(osd_label) : 0;
     osd_label = 0;
     return ic ? ic : stock_icon(id);
 }

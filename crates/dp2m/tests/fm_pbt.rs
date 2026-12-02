@@ -390,11 +390,20 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     let sym_bw_iso = va("autoiso_bw_max_hook") | 1;
     let sym_qs_idle = va("qs_idle_poll") | 1;
     let sym_grid_draw = va("grid_draw_hook") | 1;
+    let sym_get_diff = va("nv_get_diffusion") | 1;
+    let sym_get_qd = va("nv_get_quartz_date") | 1;
 
-    // 1. Exhaustively fuzz all 256 byte values (0x00..=0xFF) across every custom NVRAM slot (+0x04..=+0x12)
+    // 1. Exhaustively fuzz all 256 byte values (0x00..=0xFF) across every custom NVRAM slot (+0x04..=+0x13)
     for b in 0x00u8..=0xFFu8 {
-        for off in 0x04u32..=0x12u32 {
+        for off in 0x04u32..=0x13u32 {
             cam.cpu_mut().w8(nv + off, b);
+        }
+        let (diff, _) = cam.cpu_mut().call(sym_get_diff, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_diffusion");
+        let (qd, _) = cam.cpu_mut().call(sym_get_qd, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_quartz_date");
+        assert!(diff <= 3, "byte {b:#04x}: nv_get_diffusion returned bogus {diff}");
+        assert!(qd <= 4, "byte {b:#04x}: nv_get_quartz_date returned bogus {qd}");
+        if (b & 0xE0) != 0 || ((b >> 2) & 7) > 4 {
+            assert_eq!((diff, qd), (0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize both fields to 0");
         }
         cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS).expect("lv_cmcm_hook");
         cam.cpu_mut().call(sym_lv_gamma, &[0, 0], &[], CALL_SP, MAX_STEPS).expect("lv_gamma_hook");
@@ -412,7 +421,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     let mut rng = Rng::from_env(0x9A04_00FF);
     for pattern in [0x00u8, 0x01, 0x0B, 0x55, 0x7F, 0x80, 0xAA, 0xFE, 0xFF] {
         // corrupt custom slots in live RAM, flush to NOR, then cold-boot with dirty .bss & early LV gamma
-        for off in 0x04u32..=0x12u32 {
+        for off in 0x04u32..=0x13u32 {
             cam.cpu_mut().w8(nv + off, pattern);
         }
         cam.flush_nvram();
@@ -445,8 +454,10 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
     // qs_magic("QS04")@0x568, uint16_t qs[8]@0x56C..0x57C
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_MAGIC: usize = 0x51C;
-    const NOR_QS_MAGIC: usize = 0x568;
-    const NOR_QS_SLOTS: usize = 0x56C;
+    const NOR_QS_MAGIC_V4: usize = 0x568;
+    const NOR_QS_SLOTS_V4: usize = 0x56C;
+    const NOR_QS_MAGIC_V5: usize = 0x570;
+    const NOR_QS_SLOTS_V5: usize = 0x574;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -478,21 +489,27 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
     let mut rng = Rng::from_env(0x0504_CAFE);
     for trial in 0..16usize {
         let mut nor = base_nor;
-        // ensure C4C5 + FX04 + QS04 headers are present (except trial 0 & 1 which test bad/missing QS04 magic)
+        // Test both FX05 (@0x570) on even trials and legacy FX04 (@0x568) migration on odd trials
+        let legacy_v4 = (trial & 1) == 1;
+        let (nor_qs_magic, nor_qs_slots) = if legacy_v4 {
+            (NOR_QS_MAGIC_V4, NOR_QS_SLOTS_V4)
+        } else {
+            (NOR_QS_MAGIC_V5, NOR_QS_SLOTS_V5)
+        };
         nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(b"C4C5");
-        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX04");
+        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(if legacy_v4 { b"FX04" } else { b"FX05" });
         let bad_magic = trial < 2;
         if bad_magic {
             let fill = if trial == 0 { 0xFF } else { 0x00 };
-            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].fill(fill);
+            nor[nor_qs_magic..nor_qs_magic + 4].fill(fill);
         } else {
-            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].copy_from_slice(b"QS04");
+            nor[nor_qs_magic..nor_qs_magic + 4].copy_from_slice(b"QS04");
         }
 
         // mix valid custom overrides (swapped valid slot IDs) with random corrupt bytes in cs.qs[0..8]
         let mut preserved_valid = [None::<u16>; 8];
         for (i, slot) in preserved_valid.iter_mut().enumerate() {
-            let off = NOR_QS_SLOTS + i * 2;
+            let off = nor_qs_slots + i * 2;
             if !bad_magic && rng.range(0, 2) == 0 {
                 // keep a distinct valid slot ID from defs[(i + 1) % 8] to confirm per-slot preservation
                 let valid_id = defs[(i + 1) % 8];

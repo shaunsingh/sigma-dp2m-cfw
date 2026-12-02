@@ -1848,3 +1848,227 @@ fn lv_perf_qs_dial_visual_equivalence_and_hud_sparse_clear() {
     cam.set_grid_mode(0);
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
+
+#[test]
+fn cold_boot_shooting_mode_retained_magic_and_early_lv_safety() {
+    let pkg = pkg_bytes();
+    let syms = common::with_fresh_build(|out, _| {
+        dp2m_emu::image::load_syms(&out.join("m6m/m6m.syms")).expect("read m6m.syms")
+    });
+    let cache_va = syms["cache"].va();
+    let gamma_va = syms["gamma"].va();
+    let osd_label_va = syms["osd_label"].va();
+
+    let mut base = Camera::from_package(pkg).expect("initial boot");
+    let lv_std_ref = mean_lv_rgb(base.render_lcd());
+    let nv_extra = base.stock().nv_block + 0x13;
+
+    // Test retained-magic shooting-mode cold boot across Warm Gold (15), Velvia 100 (23), and Kodak Tri-X 400 (43)
+    for (cm, name, expect_mcas) in [(15u32, "Warm Gold", true), (23u32, "Velvia 100", true), (43u32, "Kodak Tri-X 400", false)] {
+        let mut seed = Camera::from_package(pkg).expect("seed boot");
+        seed.set_color_mode(cm);
+        seed.write_u8(nv_extra, (2u8 << 2) | 2u8); // HDF=Medium, Quartz Date=YYYY MM DD
+        seed.flush_nvram();
+        let nor = seed.nor_bytes();
+
+        // Inject worst-case SDRAM retained magic + corrupt non-null pointers across warm power cycle
+        let bss_words = vec![
+            (cache_va, 0x4C42_4C34),          // retained LABEL_MAGIC ("LBL4")
+            (cache_va + 4, 0x1234),           // corrupt arena top
+            (cache_va + 8, 0xDEAD_BEEF),      // corrupt cache.tile[0][0]
+            (cache_va + 12, 0xDEAD_BEEF),     // corrupt cache.tile[0][1]
+            (gamma_va, 0x474D_4131),          // retained GAMMA_MAGIC ("GMA1")
+            (gamma_va + 4, 0xDEAD_BEEF),      // corrupt gamma.lut
+            (gamma_va + 8, 0x0400),           // gamma.sz
+            (gamma_va + 16, 0x4D43_4153),     // retained MCAS_MAGIC ("MCAS")
+            (osd_label_va, 0x0C04),           // stale osd_label id
+        ];
+
+        let mut cold = Camera::from_package_cold_boot_custom(pkg, Some(&nor), Some(0xA5), &bss_words, true)
+            .unwrap_or_else(|e| panic!("{name}: shooting-mode cold boot failed: {e}"));
+        assert_eq!(cold.screen_id(), 0x15, "{name}: must land on SCREEN_LV");
+        assert_eq!(cold.color_mode(), cm, "{name}: must preserve persisted color mode");
+        assert_eq!(cold.cpu().r8(nv_extra), (2u8 << 2) | 2u8, "{name}: must preserve NV_EXTRA_FX");
+        assert_eq!(
+            cold.early_boot_mcas_calls(),
+            0,
+            "{name}: must NOT program B2Y MCAS before labels_boot completes"
+        );
+        if expect_mcas {
+            assert!(
+                cold.b2y_mcas_calls() > 0,
+                "{name}: must program B2Y MCAS on LV refresh after labels_boot"
+            );
+        }
+        if cm == 15 {
+            let lv_wg = mean_lv_rgb(cold.render_lcd());
+            assert!(
+                (lv_wg[0] - lv_wg[2]) > (lv_std_ref[0] - lv_std_ref[2]) + 4.0,
+                "retained-magic cold boot Warm Gold must still render warm LV: wg={lv_wg:?}, std={lv_std_ref:?}"
+            );
+        }
+
+        // Open Menu, QS, and take a photo to verify full stability after cold boot
+        cold.press(Key::Menu);
+        assert_eq!(cold.screen_id(), 0x1B, "{name}: menu must open cleanly");
+        cold.press(Key::Menu);
+        assert_eq!(cold.screen_id(), 0x15);
+        cold.press(Key::Qs);
+        assert_eq!(cold.screen_id(), 0x1A, "{name}: QS must open cleanly");
+        cold.press(Key::Ok);
+        assert_eq!(cold.screen_id(), 0x15);
+        cold.press(Key::Shutter);
+        assert!(cold.last_capture().is_some(), "{name}: shutter capture must succeed");
+        cold.press(Key::Play);
+        assert!(cold.cpu().last_error.is_none(), "{name}: {:?}", cold.cpu().last_error);
+    }
+}
+
+#[test]
+fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
+    let write_png = |path: &std::path::Path, w: usize, h: usize, rgba: &[u8]| {
+        let rgb: Vec<[u8; 3]> = rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        let f = std::fs::File::create(path).expect("create png");
+        dp2m_emu::image::write_rgb_png(f, w as u32, h as u32, &rgb).expect("write png");
+    };
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M");
+    let nv_extra = cam.stock().nv_block + 0x13;
+
+    // Bright specular highlight scene on a dark background so GR HDF bloom AND bottom-right Quartz Date are clear
+    let mut scene = vec![0u8; LCD_W * 424 * 4];
+    for y in 0..424usize {
+        for x in 0..LCD_W {
+            let dx = x as i32 - 320;
+            let dy = y as i32 - 200;
+            let bright = (dx * dx + dy * dy) < (40 * 40);
+            let v = if bright { 255u8 } else { 24u8 };
+            let i = (y * LCD_W + x) * 4;
+            scene[i] = v;
+            scene[i + 1] = v;
+            scene[i + 2] = v;
+            scene[i + 3] = 255;
+        }
+    }
+    cam.set_scene_rgba(&scene, LCD_W, 424);
+    cam.set_rtc_date(2026, 4, 20);
+
+    // 1. Navigate Setup P2 (page 8: 0x15) -> row 5 = Diffusion (HDF) (0x12D) -> select Strong (3)
+    //    Menu opens focused on tab bar (page 0): 8 Rights -> Setup P2; 6 Downs (enter row 0 + 5 rows) -> row 5
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B);
+    for _ in 0..8 {
+        cam.press(Key::Right);
+    }
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
+        let dir = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(dir);
+        write_png(&dir.join("01_setup_p2_diffusion.png"), LCD_W, LCD_H, cam.render_lcd());
+    }
+    cam.press(Key::Ok);
+    for _ in 0..3 {
+        cam.press(Key::Down); // Off(0) -> Low(1) -> Medium(2) -> Strong(3)
+    }
+    if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
+        write_png(&std::path::Path::new(&dir).join("02_diffusion_submenu.png"), LCD_W, LCD_H, cam.render_lcd());
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Setup P2 -> Diffusion (HDF) must set NV_EXTRA_FX[1:0] = 3");
+
+    // 2. Return to tab bar (Up x 6), advance to Setup P3 (page 9: 0x16), Down x 6 -> Quartz Date (0x12E) -> YYYY MM DD (2)
+    for _ in 0..6 {
+        cam.press(Key::Up);
+    }
+    cam.press(Key::Right);
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
+        write_png(&std::path::Path::new(&dir).join("03_setup_p3_quartz_date.png"), LCD_W, LCD_H, cam.render_lcd());
+    }
+    cam.press(Key::Ok);
+    for _ in 0..2 {
+        cam.press(Key::Down); // Off(0) -> 'YY MM DD(1) -> YYYY MM DD(2)
+    }
+    if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
+        write_png(&std::path::Path::new(&dir).join("04_quartz_date_submenu.png"), LCD_W, LCD_H, cam.render_lcd());
+    }
+    cam.press(Key::Ok);
+    assert_eq!((cam.cpu().r8(nv_extra) >> 2) & 7, 2, "Setup P3 -> Quartz Date must set NV_EXTRA_FX[4:2] = 2");
+    assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "setting Quartz Date must preserve Diffusion (HDF) = 3");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 3. Shoot Baseline (HDF=0, Quartz=0), HDF=Strong (HDF=3, Quartz=0), and Quartz=YYYY MM DD (HDF=0, Quartz=2)
+    cam.write_u8(nv_extra, 0);
+    cam.press(Key::Shutter);
+    let cap_base = cam.last_capture().expect("baseline capture").clone();
+    cam.press(Key::Play);
+
+    cam.write_u8(nv_extra, 3); // HDF=Strong, Quartz=Off
+    cam.press(Key::Shutter);
+    let cap_hdf = cam.last_capture().expect("HDF Strong capture").clone();
+    cam.press(Key::Play);
+
+    cam.write_u8(nv_extra, 2 << 2); // HDF=Off, Quartz=YYYY MM DD
+    cam.press(Key::Shutter);
+    let cap_qd = cam.last_capture().expect("Quartz Date capture").clone();
+    cam.press(Key::Play);
+    if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
+        let dir = std::path::Path::new(&dir);
+        write_png(&dir.join("05_capture_hdf_strong.png"), LCD_W, 424, &cap_hdf.rgba);
+        write_png(&dir.join("06_capture_quartz_date.png"), LCD_W, 424, &cap_qd.rgba);
+    }
+
+    // Verify GR HDF bloom lifted dark halo ring around the specular disc (radius 48..76 around (320,200))
+    let halo_luma = |rgba: &[u8]| -> f64 {
+        let mut sum = 0.0;
+        let mut n = 0usize;
+        for y in 120..280usize {
+            for x in 240..400usize {
+                let dx = x as i32 - 320;
+                let dy = y as i32 - 200;
+                let r2 = dx * dx + dy * dy;
+                if (48 * 48..76 * 76).contains(&r2) {
+                    let i = (y * LCD_W + x) * 4;
+                    sum += 0.299 * rgba[i] as f64 + 0.587 * rgba[i + 1] as f64 + 0.114 * rgba[i + 2] as f64;
+                    n += 1;
+                }
+            }
+        }
+        sum / n.max(1) as f64
+    };
+    let base_halo = halo_luma(&cap_base.rgba);
+    let hdf_halo = halo_luma(&cap_hdf.rgba);
+    assert!(
+        hdf_halo > base_halo + 4.0,
+        "HDF=Strong via M6M->M5 IPC cmd[0x23][2:1] must bloom highlight halo: base={base_halo:.2}, hdf={hdf_halo:.2}"
+    );
+
+    // Verify Quartz Date stamped warm orange digits in bottom-right ROI (x=420..625, y=355..415)
+    let qd_orange_px = |rgba: &[u8]| -> usize {
+        let mut cnt = 0usize;
+        for y in 355..415usize {
+            for x in 420..625usize {
+                let i = (y * LCD_W + x) * 4;
+                let r = rgba[i] as i32;
+                let g = rgba[i + 1] as i32;
+                let b = rgba[i + 2] as i32;
+                if r > 120 && r > g + 20 && g > b + 20 {
+                    cnt += 1;
+                }
+            }
+        }
+        cnt
+    };
+    let base_orange = qd_orange_px(&cap_base.rgba);
+    let qd_orange = qd_orange_px(&cap_qd.rgba);
+    assert!(
+        qd_orange > base_orange + 80,
+        "Quartz Date YYYY MM DD via M6M->M5 IPC cmd[0x2E..=0x30] must stamp warm orange date pixels: base={base_orange}, qd={qd_orange}"
+    );
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}

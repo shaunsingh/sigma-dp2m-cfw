@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use dp2m_emu::stock::{
-    MENU_BW_ISO_MAX, MENU_CM_EFFECT, MENU_ENGINE, MENU_FILL, MENU_FILM_PAGE, MENU_GRAIN,
-    MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS,
-    MENU_QS_COPY, MENU_SAVED_CROP, MENU_ZEBRALVL,
+    MENU_BW_ISO_MAX, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_FILL, MENU_FILM_PAGE,
+    MENU_GRAIN, MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL,
+    MENU_PEAKSENS, MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
 };
 
 use crate::catalog::{
@@ -282,6 +282,22 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .map(|(lbl, val)| value_row(st.intern(lbl), val, Fp::Sym(nv_get("cm_effect")), Fp::Sym(nv_set("cm_effect"))))
     .collect();
     menus.push((MENU_CM_EFFECT, ".qsmenu.menu", eff_rows));
+    let diff_rows: Vec<Row> = [SID_OFF, st.add("1/8 (Subtle)"), st.add("1/4 (Medium)"), st.add("1/2 (Strong)")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("diffusion")), Fp::Sym(nv_set("diffusion"))))
+        .collect();
+    menus.push((MENU_DIFFUSION, ".menu.extra", diff_rows));
+    let qdate_rows: Vec<Row> = [SID_OFF, st.add("'YY MM DD"), st.add("YYYY MM DD"), st.add("MM DD 'YY"), st.add("DD MM 'YY")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("quartz_date")), Fp::Sym(nv_set("quartz_date"))))
+        .collect();
+    menus.push((MENU_QUARTZ_DATE, ".data.menu", qdate_rows));
+    let t_diffusion = st.add("Highlight Diffusion");
+    let t_qdate = st.add("Quartz Date");
+    let t_hdf_qs = st.intern("Diffusion");
+    let t_date_qs = st.intern("Date");
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
@@ -307,6 +323,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_FILL, t_fill, t_fill),
         (spec.menu_grid, SID_GRID, t_grid_qs),
         (MENU_SAVED_CROP, t_saved_crop, t_mask_qs),
+        (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
+        (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
     ];
     let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
         let pair: Option<(&str, &str)> = match menu_id {
@@ -364,6 +382,21 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 1 => ("Mask On", "On"),
                 other => panic!("unexpected MENU_SAVED_CROP value {other}"),
             }),
+            MENU_DIFFUSION => Some(match val {
+                0 => ("Diff Off", "Off"),
+                1 => ("Diff 1/8", "1/8"),
+                2 => ("Diff 1/4", "1/4"),
+                3 => ("Diff 1/2", "1/2"),
+                other => panic!("unexpected MENU_DIFFUSION value {other}"),
+            }),
+            MENU_QUARTZ_DATE => Some(match val {
+                0 => ("Date Off", "Off"),
+                1 => ("'YY MM DD", "'YY"),
+                2 => ("YYYY MM DD", "YYYY"),
+                3 => ("MM DD 'YY", "MM DD"),
+                4 => ("DD MM 'YY", "DD MM"),
+                other => panic!("unexpected MENU_QUARTZ_DATE value {other}"),
+            }),
             id if id == spec.menu_grid => Some(match val {
                 0 => ("Grid Off", "Off"),
                 1 => ("Grid W4", "W4"),
@@ -405,7 +438,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                     Row { w: [r.w[0], 0x0100_0000 | (ICON_LABEL_L + tile_si), ICON_LABEL_S + strip_si, r.w[3], r.w[4]], ..*r }
                 })
                 .collect();
-            let sec = if *id == MENU_CM_EFFECT || *id == MENU_PAPER_CLS0 + 4 || *id == MENU_SAVED_CROP {
+            let sec = if *id == MENU_CM_EFFECT
+                || *id == MENU_PAPER_CLS0 + 4
+                || *id == MENU_SAVED_CROP
+                || *id == MENU_DIFFUSION
+                || *id == MENU_QUARTZ_DATE
+            {
                 ".qsmenu.menu"
             } else {
                 ".data.menu"
@@ -451,6 +489,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ".data.menu",
         page(sm.setup_p1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
     ));
+    menus.push((0x15, ".qsmenu.menu", page(sm.setup_p2, u32::MAX, &[Row::page(MENU_DIFFUSION, t_diffusion)])?));
+    menus.push((0x16, ".data.menu", page(sm.setup_p3, u32::MAX, &[Row::page(MENU_QUARTZ_DATE, t_qdate)])?));
     let doom_entry = cfg.m6m.doom;
     let mut setup_p4_add = vec![
         Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
@@ -522,6 +562,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FILL", MENU_FILL),
         ("MENU_SAVED_CROP", MENU_SAVED_CROP),
         ("MENU_CM_EFFECT", MENU_CM_EFFECT),
+        ("MENU_DIFFUSION", MENU_DIFFUSION),
+        ("MENU_QUARTZ_DATE", MENU_QUARTZ_DATE),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_PAPER_TITLE", paper_title),
@@ -556,7 +598,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "bw_iso_max", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "none"] {
+    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "bw_iso_max", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -692,6 +734,8 @@ fn nv_get(nv: &str) -> &'static str {
         "fill" => "nv_get_fill",
         "minshutter" => "nv_get_minshutter",
         "bw_iso_max" => "nv_get_bw_iso_max",
+        "diffusion" => "nv_get_diffusion",
+        "quartz_date" => "nv_get_quartz_date",
         "peakcol" => "nv_get_peakcol",
         "peaksens" => "nv_get_peaksens",
         "zebralvl" => "nv_get_zebralvl",
@@ -714,6 +758,8 @@ fn nv_set(nv: &str) -> &'static str {
         "fill" => "nv_set_fill",
         "minshutter" => "nv_set_minshutter",
         "bw_iso_max" => "nv_set_bw_iso_max",
+        "diffusion" => "nv_set_diffusion",
+        "quartz_date" => "nv_set_quartz_date",
         "peakcol" => "nv_set_peakcol",
         "peaksens" => "nv_set_peaksens",
         "zebralvl" => "nv_set_zebralvl",

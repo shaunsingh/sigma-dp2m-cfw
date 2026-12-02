@@ -17,6 +17,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
     install_kernel_hooks(cpu, hw, sm);
     cpu.stub(sm.diag_log_a, Some(0));
     cpu.stub(sm.diag_log_b, Some(0));
+    cpu.stub(sm.disp_init_old, Some(0));
 
     for &(va, ret_r0) in &[(sm.libc_memcpy, true), (sm.libc_aeabi_memmove, false)] {
         cpu.add_hook(va, move |c| {
@@ -98,6 +99,23 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
     cpu.stub(sm.rec_counter_get, Some(0));
     cpu.stub(sm.nv_sync, None);
     cpu.stub(sm.nv_busy, Some(0));
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.rtc_get, move |c| {
+            let p = c.r[0];
+            if p >= SDRAM_BASE {
+                let (y, m, d) = st.borrow().rtc_date;
+                c.w16(p, y);
+                c.w8(p + 2, m);
+                c.w8(p + 3, d);
+                c.w8(p + 4, 12);
+                c.w8(p + 5, 0);
+                c.w8(p + 6, 0);
+                c.w8(p + 7, 5);
+            }
+            HookAction::Return(None)
+        });
+    }
 
     {
         let st = Rc::clone(hw);
@@ -261,6 +279,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
             let en = c.r[0] != 0;
             let ptr = c.r[1];
             let mut s = st.borrow_mut();
+            s.b2y_mcas_calls += 1;
             s.b2y_mcas_en = en;
             if en && ptr != 0 {
                 for (sec, m) in s.b2y_mcas.iter_mut().enumerate() {

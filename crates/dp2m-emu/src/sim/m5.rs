@@ -39,6 +39,7 @@ const M5_RAM_CC_ACTIVE: u32 = 0x8000_CC44;
 const M5_RAM_CS_FLAG: u32 = 0x8000_1B88;
 const M5_SCRATCH_BASE: u32 = 0x8010_0000;
 const M5_SCRATCH_STRENGTH: u32 = 0x8010_4548;
+const M5_SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const M5_SCRATCH_LEN: usize = 0x13A00;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
@@ -64,7 +65,7 @@ impl Camera {
         // M5 job slot: +0x150 is color mode, +0x14C is p1d.
         let ipc_va: u32 = 0x8008_1000;
         let slot_va: u32 = 0x8008_1200;
-        for i in 0..40u32 {
+        for i in 0..0x31u32 {
             emu.w8(ipc_va + i, self.cpu.r8(cmd_va_m6m + i));
         }
         let stock_m5_cm = match packed_cm {
@@ -97,6 +98,7 @@ impl Camera {
             }
         }
         let active_strength = emu.r32(M5_SCRATCH_STRENGTH);
+        let active_quartz_date = emu.r32(M5_SCRATCH_QUARTZ_DATE);
 
         emu.w32(M5_RAM_CS_FLAG, cs_val);
         for (k, &v) in wb_mat.iter().enumerate() {
@@ -299,6 +301,7 @@ impl Camera {
         drv.sdram[p_cr].data.copy_from_slice(&cr_plane);
         drv.map_sdram(M5_SCRATCH_BASE, M5_SCRATCH_LEN);
         drv.w32(M5_SCRATCH_STRENGTH, active_strength);
+        drv.w32(M5_SCRATCH_QUARTZ_DATE, active_quartz_date);
 
         let emu_fp: u32 = 0x8008_0200;
         let emu_sp: u32 = 0x8008_0100;

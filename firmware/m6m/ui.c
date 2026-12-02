@@ -34,8 +34,14 @@ static uint32_t active_crop_mode(void) {
     }
 }
 
+static uint32_t extra_fx_byte(void) {
+    uint32_t v = REG8(NV_EXTRA_FX);
+    return v <= 0x13u ? v : 0u;
+}
+
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs (fx b0 = raw_neg when no_paper)
 // cmd[0x0C] = (halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit
+// cmd[0x2E..0x30] = 3-byte LE 19-bit quartz date (fmt[2:0], (year-2000)[9:3], mm[13:10], dd[18:14]), 0 = Off
 void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t cm = meta[0x1E];
     uint32_t no_paper = neg_no_paper(cm);
@@ -51,6 +57,24 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     cmd[5] = (uint8_t)packed_cm(cm);
     cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | fill << 5 | no_paper << 7);
     *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1) | (gl << 4) | (hl << 6);
+
+    uint32_t qd = (extra_fx_byte() >> 2) & 7u;
+    uint32_t qword = 0u;
+    if (qd - 1u < 4u) {
+        uint32_t y = *(const uint16_t *)(meta - 0x22);
+        uint32_t m = meta[-0x20];
+        uint32_t d = meta[-0x1F];
+        if (y - 2000u > 127u || m - 1u > 11u || d - 1u > 30u) {
+            struct { uint16_t y; uint8_t m, d, H, M, S, wday; } t;
+            stock_rtc_get(&t);
+            y = t.y; m = t.m; d = t.d;
+        }
+        if (y - 2000u <= 127u && m - 1u <= 11u && d - 1u <= 30u)
+            qword = qd | ((y - 2000u) << 3) | (m << 10) | (d << 14);
+    }
+    cmd[0x2E] = (uint8_t)(qword & 0xFFu);
+    cmd[0x2F] = (uint8_t)((qword >> 8) & 0xFFu);
+    cmd[0x30] = (uint8_t)((qword >> 16) & 0xFFu);
 }
 
 // sync exif PixelX/YDimension (job+0x1C/+0x1E) from m5's encoded jpeg sof0 (x3f bypasses these)
@@ -224,7 +248,7 @@ void mn_film(uint32_t cm, char *tag3d, char *tag59) {
     for (uint32_t i = 0; i < 14u && s[i]; i++) tag59[i] = s[i];
 }
 
-uint32_t pb_film_cm(const char *s) {
+LV_TEXT uint32_t pb_film_cm(const char *s) {
     for (uint32_t i = 0; i < 5u; i++)
         if (s[i] != film_tag[i]) return 0;
     uint32_t d0 = (uint32_t)(unsigned char)s[5] - '0';
@@ -301,6 +325,23 @@ APPLET_TEXT void cm_lv_refresh_hook(void) {
 HOOK_CALL(M_SET_CM_LV_SITE, cm_lv_refresh_hook, M_LV_REFRESH_OLD);
 
 NV_SETTING(bw_iso_max, NV_BW_AUTO_ISO_MAX, 6u, bw_iso_sync())
+
+APPLET_TEXT uint32_t nv_get_diffusion(void) {
+    return extra_fx_byte() & 3u;
+}
+
+APPLET_TEXT void nv_set_diffusion(uint32_t v) {
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0x1Cu) | (v & 3u));
+}
+
+APPLET_TEXT uint32_t nv_get_quartz_date(void) {
+    return (extra_fx_byte() >> 2) & 7u;
+}
+
+APPLET_TEXT void nv_set_quartz_date(uint32_t v) {
+    if (v > 4u) v = 0u;
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 3u) | (v << 2));
+}
 
 // Screen 61 (0x3D, Auto ISO Settings): stock hardcodes 2 rows (Lower/Upper limit) and a 2-row UP/DOWN toggle;
 // extend draw loop and UP/DOWN cursor wrap to all 4 rows (Lower limit, Upper limit, B&W Upper Limit, Min Shutter)
@@ -381,6 +422,12 @@ LV_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
         if (!qs_slot_valid(v)) v = def[k];
         slots[k] = v;
     }
+    uint32_t efx = nv_base[0x13u];
+    if (efx > 0x1Fu) {
+        nv_base[0x13u] = 0u;
+    } else if (((efx >> 2) & 7u) > 4u) {
+        nv_base[0x13u] = (uint8_t)(efx & 3u);
+    }
 }
 
 LV_TEXT void qs_slots_reset(void) {
@@ -458,13 +505,13 @@ void ael_screenshot(void) {
 HOOK_CALL(M_AEL_SS_SITE, ael_screenshot, M_AEL_SS_OLD);
 
 // LV info icon: films show their own label (osd_map)
-uint32_t osd_cm(void) {
+__attribute__((section(".lv_mcas"))) uint32_t osd_cm(void) {
     return osd_map(stock_get_cm());
 }
 HOOK_CALL(M_OSD_CM_SITE, osd_cm, M_GET_CM_OLD);
 
 // Film page inserted as menu page 2: shoot 0..4, playback 5..6, setup 7..10
-uint32_t page_group(uint32_t page) {
+__attribute__((section(".lv_mcas"))) uint32_t page_group(uint32_t page) {
     return page < 5u ? 0u : page < 7u ? 1u : 2u;
 }
 HOOK_CALL(M_MENU_UI_BASE + 0x000u, page_group, M_PAGE_GROUP_OLD);

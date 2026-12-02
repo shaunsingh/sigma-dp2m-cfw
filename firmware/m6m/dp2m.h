@@ -159,6 +159,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
 #define NV_BW_AUTO_ISO_MAX (M_NV_BLOCK + 0x12u) /* 0 = Off (Same), 1..6 = ISO 200..6400 (AE idx 3*v+2) */
+#define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=0 */
 #define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
 #define ROM_QS_SLOTS       (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
@@ -276,6 +277,7 @@ const struct icon *label_icon(uint32_t id);
 uint32_t osd_map(uint32_t cm);
 const char *ev_osd_str(int32_t idx, uint32_t *warn);
 void lv_boot_reset(void);
+void lv_mark_ready(void);
 void doom_boot_reset(void);
 void qs_slots_reset(void);
 uint32_t qs_slot_valid(uint32_t v);

@@ -186,6 +186,19 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         *g = rng as u8;
     }
     m.wr(bss.0, &garbage);
+    // TASK-18: before labels_boot() runs, label_icon() must refuse to render even if cache retained LABEL_MAGIC
+    if b.syms.contains_key("labels_boot") {
+        let cache = b.sym("cache");
+        m.w32(cache, LABEL_MAGIC);
+        m.w32(cache + 4, 0x1234);
+        m.w32(cache + 8, 0xDEAD_BEEF);
+        let pre = m.call(b.sym("label_icon"), &[b.cat("ICON_LABEL_L")])?;
+        r.eq(pre, 0, "cold-boot guard: label_icon returns NULL before labels_boot even with retained magic");
+        if let Some(orig) = b.stock.bl_target(labels_boot_site) {
+            m.stub(orig, None);
+        }
+        m.call(b.sym("labels_boot"), &[])?;
+    }
 
     let table = b.sym("dp2m_strings");
     let mut strings = b.catalog.strings.clone();
@@ -285,6 +298,12 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         "stock SWI 12 cleans by address, drains the write buffer, and restores r0/r1",
     );
     let mut cache_m = Machine::new(&b.img, 0);
+    if b.syms.contains_key("labels_boot") {
+        if let Some(orig) = b.stock.bl_target(labels_boot_site) {
+            cache_m.stub(orig, None);
+        }
+        cache_m.call(b.sym("labels_boot"), &[])?;
+    }
     cache_m.w32(b.sym("cache"), LABEL_MAGIC);
     cache_m.w32(b.sym("cache") + 4, 4u32.wrapping_sub(a0) & 31);
     cache_m.cpu.start_cache_log();

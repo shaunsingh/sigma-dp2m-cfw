@@ -367,8 +367,12 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Film menu includes Film Engine (0x121) and delegates Color Effect to Picture Settings (0x43)",
     );
     r.check(
-        !page_ids(&mut m, 0x15)?.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) remains stock untouched",
+        page_ids(&mut m, 0x15)?.contains(&stock::MENU_DIFFUSION) && !page_ids(&mut m, 0x15)?.contains(&stock::MENU_ENGINE),
+        "Setup P2 (0x15) has Diffusion (HDF) (0x12D)",
+    );
+    r.check(
+        page_ids(&mut m, 0x16)?.contains(&stock::MENU_QUARTZ_DATE),
+        "Setup P3 (0x16) has Quartz Date (0x12E)",
     );
     let eff_tbl = m.menu_table(stock::MENU_CM_EFFECT)?;
     let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(|row| row.value()).collect();
@@ -391,7 +395,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 8;
+        let mut ok = items.len() == 10;
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
@@ -587,16 +591,42 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             }
         }
         let oob = *vs.last().unwrap() + 1;
-        m.w8(a, oob as u8);
+        // diffusion (bits[1:0]) & quartz_date (bits[4:2]) pack into NV_EXTRA_FX (+0x13)
+        let oob_raw = if name == "quartz_date" {
+            (oob << 2) as u8
+        } else if name == "diffusion" {
+            0x20u8 // upper reserved bit non-zero -> entire packed byte reads as 0
+        } else {
+            oob as u8
+        };
+        m.w8(a, oob_raw);
         r.check(
             rt.is_empty() && m.call(get, &[])? == 0,
-            format!("nv {name}: {}..{} round-trip, {oob} reads as 0", vs[0], vs.last().unwrap()),
+            format!("nv {name}: {}..{} round-trip, corrupt {oob_raw:#x} reads as 0", vs[0], vs.last().unwrap()),
         );
+        m.w8(a, 0);
         addrs.insert(name.clone(), a);
         vals.insert(name.clone(), *vs.last().unwrap());
     }
+    // Verify diffusion (0..3) and quartz_date (0..4) share NV_EXTRA_FX (+0x13) without clobbering each other
+    if addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") {
+        let mut cross_bad = Vec::new();
+        for d in 0..=3u32 {
+            for q in 0..=4u32 {
+                m.call(b.sym("nv_set_diffusion"), &[d])?;
+                m.call(b.sym("nv_set_quartz_date"), &[q])?;
+                let gd = m.call(b.sym("nv_get_diffusion"), &[])?;
+                let gq = m.call(b.sym("nv_get_quartz_date"), &[])?;
+                if gd != d || gq != q {
+                    cross_bad.push((d, q, gd, gq));
+                }
+            }
+        }
+        r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion (bits[1:0]) & quartz_date (bits[4:2]) 4x5 cross-product");
+    }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
-    r.eq(uniq.len(), addrs.len(), "settings use distinct NVRAM bytes");
+    let expected_uniq = addrs.len() - usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"));
+    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (diffusion+quartz_date share NV_EXTRA_FX +0x13)");
 
     let nor = Nor::install(&mut m);
     for (name, &v) in &vals {
@@ -607,7 +637,13 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
     let mut rec = BTreeMap::new();
     if off == 8 {
         for (name, &a) in &addrs {
-            rec.insert(name.clone(), buf[0x18 + (a - s.nv_block) as usize] as u32);
+            let raw = buf[0x18 + (a - s.nv_block) as usize] as u32;
+            let unpacked = match name.as_str() {
+                "diffusion" => raw & 3,
+                "quartz_date" => (raw >> 2) & 7,
+                _ => raw,
+            };
+            rec.insert(name.clone(), unpacked);
         }
     }
     r.eq(rec, vals.clone(), "stock flush writes the settings into the NOR record (block at NOR 0x20)");
@@ -999,27 +1035,91 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
     }
     r.eq(regs_bad, vec![], "IPC hook keeps live r1 (1.0f) and returns r0 = 0");
 
-    // TASK-7: ipc_fx23_hook packs NV_CM_EFFECT (0..10, >10 -> 0) into cmd[0x23][7:4] | bool[0]
+    // TASK-7 + TASK-21: ipc_fx23_hook packs NV_CM_EFFECT[7:4] | NV_EXTRA_FX.hdf[2:1] | bool[0]
     if let Some(&ce_addr) = addrs.get("cm_effect") {
         let fx23 = s.ipc_fx23_site;
+        let diff_addr = addrs.get("diffusion").copied();
         r.eq(b.img.bl_target(fx23), Some(b.sym("ipc_fx23_hook")), format!("BL @ {fx23:#X} -> ipc_fx23_hook"));
         let mut bad_fx23 = Vec::new();
         for eff in [0u8, 1, 2, 5, 6, 10, 11, 255] {
             m.w8(ce_addr, eff);
             let exp_s = if eff <= 10 { eff } else { 0 };
-            for raw_b in [0u32, 1, 7, 0xFF] {
-                let b_bit = u8::from(raw_b != 0);
-                m.w8(cmd + 3, 0xAA);
-                m.run_slice(fx23, fx23 + 8, 1_000_000, STACK.1, &[(0, raw_b), (6, cmd)])?;
-                let got = m.u8(cmd + 3);
-                let exp = (exp_s << 4) | b_bit;
-                if got != exp {
-                    bad_fx23.push((eff, raw_b, got, exp));
+            for extra in [0x00u8, 0x01, 0x02, 0x03, 0x13, 0x23, 0xFF] {
+                if let Some(da) = diff_addr {
+                    m.w8(da, extra);
+                }
+                let exp_d = if diff_addr.is_some() && (extra & 0xE0) == 0 && ((extra >> 2) & 7) <= 4 {
+                    extra & 3
+                } else {
+                    0
+                };
+                for raw_b in [0u32, 1, 7, 0xFF] {
+                    let b_bit = u8::from(raw_b != 0);
+                    m.w8(cmd + 3, 0xAA);
+                    m.run_slice(fx23, fx23 + 8, 1_000_000, STACK.1, &[(0, raw_b), (6, cmd)])?;
+                    let got = m.u8(cmd + 3);
+                    let exp = (exp_s << 4) | (exp_d << 1) | b_bit;
+                    if got != exp {
+                        bad_fx23.push((eff, extra, raw_b, got, exp));
+                    }
                 }
             }
         }
         m.w8(ce_addr, 0);
-        r.eq(bad_fx23, vec![], "ipc_fx23_hook packs (NV_CM_EFFECT << 4) | bool into cmd[0x23] across 0..10 + corrupt");
+        if let Some(da) = diff_addr {
+            m.w8(da, 0);
+        }
+        r.eq(bad_fx23, vec![], "ipc_fx23_hook packs (NV_CM_EFFECT << 4) | (hdf << 1) | bool into cmd[0x23]");
+    }
+
+    // TASK-21: Quartz Date 3-byte LE packing into cmd[0x2E..=0x30] from shutter meta & RTC fallback
+    if let Some(&qd_addr) = addrs.get("quartz_date") {
+        // Verify all 4 cmd 0x20 TX length/checksum sites are patched from 0x2E -> 0x31 (+3 B quartz date)
+        let [len_va, csum_va, st_va, tx_va] = s.ipc_cmd20_len_sites;
+        r.eq(
+            (b.img.u16(len_va), b.img.u16(csum_va), b.img.u16(st_va), b.img.u16(tx_va)),
+            (0x2031, 0x2133, 0x74D8, 0x2134),
+            "cmd 0x20 IPC length/checksum/store/TX sites patched from 0x2E -> 0x31",
+        );
+        // Stub stock_rtc_get to return 2027-11-09 when meta date is zero/corrupt
+        m.stub_on(s.rtc_get, |cpu| {
+            let out = cpu.r[0];
+            cpu.w16(out, 2027);
+            cpu.w8(out + 2, 11);
+            cpu.w8(out + 3, 9);
+            Some(0)
+        });
+        let mut bad_qd = Vec::new();
+        for fmt in 0..=4u32 {
+            m.w8(qd_addr, (fmt << 2) as u8);
+            // Case 1: valid shutter timestamp in meta - 0x22 (2026-04-20)
+            m.w16(meta - 0x22, 2026);
+            m.w8(meta - 0x20, 4);
+            m.w8(meta - 0x1F, 20);
+            m.wr(meta + 0x1D, &[1u8, 0u8]);
+            m.w32(STACK.1 + 0x04, 0);
+            m.w32(STACK.1 + 0x14, meta);
+            m.wr(cmd, &[0u8; 0x32]);
+            m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+            let got = (m.u8(cmd + 0x2E) as u32) | ((m.u8(cmd + 0x2F) as u32) << 8) | ((m.u8(cmd + 0x30) as u32) << 16);
+            let exp = if fmt == 0 { 0 } else { fmt | (26 << 3) | (4 << 10) | (20 << 14) };
+            if got != exp {
+                bad_qd.push((1u8, fmt, got, exp));
+            }
+            // Case 2: zeroed meta timestamp -> falls back to stock_rtc_get (2027-11-09)
+            m.w16(meta - 0x22, 0);
+            m.w8(meta - 0x20, 0);
+            m.w8(meta - 0x1F, 0);
+            m.wr(cmd, &[0u8; 0x32]);
+            m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+            let got_fb = (m.u8(cmd + 0x2E) as u32) | ((m.u8(cmd + 0x2F) as u32) << 8) | ((m.u8(cmd + 0x30) as u32) << 16);
+            let exp_fb = if fmt == 0 { 0 } else { fmt | (27 << 3) | (11 << 10) | (9 << 14) };
+            if got_fb != exp_fb {
+                bad_qd.push((2u8, fmt, got_fb, exp_fb));
+            }
+        }
+        m.w8(qd_addr, 0);
+        r.eq(bad_qd, vec![], "ipc_pack encodes 19-bit quartz date into cmd[0x2E..=0x30] from shutter meta and RTC fallback");
     }
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {
@@ -1699,17 +1799,46 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             vec![LvCall::Mono(1, 0)],
             "dirty .bss (0xFF) before lv_gamma_hook: lv_mono_hook skips garbage lut & inactive MCAS",
         );
-        m.w32(gamma_sym.va(), 0x474D_4131);
-        m.w32(gamma_sym.va() + 4, lut);
-        m.w32(gamma_sym.va() + 8, 0x400);
+        // Case 1: Fresh boot WITHOUT early lv_gamma_hook (warm power cycle with stale magic in .bss):
+        // labels_boot() must clear BOTH gamma.magic and mcas_magic to (0, 0).
+        {
+            let mut m_warm = Machine::new(&b.img, 0);
+            m_warm.w32(gamma_sym.va(), 0x474D_4131);
+            m_warm.w32(gamma_sym.va() + 4, lut);
+            m_warm.w32(gamma_sym.va() + 8, 0x400);
+            m_warm.w32(gamma_sym.va() + 16, 0x4D43_4153);
+            m_warm.stub_on(b.sym("stock_disp_init"), |_| None);
+            m_warm.call(b.sym("labels_boot"), &[])?;
+            r.eq(
+                (m_warm.u32(gamma_sym.va()), m_warm.u32(gamma_sym.va() + 16)),
+                (0, 0),
+                "labels_boot resets stale gamma.magic and mcas_magic across warm reboots",
+            );
+        }
+        // Case 2: Shooting-mode cold boot WITH early lv_gamma_hook + lv_mono_hook BEFORE labels_boot:
+        // must pass stock LUT & stock mono mode through without MCAS/custom gamma, and labels_boot
+        // preserves the freshly captured stock gamma.lut while clearing mcas_magic.
+        let kf_stock_cm = if kf.mono != 0 { 2u32 } else { 3u32 };
+        m.w8(s.nv_cm, kf.cm as u8);
+        r.eq(
+            call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
+            vec![LvCall::Gamma(lut, stock_lut.clone())],
+            "cold-boot early lv_gamma_hook before labels_boot passes stock LUT through without MCAS",
+        );
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, kf.cm])?,
+            vec![LvCall::Mono(1, kf_stock_cm)],
+            "cold-boot early lv_mono_hook before labels_boot defers custom film look to stock mode",
+        );
         m.w32(gamma_sym.va() + 16, 0x4D43_4153);
         m.stub_on(b.sym("stock_disp_init"), |_| None);
         m.call(b.sym("labels_boot"), &[])?;
         r.eq(
             (m.u32(gamma_sym.va()), m.u32(gamma_sym.va() + 16)),
-            (0, 0),
-            "labels_boot resets gamma.magic and mcas_magic across warm reboots",
+            (0x474D_4131, 0),
+            "labels_boot preserves freshly captured early stock gamma.lut while clearing mcas_magic",
         );
+        m.w8(s.nv_cm, 0);
     }
 
     m.w8(s.nv_cm, 0);
@@ -1892,8 +2021,10 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     // execute unmodified stock ARM B2Y drivers (Im_B2Y_Ctrl_Multi_Axis + Im_B2Y_Ctrl_Tone) against virtual MMIO
     {
         let mut hw = Machine::new(&b.img, 0);
+        hw.stub_on(b.sym("stock_disp_init"), |_| None);
         hw.stub_on(b.sym("stock_lv_mono"), |_| None);
         hw.stub_on(b.sym("stock_b2y_set_gamma"), |_| None);
+        hw.call(b.sym("labels_boot"), &[])?;
         let hw_lut = lut;
         hw.w8(s.nv_cm, 0);
         hw.call(b.sym("lv_gamma_hook"), &[0, hw_lut, 0x400])?;

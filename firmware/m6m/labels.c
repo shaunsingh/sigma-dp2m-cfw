@@ -314,27 +314,42 @@ static const struct boot_color boot_colors[11] = {
 
 __attribute__((noinline, minsize))
 void boot_mark(uint32_t idx) {
-    uint32_t mask = boot_trace_seen, bit = 1u << idx;
-    if (mask & bit) return;
-    boot_trace_seen = mask |= bit;
+    uint32_t mask = boot_trace_seen;
+    if (idx < 11u) {
+        uint32_t bit = 1u << idx;
+        if (mask & bit) return;
+        boot_trace_seen = mask |= bit;
+    }
     for (uint32_t j = 0; j < 11u; j++, mask >>= 1) {
-        if (!(mask & 1u)) continue;
         uint32_t off = 8u * 640u + 8u + j * 24u;
-        uint16_t argb = boot_colors[j].argb;
-        uint8_t osd = boot_colors[j].osd;
+        uint8_t *y = SPLASH_Y_FB + off;
         uint8_t *o = OSD0_FB + off;
         uint16_t *a = ARGB_FB + off;
-        for (uint32_t r = 0; r < 16u; r++, o += 640u, a += 640u) {
-            for (uint32_t c = 0; c < 20u; c++) {
-                o[c] = osd;
-                o[c + 0x54600u] = osd;
-                a[c] = argb;
-                a[c + 0x4B000u] = argb;
+        uint16_t argb = boot_colors[j].argb;
+        uint8_t osd = boot_colors[j].osd;
+        uint32_t on = mask & 1u;
+        for (uint32_t r = 0; r < 22u; r++, y += 640u, o += 640u, a += 640u) {
+            if (r < 16u && on) {
+                for (uint32_t c = 0; c < 20u; c++) {
+                    y[c] = 0xFFu;
+                    o[c] = osd;
+                    a[c] = argb;
+                }
+            } else if (r >= 18u) {
+                for (uint32_t c = 0; c < 20u; c++) y[c] = 0x55u;
             }
         }
     }
     hw_dcache_clean();
 }
+
+/* post-splash repaint after BootMain SD/LED init so early bits + 11-slot ruler show over logo */
+__attribute__((section(".lv_text"), minsize))
+void boot_sd_hook(void) {
+    stock_boot_sd_start();
+    boot_mark(11u);
+}
+HOOK_CALL(M_BOOT_SD_SITE, boot_sd_hook, M_BOOT_SD_OLD);
 #endif
 
 // boot init 0xA01689BC: SDRAM may keep decayed .bss across a short power cycle
@@ -369,6 +384,9 @@ HOOK_CALL(M_OSD_ICON1_SITE, osd_icon, M_ICON_OLD);
 HOOK_CALL(M_OSD_ICON2_SITE, osd_icon, M_ICON_OLD);
 
 // color mode icon drawers without a film case; the label is dropped if the drawer bails before its lookup
+#ifdef DP2M_BOOT_TRACE
+__attribute__((section(".lv_mcas")))
+#endif
 void lv_status_cm(uint32_t cm) {
     stock_lv_status_cm(osd_map(cm));
     osd_label = 0;

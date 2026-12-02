@@ -170,6 +170,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define OSD1_FB        ((uint8_t *)0xA2184600u)
 #define ARGB_FB        ((uint16_t *)0xA21D8C00u)
 #define ARGB1_FB       ((uint16_t *)0xA226EC00u)
+#define SPLASH_Y_FB    ((uint8_t *)0xA2520600u)
 
 #define SCREEN_LV      0x15u
 #define SCREEN_QS      0x1Au
@@ -296,6 +297,7 @@ void hud_qs_preview(void);
 void hud_qs_clear(void);
 
 #ifdef DP2M_BOOT_TRACE
+void stock_boot_sd_start(void);
 void boot_mark(uint32_t idx);
 #else
 #define boot_mark(idx) ((void)0)

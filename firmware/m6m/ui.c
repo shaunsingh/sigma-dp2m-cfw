@@ -265,10 +265,9 @@ static APPLET_TEXT uint32_t is_bw_cm(uint32_t cm) {
 
 APPLET_TEXT uint32_t bw_iso_eff_max(uint32_t color_max_ae, uint32_t min_ae) {
     uint32_t eff = color_max_ae;
-    if (is_bw_cm(stock_get_cm())) {
-        uint32_t bw = REG8(NV_BW_AUTO_ISO_MAX);
-        if (bw >= 1u && bw <= 6u) eff = bw * 3u + 2u; /* 1..6 -> ISO 200..6400 (AE idx 5..20) */
-    }
+    uint32_t bw = REG8(NV_BW_AUTO_ISO_MAX);
+    if (bw >= 1u && bw <= 6u && is_bw_cm(stock_get_cm()))
+        eff = bw * 3u + 2u; /* 1..6 -> ISO 200..6400 (AE idx 5..20) */
     if (eff > 20u) eff = 20u;
     if (min_ae <= 20u && eff < min_ae) eff = min_ae;
     return eff;
@@ -686,7 +685,7 @@ HOOK_CALL(M_QS_TABS_HOOK, qs_draw_page_tabs_hook, M_QS_TABS_EXPECT);
 
 APPLET_TEXT void qs_idle_poll(void) {
     if (qs_ui.magic != QS_UI_MAGIC || !qs_ui.restore_armed) return;
-    if (!qs_ui.hidden || stock_ui_screen_id() != SCREEN_QS) {
+    if (!qs_ui.hidden) {
         qs_ui.restore_armed = 0u;
         return;
     }
@@ -770,7 +769,12 @@ QS_TEXT void qs_draw_hook(void) {
     qs_ui.slot[bank] = (uint8_t)slot;
     uint32_t id = qs_slot_menu_id(bank, slot);
     if (!qs_ui.overview && qs_is_preview_item(id)) {
-        stock_osd_clear();
+        uint8_t hkey = (uint8_t)(0x80u | (bank << 2) | (slot & 3u));
+        if (qs_ui.hidden != hkey) {
+            stock_osd_clear();
+            qs_draw_dpad_bar(bank, slot);
+            qs_ui.hidden = hkey;
+        }
         stock_menu_refresh_flags();
         if (id == MENU_CM_EFFECT) {
             qs_draw_effect_slider(bank, slot);
@@ -778,7 +782,6 @@ QS_TEXT void qs_draw_hook(void) {
             stock_qs_draw_bottom();
             if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(bank, slot);
         }
-        qs_draw_dpad_bar(bank, slot);
         qs_draw_mini_cross(bank, slot);
         if (id == M_MENU_GRID) {
             hud_qs_preview();
@@ -787,7 +790,6 @@ QS_TEXT void qs_draw_hook(void) {
             hud_qs_clear();
             qs_ui.hud_active = 0u;
         }
-        qs_ui.hidden = 1u;
         return;
     }
     if (qs_ui.hidden) {

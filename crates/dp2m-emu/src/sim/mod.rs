@@ -607,7 +607,11 @@ impl Camera {
             st.accel_y = ay;
         }
         if self.last_screen_id == 0x15 {
-            self.hw.borrow_mut().events.push_back((4, 3));
+            {
+                let mut st = self.hw.borrow_mut();
+                st.sim_ms = st.sim_ms.wrapping_add(64);
+                st.events.push_back((4, 3));
+            }
             self.drain_events();
             self.lcd_dirty = true;
         }

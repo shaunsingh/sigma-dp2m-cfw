@@ -263,10 +263,11 @@ arm_fn hud_hist_accum
     .ltorg
     .size hud_hist_accum, . - hud_hist_accum
 
-// void peaking_scan_row_arm(const uint32_t *p, uint32_t c1, uint32_t d1, const uint32_t *state)
+// uint32_t peaking_scan_row_arm(const uint32_t *p, uint32_t c1, uint32_t d1, const uint32_t *state)
 // state[7] = { dv0a, dv0b, bias, smask, on, thresh, o0_end }
 // 2-row-pair SWAR Sobel flat-block filter: skips flat 8-px blocks, calls peaking_pair_slow on active edges
 arm_fn peaking_scan_row_arm
+    mov     r12, #0                 // active flag stored at [sp, #32]
     stmfd   sp!, {r4-r11, r12, lr}  // 10 regs = 40 B keeps SP 8-byte aligned for bl peaking_pair_slow
     mov     r9, r3
     ldmia   r9!, {r4, r5, r7, r8}   // r4=dv0a, r5=dv0b, r7=bias, r8=smask; r9 -> {on, thresh, o0_end}
@@ -323,9 +324,11 @@ arm_fn peaking_scan_row_arm
     sub     r1, r12, r1, lsl #4     // o0a = o0_end - n * 16
     bl      peaking_pair_slow
     ldmfd   sp!, {r0, r1, r2, r3}
+    str     r1, [sp, #32]           // mark row-pair active (r1 in 1..79)
 .Lpk_skip:
     subs    r1, r1, #1
     bne     .Lpk_blk
+    ldr     r0, [sp, #32]
     ldmfd   sp!, {r4-r11, r12, pc}
     .size peaking_scan_row_arm, . - peaking_scan_row_arm
 
@@ -383,8 +386,9 @@ zebra_stripes_lo:
     add     r11, r11, #32
 .endm
 
-// void draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh)
+// uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh)
 // 2x4-word (32 LCD px) SWAR zebra pass on DMA-zeroed ARGB_FB: register-rotated stripes + stmia bursts
+// returns packed (cur_y0 << 16) | cur_y1 active row band (0 when empty)
 arm_fn draw_zebras_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0                 // r12 = Y
@@ -398,7 +402,10 @@ arm_fn draw_zebras_arm
     add     r6, r6, r1, lsl #2
     ldmia   r6, {r7, r8, r9, r10}   // stripe phase words
     mov     r0, #(LV_H / 2)
-    stmfd   sp!, {r0}
+    mov     r1, #0                  // row_hit
+    mov     r2, #0                  // y0
+    mov     r3, #0                  // y1
+    stmfd   sp!, {r0, r1, r2, r3}   // +0 rem, +4 row_hit, +8 y0, +12 y1
 .Lzb_row:
     mov     lr, #20
 .Lzb_blk:
@@ -409,6 +416,7 @@ arm_fn draw_zebras_arm
     bne     .Lzb_blk
     b       .Lzb_next
 .Lzb_hit_a:
+    str     lr, [sp, #4]
     and     r6, r0, r1
     and     r6, r6, r2
     and     r6, r6, r3
@@ -425,6 +433,7 @@ arm_fn draw_zebras_arm
     zebra_emit_mixed
     b       .Lzb_blk_b
 .Lzb_hit_b:
+    str     lr, [sp, #4]
     and     r6, r0, r1
     and     r6, r6, r2
     and     r6, r6, r3
@@ -444,7 +453,19 @@ arm_fn draw_zebras_arm
     subs    lr, lr, #1
     bne     .Lzb_blk
 .Lzb_next:
-    ldr     r0, [sp]
+    ldmia   sp, {r0, r1}            // r0 = rem, r1 = row_hit
+    cmp     r1, #0
+    beq     .Lzb_nohit
+    mov     r2, #0
+    str     r2, [sp, #4]
+    rsb     r1, r0, #(LV_H / 2)
+    mov     r1, r1, lsl #1          // y = (212 - rem) * 2
+    ldr     r2, [sp, #12]
+    cmp     r2, #0
+    streq   r1, [sp, #8]            // first active row -> y0
+    add     r1, r1, #2
+    str     r1, [sp, #12]           // y1 = y + 2
+.Lzb_nohit:
     add     r12, r12, #640
     add     r11, r11, #1280
     mov     r6, r7
@@ -455,7 +476,10 @@ arm_fn draw_zebras_arm
     subs    r0, r0, #1
     strne   r0, [sp]
     bne     .Lzb_row
-    add     sp, sp, #4
+    ldr     r1, [sp, #8]
+    ldr     r0, [sp, #12]
+    orr     r0, r0, r1, lsl #16     // (y0 << 16) | y1
+    add     sp, sp, #16
     ldmfd   sp!, {r4-r11, pc}
     .ltorg
     .size draw_zebras_arm, . - draw_zebras_arm
@@ -468,8 +492,9 @@ arm_fn draw_zebras_arm
     ldrhi   \dst, [r8, #\off]
 .endm
 
-// void draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase)
+// uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase)
 // dual highlight (>= ZEBRA_THRESH, orange) + shadow (<= 12, reverse-diagonal cyan) 4-word SWAR pass
+// returns packed (cur_y0 << 16) | cur_y1 active row band (0 when empty)
 arm_fn draw_zebras_dual_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0                 // r12 = Y
@@ -485,7 +510,10 @@ arm_fn draw_zebras_dual_arm
     ldr     r2, =zebra_stripes_lo   // zebra_stripes_lo
     add     r8, r2, r0, lsl #2      // (LV_H + phase) & 3 == phase & 3 (LV_H = 424 % 4 == 0)
     mov     r0, #(LV_H / 2)
-    stmfd   sp!, {r0, r1, r2}
+    mov     r3, #0                  // row_hit
+    mov     r9, #0                  // y0
+    mov     r10, #0                 // y1
+    stmfd   sp!, {r0, r1, r2, r3, r9, r10}  // +0 rem, +4 hi_end, +8 lo_base, +12 hit, +16 y0, +20 y1
 .Lzd_row:
     mov     lr, #40
 .Lzd_blk:
@@ -516,6 +544,7 @@ arm_fn draw_zebras_dual_arm
     bne     .Lzd_blk
     b       .Lzd_next
 .Lzd_hit:
+    str     lr, [sp, #12]
     and     r9, r0, r1
     and     r9, r9, r2
     and     r9, r9, r3
@@ -573,7 +602,19 @@ arm_fn draw_zebras_dual_arm
     subs    lr, lr, #1
     bne     .Lzd_blk
 .Lzd_next:
-    ldmia   sp, {r1, r2, r3}
+    ldmia   sp, {r1, r2, r3, r9}    // r1=rem, r2=hi_end, r3=lo_base, r9=row_hit
+    cmp     r9, #0
+    beq     .Lzd_nohit
+    mov     r9, #0
+    str     r9, [sp, #12]
+    rsb     r9, r1, #(LV_H / 2)
+    mov     r9, r9, lsl #1          // y = (212 - rem) * 2
+    ldr     r10, [sp, #20]
+    cmp     r10, #0
+    streq   r9, [sp, #16]           // first active row -> y0
+    add     r9, r9, #2
+    str     r9, [sp, #20]           // y1 = y + 2
+.Lzd_nohit:
     add     r12, r12, #640
     add     r11, r11, #1280
     add     r7, r7, #4
@@ -585,13 +626,17 @@ arm_fn draw_zebras_dual_arm
     subs    r1, r1, #1
     strne   r1, [sp]
     bne     .Lzd_row
-    add     sp, sp, #12
+    ldr     r1, [sp, #16]
+    ldr     r0, [sp, #20]
+    orr     r0, r0, r1, lsl #16     // (y0 << 16) | y1
+    add     sp, sp, #24
     ldmfd   sp!, {r4-r11, pc}
     .ltorg
     .size draw_zebras_dual_arm, . - draw_zebras_dual_arm
 
-// void draw_false_color_arm(const uint8_t *Y)
+// uint32_t draw_false_color_arm(const uint8_t *Y)
 // 4-word (16 LCD px) false-color LUT pass over all 212 row-pairs in .lv_text.fc (LVCODE)
+// returns packed (cur_y0 << 16) | cur_y1 active row band (0 when empty)
 arm_fn draw_false_color_arm, .lv_text.fc
     stmfd   sp!, {r4-r11, lr}
     mov     r11, r0                 // r11 = Y
@@ -599,7 +644,10 @@ arm_fn draw_false_color_arm, .lv_text.fc
     ldr     r9, =fc_lut32           // r9 = LUT base
     mov     r10, #0xFC              // index mask: (byte >> 2) * 4
     mov     r0, #(LV_H / 2)
-    stmfd   sp!, {r0}
+    mov     r1, #0                  // row_hit
+    mov     r2, #0                  // y0
+    mov     r3, #0                  // y1
+    stmfd   sp!, {r0, r1, r2, r3}   // +0 rem, +4 row_hit, +8 y0, +12 y1
 .Lfc_row:
     mov     lr, #(FB_W / 16)
 .Lfc_blk:
@@ -633,19 +681,35 @@ arm_fn draw_false_color_arm, .lv_text.fc
     bne     .Lfc_blk
     b       .Lfc_next
 .Lfc_store:
+    str     lr, [sp, #4]
     add     r12, r8, #0x500
     stmia   r8!, {r0-r7}            // 32 B AHB INCR8 cache-line burst
     stmia   r12, {r0-r7}
     subs    lr, lr, #1
     bne     .Lfc_blk
 .Lfc_next:
-    ldr     r0, [sp]
+    ldmia   sp, {r0, r1}            // r0 = rem, r1 = row_hit
+    cmp     r1, #0
+    beq     .Lfc_nohit
+    mov     r2, #0
+    str     r2, [sp, #4]
+    rsb     r1, r0, #(LV_H / 2)
+    mov     r1, r1, lsl #1          // y = (212 - rem) * 2
+    ldr     r2, [sp, #12]
+    cmp     r2, #0
+    streq   r1, [sp, #8]            // first active row -> y0
+    add     r1, r1, #2
+    str     r1, [sp, #12]           // y1 = y + 2
+.Lfc_nohit:
     add     r11, r11, #640
     add     r8, r8, #1280
     subs    r0, r0, #1
     strne   r0, [sp]
     bne     .Lfc_row
-    add     sp, sp, #4
+    ldr     r1, [sp, #8]
+    ldr     r0, [sp, #12]
+    orr     r0, r0, r1, lsl #16     // (y0 << 16) | y1
+    add     sp, sp, #16
     ldmfd   sp!, {r4-r11, pc}
     .ltorg
     .size draw_false_color_arm, . - draw_false_color_arm

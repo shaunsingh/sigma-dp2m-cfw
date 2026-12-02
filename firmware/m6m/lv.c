@@ -9,12 +9,12 @@ volatile struct lv_planes lv_planes; /* written by lv_ycap_hook */
 #define LV_BOOT_MAGIC 0x4C564231u
 
 // Q8 effect alpha indexed by raw NVRAM enum: 0=0 (1.0x), 1..5=+1..+5 (1.1x..1.5x), 6..10=-1..-5 (0.85x..0.25x)
-static const uint16_t effect_alpha_q8[11] __attribute__((section(".lv_mcas.alpha"))) = {
+static const uint16_t effect_alpha_q8[11] = {
     256u, 282u, 307u, 333u, 358u, 384u, 218u, 179u, 141u, 102u, 64u,
 };
 
 // stock DP2M color mode CMCMs (cm=4..8: Vivid, Neutral, Portrait, Landscape, FOV Classic Blue)
-static const int16_t stock_cmcm_q10[5][9] __attribute__((section(".lv_mcas.stock_cm"))) = {
+static const int16_t stock_cmcm_q10[5][9] = {
     { 1331, -246,  -61,  -41, 1147,  -82,  -20,  -82, 1126 },
     {  911,  112,   20,   26,  974,   24,   31,   11,  983 },
     {  971,   86,  -33,    6, 1015,    3,    7,   62,  983 },
@@ -49,6 +49,14 @@ struct b2y_mcas {
 _Static_assert(sizeof(struct b2y_mcas) == 0x1A8, "b2y_mcas size");
 static struct b2y_mcas mcas_buf __attribute__((aligned(4)));
 
+static struct {
+    uint32_t mat_key;   /* 0x80000000 | (lv_mode << 16) | (packed << 8) | str when valid */
+    uint32_t bcm_key;   /* 0x80000000 | (packed << 8) | str when bcm[] is valid */
+    int16_t  bcm[9];    /* cached blended Q10 CMCM */
+    uint16_t raw_cc[9]; /* cached raw[10..27] from last stock_get_lv_cc{7,n} */
+} cmcm_cache;
+
+__attribute__((minsize))
 void lv_boot_reset(void) {
     /* M_LV_CFG_MODE (stock .bss, zeroed by CRT0 on every boot) is non-zero only if lv_config
      * already ran lv_gamma_hook on this boot; preserve live gamma/MCAS in that race */
@@ -60,6 +68,8 @@ void lv_boot_reset(void) {
     gamma.mcas_magic = 0;
     gamma.mcas_idx = 0xFFu;
     gamma.mcas_str = 0xFFu;
+    cmcm_cache.mat_key = 0u;
+    cmcm_cache.bcm_key = 0u;
     gamma.boot_magic = LV_BOOT_MAGIC;
 }
 
@@ -164,6 +174,7 @@ static inline uint32_t gamma_key(const struct lv_look *l, uint32_t packed, uint3
     return packed | (no_mcas << 8) | (gamma_str(l, packed, no_mcas, str) << 12);
 }
 
+__attribute__((minsize))
 static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_t force) {
     const struct lv_look *l = look_of(packed);
     uint32_t gstr = gamma_str(l, packed, no_mcas, str);
@@ -196,9 +207,12 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
 }
 
 // 0xA0039890: stock programs gamma only on LV mode change (ch 0; GMACTL bit 0 stays clear)
+__attribute__((minsize))
 void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
     (void)ch;
     if (gamma.boot_magic != LV_BOOT_MAGIC) lv_boot_reset();
+    cmcm_cache.mat_key = 0u;
+    cmcm_cache.bcm_key = 0u;
     gamma.magic = GAMMA_MAGIC;
     gamma.lut = lut;
     gamma.sz = sz;
@@ -208,7 +222,10 @@ void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
 HOOK_CALL(M_LV_GAMMA_SITE, lv_gamma_hook, M_B2Y_GAMMA_OLD);
 
 // 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper/effect setters), so tone curve/MCAS/tint follow live
+__attribute__((minsize))
 void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
+    cmcm_cache.mat_key = 0u;
+    cmcm_cache.bcm_key = 0u;
     uint32_t orig_cm = cm;
     uint32_t packed = packed_cm(cm), no_mcas = neg_no_paper(cm), str = lv_effect_str();
     const struct film_info *f = film_of(cm);
@@ -252,6 +269,7 @@ static void lv_cmcm_mul_arm(const int16_t * restrict cm, const uint16_t * restri
     }
 }
 
+__attribute__((noinline, minsize))
 static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint32_t mono) {
     int32_t alpha = (int32_t)effect_alpha_q8[str];
     if (mono) {
@@ -283,15 +301,18 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
 }
 
 // 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
+__attribute__((minsize))
 void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t str = lv_effect_str();
-    const struct lv_look *l = look_of(packed_cm(cm));
+    uint32_t packed = packed_cm(cm);
+    const struct lv_look *l = look_of(packed);
     const int16_t *cmcm_src = 0;
     uint32_t is_mono_cmcm = 0u;
     if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
         if (str && cm >= 4u && cm <= 8u) {
             cmcm_src = stock_cmcm_q10[cm - 4u];
         } else {
+            cmcm_cache.mat_key = 0u;
             stock_lv_cmcm(lv_mode, cm);
             return;
         }
@@ -301,9 +322,11 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
         is_mono_cmcm = (f && f->mono) ? 1u : 0u;
     }
 
+    uint32_t cache_ok = (gamma.boot_magic == LV_BOOT_MAGIC);
+    uint32_t mkey = 0x80000000u | ((lv_mode & 0x7FFFu) << 16) | (packed << 8) | str;
     uint16_t m[14];
-    m[9] = 0x004D; m[10] = 0x0096; m[11] = 0x001D; m[12] = 2u << 8; m[13] = 0;
     if (!cmcm_src) {
+        if (cache_ok && cmcm_cache.mat_key == mkey) return;
         if (str) {
             int32_t alpha = (int32_t)effect_alpha_q8[str];
             int32_t w0 = clamp_i32(38 + ((alpha * ((int32_t)l->cmcm[0] - 38) + 128) >> 8), 0, 128);
@@ -318,16 +341,29 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
             for (int k = 0; k < 9; k++) m[k] = (uint16_t)l->cmcm[k] & 0x0FFFu;
         }
     } else {
-        int16_t bcm[9];
-        if (str) {
-            blend_cmcm_q10(cmcm_src, bcm, str, is_mono_cmcm);
-            cmcm_src = bcm;
-        }
         uint8_t raw[36] __attribute__((aligned(2)));
         if (lv_mode == 7u) stock_get_lv_cc7(raw);
         else stock_get_lv_ccn(raw);
-        lv_cmcm_mul_arm(cmcm_src, (const uint16_t *)(const void *)(raw + 10), m);
+        const uint16_t *cc = (const uint16_t *)(const void *)(raw + 10);
+        if (cache_ok && cmcm_cache.mat_key == mkey) {
+            uint32_t diff = 0u;
+            for (uint32_t k = 0; k < 9u; k++)
+                diff |= (uint32_t)(cc[k] ^ cmcm_cache.raw_cc[k]);
+            if (!diff) return;
+        }
+        if (str) {
+            uint32_t bkey = 0x80000000u | (packed << 8) | str;
+            if (!cache_ok || cmcm_cache.bcm_key != bkey) {
+                blend_cmcm_q10(cmcm_src, cmcm_cache.bcm, str, is_mono_cmcm);
+                if (cache_ok) cmcm_cache.bcm_key = bkey;
+            }
+            cmcm_src = cmcm_cache.bcm;
+        }
+        lv_cmcm_mul_arm(cmcm_src, cc, m);
+        if (cache_ok) memcpy(cmcm_cache.raw_cc, cc, sizeof cmcm_cache.raw_cc);
     }
+    m[9] = 0x004D; m[10] = 0x0096; m[11] = 0x001D; m[12] = 2u << 8; m[13] = 0;
     stock_b2y_set_mat(m);
+    if (cache_ok) cmcm_cache.mat_key = mkey;
 }
 HOOK_CALL(M_LV_CMCM_SITE, lv_cmcm_hook, M_LV_CMCM_OLD);

@@ -2112,6 +2112,106 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 
         m.w8(nv_ce, 0);
     }
+
+    // Rank 5: LV CMCM cache steady-state hits & invalidation across dirty .bss, WB, strength, mode, and hooks
+    {
+        let ccn_live = Rc::new(RefCell::new(ccn));
+        {
+            let live = ccn_live.clone();
+            m.stub_on(b.sym("stock_get_lv_ccn"), move |cpu| {
+                let cc = *live.borrow();
+                let mut raw = vec![0u8; 36];
+                for (k, &v) in cc.iter().enumerate() {
+                    let w = ((v as u16) & 0x0FFF) | 0xA000;
+                    raw[10 + k * 2..12 + k * 2].copy_from_slice(&w.to_be_bytes());
+                }
+                cpu.write_bytes(cpu.r[0], &raw);
+                None
+            });
+        }
+        let gamma_sym = b.sym_info("gamma");
+        let cache_sym = b.sym_info("cmcm_cache");
+        let nv_ce = s.nv_block + 0x10;
+        let exp_cf0 = lv_matrix(&look(cf).cmcm, look(cf).flags, &ccn);
+
+        // 1. Dirty .bss cold boot (boot_magic != LV_BOOT_MAGIC): fake matching cache keys must NOT suppress write
+        m.wr(gamma_sym.va(), &vec![0xFFu8; gamma_sym.size as usize]);
+        m.wr(cache_sym.va(), &vec![0xFFu8; cache_sym.size as usize]);
+        m.w8(nv_ce, 0);
+        r.eq(
+            call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?,
+            vec![LvCall::Mat(exp_cf0)],
+            "LV CMCM cache: dirty .bss cold boot ignores fake cache and writes B2Y matrix",
+        );
+
+        // 2. After lv_boot_reset(), first call populates cache, second identical call skips stock_b2y_set_mat
+        m.call(b.sym("lv_boot_reset"), &[])?;
+        let c1 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        let c2 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        r.eq(
+            (c1, c2),
+            (vec![LvCall::Mat(exp_cf0)], vec![]),
+            "LV CMCM cache: steady-state identical frame skips redundant stock_b2y_set_mat",
+        );
+
+        // 3. Live WB (raw[10..27]) shift invalidates cache and reprograms exact new matrix
+        let ccn_warm = [150i32, -30, 12, -20, 138, -10, 4, -22, 118];
+        *ccn_live.borrow_mut() = ccn_warm;
+        let exp_warm = lv_matrix(&look(cf).cmcm, look(cf).flags, &ccn_warm);
+        let c_wb1 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        let c_wb2 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        r.eq(
+            (c_wb1, c_wb2),
+            (vec![LvCall::Mat(exp_warm)], vec![]),
+            "LV CMCM cache: WB raw[10..27] change invalidates cache then re-caches",
+        );
+
+        // 4. Effect strength change invalidates both bcm and mat caches
+        m.w8(nv_ce, 5);
+        let c_str1 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        let c_str2 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        r.check(
+            c_str1.len() == 1 && c_str1[0] != LvCall::Mat(exp_warm) && c_str2.is_empty(),
+            "LV CMCM cache: NV_CM_EFFECT change invalidates bcm+mat then hits steady state",
+        );
+        m.w8(nv_ce, 0);
+
+        // 5. Stock mode delegation (cm=4..8 at str=0) invalidates mat_key so returning to film reprograms B2Y
+        let c_stock = call_lv(&mut m, "lv_cmcm_hook", &[1, 4])?;
+        let c_back = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        r.eq(
+            (c_stock, c_back),
+            (vec![LvCall::Cmcm(1, 4)], vec![LvCall::Mat(exp_warm)]),
+            "LV CMCM cache: stock delegation invalidates mat_key for clean return to film",
+        );
+
+        // 6. lv_mono_hook and lv_gamma_hook invalidate cache cleanly
+        call_lv(&mut m, "lv_mono_hook", &[1, cf.cm])?;
+        let after_mono = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        m.w8(s.nv_cm, cf.cm as u8);
+        call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?;
+        let after_gamma = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
+        r.eq(
+            (after_mono, after_gamma),
+            (vec![LvCall::Mat(exp_warm)], vec![LvCall::Mat(exp_warm)]),
+            "LV CMCM cache: lv_mono_hook & lv_gamma_hook invalidate cached matrix",
+        );
+
+        // 7. LV_MONO_Q7 skips redundant rewrites once applied, and invalidates on strength change
+        if let Some(mf) = b.catalog.films.iter().find(|f| look(f).flags & LV_MONO_Q7 != 0) {
+            let exp_m0 = lv_matrix(&look(mf).cmcm, look(mf).flags, &ccn_warm);
+            let m1 = call_lv(&mut m, "lv_cmcm_hook", &[1, mf.cm])?;
+            let m2 = call_lv(&mut m, "lv_cmcm_hook", &[1, mf.cm])?;
+            m.w8(nv_ce, 10);
+            let m3 = call_lv(&mut m, "lv_cmcm_hook", &[1, mf.cm])?;
+            let m4 = call_lv(&mut m, "lv_cmcm_hook", &[1, mf.cm])?;
+            m.w8(nv_ce, 0);
+            r.check(
+                m1 == vec![LvCall::Mat(exp_m0)] && m2.is_empty() && m3.len() == 1 && m4.is_empty(),
+                "LV CMCM cache: LV_MONO_Q7 skips steady-state rewrites and invalidates on strength change",
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2183,20 +2283,31 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     { let mut s = st.borrow_mut(); s.0 = 0x15; s.1 = 1; }
 
     let lp = b.sym("lv_planes");
+    let mut tick_ms = 100u32;
+    let bump_tick = |m: &mut Machine, t: &mut u32, delta: u32| {
+        *t = t.wrapping_add(delta);
+        m.w32(s.tick_fallback, *t);
+    };
+    bump_tick(&mut m, &mut tick_ms, 60);
     let k0 = m.call(wget, &[])?;
     st.borrow_mut().2 = 2;
+    bump_tick(&mut m, &mut tick_ms, 60);
     let k_dead = m.call(wget, &[])?;
     st.borrow_mut().2 = 3;
+    bump_tick(&mut m, &mut tick_ms, 60);
     let k_edge = m.call(wget, &[])?;
     st.borrow_mut().2 = 20;
+    bump_tick(&mut m, &mut tick_ms, 60);
     let k_tilt = m.call(wget, &[])?;
     { let mut s = st.borrow_mut(); s.2 = 64; s.3 = 0; }
+    bump_tick(&mut m, &mut tick_ms, 60);
     let k_port = m.call(wget, &[])?;
     r.check(
         k0 == k_dead && k_edge != k0 && k_tilt != k0 && ((k_port >> 8) & 1) == 1,
         "grid_widget_get tilt: deadband |slope|<=2 matches green level, landscape vs portrait",
     );
     { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
+    bump_tick(&mut m, &mut tick_ms, 60);
 
     let mut fkeys = Vec::new();
     let mut fexp = Vec::new();
@@ -2246,22 +2357,43 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     };
 
     { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
+    bump_tick(&mut m, &mut tick_ms, 60);
     draw(&mut m, 7)?;
     r.check(px(&m, 212, 211) == 0x1F3E && px(&m, 319, 211) == 0x1F3E && px(&m, 10, 10) == 0, "grid 7 level: green horizon & center tick");
     { let mut s = st.borrow_mut(); s.2 = 20; s.5 = 0; }
+    bump_tick(&mut m, &mut tick_ms, 60);
     let _ = m.call(wget, &[])?;
     draw(&mut m, 7)?;
+    // immediate post-draw widget poll within < 60ms must NOT perform another I2C accel read
+    bump_tick(&mut m, &mut tick_ms, 10);
+    let _ = m.call(wget, &[])?;
     r.check(
         px(&m, 212, 211) == 0xFFFE && st.borrow().5 == 1,
         "grid 7 tilted: white horizon & grid_widget_get -> grid_draw_hook shares single I2C accel read",
     );
+    // ±1 Q6 hysteresis holds slope steady on 1-LSB jitter; exact 0 snaps immediately to green
+    { let mut s = st.borrow_mut(); s.2 = 21; } // slope 20 -> 21 (+1 Q6)
+    bump_tick(&mut m, &mut tick_ms, 60);
+    let k_hyst = m.call(wget, &[])?;
+    { let mut s = st.borrow_mut(); s.2 = 20; }
+    bump_tick(&mut m, &mut tick_ms, 60);
+    let k_base = m.call(wget, &[])?;
+    { let mut s = st.borrow_mut(); s.2 = 0; } // exact 0 snaps immediately
+    bump_tick(&mut m, &mut tick_ms, 60);
+    let k_zero = m.call(wget, &[])?;
+    r.check(
+        k_hyst == k_base && k_zero != k_base,
+        "grid 7 tilt hysteresis: ±1 Q6 jitter holds slope while exact 0 snaps immediately",
+    );
     { let mut s = st.borrow_mut(); s.2 = 64; s.3 = 0; }
+    bump_tick(&mut m, &mut tick_ms, 60);
     draw(&mut m, 7)?;
     r.check(
         px(&m, 319, 112) == 0x1F3E && px(&m, 212, 211) == 0,
         "grid 7 portrait: vertical end-cap & landscape wings cleared",
     );
     { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
+    bump_tick(&mut m, &mut tick_ms, 60);
     draw(&mut m, 7)?;
     r.check(
         px(&m, 212, 211) == 0x1F3E && px(&m, 319, 112) == 0 && px(&m, 319, 300) == 0,
@@ -2699,6 +2831,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         format!("Single Hi zebra 2x-unrolled A/B block-pair combinations & odd-column isolation; first diff {:?}", ab_got.iter().zip(&ab_exp).position(|(g, e)| g != e)),
     );
 
+    m.call(b.sym("hud_qs_clear"), &[])?;
     let mut hi_grid_bad = Vec::new();
     for (lvl, thresh) in [(0u8, 242u8), (1, 230), (2, 252)] {
         m.w8(zebralvl_addr, lvl);
@@ -2967,6 +3100,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         );
     }
 
+    m.call(b.sym("hud_qs_clear"), &[])?;
     m.wr(yv, &patterned_y);
     draw(&mut m, 17)?;
     let mut got = vec![0u8; 640 * 424 * 2];
@@ -3270,6 +3404,133 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     m.stub_on(b.sym("stock_disp_init"), |_| None);
     m.call(b.sym("labels_boot"), &[])?;
     r.eq(m.cpu.r8(prev_grid_addr), 0xFF, "labels_boot resets HUD prev_grid to 0xFF");
+
+    // Rank 3 & 6: sparse row-band clearing leaves zero stale ghost pixels when highlights/edges move or vanish,
+    // skips DMA on empty zebra frames, handles dirty .bss cleanly, and uses tight landscape level clear bands
+    {
+        let mut ms = Machine::new(&b.img, 0);
+        ms.load_nv_defaults();
+        let fills: Rc<RefCell<Vec<[u16; 4]>>> = Rc::new(RefCell::new(Vec::new()));
+        let flushes: Rc<RefCell<Vec<[i32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
+        ms.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
+        ms.stub_on(b.sym("stock_lv_active"), |_| Some(1));
+        let ax = Rc::new(std::cell::Cell::new(0i8));
+        { let ax = ax.clone(); ms.stub_on(b.sym("stock_accel_x"), move |_| Some(ax.get() as u8 as u32)); }
+        ms.stub_on(b.sym("stock_accel_y"), |_| Some(64));
+        {
+            let fills_c = fills.clone();
+            ms.watch(b.sym("stock_fill_rect"), move |cpu| {
+                let p = cpu.r[0];
+                fills_c.borrow_mut().push([cpu.r16_be(p), cpu.r16_be(p + 2), cpu.r16_be(p + 4), cpu.r16_be(p + 6)]);
+            });
+        }
+        {
+            let flushes_c = flushes.clone();
+            ms.watch(b.sym("stock_flush_rect"), move |cpu| {
+                flushes_c.borrow_mut().push([cpu.r[0] as i32, cpu.r[1] as i32, cpu.r[2] as i32, cpu.r[3] as i32]);
+            });
+        }
+        ms.wr(lp, &lp_init);
+
+        // Poison hud .bss to simulate dirty cold boot before first draw
+        let hud_sym = b.sym_info("hud");
+        ms.wr(hud_sym.va(), &vec![0xFFu8; hud_sym.size as usize]);
+
+        // 1. Zebras (mode 13): top band -> bottom band -> vanish -> stay empty (0 DMA)
+        let mut z_top = vec![80u8; 640 * 424];
+        for y in 40..80usize { z_top[y * 640 + 100..y * 640 + 200].fill(252); }
+        let mut z_bot = vec![80u8; 640 * 424];
+        for y in 300..340usize { z_bot[y * 640 + 200..y * 640 + 300].fill(252); }
+        let z_empty = vec![80u8; 640 * 424];
+
+        ms.w8(s.nv_grid, 13);
+        ms.wr(yv, &z_top);
+        ms.call(gdraw, &[SCRATCH])?;
+        fills.borrow_mut().clear();
+        flushes.borrow_mut().clear();
+        ms.wr(yv, &z_bot);
+        ms.call(gdraw, &[SCRATCH])?;
+        let top_clean = ms.rd(stock::ARGB_FB + (40 * 640 * 2) as u32, 40 * 640 * 2).iter().all(|&v| v == 0);
+        let bot_active = ms.rd(stock::ARGB_FB + (300 * 640 * 2) as u32, 40 * 640 * 2).iter().any(|&v| v != 0);
+        let z_move_band_ok = fills.borrow().as_slice() == [[0, 40, 640, 40]]
+            && flushes.borrow().last() == Some(&[0, 40, 640, 340])
+            && flushes.borrow().iter().all(|f| f[1] >= 40 && f[3] <= 340);
+
+        fills.borrow_mut().clear();
+        flushes.borrow_mut().clear();
+        ms.wr(yv, &z_empty);
+        ms.call(gdraw, &[SCRATCH])?;
+        let vanish_clean = ms.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&v| v == 0);
+        let z_vanish_band_ok = fills.borrow().as_slice() == [[0, 300, 640, 40]]
+            && flushes.borrow().last() == Some(&[0, 300, 640, 340])
+            && flushes.borrow().iter().all(|f| f[1] >= 300 && f[3] <= 340);
+
+        fills.borrow_mut().clear();
+        flushes.borrow_mut().clear();
+        ms.call(gdraw, &[SCRATCH])?;
+        let z_idle_zero_dma = fills.borrow().is_empty() && flushes.borrow().is_empty();
+        r.check(
+            top_clean && bot_active && z_move_band_ok && vanish_clean && z_vanish_band_ok && z_idle_zero_dma,
+            "Zebras sparse row-band: moving/vanishing highlights leave zero ghosts & empty frames issue 0 ARGB DMA",
+        );
+
+        // 2. Peaking (mode 11): upper edge band -> lower edge band -> flat scene (0 ghosts)
+        let mut p_hi = vec![80u8; 640 * 424];
+        for y in 60..96usize { p_hi[y * 640 + 160..y * 640 + 200].fill(220); }
+        let mut p_lo = vec![80u8; 640 * 424];
+        for y in 280..316usize { p_lo[y * 640 + 320..y * 640 + 360].fill(220); }
+        ms.w8(s.nv_grid, 11);
+        ms.wr(yv, &p_hi);
+        ms.call(gdraw, &[SCRATCH])?;
+        fills.borrow_mut().clear();
+        ms.wr(yv, &p_lo);
+        ms.call(gdraw, &[SCRATCH])?;
+        let p_hi_clean = ms.rd(stock::ARGB_FB + (56 * 640 * 2) as u32, 44 * 640 * 2).iter().all(|&v| v == 0);
+        let p_lo_active = ms.rd(stock::ARGB_FB + (280 * 640 * 2) as u32, 36 * 640 * 2).iter().any(|&v| v != 0);
+        let p_sparse_clr = fills.borrow().len() == 1 && fills.borrow()[0][3] < 100;
+        ms.wr(yv, &z_empty);
+        ms.call(gdraw, &[SCRATCH])?;
+        let p_vanish_clean = ms.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&v| v == 0);
+        r.check(
+            p_hi_clean && p_lo_active && p_sparse_clr && p_vanish_clean,
+            "Peaking sparse row-band: moving/vanishing edges leave zero ghosts with clipped DMA clear",
+        );
+
+        // 3. False Color (mode 17): top zone -> bottom zone -> vanish (only legend 114..310 remains)
+        let mut fc_top = vec![80u8; 640 * 424];
+        for y in 20..44usize { fc_top[y * 640 + 40..y * 640 + 120].fill(252); }
+        let mut fc_bot = vec![80u8; 640 * 424];
+        for y in 360..384usize { fc_bot[y * 640 + 40..y * 640 + 120].fill(252); }
+        ms.w8(s.nv_grid, 17);
+        ms.wr(yv, &fc_top);
+        ms.call(gdraw, &[SCRATCH])?;
+        ms.wr(yv, &fc_bot);
+        ms.call(gdraw, &[SCRATCH])?;
+        let fc_top_clean = ms.rd(stock::ARGB_FB + (20 * 640 * 2) as u32, 24 * 640 * 2).iter().all(|&v| v == 0);
+        let fc_bot_active = ms.rd(stock::ARGB_FB + (360 * 640 * 2) as u32, 24 * 640 * 2).iter().any(|&v| v != 0);
+        ms.wr(yv, &z_empty);
+        ms.call(gdraw, &[SCRATCH])?;
+        let fc_bot_clean = ms.rd(stock::ARGB_FB + (360 * 640 * 2) as u32, 24 * 640 * 2).iter().all(|&v| v == 0);
+        let fc_legend_ok = ms.u16(stock::ARGB_FB + ((124 * 640 + 626) * 2) as u32) == 0xF11F;
+        r.check(
+            fc_top_clean && fc_bot_active && fc_bot_clean && fc_legend_ok,
+            "False Color sparse row-band: moving/vanishing zones leave zero ghosts & preserve IRE legend",
+        );
+
+        // 4. Landscape level (mode 7): tight [lvl_y0, lvl_y1) flush band near level (11 rows vs 114)
+        ms.w8(s.nv_grid, 7);
+        ms.w32(s.tick_fallback, 500);
+        ax.set(0);
+        ms.call(gdraw, &[SCRATCH])?;
+        flushes.borrow_mut().clear();
+        ms.w32(s.tick_fallback, 600);
+        ax.set(3); // small tilt: reach = (70*3 + 63) >> 6 = 4 -> [206, 219)
+        ms.call(gdraw, &[SCRATCH])?;
+        r.check(
+            flushes.borrow().len() == 1 && flushes.borrow()[0] == [208, 206, 432, 219],
+            format!("Landscape level tight clear/flush band near level: got {:?}", flushes.borrow()),
+        );
+    }
     Ok(())
 }
 
@@ -3843,6 +4104,7 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut preview_ok = true;
     for id in [0x06u32, 0x09, 0x0A, 0x0B, 0x0C, grid_qs, 0x320, 0x32B] {
         m.w32(qs1_up, id);
+        m.call(qopen, &[])?; // start from overview so hkey transition triggers initial clear + dpad bar
         *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
         m.call(qkey, &[0x40])?; // DialRight -> clears overview
         m.call(qdraw, &[])?;
@@ -3852,6 +4114,23 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
         preview_ok &= c.0 == 1 && c.1 == 0 && bar_ok && c.3 >= 4 && rect_ok;
     }
     r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items with borderless right-edge guide");
+
+    // 2b. Rank 2: repeated dial turns on the same (bank, slot) skip stock_osd_clear & qs_draw_dpad_bar
+    let mut dial_skip_ok = true;
+    for id in [0x09u32, 0x32B] {
+        m.w32(qs1_up, id);
+        m.call(qopen, &[])?;
+        m.call(qkey, &[0x40])?;
+        m.call(qdraw, &[])?; // initial hide: clears OSD + draws dpad bar
+        *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
+        m.call(qkey, &[0x40])?; // second dial click on same (bank, slot)
+        m.call(qdraw, &[])?;
+        let c = *st.borrow();
+        let bar_ok = if id == 0x32B { c.2 == 0 && c.6 == 1 } else { c.2 == 1 && c.6 == 0 };
+        let rect_ok = if id == 0x32B { c.4 == 19 } else { c.4 == 8 }; // no right-edge accent bar redraw
+        dial_skip_ok &= c.0 == 0 && c.1 == 0 && bar_ok && rect_ok;
+    }
+    r.check(dial_skip_ok, "qs_draw_hook subsequent dial turns skip full OSD clear & dpad bar (bottom strip only)");
 
     let mut non_preview_ok = true;
     for id in [0x01u32, 0x03, 0x04, 0x07, 0x08, 0x321, 0x325, 0x32A] {

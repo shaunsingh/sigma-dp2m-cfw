@@ -1753,3 +1753,98 @@ fn cold_boot_warm_gold_nvram_safety() {
     );
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }
+
+#[test]
+fn lv_perf_qs_dial_visual_equivalence_and_hud_sparse_clear() {
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
+
+    // 1. QS dial turns (Rank 2): rapid multi-detent dial turns must produce byte-for-byte
+    //    identical 640x480 OSD output to a fresh overview -> single dial turn landing on the same value
+    cam.press(Key::Qs);
+    cam.press(Key::Qs); // QS2 (Down = Color Mode)
+    cam.press(Key::Down);
+    cam.press(Key::DialRight); // click 1: hides overview + draws dpad bar + bottom strip
+    cam.press(Key::DialRight); // click 2: skips stock_osd_clear + dpad bar (bottom strip only)
+    let cm_after_2 = cam.color_mode();
+    let osd_fast = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H].to_vec();
+
+    // Restore overview via idle timeout, step back 1 via DialLeft -> overview -> DialRight to exact same cm
+    cam.advance_ms(1_900);
+    let osd_restored_nz = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424]
+        .iter()
+        .filter(|&&b| b != 0)
+        .count();
+    assert!(osd_restored_nz > 50_000, "QS 1.9s idle must restore full overview after fast dial turns");
+    cam.press(Key::DialLeft); // hide + step back 1
+    cam.advance_ms(1_900); // restore full overview again
+    cam.press(Key::DialRight); // fresh overview -> hide landing on cm_after_2
+    assert_eq!(cam.color_mode(), cm_after_2);
+    let osd_fresh = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H].to_vec();
+    assert_eq!(
+        osd_fast, osd_fresh,
+        "fast QS dial turn (skipping full OSD clear & dpad bar) must produce pixel-exact 640x480 OSD"
+    );
+
+    // Same visual equivalence check on QS3 Color Effect slider (MENU_CM_EFFECT)
+    cam.press(Key::Qs); // QS3 (Up = Color Effect)
+    cam.press(Key::Up);
+    cam.press(Key::DialRight); // +1
+    cam.press(Key::DialRight); // +2 (fast path)
+    let osd_eff_fast = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H].to_vec();
+    cam.advance_ms(1_900);
+    cam.press(Key::DialLeft); // +1
+    cam.advance_ms(1_900);
+    cam.press(Key::DialRight); // +2 (fresh hide path)
+    let osd_eff_fresh = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H].to_vec();
+    assert_eq!(
+        osd_eff_fast, osd_eff_fresh,
+        "fast QS Color Effect slider dial turn must produce pixel-exact 640x480 OSD"
+    );
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 2. Sparse row-band HUD clearing (Rank 3): moving & vanishing highlights/edges leave 0 ghost pixels
+    let make_scene = |row_range: Option<std::ops::Range<usize>>, col_range: std::ops::Range<usize>, val: u8| {
+        let mut rgba = vec![80u8; LCD_W * 424 * 4];
+        for y in 0..424usize {
+            let active = row_range.as_ref().is_some_and(|r| r.contains(&y));
+            for x in 0..LCD_W {
+                let i = (y * LCD_W + x) * 4;
+                let v = if active && col_range.contains(&x) { val } else { 80 };
+                rgba[i] = v;
+                rgba[i + 1] = v;
+                rgba[i + 2] = v;
+                rgba[i + 3] = 255;
+            }
+        }
+        rgba
+    };
+    let top_bright = make_scene(Some(40..84), 120..240, 255);
+    let bot_bright = make_scene(Some(300..344), 320..440, 255);
+    let flat_mid = make_scene(None, 0..0, 80);
+
+    for (grid, name) in [(13u32, "Zebras"), (11u32, "Peaking"), (17u32, "False Color")] {
+        cam.set_scene_rgba(&top_bright, LCD_W, 424);
+        cam.set_grid_mode(grid);
+        cam.tick();
+        cam.set_scene_rgba(&bot_bright, LCD_W, 424);
+        cam.tick();
+        let argb_moved = &cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * 424 * 2];
+        // Rows 40..84 (outside center AF bracket & right-edge FC legend) must have zero ghost pixels
+        let top_ghosts = (40..84usize)
+            .map(|y| argb_moved[(y * LCD_W + 100) * 2..(y * LCD_W + 260) * 2].iter().filter(|&&b| b != 0).count())
+            .sum::<usize>();
+        assert_eq!(top_ghosts, 0, "{name}: stale ghost pixels left in old top band after highlight moved");
+
+        cam.set_scene_rgba(&flat_mid, LCD_W, 424);
+        cam.tick();
+        let argb_flat = &cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * 424 * 2];
+        let bot_ghosts = (300..344usize)
+            .map(|y| argb_flat[(y * LCD_W + 300) * 2..(y * LCD_W + 460) * 2].iter().filter(|&&b| b != 0).count())
+            .sum::<usize>();
+        assert_eq!(bot_ghosts, 0, "{name}: stale ghost pixels left in bottom band after highlight vanished");
+    }
+    cam.set_grid_mode(0);
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}

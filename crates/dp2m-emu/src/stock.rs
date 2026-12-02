@@ -34,6 +34,7 @@ pub const MENU_PEAKSENS: u32 = 0x128;
 pub const MENU_ZEBRALVL: u32 = 0x129;
 pub const MENU_SAVED_CROP: u32 = 0x12A;
 pub const MENU_CM_EFFECT: u32 = 0x12B;
+pub const MENU_BW_ISO_MAX: u32 = 0x12C;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -92,6 +93,7 @@ pub struct StockMap {
     pub nv_peaksens: u32,
     pub nv_zebralvl: u32,
     pub nv_saved_crop: u32,
+    pub nv_bw_auto_iso_max: u32,
     pub nv_display_mode: u32,
     pub nv_expo: u32,
     pub nv_cur: u32,
@@ -295,6 +297,7 @@ pub struct StockMap {
     pub labels_boot_site: u32,
     pub itcm_swi12_src: u32,
     pub set_auto_iso_min: u32,
+    pub set_auto_iso_max: u32,
     pub iso_next_1ev_up: u32,
     pub update_d2_rows: u32,
     pub update_d3_rows: u32,
@@ -693,6 +696,7 @@ pub static DP1M: StockMap = StockMap {
     nv_peaksens: 0xA093_9CF9,
     nv_zebralvl: 0xA093_9CFA,
     nv_saved_crop: 0xA093_9CFB,
+    nv_bw_auto_iso_max: 0xA093_9CFE,
     nv_display_mode: 0xA093_9D00,
     nv_expo: 0xA093_9D14,
     nv_cur: 0xA093_9D28,
@@ -896,6 +900,7 @@ pub static DP1M: StockMap = StockMap {
     labels_boot_site: 0xA016_8BD6,
     itcm_swi12_src: 0xA07F_C620,
     set_auto_iso_min: 0xA016_F792,
+    set_auto_iso_max: 0xA016_F73A,
     iso_next_1ev_up: 0xA003_F51E,
     update_d2_rows: 0xA004_B864,
     update_d3_rows: 0xA004_CE1C,
@@ -1096,6 +1101,7 @@ pub static DP2M: StockMap = StockMap {
     nv_peaksens: 0xA093_9691,
     nv_zebralvl: 0xA093_9692,
     nv_saved_crop: 0xA093_9693,
+    nv_bw_auto_iso_max: 0xA093_9696,
     nv_display_mode: 0xA093_9698,
     nv_expo: 0xA093_96AC,
     nv_cur: 0xA093_96C0,
@@ -1299,6 +1305,7 @@ pub static DP2M: StockMap = StockMap {
     labels_boot_site: 0xA016_89BE,
     itcm_swi12_src: 0xA07F_BED0,
     set_auto_iso_min: 0xA016_F572,
+    set_auto_iso_max: 0xA016_F51A,
     iso_next_1ev_up: 0xA003_F30A,
     update_d2_rows: 0xA004_B650,
     update_d3_rows: 0xA004_CC08,
@@ -1499,6 +1506,7 @@ pub static DP3M: StockMap = StockMap {
     nv_peaksens: 0xA093_C319,
     nv_zebralvl: 0xA093_C31A,
     nv_saved_crop: 0xA093_C31B,
+    nv_bw_auto_iso_max: 0xA093_C31E,
     nv_display_mode: 0xA093_C320,
     nv_expo: 0xA093_C334,
     nv_cur: 0xA093_C348,
@@ -1702,6 +1710,7 @@ pub static DP3M: StockMap = StockMap {
     labels_boot_site: 0xA016_8F22,
     itcm_swi12_src: 0xA07F_CA00,
     set_auto_iso_min: 0xA016_FADE,
+    set_auto_iso_max: 0xA016_FA86,
     iso_next_1ev_up: 0xA003_F81A,
     update_d2_rows: 0xA004_BB60,
     update_d3_rows: 0xA004_D114,

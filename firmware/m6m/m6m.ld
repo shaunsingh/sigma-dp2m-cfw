@@ -8,6 +8,7 @@ SECTIONS {
   .applet : {
     */applet.o(.text .text.*)
     */applet.o(.rodata .rodata.* .data .data.*)
+    *(.applet.text .applet.text.*)
     *(.applet.menu .applet.menu.*)
   } > APPLET
 

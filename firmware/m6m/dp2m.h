@@ -80,6 +80,10 @@ uint32_t stock_get_expo_sub(void);
 uint32_t stock_mf_spot_active(void);
 void stock_lv_ev_notify(void);
 void stock_ae_solve_ui(void);
+uint32_t stock_get_auto_iso_max_ui(void);
+uint32_t stock_ae_map_iso_idx(uint32_t ui_idx);
+void stock_ae_set_auto_iso_min(uint32_t ae_idx);
+void stock_ae_set_auto_iso_max(uint32_t ae_idx);
 int32_t stock_timer_start(uint32_t id, uint32_t flag, uint32_t mode, uint32_t *out, uint32_t timeout); /* ARM */
 uint32_t stock_ev_steps_f32(int32_t steps);
 struct ycc_desc { uint16_t w, h, stride, align_w; uint32_t y, cb, cr; };
@@ -137,7 +141,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define REG16(a) (*(volatile uint16_t *)(a))
 #define REG32(a) (*(volatile uint32_t *)(a))
 
-/* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x12..+0x13 unused */
+/* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x13 unused */
 #define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
@@ -151,9 +155,10 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
-#define NV_DUOTONE_PAL (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_QS_SLOTS_OFF 0x108u              /* 8 big-endian u32 QS slot assignments */
-#define ROM_QS_SLOTS    (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
+#define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
+#define NV_BW_AUTO_ISO_MAX (M_NV_BLOCK + 0x12u) /* 0 = Off (Same), 1..6 = ISO 200..6400 (AE idx 3*v+2) */
+#define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
+#define ROM_QS_SLOTS       (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
 #define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu) /* stock MF magnification active flag */
 #define DP2M_RLS_STATE M_RLS_STATE
@@ -217,6 +222,8 @@ extern const uint32_t dp2m_qs_slot_gs[8][2];
 uint32_t packed_cm(uint32_t cm);
 uint32_t paper_auto_off(void);
 const struct menu_row *menu_lookup(uint32_t id);
+uint32_t bw_iso_eff_max(uint32_t color_max_ae, uint32_t min_ae);
+void bw_iso_sync(void);
 
 /* build-time patches: verified against `expect` then applied by the builder */
 struct dp2m_hook {

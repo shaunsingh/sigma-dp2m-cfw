@@ -560,7 +560,11 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             continue;
         }
         let before = m.rd(s.nv_block, stock::NV_LEN);
-        m.cpu.start_write_log(&[STACK, s.lv_dirty]);
+        if name == "bw_iso_max" {
+            m.cpu.start_write_log(&[STACK, s.lv_dirty, (s.ae_state + 0x21, s.ae_state + 0x22)]);
+        } else {
+            m.cpu.start_write_log(&[STACK, s.lv_dirty]);
+        }
         m.call(put, &[*vs.last().unwrap()])?;
         let log = m.cpu.stop_write_log();
         let after = m.rd(s.nv_block, stock::NV_LEN);
@@ -4064,6 +4068,179 @@ fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Result<(), Stri
     Ok(())
 }
 
+fn check_bw_auto_iso_max(b: &Build, r: &mut Report) -> Result<(), String> {
+    use std::cell::Cell;
+    let s = b.img.stock();
+    if !b.syms.contains_key("bw_iso_eff_max") {
+        return Ok(());
+    }
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+
+    // 1. Auto ISO Settings menu structure & B&W Upper Limit submenu rows
+    let auto_tbl = m.menu_table(s.menu_iso_auto)?;
+    let auto_ids: Vec<u32> = read_rows_mach(&m, auto_tbl, 8).into_iter().map(|row| row.id()).collect();
+    r.eq(
+        auto_ids,
+        vec![s.menu_iso_min, s.menu_iso_max, stock::MENU_BW_ISO_MAX, stock::MENU_MINSHUTTER],
+        "Auto ISO Settings contains [Lower limit, Upper limit, B&W Upper Limit (0x12C), Min Shutter]",
+    );
+    let bw_tbl = m.menu_table(stock::MENU_BW_ISO_MAX)?;
+    let bw_rows = read_rows_mach(&m, bw_tbl, 12);
+    let bw_vals: Vec<u32> = bw_rows.iter().map(|row| row.value()).collect();
+    let bw_sids: Vec<u32> = bw_rows.iter().skip(1).map(|row| row.sid()).collect();
+    r.eq(
+        (bw_vals, bw_sids),
+        (vec![0, 1, 2, 3, 4, 5, 6], vec![57, 60, 63, 66, 69, 72]),
+        "B&W Upper Limit (0x12C): 0=Off(Same), 1..6=ISO 200..6400 (stock SIDs 57..72)",
+    );
+    r.eq(
+        b.img.u8(s.nv_defaults + 0x12),
+        0,
+        "stock NV_DEFAULTS + 0x12 (NV_BW_AUTO_ISO_MAX) defaults to 0 (Off)",
+    );
+
+    // Discover first Color film, first B&W Silver film, and DuoTone film from dp2m_films
+    let n_films = b.img.u32(b.sym("dp2m_film_count"));
+    let films_va = b.sym("dp2m_films");
+    let mut color_film_cm = 9u32;
+    let mut bw_film_cm = 0u32;
+    let mut duotone_cm = 0u32;
+    for i in 0..n_films {
+        let cls = b.img.u8(films_va + i * 4 + 1);
+        let mono = b.img.u8(films_va + i * 4 + 3);
+        let cm = 9 + i;
+        if cls == 1 && mono == 0 && color_film_cm == 9 {
+            color_film_cm = cm;
+        }
+        if cls == 2 && mono == 1 && bw_film_cm == 0 {
+            bw_film_cm = cm;
+        }
+        if cls == 4 && mono == 1 && duotone_cm == 0 {
+            duotone_cm = cm;
+        }
+    }
+
+    // 2. Native AE solver in dim light (BV 1.0 EV, A mode, Auto ISO)
+    let bv = Rc::new(Cell::new(1i32 << 16));
+    {
+        let bv_c = bv.clone();
+        m.stub_on(s.ae_sensor_ev100, move |_| Some(bv_c.get() as u32));
+    }
+    m.load_nv_defaults();
+    m.w8(s.flash_state, 1);
+    m.call(s.ae_enable_lv_meter, &[1, 1])?;
+
+    let setup_ae = |mach: &mut Machine, min_ui: u8, color_max_ui: u8, bw_opt: u8, cm: u32| -> Result<(i32, u8, u8), String> {
+        mach.w8(s.nv_iso_step, 1);
+        mach.w8(s.nv_iso, 0);
+        mach.w8(s.nv_minshutter, 0);
+        mach.w8(s.nv_auto_iso_min, min_ui);
+        mach.w8(s.nv_auto_iso_max, color_max_ui);
+        mach.w8(s.nv_bw_auto_iso_max, bw_opt);
+        mach.call(s.set_cm, &[cm])?;
+        mach.call(s.set_auto_iso_max, &[color_max_ui as u32])?;
+        mach.call(s.set_auto_iso_min, &[min_ui as u32])?;
+        mach.call(s.ae_set_mode, &[2])?; // A mode
+        mach.call(s.ae_set_iso_step, &[1])?;
+        mach.call(s.ae_sync_iso, &[0])?;
+        mach.call(s.ae_sync_av, &[])?;
+        mach.call(s.ae_sync_tv, &[])?;
+        mach.call(s.ae_sync_ev, &[9])?;
+        mach.call(s.ae_solve_ui, &[])?;
+        let sv_round = (mach.u32(s.ae_state + 0x10) as i32) & !0xFF;
+        let committed = mach.call(s.get_committed_iso, &[])? as u8;
+        let ae_max = mach.u8(s.ae_state + 0x21);
+        Ok((sv_round, committed, ae_max))
+    };
+
+    // 2a. Off (default): Color & B&W both cap at Color Upper Limit (ISO 400 -> idx 8, Sv 7.0)
+    let off_std = setup_ae(&mut m, 2, 8, 0, 0)?;
+    let off_mono = setup_ae(&mut m, 2, 8, 0, 7)?;
+    let off_bwf = setup_ae(&mut m, 2, 8, 0, bw_film_cm)?;
+    r.eq(
+        (off_std, off_mono, off_bwf),
+        ((0x70000, 8, 8), (0x70000, 8, 8), (0x70000, 8, 8)),
+        "B&W Upper Limit=Off: Standard, Monochrome, and B&W film all cap at Color max (ISO 400)",
+    );
+
+    // 2b. Opted in (5 = ISO 3200 -> idx 17, Sv 10.0), Color Max = ISO 400 (idx 8)
+    let c_std = setup_ae(&mut m, 2, 8, 5, 0)?;
+    let c_neg = setup_ae(&mut m, 2, 8, 5, color_film_cm)?;
+    let b_mono = setup_ae(&mut m, 2, 8, 5, 7)?;
+    let b_film = setup_ae(&mut m, 2, 8, 5, bw_film_cm)?;
+    let b_duo = setup_ae(&mut m, 2, 8, 5, duotone_cm)?;
+    // Switch back to Standard via set_cm alone (without re-calling set_auto_iso_max)
+    m.call(s.set_cm, &[0])?;
+    let ae_max_after_back = m.u8(s.ae_state + 0x21);
+    m.call(s.ae_solve_ui, &[])?;
+    let back_idx = m.call(s.get_committed_iso, &[])? as u8;
+    let color_nv_intact = m.u8(s.nv_auto_iso_max);
+    let color_ui_intact = m.call(s.get_auto_iso_max_ui, &[])?;
+    r.eq(
+        (c_std, c_neg, b_mono, b_film, b_duo),
+        ((0x70000, 8, 8), (0x70000, 8, 8), (0xA0000, 17, 17), (0xA0000, 17, 17), (0xA0000, 17, 17)),
+        "B&W Upper Limit=ISO 3200: Color modes cap at 400; Mono/B&W film/DuoTone jump to 3200",
+    );
+    r.eq(
+        (ae_max_after_back, back_idx, color_nv_intact, color_ui_intact),
+        (8, 8, 8, 8),
+        "Switching B&W -> Color via set_cm restores AE max=400 and preserves NV_AUTO_ISO_MAX=400",
+    );
+
+    // 2c. All 6 B&W Upper Limit stops (1..=6 -> ISO 200..6400 -> idx 5,8,11,14,17,20)
+    let mut stop_bad = Vec::new();
+    for v in 1u8..=6 {
+        let exp_idx = v * 3 + 2;
+        let exp_sv = ((v as i32) + 5) << 16;
+        let (sv, idx, ae_max) = setup_ae(&mut m, 2, 8, v, 7)?;
+        if (sv, idx, ae_max) != (exp_sv, exp_idx, exp_idx) {
+            stop_bad.push((v, sv, idx, ae_max));
+        }
+    }
+    r.eq(stop_bad, vec![], "B&W Upper Limit 1..=6 map cleanly to ISO 200..6400 (idx 5..20)");
+
+    // 2d. Safety clamp: B&W Upper Limit (ISO 200 = idx 5) < Auto ISO Min (ISO 400 = idx 8)
+    let clamped = setup_ae(&mut m, 8, 14, 1, 7)?;
+    // Lower Auto ISO Min back to ISO 100 (idx 2): AE max must auto-restore to ISO 200 (idx 5)
+    m.call(s.set_auto_iso_min, &[2])?;
+    let ae_max_unclamped = m.u8(s.ae_state + 0x21);
+    m.call(s.ae_solve_ui, &[])?;
+    let unclamped_idx = m.call(s.get_committed_iso, &[])? as u8;
+    r.eq(
+        (clamped, ae_max_unclamped, unclamped_idx),
+        ((0x70000, 8, 8), 5, 5),
+        "B&W Upper Limit < Min safely clamps to Min (400) and restores 200 when Min drops to 100",
+    );
+
+    // 2e. Editing Color Upper Limit while in B&W saves NV_AUTO_ISO_MAX without clobbering active B&W max
+    let _ = setup_ae(&mut m, 2, 8, 5, 7)?; // Mono, Color=400, B&W=3200
+    m.call(s.set_auto_iso_max, &[11])?; // Change Color Upper Limit to ISO 800 while in Mono
+    let nv_after = m.u8(s.nv_auto_iso_max);
+    let ae_still_bw = m.u8(s.ae_state + 0x21);
+    m.call(s.set_cm, &[0])?; // Switch to Color -> must immediately adopt new Color max (ISO 800)
+    let ae_new_color = m.u8(s.ae_state + 0x21);
+    r.eq(
+        (nv_after, ae_still_bw, ae_new_color),
+        (11, 17, 11),
+        "Editing Color Upper Limit in B&W updates NV_AUTO_ISO_MAX (800), keeps B&W (3200), applies on Color return",
+    );
+
+    // 2f. Corrupt NVRAM (0xFF, 7, 200) sanitizes to Off (0) and uses Color Upper Limit
+    let mut oob_bad = Vec::new();
+    for bad in [7u8, 200, 0xFF] {
+        let (sv, idx, ae_max) = setup_ae(&mut m, 2, 8, bad, 7)?;
+        let got = m.call(b.sym("nv_get_bw_iso_max"), &[])?;
+        if (got, sv, idx, ae_max) != (0, 0x70000, 8, 8) {
+            oob_bad.push((bad, got, sv, idx, ae_max));
+        }
+    }
+    r.eq(oob_bad, vec![], "Corrupt NV_BW_AUTO_ISO_MAX (7, 200, 0xFF) sanitizes to Off (Color max 400)");
+
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -4074,6 +4251,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_bracketing(b, r)?;
     check_min_shutter(b, r, addrs["minshutter"])?;
     check_auto_iso50(b, r)?;
+    check_bw_auto_iso_max(b, r)?;
     check_ipc(b, r, &addrs)?;
     check_makernote(b, r)?;
     check_exif_dims(b, r)?;

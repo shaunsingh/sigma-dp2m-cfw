@@ -252,6 +252,69 @@ NV_SETTING(zebralvl, NV_ZEBRALVL, 3u, (void)0)
 NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
 
+#define APPLET_TEXT __attribute__((section(".applet.text")))
+#define LV_TEXT     __attribute__((section(".lv_text")))
+
+static APPLET_TEXT uint32_t is_bw_cm(uint32_t cm) {
+    if (cm == 7u) return 1u; /* stock Monochrome */
+    const struct film_info *f = film_of(cm);
+    return f && f->mono != 0u; /* OpticalMono + B&W Silver film presets + DuoTone */
+}
+
+APPLET_TEXT uint32_t bw_iso_eff_max(uint32_t color_max_ae, uint32_t min_ae) {
+    uint32_t eff = color_max_ae;
+    if (is_bw_cm(stock_get_cm())) {
+        uint32_t bw = REG8(NV_BW_AUTO_ISO_MAX);
+        if (bw >= 1u && bw <= 6u) eff = bw * 3u + 2u; /* 1..6 -> ISO 200..6400 (AE idx 5..20) */
+    }
+    if (eff > 20u) eff = 20u;
+    if (min_ae <= 20u && eff < min_ae) eff = min_ae;
+    return eff;
+}
+
+static APPLET_TEXT void bw_iso_sync_min(uint32_t min_ae) {
+    uint32_t ui = stock_get_auto_iso_max_ui();
+    uint32_t color_max_ae = ui <= 20u ? stock_ae_map_iso_idx(ui) : 8u;
+    stock_ae_set_auto_iso_max(bw_iso_eff_max(color_max_ae, min_ae));
+}
+
+APPLET_TEXT void bw_iso_sync(void) {
+    bw_iso_sync_min(REG8(M_AE_STATE + 0x20u));
+}
+
+APPLET_TEXT void ae_set_auto_iso_max_hook(uint32_t max_ae) {
+    stock_ae_set_auto_iso_max(bw_iso_eff_max(max_ae, REG8(M_AE_STATE + 0x20u)));
+}
+HOOK_CALL(M_SET_ISO_MAX_AE_SITE, ae_set_auto_iso_max_hook, M_SET_ISO_MAX_AE_OLD);
+
+APPLET_TEXT void ae_set_auto_iso_min_hook(uint32_t min_ae) {
+    stock_ae_set_auto_iso_min(min_ae);
+    bw_iso_sync_min(min_ae);
+}
+HOOK_CALL(M_SET_ISO_MIN_AE_SITE, ae_set_auto_iso_min_hook, M_SET_ISO_MIN_AE_OLD);
+
+APPLET_TEXT void cm_lv_refresh_hook(void) {
+    bw_iso_sync();
+    stock_lv_refresh();
+}
+HOOK_CALL(M_SET_CM_LV_SITE, cm_lv_refresh_hook, M_LV_REFRESH_OLD);
+
+NV_SETTING(bw_iso_max, NV_BW_AUTO_ISO_MAX, 6u, bw_iso_sync())
+
+// Screen 61 (0x3D, Auto ISO Settings): stock hardcodes 2 rows (Lower/Upper limit) and a 2-row UP/DOWN toggle;
+// extend draw loop and UP/DOWN cursor wrap to all 4 rows (Lower limit, Upper limit, B&W Upper Limit, Min Shutter)
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0x00u, 0x2C04u, 0x2C02u); // cmp r4, #4
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA0u, 0x1E76u, 0x2E00u); // UP: subs r6, r6, #1
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA2u, 0xD500u, 0xD012u); //     bpl +2
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA4u, 0x2603u, 0x1E76u); //     movs r6, #3 (wrap 0 -> 3)
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xC6u, 0x1C76u, 0x2E00u); // DOWN: adds r6, r6, #1
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xC8u, 0x2E04u, 0xD101u); //       cmp r6, #4
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCAu, 0xD300u, 0x80A5u); //       blo +2
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCCu, 0x2600u, 0xE7ECu); //       movs r6, #0 (wrap 3 -> 0)
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCEu, 0x80A6u, 0x2000u); //       strh r6, [r4, #4]
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xD0u, 0xE7EAu, 0x80A0u); //       b draw_screen61
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xD2u, 0x46C0u, 0xE7E9u); //       nop
+
 uint32_t nv_get_none(void) { return 0; }
 void nv_set_none(uint32_t v) { (void)v; }
 
@@ -277,14 +340,14 @@ static struct {
     uint8_t hud_active;
 } qs_ui __attribute__((section(".data.qs_ui"))) = { 1u, 0u, 0u };
 
-static uint32_t qs_slot_valid(uint32_t v) {
+static LV_TEXT uint32_t qs_slot_valid(uint32_t v) {
     for (uint32_t i = 0; i + 1u < DP2M_QS_SLOT_LEN; i++)
         if (m_qs_slot_tmpl[i].value == v) return 1u;
     return 0u;
 }
 
 // migrate v2.0 custom qs ids (0x2f0..0x2fa -> 0x320..0x32a) and replace unknown/corrupt slots with stock defaults
-void qs_sanitize_nv(uint8_t *nv_base) {
+LV_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
     volatile uint32_t *slots = (volatile uint32_t *)(nv_base + NV_QS_SLOTS_OFF);
     const uint32_t *def = (const uint32_t *)ROM_QS_SLOTS;
     for (uint32_t k = 0; k < 8u; k++) {
@@ -295,7 +358,7 @@ void qs_sanitize_nv(uint8_t *nv_base) {
     }
 }
 
-void qs_slots_reset(void) {
+LV_TEXT void qs_slots_reset(void) {
     qs_slots_magic = 0;
     qs_ui.overview = 1u;
     qs_ui.hidden = 0u;
@@ -492,27 +555,27 @@ static void qs_draw_effect_slider(uint32_t page, uint32_t slot) {
     draw_effect_slider(210, 470, pos, pos, page ? 0x33u : 0x27u, 424u, 434u);
 }
 
-// transparent right-edge vertical d-pad guide centered beside the physical d-pad (x=562..631, y=147..314)
+// transparent right-edge vertical d-pad guide centered beside the physical d-pad (x=566..638, y=147..314)
 static MCAS_TEXT void qs_draw_dpad_bar(uint32_t page, uint32_t slot) {
     uint32_t accent = page ? 0x33u : 0x27u;
     for (uint32_t i = 0; i < 4u; i++) {
         int32_t y0 = (int32_t)(148u + i * 44u);
         uint32_t act = (i == slot);
-        if (act) {
-            uint16_t bd[4] = { 562u, (uint16_t)(y0 - 1), 4u, 36u };
-            uint16_t ln[4] = { 563u, (uint16_t)y0, 2u, 34u };
-            stock_osd_rect(bd, 0xB9u, 0xB9u, 0u);
-            stock_osd_rect(ln, accent, accent, 0u);
-        }
         const struct icon *ar = stock_icon(REG32(M_QS_STATE + 0x9Cu + i * 4u) & 0xFFFFu);
         if (ar) {
-            int32_t ax = 568 + (int32_t)((20u - ar->w) >> 1);
+            int32_t ax = 566 + (int32_t)((20u - ar->w) >> 1);
             int32_t ay = y0 + (int32_t)((34u - ar->h) >> 1);
             stock_osd_blit(ar->data, ax, ay, ar->w, ar->h, act ? accent : 0xC8u, 0xB9u, 1u, 0u);
         }
         const struct icon *ic = qs_slot_icon(page, i);
         if (ic) {
-            stock_osd_blit(ic->data, 590, y0, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
+            stock_osd_blit(ic->data, 588, y0, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
+        }
+        if (act) {
+            uint16_t bd[4] = { 635u, (uint16_t)(y0 - 1), 4u, 36u };
+            uint16_t ln[4] = { 636u, (uint16_t)y0, 2u, 34u };
+            stock_osd_rect(bd, 0xB9u, 0xB9u, 0u);
+            stock_osd_rect(ln, accent, accent, 0u);
         }
     }
 }

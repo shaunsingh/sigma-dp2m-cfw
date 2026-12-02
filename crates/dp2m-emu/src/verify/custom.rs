@@ -11,8 +11,8 @@ use super::{Build, Report};
 
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = 0x4334_4335;
-const FX_MAGIC: u32 = 0x4658_3033;
-const FX_N: usize = 11;
+const FX_MAGIC: u32 = 0x4658_3034;
+const FX_N: usize = 12;
 const NV_MAGIC: u32 = 0x2012_0918;
 const FAKE_ICON: u32 = 0xA1F0_0000;
 
@@ -53,6 +53,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         s.nv_saved_crop,
         s.nv_block + 0x10,
         s.nv_block + 0x11,
+        s.nv_bw_auto_iso_max,
     ];
     let cs_sym = b.sym_info("cs");
     let (cs, cs_end) = (cs_sym.va(), cs_sym.va() + cs_sym.size);
@@ -140,13 +141,13 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&pat(0x60, 4));
     cs_test.extend_from_slice(&FX_MAGIC.to_be_bytes());
     let fx_slots: [[u8; FX_N]; 5] = [
-        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1],
-        [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2],
-        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4],
-        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7],
-        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8],
+        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 5],
+        [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2, 0],
+        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 3],
+        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 6],
+        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 2],
     ];
-    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3];
+    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3, 1];
     for s in &fx_slots {
         cs_test.extend_from_slice(s);
     }
@@ -322,7 +323,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.check(seq().is_empty() && m.rd(s.nv_cur, SZ) == p_set, "F1->F1 is a no-op");
 
     // Film FX per-slot save / switch / backup-restore / boot-reload / modified indicator
-    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5];
+    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 4];
     fx_wr(&mut m, &p_fx);
     m.w8(s.nv_expo, 3);
     m.w8(s.expo_shadow, 3);

@@ -20,14 +20,14 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
 - Full Merrill lineup support: **DP1 Merrill** (`DP1MV104.bin`), **DP2 Merrill** (`DP2MV105.bin`), and **DP3 Merrill** (`DP3MV102.bin`)
 - 40 built-in color & film modes (dedicated `Film` menu tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
   - HW-accelerated LUTs + 3D spectral processing, 11-row Print/Darkroom Paper (`Auto`, 8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
-  - 5-state film grain & halation (`Off / Auto / Low / Medium / High`), X3 Fill Light, and `-5..+5` Color Mode Effect strength scaling
+  - 5-state film grain & halation (`Off / Auto / Low / Medium / High`), X3 Fill Light, and `-5..+5` Color Mode Effect live slider (in `Picture Settings` row 4 & Quick Set)
   - Backported Quattro modes, Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, and `DuoTone` w/ 8 curated palettes), plus layer-direct optical filter monochrome modes
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- min shutter speed for Auto ISO
+- Auto ISO Settings (`Screen 0x3D`, 4 rows): optional separate **B&W Upper Limit** (`Off (Same)` or `ISO 200..6400`, per custom slot, auto-applied on Monochrome / Optical Mono / B&W Silver / DuoTone without altering Color limit) & min shutter speed
 - Unlocked AF Limit (`Screen 0x1C`) on DP1 Merrill (`0.20m`) & DP2 Merrill (`0.28m`) (native on DP3 Merrill)
 - Live-view & Quick Set enhancements
-  - QS auto-hide for live-preview items (`WB`, `Color Mode`, `Color Effect`, `Contrast`, `Sharpness`, `Saturation`, `Grid/Aspect`, `Print/Darkroom Paper`) w/ an upper-right vertical D-pad guide & live ARGB Grid/Aspect preview
+  - QS auto-hide for live-preview items (`WB`, `Color Mode`, `Color Effect`, `Contrast`, `Sharpness`, `Saturation`, `Grid/Aspect`, `Print/Darkroom Paper`) w/ a vertically centered right-edge D-pad guide, automatic v2.0 custom QS NVRAM migration, & live ARGB Grid/Aspect preview
   - level, additional grids, & aspect masks (`21:9` XPan, `16:9`, `1:1`, `7:6`, `4:3`) w/ corresponding crops & EXIF dimension sync
   - focus peaking (configurable color & sensitivity/Auto), zebras (90%/95%/100% IRE & dual Hi+Lo), RGB histogram, false colour
 - Imager temperature readout, shutter count, & AEL screenshot capture (`Setup page 4`)

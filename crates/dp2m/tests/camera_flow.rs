@@ -636,6 +636,100 @@ fn doom_missing_applet_notice_and_clean_exit() {
 }
 
 #[test]
+fn corrupt_nvram_first_boot_fuzz() {
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
+
+    // 1. All-0xFF first-boot / corrupt NVRAM across every custom byte +0x04..+0x11 (0xA093_9688..=0xA093_9695)
+    for addr in 0xA093_9688u32..=0xA093_9695 {
+        cam.cpu_mut().w8(addr, 0xFF);
+    }
+    cam.set_grid_mode(8); // 21:9 XPan mask active, but NV_SAVED_CROP == 0xFF must sanitize to 0 (Full Frame)
+    cam.set_color_mode(24); // Portra 400 (negative)
+    let _ = cam.render_lcd();
+    assert!(cam.cpu().last_error.is_none(), "0xFF NVRAM LV render failed: {:?}", cam.cpu().last_error);
+
+    // Menu open -> Film tab -> Menu close -> QS open -> QS toggle -> QS close
+    for key in [Key::Menu, Key::Right, Key::Right, Key::Menu, Key::Qs, Key::Qs, Key::Ok] {
+        cam.press(key);
+        assert!(cam.cpu().last_error.is_none(), "0xFF NVRAM UI key {key:?} failed: {:?}", cam.cpu().last_error);
+    }
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // Capture with all-0xFF custom NVRAM: every sanitized field must collapse cleanly to default 0
+    cam.press(Key::Shutter);
+    assert!(cam.cpu().last_error.is_none(), "0xFF NVRAM capture failed: {:?}", cam.cpu().last_error);
+    let cap_ff = cam.last_capture().expect("0xFF NVRAM capture recorded").clone();
+    assert_eq!(cap_ff.p1d, 1, "0xFF NVRAM leaked unsanitized engine/fill/grain/halo/no_paper into p1d: {:#x}", cap_ff.p1d);
+    assert_eq!((cap_ff.width, cap_ff.height), (4704, 3136), "0xFF NV_SAVED_CROP accidentally cropped capture");
+    cam.press(Key::Play);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 2. Peaking with 0xFF NV_PEAKCOL & NV_PEAKSENS must sanitize cleanly to Red (0xF11E), not Black (0x111E)
+    cam.set_grid_mode(11);
+    let _ = cam.render_lcd();
+    assert!(cam.cpu().last_error.is_none(), "0xFF NVRAM peaking failed: {:?}", cam.cpu().last_error);
+    let peak_argb = &cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * 424 * 2];
+    let has_red = peak_argb.as_chunks::<2>().0.iter().any(|&p| u16::from_be_bytes(p) == 0xF11E);
+    let has_black = peak_argb.as_chunks::<2>().0.iter().any(|&p| u16::from_be_bytes(p) == 0x111E);
+    assert!(has_red && !has_black, "0xFF NV_PEAKCOL must sanitize to Red (0xF11E), not Black (0x111E)");
+    cam.set_grid_mode(0);
+
+    // 3. Adversarial uniform fills + 16 deterministic SplitMix64 randomized corrupt NVRAM configurations
+    let mut rng = Rng(0xBAD0_FFFF_2026_0001u64);
+    let test_cms = [3u32, 19, 24, 39, 45, 48]; // Standard, Velvia 100, Portra 400, Tri-X 400, Powder Blue, DuoTone
+    let mut patterns: Vec<[u8; 14]> = [0x00u8, 0x01, 0x0B, 0x7F, 0x80, 0xFE, 0xFF]
+        .into_iter()
+        .map(|b| [b; 14])
+        .collect();
+    for _ in 0..16 {
+        let mut pat = [0u8; 14];
+        for slot in &mut pat {
+            *slot = (rng.next() & 0xFF) as u8;
+        }
+        patterns.push(pat);
+    }
+
+    for (idx, pat) in patterns.iter().enumerate() {
+        for (i, &b) in pat.iter().enumerate() {
+            cam.cpu_mut().w8(0xA093_9688 + i as u32, b);
+        }
+        let cm = test_cms[idx % test_cms.len()];
+        cam.set_color_mode(cm);
+        cam.set_grid_mode([0u32, 8, 11, 13, 17][idx % 5]);
+        let _ = cam.render_lcd();
+        assert!(cam.cpu().last_error.is_none(), "fuzz #{idx} LV failed: {:?}", cam.cpu().last_error);
+
+        if idx % 4 == 0 {
+            for key in [Key::Menu, Key::Right, Key::Right, Key::Menu, Key::Qs, Key::Ok] {
+                cam.press(key);
+                assert!(cam.cpu().last_error.is_none(), "fuzz #{idx} UI {key:?} failed: {:?}", cam.cpu().last_error);
+            }
+        }
+
+        cam.press(Key::Shutter);
+        assert!(cam.cpu().last_error.is_none(), "fuzz #{idx} capture failed: {:?}", cam.cpu().last_error);
+        let cap = cam.last_capture().expect("fuzz capture").clone();
+        assert!(cap.packed_cm >= 1 && cap.packed_cm <= 230, "fuzz #{idx} OOB packed_cm={}", cap.packed_cm);
+        assert!(cap.width >= 1024 && cap.width <= 4704 && cap.height >= 1024 && cap.height <= 3136, "fuzz #{idx} OOB dims {}x{}", cap.width, cap.height);
+        cam.press(Key::Play);
+        assert_eq!(cam.screen_id(), 0x15);
+    }
+}
+
+
+#[test]
 fn saved_photo_menu_and_crop_capture_flow() {
     let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_SAVED_CROP: u32 = 0xA093_9693;

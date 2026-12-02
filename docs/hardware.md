@@ -1,15 +1,15 @@
-# Sigma DP2 Merrill (C78) hardware & firmware reference
+# Sigma Merrill (DP1M C77 / DP2M C78 / DP3M C79) hardware & firmware reference
 
-Technical reference for the firmware builder & payloads. See [README.md](../README.md) for installation & configuration
+Technical reference for the firmware builder & payloads. See [README.md](../README.md) for installation & configuration. Address tables below show DP2M (`C78`, `DP2MV105.bin`) values; per-camera M6M specs for DP1M (`DP1MV104.bin`), DP2M (`DP2MV105.bin`), & DP3M (`DP3MV102.bin`) live in `crates/dp2m/src/m6m/model.rs`, while M5Slave (`Firm.bin`) addresses are identical across all three models
 
 | Chip | Image | CPU | Role |
 | --- | --- | --- | --- |
-| M6M | `C78FRM.bin` | ARM946E-S, big endian | UI, settings, live view, capture control |
+| M6M | `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` | ARM946E-S, big endian | UI, settings, live view, capture control |
 | M5Slave | `Firm.bin` | Fujitsu FR80 ("TRUE II"), big endian | capture ISP, JPEG & X3F pipeline |
 
 ## 1. Firmware package & updater
 
-`DP2MV105.bin` (25,968,896 B):
+`DP2MV105.bin` (25,968,896 B; `DP1MV104.bin` & `DP3MV102.bin` share the same container layout w/ magic `SIGMA.CODP1M` / `SIGMA.CODP3M`):
 
 | Offset | Length | Contents |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 - Checksum invariant: `u32_be(s2[0x4C..0x50]) == sum(s2[0x80..]) == sum(s2[0x80..0x800080])` (mod `2^32`)
 - Verified zero-filled free flash banks in stock `DP2MV105.bin`:
   - **Bank A**: `0x005D0000..0x00800000` (`2,293,760` B) — hooks, YCC engine, spatial driver, ROM LUTs, CMCM, MCAS (sRGB + AdobeRGB), 1D LUTs (sRGB + AdobeRGB), 40 B&W toners, 132 sRGB 3D LUTs (`ends 0x007FF4A0`)
-  - **Bank B**: `0x00380000..0x00480000` (`1,048,576` B) — 132 AdobeRGB 3D LUTs (`0x00380000..0x004054A0`), Bank B negative helpers (`neg_meta` @ `0x00405900`, `neg_inv` @ `0x00405A00`), Q8 C-41 orange-mask affine (`0x00405FE0`), 21 paperless flat-negative CMCMs (`0x00406000`), and 21 sRGB/AdobeRGB 1D LUTs (`0x00407000` / `0x0041C000`, `ends 0x00431000`)
+  - **Bank B**: `0x00380000..0x00480000` (`1,048,576` B, verified zero on DP1M/DP2M/DP3M) — 132 AdobeRGB 3D LUTs (`0x00380000..0x004054A0`), Bank B negative helpers (`neg_meta` @ `0x00405900`, `neg_inv` @ `0x00405A00`), Q8 C-41 orange-mask affine (`0x00405FE0`), 21 paperless flat-negative CMCMs (`0x00406000`) & sRGB/AdobeRGB 1D LUTs (`0x00407000` / `0x0041C000`), Color Effect `-5..+5` tables & helpers (`0x00431000..0x00432C40`), and Sigma fp/BF + DuoTone tables (`0x00433000..0x0044F000`, `196 KiB` headroom below `0x00480000`)
 - Bank A layout (`crates/dp2m/src/m5/mod.rs`):
 
 | VA | Content |
@@ -55,7 +55,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | `0x005D03C0` | YCC engine (`firmware/m5/ycc_engine.fr80`, `3,966` B) |
 | `0x005D1500` | spatial driver (`firmware/m5/spatial_driver.fr80`, `2,760` B) |
 | `0x005D2000` / `0x005D2100` | halation LUT / grain envelopes |
-| `0x005D2400` / `0x005D2800` / `0x005D2900` | per-mode meta (211 entries) / mono table / MCAS identity |
+| `0x005D2400` / `0x005D2800` / `0x005D2900` | per-mode meta (222 entries, modes `9..230`) / mono table / MCAS identity |
 | `0x005D2B00` / `0x005D2B10` / `0x005D2C00` | SD LUT path template / FX level table (`VA_FX_LEVELS`, 8 B) / clamp LUT |
 | `0x005D3000` | CMCM table |
 | `0x005D4900..0x005D49C0` | crop size & rect tables (`4` 3:2 sizes × `5` aspect ratios) |
@@ -71,7 +71,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | --- | --- | --- |
 | `0x80000000..0x800F4C60` | ~979 KB | `.bss`, RTOS fixed pools (`0x8005AB50..0x800EDBE0`), system stack (`sp` init `0x800F4C60` @ `0x482B88`) |
 | `0x800F5000..0x8050DFFF` | ~4.1 MB | Unused after boot (`0x801A0000` @ `0x48311C` is an offline factory RAM test) |
-| `0x80100000..0x8010F308` | 60.8 KiB | **Custom scratch**: halation grids (`0x80100000` `SCRATCH_HALO_GRID`, `0x80101100` `SCRATCH_HALO_CORE`), fill grid (`0x80102200`), 256 B blur/LUT line (`0x80103300`: scaled halo LUT in driver, then 1D halo/fill rows in engine), pre-scaled grain LUT (`0x80103400`), SD LUT load buffer (`0x80103500..0x80104540`), SD read count (`0x80104540`), active crop mode (`0x80104544`, `SCRATCH_CROP_MODE`), SD path (`0x80104550`), Sakamoto cache magic + cached `lut3d` VA (`0x801047F8`, `'SAK2'`), Sakamoto 3D LUT cache (`0x80104800..0x8010C800`, `4096 × 8 B = 32 KiB`), expanded LUT vertices (`0x8010C800..0x8010F308`, `17 × 9 × 9 × 8 B`) |
+| `0x80100000..0x80111220` | 68.5 KiB | **Custom scratch**: halation grids (`0x80100000` `SCRATCH_HALO_GRID`, `0x80101100` `SCRATCH_HALO_CORE`), fill grid (`0x80102200`), 256 B blur/LUT line (`0x80103300`: scaled halo LUT in driver, then 1D halo/fill rows in engine), pre-scaled grain LUT (`0x80103400`), SD LUT load buffer (`0x80103500..0x80104540`), SD read count (`0x80104540`), active crop mode (`0x80104544`, `SCRATCH_CROP_MODE`), active Color Effect strength (`0x80104548`, `SCRATCH_STRENGTH`), SD path (`0x80104550`), Sakamoto cached strength (`0x801047F4`, `SCRATCH_SAK_STR`), cache magic + cached `lut3d` VA (`0x801047F8`, `'SAK2'`), Sakamoto 3D LUT cache (`0x80104800..0x8010C800`, `4096 × 8 B = 32 KiB`), expanded LUT vertices (`0x8010C800..0x8010F308`, `17 × 9 × 9 × 8 B`), scaled 1D LUT (`0x80110000..0x80111000`), scaled toner (`0x80111000..0x80111200`), blended matrix scratch (`0x80111200..0x80111220`) |
 | `0x8050E000..0x80FB0580` | 10.63 MB | Hardware JPEG output buffer (`0x4D4DD6`) |
 | `0x80FB0580..0x81046580` | 600 KB | `PREVIEW_Y` (`0x80FB0580`), `PREVIEW_CB` (`0x80FFB580`), `PREVIEW_CR` (`0x81020D80`) (`0x4D71CC`, `0x4E9758`) |
 | `0x81046580..0x8105A580` | 80 KB | `THUMB_Y/CB/CR` (`0x4E9770..0x4E9780`) — **written concurrently by background EXIF/SD task `0x4E9714`** |
@@ -230,8 +230,10 @@ Block `0xA0939684`: `0x44C` B in RAM, initialised from ROM defaults `0xA07F9E68`
 | `0xA0939691` | `+0x0D` | peaking sensitivity | 0 Medium (`PEAKING_THRESH`, default 44), 1 High (24), 2 Low (72), 3 Auto (High when `MF_SPOT_ACTIVE` `0xA0939A53` != 0, else Medium) |
 | `0xA0939692` | `+0x0E` | zebra level | 0 95% IRE (`ZEBRA_THRESH`, default 242), 1 90% IRE (230), 2 100% IRE (252), 3 Dual Hi+Lo (`>= ZEBRA_THRESH` orange + `<= 12` cyan) |
 | `0xA0939693` | `+0x0F` | saved photo crop | 0 Full Frame (default), 1 Match LV Mask (crops saved JPEG & mattes preview to active LV aspect mask) |
+| `0xA0939694` | `+0x10` | color mode effect | 0 = `0` (1.0x), `1..5` = `+1..+5` (`1.1x..1.5x`), `6..10` = `-1..-5` (`0.85x..0.25x`) |
+| `0xA0939695` | `+0x11` | DuoTone palette | 0 = Auto (`#1 Navy/Orange`), `1..8` = curated fp DuoTone palettes (`#1..#6, #8, #9`) |
 
-`0xA0939694..0xA0939697` (`+0x10..+0x13`) are free
+`0xA0939696..0xA0939697` (`+0x12..+0x13`) are free. Every reader sanitizes out-of-range / `0xFF` first-boot bytes back to `0`. Custom slots `C1..C3` / `F1..F2` persist 11 custom-FX bytes under magic `"FX03"` (cleanly resetting FX fields while keeping stock shooting settings on upgrade from `"FX01"` / `"FX02"`)
 
 Stock fields used: exposure mode `0xA09396AC` (`+0x28`; 0..3 M/S/A/P, 4 Movie, 5..7 C1..C3, 8 playback, 9/10 F1/F2), shooting settings `0xA09396C0` (`+0x3C`, `0x8C` B), color mode `0xA09396C3`, C1..C3 slots `0xA0939818`, backup `0xA09399BC`
 
@@ -242,7 +244,7 @@ The 2 KB NOR record uses `0x00..0x3E3`; `0x3E4..0x7FF` has no accessor. F1/F2 li
 - `Get_Menu_Table` `0xA004CD08(id)`. Rows are 32 B: w0 row id (submenu id on page rows), w1 `0x01000000 | 110x70 QS icon`, w2 `(76x26 OSD icon << 16) | 54x42 strip icon`, w3 `sid << 16`, w4 value, w5 getter `| 1`, w6 setter `| 1`, w7 extra handler. Pages clip beyond 6 rows
 - Strings: `0xA0044AAC(sid, lang)` = `*(0xA07DF144 + sid * 0x44 + lang * 4)`, 672 stock sids. dp2m serves sids from 672 (English)
 - Screens: handler `*(0xA07DEB28 + 4 * id)`, opened w/ `0xA0042AEC(1, id)`. LV 21 (`0x15`), MODE 23 (`0x17`), PB 25 (`0x19`), QS 26 (`0x1A`), MENU 27 (`0x1B`), Custom Mode Setting 31 (`0x1F`), DOOM 33 (`0x21`)
-- QS commits the setter on every step & draws only icons (w1 low for the value, w2 low in the strip). `qs_draw_open` & `qs_draw_hook` (placed in `MCAS`, per-model sites in `ModelSpec`) show the full 4-slot overview on QS open/page flip, then auto-hide the overlay when adjusting live-preview items (`0x06` WB, `0x09` Color Mode, `0x0A..0x0C` Contrast/Sharpness/Saturation, `M_MENU_GRID` Grid/Aspect/HUD w/ live ARGB overlay preview, `MENU_PAPER` Print/Darkroom Paper), keeping a transparent upper-right vertical 4-slot D-pad guide (`x=562..631, y=13..180`) & the bottom value strip. Capture-only items (e.g., Grain, Halation) keep the full 4-slot QS grid visible. The main menu commits on OK or right & shows the w2-low icon, or the sid text when it is 0
+- QS commits the setter on every step & draws only icons (w1 low for the value, w2 low in the strip). `qs_draw_open` & `qs_draw_hook` (placed in `MCAS`, per-model sites in `ModelSpec`) show the full 4-slot overview on QS open/page flip, then auto-hide the overlay when adjusting live-preview items (`0x06` WB, `0x09` Color Mode, `0x0A..0x0C` Contrast/Sharpness/Saturation, `M_MENU_GRID` Grid/Aspect/HUD w/ live ARGB overlay preview, `MENU_PAPER` Print/Darkroom Paper, `MENU_CM_EFFECT` Color Mode Effect), keeping a transparent upper-right vertical 4-slot D-pad guide (`x=562..631, y=13..180`) & the bottom value strip. Capture-only items (e.g., Grain, Halation) keep the full 4-slot QS grid visible. The main menu commits on OK or right & shows the w2-low icon, or the sid text when it is 0
 - Icons: `0xA0042AAC(id)` for ids 1..0x1A1 (table `0xA07DD784`); 8 bpp indices 0..16 (0 transparent, 1 white fill, 16 black outline), blitted by `0xA0040DD8` into the index plane `0xA2130000` (CLUT `0xA07DEC54`)
 - Text: `0xA0042684`, engine 0 ("BP4" outline fonts) only, line buffer `0xA093A514`; `labels.c` cold renders take `0.27M..3.11M` emulated instructions (`41` cached)
 - Film page: inserted as menu page 2 in the page template & live list (menu state `0xA07F22D2 + 0x14` / `+ 0x3C`; menu entry copies the template, now 11 pages); page-to-tab-group `0xA0058994` is hooked; tab geometry `0xA04F3100` (stock 56 px per tab, 52 px w/ 11 pages)
@@ -263,12 +265,13 @@ The 2 KB NOR record uses `0x00..0x3E3`; `0x3E4..0x7FF` has no accessor. F1/F2 li
 - **ISO-auto min shutter**: A mode `0xA000D83E` (stock `0x0005AAAA`, about 1/50.8 s) uses the configured APEX Tv; P mode `0xA000D9A2` / `0xA000D9E8` (stock `0x00090000`) uses that Tv + 3 EV
 - **Accelerometer**: MEMSIC MXC6226XC (I2C `0x15`), signed 8-bit X / Y getters `0xA001A38E` / `0xA001A3A2`
 - **Overlay**: 640×480 BE RGBA4444 (`R:12..15, G:8..11, B:4..7, A:0..3`) at `0xA21D8C00`, fill `0xA00419A6` (uses Milbeaut 2D DMA `0xA00B1870` when `rgba == 0 && (x & 7) == 0 && (w & 15) == 0`), flush `0xA0041C7A`
-- **Imager Temp**: hidden screen at menu `0xA3` (`0xA07EDC0C`), linked from setup page 4
+- **AF Limit unlock (`Screen 0x1C`)**: unlocked on DP1M (`-516` MFD pulses / `0.20m`) & DP2M (`-691` MFD pulses / `0.28m`; native on DP3M) via `Setup page 2` Focus Limit Custom option; `af_custom_bounds` clamps both NVRAM bounds into `[M_AF_MFD_PULSE, -40]` / `[near + 1, 0]` so lens stops cannot be exceeded even with uninitialized NVRAM
+- **Setup page 4 tools**: Imager Temp (stock hidden screen), Shutter Count, AEL Screenshot, & DOOM
 
 ### 3.8 Capture IPC (`cmd 0x20`)
 
 Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `0xA0035FFA`: 3→0, 4→1, 5→2, 6→3, 7→4, 2→5, 1→6, 8→7, else 0), clamps `meta[+0x1D]` to `0..1` & zeroes `cmd[5]` / `cmd[6]`. The hook at `0xA00360A2` (`ipc_hook` in `firmware/m6m/hooks.S`, `ipc_pack` in `firmware/m6m/ui.c`) keeps the live `r1` (`1.0f`) & packs:
-- `cmd[5]`: full 8-bit `packed_cm` (`1..219`):
+- `cmd[5]`: full 8-bit `packed_cm` (`1..230`):
   - `1..8`: stock modes
   - `9..13`: Quattro modes (FOV Classic Yellow, Cinema, Sunset Red, Forest Green, Teal & Orange)
   - `14..18`: 5 layer-direct optical filter monochrome modes
@@ -278,6 +281,8 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - `191..198`: SD-card custom 3D LUTs (`D:\LUT1.BIN..D:\LUT8.BIN`)
   - `199..214`: 16 paperless color negative stocks (`Flat Scan` / `Raw Negative`, Bank B CMCM & 1D LUTs)
   - `215..219`: 5 paperless B&W negative stocks (`Flat Scan` / `Raw Negative`, Bank B CMCM & 1D LUTs)
+  - `220..222`: Sigma fp/BF color looks (`Powder Blue`, `Warm Gold`, `709 Look`)
+  - `223..230`: 8 Sigma fp `DuoTone` palettes (`#1..#6, #8, #9`)
 - `cmd[6]`: `(no_paper << 7) | (fill << 5) | (fx << 2) | cs` (`cs`: `1=sRGB, 2=AdobeRGB`; `fill`: `0..3`; `no_paper`: `1` for `Flat Scan` (9) or `Raw Negative` (10), forcing identity MCAS & disabling 3D LUT), stored by M5Slave `ipc_unpack` in `slot+0x14C` bits `[7:0]`. `fx` holds three bits:
   - bit 0: when `no_paper == 0`, 3D LUT engine (`19..150` film LUTs, `191..198` SD LUTs; ignored by other modes); when `no_paper == 1`, `raw_neg` (`0` = Flat Scan positive, `1` = Raw Negative post-pass inversion via `VA_NEG_INV_SUB` after fill, halation & grain)
   - bit 1: film grain (skipped by `VA_NEG_META_SUB` when effective `grain_amp == 0`)
@@ -289,6 +294,8 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - bits `[5:4]`: `grain_lvl` (`0` = Auto per-stock, `1..3` = Low/Medium/High override from `VA_FX_LEVELS[1..3]`)
   - bits `[7:6]`: `halo_lvl` (`0` = Auto per-stock, `1..3` = Low/Medium/High override from `VA_FX_LEVELS[5..7]`)
   - M5Slave `ipc_unpack` stores `(cmd[0x0C] >> 1) & 0x7F` shifted left 8 into `slot+0x14C` (`[10:8]=crop`, `[12:11]=grain_lvl`, `[14:13]=halo_lvl`). `spatial_driver` passes `crop` via `SCRATCH_CROP_MODE` (`0x80104544`) to `crop_enc` (`0x4D4120` → `0x5D4A40`) to crop the hardware JPEG `jcfg` width/height & plane pointers while keeping stock strides, & `crop_prev` (`0x4D73D2` → `0x5D4B40`) mattes the 640×480 preview. On M6M, `jpg_save1_hook` / `jpg_save2_hook` (`0xA01434D6` / `0xA01434E0` in `firmware/m6m/ui.c`) parse the encoded JPEG SOF0 header & sync `meta+4/+6` (`job+0x1C/+0x1E`) before `0xA0148036` writes EXIF `PixelXDimension`/`PixelYDimension` (leaving X3F untouched); M5 `exif_cs` (`0x5147C4` → `0x5D4C80`) also masks `slot+0x14C` & updates its SD15-era EXIF struct
+
+- `cmd[0x23]` (`M_IPC_FX23_SITE` -> `ipc_fx23_hook`): packs `(strength << 4) | (stock_flag & 1)` (`NV_CM_EFFECT` clamped `<= 10`); M5Slave `ipc_unpack` masks bit 0 back into `job+0x15` and stores `strength` into `slot+0x14C[18:15]`, which `str_cs_set` mirrors to `SCRATCH_STRENGTH` (`0x80104548`)
 
 The packed mode follows `packed_mode` in `crates/dp2m/src/catalog.rs` (film order defines the on-camera mode ids `9 + index`) & `packed_cm` in `firmware/m6m/ui.c`
 

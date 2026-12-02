@@ -23,7 +23,7 @@ uint32_t packed_cm(uint32_t cm) {
 
 // active aspect mask -> M5 crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3)
 static uint32_t active_crop_mode(void) {
-    if (!(REG8(NV_SAVED_CROP) & 1u)) return 0u;
+    if (REG8(NV_SAVED_CROP) != 1u) return 0u;
     switch (stock_get_grid()) {
     case 8u:  return 1u;
     case 9u:  return 2u;
@@ -42,12 +42,14 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t raw_neg = neg_raw_mode(cm);
     uint32_t g = REG8(NV_GRAIN); if (g > 4u) g = 0u;
     uint32_t h = REG8(NV_HALATION); if (h > 4u) h = 0u;
-    uint32_t b0 = no_paper ? raw_neg : (REG8(NV_ENGINE) & 1u);
+    uint32_t eng = REG8(NV_ENGINE); if (eng > 1u) eng = 0u;
+    uint32_t fill = REG8(NV_FILL); if (fill > 3u) fill = 0u;
+    uint32_t b0 = no_paper ? raw_neg : eng;
     uint32_t fx = b0 | (uint32_t)(g != 0u) << 1 | (uint32_t)(h != 0u) << 2;
     uint32_t gl = g ? ((g - 1u) & 3u) : 0u;
     uint32_t hl = h ? ((h - 1u) & 3u) : 0u;
     cmd[5] = (uint8_t)packed_cm(cm);
-    cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | (REG8(NV_FILL) & 3u) << 5 | no_paper << 7);
+    cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | fill << 5 | no_paper << 7);
     *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1) | (gl << 4) | (hl << 6);
 }
 

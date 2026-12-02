@@ -1069,3 +1069,143 @@ pub static DP3M: ModelSpec = ModelSpec {
     macros: DP3M_MACROS,
     stock_syms: DP3M_STOCK_SYMS,
 };
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog;
+    use crate::config::Config;
+    use std::path::Path;
+
+    struct Rng(u64);
+    impl Rng {
+        fn new(seed: u64) -> Self { Self(seed) }
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    fn eval_fnl(src: &str, tag: &str) -> Result<Config, String> {
+        let dir = std::env::temp_dir().join(format!("dp2m-prop-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{tag}.fnl"));
+        std::fs::write(&p, src).unwrap();
+        let res = Config::load(&p);
+        let _ = std::fs::remove_file(&p);
+        res
+    }
+
+    #[test]
+    fn prop_model_spec_and_dp2m_fnl_invariants() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let example = Config::load(&root.join("dp2m.example.fnl")).expect("dp2m.example.fnl must load");
+
+        for model in [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m] {
+            let spec = ModelSpec::for_model(model);
+            assert_eq!(spec.model, model);
+            example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
+
+            // All 7 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            let mut sorted = spec.regions.to_vec();
+            sorted.sort_by_key(|r| r.1);
+            for (name, lo, hi) in &sorted {
+                assert!(hi > lo, "{model:?} region {name} empty");
+                assert_eq!(lo & 3, 0, "{model:?} region {name} unaligned start {lo:#x}");
+            }
+            for w in sorted.windows(2) {
+                assert!(w[0].2 <= w[1].1, "{model:?} regions {} and {} overlap", w[0].0, w[1].0);
+            }
+            let protected = [
+                ("fpga", spec.fpga),
+                ("vector_source", spec.vector_source),
+                ("live_screens", spec.live_screens),
+                ("live_vtable", spec.live_vtable),
+            ];
+            for (rname, rlo, rhi) in &sorted {
+                for (pname, (plo, phi)) in &protected {
+                    assert!(
+                        *rhi <= *plo || *phi <= *rlo,
+                        "{model:?}: region {rname} [{rlo:#x}..{rhi:#x}) overlaps protected {pname} [{plo:#x}..{phi:#x})"
+                    );
+                }
+            }
+
+            // AF Limit mechanical stop bounds
+            match model {
+                CameraModel::Dp1m => {
+                    let af = spec.af_limit.expect("DP1M must unlock AF Limit");
+                    assert_eq!(af.mfd_pulse, -516);
+                    assert!(af.mfd_pulse < -40);
+                }
+                CameraModel::Dp2m => {
+                    let af = spec.af_limit.expect("DP2M must unlock AF Limit");
+                    assert_eq!(af.mfd_pulse, -691);
+                    assert!(af.mfd_pulse < -40);
+                }
+                CameraModel::Dp3m => {
+                    assert!(spec.af_limit.is_none(), "DP3M already has native AF Limit");
+                }
+            }
+        }
+
+        // Randomized valid Fennel dp2m.fnl configs
+        let mut rng = Rng::new(0xF344_E100_9876_5432u64);
+        for trial in 0..24 {
+            let mut films_str = String::from("{");
+            for f in catalog::FILMS {
+                let enabled = (rng.next_u64() & 3) != 0;
+                if let Some(papers) = f.kind.papers() {
+                    let pidx = (rng.next_u64() as usize) % papers.len();
+                    films_str.push_str(&format!(":{} {{:enabled {} :paper :{}}} ", f.slug, enabled, papers[pidx].slug));
+                } else {
+                    films_str.push_str(&format!(":{} {} ", f.slug, enabled));
+                }
+            }
+            films_str.push('}');
+            let mut grids_str = String::from("{");
+            for g in catalog::GRIDS {
+                grids_str.push_str(&format!(":{} {} ", g.slug, (rng.next_u64() & 1) == 0));
+            }
+            grids_str.push('}');
+            let gl = [
+                1 + (rng.next_u64() % 20),
+                21 + (rng.next_u64() % 20),
+                41 + (rng.next_u64() % 24),
+            ];
+            let hl = [
+                1 + (rng.next_u64() % 80),
+                81 + (rng.next_u64() % 80),
+                161 + (rng.next_u64() % 95),
+            ];
+            let d0 = rng.next_u64() % 40;
+            let d1 = rng.next_u64() % 40;
+            let d2 = rng.next_u64() % 40;
+            let b0 = d0 + 16 + (rng.next_u64() % (240 - d0));
+            let b1 = d1 + 16 + (rng.next_u64() % (240 - d1));
+            let b2 = d2 + 16 + (rng.next_u64() % (240 - d2));
+            let src = format!(
+                "{{:version \"2.{:02}\" :films {films_str} :m5 {{:grain-levels [{} {} {}] :halo-levels [{} {} {}] :neg-mask {{:base [{} {} {}] :dmax [{} {} {}]}}}} :m6m {{:grids {grids_str}}}}}",
+                trial % 99, gl[0], gl[1], gl[2], hl[0], hl[1], hl[2], b0, b1, b2, d0, d1, d2
+            );
+            let cfg = eval_fnl(&src, &format!("ok_{trial}")).unwrap_or_else(|e| panic!("trial {trial} failed: {e}"));
+            for model in [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m] {
+                cfg.version_pair_for(model).expect("valid v2.xx version");
+            }
+        }
+
+        // Adversarial invalid Fennel configs must be rejected
+        for (tag, bad) in [
+            ("unknown_film", "{:films {:not-a-real-film true}}"),
+            ("wrong_paper", "{:films {:portra-400 {:enabled true :paper :selenium-tone}}}"),
+            ("paper_on_slide", "{:films {:velvia-100 {:enabled true :paper :kodak-2383}}}"),
+            ("bad_neg_mask", "{:m5 {:neg-mask {:base [20 20 20] :dmax [15 15 15]}}}"),
+            ("zero_grain", "{:m5 {:grain-levels [0 32 52]}}"),
+            ("bad_version", "{:version \"1.00\"}"),
+        ] {
+            assert!(eval_fnl(bad, tag).is_err(), "expected invalid config '{tag}' to be rejected");
+        }
+    }
+}

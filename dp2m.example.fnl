@@ -7,13 +7,13 @@
 ;; Set a film slug to true to hide it in the menus
 (local hidden {})
 
-;; "Auto" print paper per film (negatives: color paper, bw: darkroom paper, sd-lut: slot)
+;; "Auto" print paper per film (negatives: color paper, bw: darkroom paper, sd-lut: slot, duotone: palette)
 (local papers {:portra-400 :portra-endura :portra-800 :portra-endura :portra-800-p2 :portra-endura
                :gold-200 :ektacolor-edge :ektar-100 :supra-endura :verita-200d :endura-premier
                :vision3-250d :kodak-2393 :vision3-200t :kodak-2393 :pro-400h :crystal-archive
                :ilford-hp5-plus :neutral-fiber :fuji-acros-100 :selenium-tone})
 
-{:firmware "data/DP2MV105.bin"
+{:firmware "data/DP2MV105.bin" ;; also supports DP1MV104.bin (DP1M) and DP3MV102.bin (DP3M)
  :out-dir  "out"
  :pack     "data/film_pack.bin"
  :verify   true

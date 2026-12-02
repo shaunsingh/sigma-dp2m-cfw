@@ -376,7 +376,9 @@ void draw_peaking_arm(const uint8_t *Y, uint32_t on, uint32_t thresh) {
 
 static void draw_peaking(const uint8_t *Y) {
     static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E }; /* red, yellow, white, black */
-    uint32_t on = color[REG8(NV_PEAKCOL) & 3u];
+    uint32_t pcol = REG8(NV_PEAKCOL);
+    if (pcol > 3u) pcol = 0u;
+    uint32_t on = color[pcol];
     uint32_t sens = REG8(NV_PEAKSENS);
     if (sens > 3u) sens = 0u;
     if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* Auto: High during 4x/8x MF Magnify, Med at 1x */

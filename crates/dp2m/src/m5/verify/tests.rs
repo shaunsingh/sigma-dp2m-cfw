@@ -331,3 +331,467 @@ fn ycc_bench() {
         }
     }
 }
+// Deterministic SplitMix64 PRNG for reproducible property-based / randomized invariant suites
+struct Rng(u64);
+impl Rng {
+    fn new(seed: u64) -> Self { Self(seed) }
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn range(&mut self, lo: u32, hi_excl: u32) -> u32 {
+        lo + (self.next_u64() as u32 % (hi_excl - lo))
+    }
+}
+
+#[test]
+fn prop_color_effect_invariants() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let s2 = &*FIRM;
+    let ui_order = [10usize, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5];
+    let mut rng = Rng::new(0xD200_2101_CAFE_BABEu64);
+
+    // Stock CCMatrix (Q7 signed 12-bit)
+    let cc_real: [i32; 9] = [210, -70, -12, -32, 184, -24, -10, -56, 194];
+
+    // Helper: run hook_matrix in FR80 for (cm, strength)
+    let run_matrix = |cm: u32, strength: u32| -> Option<[i32; 9]> {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0100;
+        e.w32(0x8008_0200 + 12, cm);
+        e.w32(SCRATCH_STRENGTH, strength);
+        for (k, &v) in cc_real.iter().enumerate() {
+            e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
+        }
+        let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
+        let gc = got.clone();
+        e.set_handler(0x0053_BEF0, |em| em.rp);
+        e.set_handler(0x004B_1F20, move |em| {
+            let mut row = [0i32; 9];
+            for (k, dst) in row.iter_mut().enumerate() {
+                let raw = em.r16(em.r[4] + 2 + (k as u32) * 2) as i32;
+                *dst = if raw & 0x800 != 0 { raw - 4096 } else { raw };
+            }
+            *gc.borrow_mut() = Some(row);
+            em.rp
+        });
+        e.run(VA_MATRIX_HOOK, 30_000).expect("hook_matrix run");
+        assert_eq!(e.r[15], 0x8008_0100, "hook_matrix SP unbalanced cm={cm} s={strength}");
+        *got.borrow()
+    };
+
+    // Helper: run hook_lutsel in FR80 for (cm, cs, strength), returning 4096-byte LUT
+    let run_lut1d = |cm: u32, cs: u32, strength: u32| -> Vec<u8> {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0100;
+        e.r[5] = cm;
+        e.w32(0x8000_1B88, cs);
+        e.w32(SCRATCH_STRENGTH, strength);
+        e.set_handler(0x0049_50E0, |em| {
+            em.r[4] = if em.r[5] == 2 { 0x0055_2C94 } else { 0x0054_CC94 };
+            em.rp
+        });
+        e.run(VA_LUTSEL_HOOK, 500_000).expect("hook_lutsel run");
+        assert_eq!(e.r[15], 0x8008_0100, "hook_lutsel SP unbalanced cm={cm} cs={cs} s={strength}");
+        let ptr = e.r[4];
+        (0..4096u32).map(|i| e.r8(ptr + i)).collect()
+    };
+
+    // Helper: run hook_mcas in FR80 for (cm, cs, strength), returning 12x9 Q10 i16 sector weights
+    let run_mcas = |cm: u32, cs: u32, strength: u32| -> Option<[i16; 108]> {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0180;
+        e.w32(0x8008_0200 + 16, 1);
+        e.w32(0x8000_1B88, cs);
+        e.w32(SCRATCH_STRENGTH, strength);
+        e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
+        e.set_handler(SYM_GET_JOB_1D, move |em| { em.r[4] = cs; em.rp });
+        e.set_handler(0x004B_3546, |em| em.rp);
+        e.set_handler(0x004A_201C, |em| {
+            let (dst, src, n) = (em.r[4], em.r[5], em.r[6]);
+            for i in 0..n {
+                let b = em.r8(src + i);
+                em.w8(dst + i, b);
+            }
+            em.rp
+        });
+        let got: Rc<RefCell<Option<[i16; 108]>>> = Rc::new(RefCell::new(None));
+        let gc = got.clone();
+        e.set_handler(0x004B_2088, move |em| {
+            // MCAS struct layout: 12 sectors starting at +0x46, stride 0x1E (9 Q10 i16s + 12B tail)
+            let mut mck = [0i16; 108];
+            for sec in 0..12usize {
+                let base = 0x46 + (sec as u32) * 0x1E;
+                for k in 0..9usize {
+                    mck[sec * 9 + k] = em.r16(em.r[5] + base + (k as u32) * 2) as i16;
+                }
+            }
+            *gc.borrow_mut() = Some(mck);
+            em.rp
+        });
+        e.run(VA_MCAS_HOOK, 50_000).expect("hook_mcas run");
+        assert_eq!(e.r[15], 0x8008_0180, "hook_mcas SP unbalanced cm={cm} cs={cs} s={strength}");
+        *got.borrow()
+    };
+
+    // 1. Sample 30 modes covering every packed family across 1..=230 (deterministic randomized + boundaries)
+    let mut modes = vec![4u32, 8, 9, 13, 14, 18, 19, 22, 23, 150, 151, 190, 191, 198, 199, 214, 215, 219, 220, 221, 222, 223, 230];
+    for _ in 0..16 {
+        modes.push(rng.range(1, u32::from(PACKED_MAX) + 1));
+    }
+
+    for &cm in &modes {
+        for s in 0u32..=10 {
+            if let Some(mat) = run_matrix(cm, s) {
+                for &v in &mat {
+                    assert!((-2047..=2047).contains(&v), "cm={cm} s={s}: Q7 matrix out of 12-bit signed range: {mat:?}");
+                }
+                if (14..=18).contains(&cm) {
+                    assert_eq!(mat[0] + mat[1] + mat[2], 128, "optical mono cm={cm} s={s}: row sum != 128: {mat:?}");
+                    assert_eq!(&mat[0..3], &mat[3..6]);
+                    assert_eq!(&mat[0..3], &mat[6..9]);
+                }
+            }
+        }
+    }
+
+    // 2. 1D LUT monotonicity + distance-from-baseline monotonicity across randomized film/FP/DuoTone modes x sRGB/AdobeRGB
+    let lut_modes = [19u32, 22, 23, rng.range(23, 151), rng.range(23, 151), 151, rng.range(151, 191), 220, 221, 222, 223, 230];
+    for &cm in &lut_modes {
+        let is_bw = (151..=190).contains(&cm) || (223..=230).contains(&cm);
+        let is_duotone = (223..=230).contains(&cm);
+        for cs in [1u32, 2u32] {
+            let base_va = if is_bw { 0x0055_2C94 } else if cs == 2 { VA_ARGB_STD_LUT } else { 0x0054_CC94 };
+            let base_lut = &s2[va_off(base_va)..va_off(base_va) + 4096];
+            let lut_zero = run_lut1d(cm, cs, 0);
+            let mut prev_dist = 0u64;
+            for &s in &ui_order {
+                let lut = run_lut1d(cm, cs, s as u32);
+                // Exact identity at strength 0
+                if s == 0 {
+                    assert_eq!(lut, lut_zero);
+                }
+                // Monotone non-decreasing across all 4096 entries
+                for i in 0..4095 {
+                    assert!(
+                        lut[i] <= lut[i + 1],
+                        "cm={cm} cs={cs} s={s}: 1D LUT non-monotone at {i}: {} > {}",
+                        lut[i],
+                        lut[i + 1]
+                    );
+                }
+                // DuoTone +1..+5 keeps luma curve identical to 0
+                if is_duotone && (1..=5).contains(&s) {
+                    assert_eq!(lut, lut_zero, "duotone cm={cm} cs={cs} s={s} must keep luma curve at 1.0x");
+                }
+                let dist: u64 = lut.iter().zip(base_lut).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+                if s != 10 {
+                    // allow small integer rounding slack (<= 64 over 4096 entries = 0.015 LSB avg)
+                    assert!(
+                        dist + 64 >= prev_dist,
+                        "cm={cm} cs={cs} s={s}: distance from baseline decreased ({dist} < {prev_dist})"
+                    );
+                }
+                prev_dist = dist;
+            }
+        }
+    }
+
+    // 3. MCAS bounds & identity check across randomized color modes x sRGB/AdobeRGB x strengths
+    for &cm in &[19u32, 23, rng.range(23, 151), 220, 221, 222] {
+        for cs in [1u32, 2u32] {
+            let m0 = run_mcas(cm, cs, 0).expect("mcas commit at s=0");
+            let mut prev_dist = 0u64;
+            for &s in &ui_order {
+                let ms = run_mcas(cm, cs, s as u32).expect("mcas commit");
+                if s == 0 {
+                    assert_eq!(ms, m0);
+                }
+                let mut dist = 0u64;
+                for (k, &v) in ms.iter().enumerate() {
+                    assert!((-2047..=2047).contains(&v), "mcas cm={cm} cs={cs} s={s} k={k} out of range: {v}");
+                    let diag = matches!(k % 9, 0 | 4 | 8);
+                    let id = if diag { 1024i32 } else { 0i32 };
+                    dist += (i32::from(v) - id).unsigned_abs() as u64;
+                }
+                if s != 10 {
+                    assert!(dist + 16 >= prev_dist, "mcas cm={cm} cs={cs} s={s}: dist {dist} < {prev_dist}");
+                }
+                prev_dist = dist;
+            }
+        }
+    }
+
+    // 4. 3D LUT vertex scaling bounds & identity across randomized modes x sRGB/AdobeRGB x strengths
+    for &(cm, is_fp) in &[(19u32, false), (rng.range(23, 151), false), (220u32, true), (221u32, true)] {
+        for cs in [1u32, 2u32] {
+            let src_va = if is_fp {
+                (if cs == 2 { VA_FP_LUT3D_ARGB } else { VA_FP_LUT3D_SRGB }) + (cm - 220) * LUT3D_STRIDE as u32
+            } else {
+                (if cs == 2 { VA_LUT3D_ARGB } else { VA_LUT3D_SRGB }) + (cm - 19) * LUT3D_STRIDE as u32
+            };
+            let src_bytes = &s2[va_off(src_va)..va_off(src_va) + 17 * 9 * 9 * 3];
+            for s in 0u32..=10 {
+                let mut e = Emulator::new(s2, DELTA);
+                e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+                e.r[15] = 0x8008_0100;
+                e.r[4] = src_va;
+                e.r[5] = 0; // bias=0 (ROM already stored biased ^ 0x80)
+                e.w32(SCRATCH_STRENGTH, s);
+                e.run(VA_STR_SAK_EXPAND, 200_000).expect("str_sak_expand");
+                assert_eq!(e.r[15], 0x8008_0100, "str_sak_expand SP unbalanced");
+                let alpha = i32::from(EFFECT_ALPHA_Q8[s as usize]);
+                for v in 0..(17 * 9 * 9) {
+                    let base = 0x8010_C800 + (v as u32) * 8;
+                    let got = [e.r8(base + 1), e.r8(base + 3), e.r8(base + 7)];
+                    for c in 0..3 {
+                        let raw_s8 = (src_bytes[v * 3 + c] ^ 0x80) as i8 as i32;
+                        let exp_s8 = if s == 0 {
+                            raw_s8
+                        } else {
+                            ((raw_s8 * alpha + 128) >> 8).clamp(-128, 127)
+                        };
+                        let exp_biased = (exp_s8 + 128) as u8;
+                        assert_eq!(got[c], exp_biased, "sak vertex mismatch cm={cm} cs={cs} s={s} v={v} c={c}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn prop_raw_negative_and_flat_scan_invariants() {
+    let s2 = &*FIRM;
+
+    // 1. All 21 paperless Bank B 1D LUTs (16 color neg + 5 B&W) x sRGB/AdobeRGB: strictly non-decreasing & full-range
+    for idx in 0..NEG_FLAT_COUNT {
+        for &(name, base) in &[("sRGB", VA_NEG_LUTS_SRGB), ("AdobeRGB", VA_NEG_LUTS_ARGB)] {
+            let off = va_off(base + (idx as u32) * 4096);
+            let lut = &s2[off..off + 4096];
+            for i in 0..4095 {
+                assert!(lut[i] <= lut[i + 1], "flat neg idx={idx} {name} non-monotone at {i}: {} > {}", lut[i], lut[i + 1]);
+            }
+            assert!(lut[4095] > lut[0].saturating_add(100), "flat neg idx={idx} {name} degenerate range [{}, {}]", lut[0], lut[4095]);
+        }
+    }
+
+    // Helper: run VA_NEG_INV_SUB in FR80 on a YCbCr frame (r5 = packed_cm: 215 B&W, 199 C-41)
+    let run_neg_inv = |img: &Ycc, is_bw: bool| -> Ycc {
+        let (mut e, planes, _) = emu_job(s2, img);
+        e.w32(EMU_CTX, IMG_VA[0]);
+        e.w32(EMU_CTX + 4, IMG_VA[1]);
+        e.w32(EMU_CTX + 8, IMG_VA[2]);
+        e.w32(EMU_CTX + 12, img.w);
+        e.w32(EMU_CTX + 16, img.h);
+        e.w32(EMU_CTX + 20, img.w);
+        e.w32(EMU_CTX + 24, img.w / 2);
+        e.r[4] = EMU_CTX;
+        e.r[5] = if is_bw { u32::from(PACKED_BW_FLAT0) } else { u32::from(PACKED_NEG_FLAT0) };
+        e.run(VA_NEG_INV_SUB, 2_000_000).expect("neg_inv run");
+        assert_eq!(e.r[15], EMU_SP, "neg_inv SP unbalanced");
+        emu_out(&e, planes, img).unwrap()
+    };
+
+    // 2. Neutral gray ramp 0..=255 (256x2 frame)
+    let mut ramp = Ycc { w: 256, h: 2, p: [vec![0; 512], vec![128; 256], vec![128; 256]] };
+    for x in 0..256 {
+        ramp.p[0][x] = x as u8;
+        ramp.p[0][256 + x] = x as u8;
+    }
+
+    // 2a. B&W silver negative inversion: exact lut[y] = 240 - ((y * 225 + 128) >> 8), monotone non-increasing, neutral chroma
+    let bw_out = run_neg_inv(&ramp, true);
+    for x in 0..256 {
+        let exp = (240 - ((x * 225 + 128) >> 8)) as u8;
+        assert_eq!(bw_out.p[0][x], exp, "B&W neg ramp x={x}");
+        if x > 0 {
+            assert!(bw_out.p[0][x] <= bw_out.p[0][x - 1], "B&W neg ramp non-monotone at x={x}");
+        }
+    }
+    assert!(bw_out.p[1].iter().all(|&c| c == 128));
+    assert!(bw_out.p[2].iter().all(|&c| c == 128));
+
+    // 2b. C-41 orange-mask inversion: monotonic non-increasing R,G,B + orange mask hue R > G > B at clear base
+    let ycc_to_rgb = |y: u8, cb: u8, cr: u8| -> [f64; 3] {
+        let (yf, cbf, crf) = (f64::from(y), f64::from(cb) - 128.0, f64::from(cr) - 128.0);
+        [
+            (yf + 1.402 * crf).clamp(0.0, 255.0),
+            (yf - 0.344136 * cbf - 0.714136 * crf).clamp(0.0, 255.0),
+            (yf + 1.772 * cbf).clamp(0.0, 255.0),
+        ]
+    };
+    let c41_out = run_neg_inv(&ramp, false);
+    let mut prev_rgb = [256.0f64; 3];
+    for x in 0..256 {
+        if x > 0 {
+            assert!(c41_out.p[0][x] <= c41_out.p[0][x - 1], "C-41 ramp Y increased at x={x}");
+        }
+        let rgb = ycc_to_rgb(c41_out.p[0][x], c41_out.p[1][x / 2], c41_out.p[2][x / 2]);
+        for c in 0..3 {
+            // 1-LSB 8-bit Cb quantization equals 1.772 LSB in B (BT.601)
+            assert!(rgb[c] <= prev_rgb[c] + 2.0, "C-41 ramp ch={c} increased at x={x}: {} > {}", rgb[c], prev_rgb[c]);
+        }
+        prev_rgb = rgb;
+    }
+    let clear_rgb = ycc_to_rgb(c41_out.p[0][0], c41_out.p[1][0], c41_out.p[2][0]);
+    assert!(clear_rgb[0] > clear_rgb[1] && clear_rgb[1] > clear_rgb[2], "C-41 clear base must be orange (R>G>B): {clear_rgb:?}");
+    let dmax_rgb = ycc_to_rgb(c41_out.p[0][255], c41_out.p[1][127], c41_out.p[2][127]);
+    assert!(dmax_rgb[0] <= 20.0 && dmax_rgb[1] <= 16.0 && dmax_rgb[2] <= 12.0, "C-41 dmax too bright: {dmax_rgb:?}");
+
+    // 3. Randomized 256-pixel RGB -> YCbCr -> FR80 C-41 neg_inv -> analytical inversion round-trip accuracy
+    let mut rng = Rng::new(0xC410_5CA4_1234_5678u64);
+    let mut pairs = Vec::with_capacity(256);
+    let mut img = Ycc { w: 512, h: 1, p: [vec![0; 512], vec![128; 256], vec![128; 256]] };
+    for i in 0..256 {
+        let r = rng.range(16, 241) as u8;
+        let g = rng.range(16, 241) as u8;
+        let b = rng.range(16, 241) as u8;
+        pairs.push([r, g, b]);
+        let y = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).round().clamp(0.0, 255.0) as u8;
+        let cb = (128.0 - 0.168736 * f64::from(r) - 0.331264 * f64::from(g) + 0.5 * f64::from(b)).round().clamp(0.0, 255.0) as u8;
+        let cr = (128.0 + 0.5 * f64::from(r) - 0.418688 * f64::from(g) - 0.081312 * f64::from(b)).round().clamp(0.0, 255.0) as u8;
+        img.p[0][2 * i] = y;
+        img.p[0][2 * i + 1] = y;
+        img.p[1][i] = cb;
+        img.p[2][i] = cr;
+    }
+    let neg_out = run_neg_inv(&img, false);
+    let mask = Config::default().m5.neg_mask;
+    for (i, &[r, g, b]) in pairs.iter().enumerate() {
+        let neg_rgb = ycc_to_rgb(neg_out.p[0][2 * i], neg_out.p[1][i], neg_out.p[2][i]);
+        let orig = [f64::from(r), f64::from(g), f64::from(b)];
+        for c in 0..3 {
+            let base = f64::from(mask.base[c]);
+            let dmax = f64::from(mask.dmax[c]);
+            let recovered = ((base - neg_rgb[c]) / (base - dmax) * 255.0).clamp(0.0, 255.0);
+            assert!(
+                (recovered - orig[c]).abs() <= 6.0,
+                "C-41 round-trip ch={c} idx={i}: orig={} recovered={recovered:.1} neg={:.1}",
+                orig[c],
+                neg_rgb[c]
+            );
+        }
+    }
+
+    // 4. Randomized valid NegMaskCfg affine table invariants
+    for _ in 0..32 {
+        let mut base = [0u8; 3];
+        let mut dmax = [0u8; 3];
+        for c in 0..3 {
+            dmax[c] = rng.range(0, 64) as u8;
+            base[c] = rng.range(u32::from(dmax[c]) + 16, 256) as u8;
+        }
+        let (a_q8, b_ycc) = build_neg_affine_q8(base, dmax);
+        // Y-to-Y diagonal must be negative (brighter scene -> darker negative) and in [-256, -15]
+        assert!(a_q8[0] < 0 && a_q8[0] >= -256, "Q8 Y->Y slope out of bounds: {a_q8:?}");
+        assert!(b_ycc[0] >= 16, "clear-base Y too dark: {b_ycc:?}");
+    }
+}
+
+#[test]
+fn prop_duotone_invariants() {
+    let s2 = &*FIRM;
+    let fp = fp_profiles();
+    let ui_order = [10usize, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5];
+
+    assert_eq!(fp.duotone.len(), 8);
+    for (pal, prof) in fp.duotone.iter().enumerate() {
+        // 1. Monochrome CMCM purity + unit gain
+        assert_eq!(&prof.cmcm_q10[0..3], &prof.cmcm_q10[3..6], "duotone pal={pal} non-mono rows");
+        assert_eq!(&prof.cmcm_q10[0..3], &prof.cmcm_q10[6..9], "duotone pal={pal} non-mono rows");
+        let sum: i32 = prof.cmcm_q10[0..3].iter().map(|&v| i32::from(v)).sum();
+        assert!((1022..=1026).contains(&sum), "duotone pal={pal} CMCM sum={sum}");
+
+        // 2. Both sRGB and AdobeRGB 1D LUTs strictly monotone non-decreasing & full dynamic range
+        for &(name, lut) in &[("sRGB", &prof.lut_srgb_raw), ("AdobeRGB", &prof.lut_argb_raw)] {
+            for i in 0..4095 {
+                assert!(lut[i] <= lut[i + 1], "duotone pal={pal} {name} LUT non-monotone at {i}");
+            }
+            assert!(lut[4095] > lut[0].saturating_add(80), "duotone pal={pal} {name} degenerate range [{}, {}]", lut[0], lut[4095]);
+        }
+
+        // 3. FR80 str_blend_toner across all 11 strengths: exact identity at 0, signed i8 offsets in [-127, 127], monotone chroma magnitude
+        let rom_va = VA_FP_TONER + (pal as u32) * 512;
+        let mut prev_mag = [0u8; 512];
+        for &s in &ui_order {
+            let mut e = Emulator::new(s2, DELTA);
+            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e.r[15] = 0x8008_0100;
+            e.r[4] = rom_va;
+            e.w32(SCRATCH_STRENGTH, s as u32);
+            e.run(VA_STR_BLEND_TONER, 50_000).expect("str_blend_toner");
+            assert_eq!(e.r[15], 0x8008_0100, "str_blend_toner SP unbalanced pal={pal} s={s}");
+            let out_va = e.r[0];
+            if s == 0 {
+                assert_eq!(out_va, rom_va, "strength 0 must return ROM toner VA directly");
+            } else {
+                assert_eq!(out_va, SCRATCH_TONER_BUF, "strength {s} must return SCRATCH_TONER_BUF");
+            }
+            for (k, prev) in prev_mag.iter_mut().enumerate() {
+                let d = e.r8(out_va + k as u32) as i8;
+                assert!(d >= -127, "toner offset overflow pal={pal} s={s} k={k}: {d}");
+                let src_d = prof.toner_cb_cr[k] as i8;
+                if src_d == 0 {
+                    assert_eq!(d, 0, "zero chroma offset broken pal={pal} s={s} k={k}");
+                }
+                let mag = d.unsigned_abs();
+                if s != 10 {
+                    assert!(mag >= *prev, "duotone pal={pal} s={s} k={k}: |delta| decreased ({mag} < {})", *prev);
+                }
+                *prev = mag;
+            }
+        }
+    }
+}
+
+#[test]
+fn prop_m5_nor_and_bank_b_invariants_all_models() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    check_nor_tables(&pack).expect("NOR table layout check");
+
+    let mut fw_paths: Vec<(&str, std::path::PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
+    for (name, env_key, rel) in [
+        ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
+        ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
+    ] {
+        let p = std::env::var_os(env_key).map(std::path::PathBuf::from).unwrap_or_else(|| root.join(rel));
+        if p.is_file() {
+            fw_paths.push((name, p));
+        }
+    }
+
+    for (name, path) in fw_paths {
+        let fw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {name} {}: {e}", path.display()));
+        let model = CameraModel::from_pkg_bytes(&fw).expect("Merrill package");
+        let s2_off = model.s2_off();
+        let stock_s2 = &fw[s2_off..s2_off + S2_LEN];
+
+        // Stock Bank A and Bank B must be strictly zero-filled
+        assert!(
+            stock_s2[va_off(0x005D_0000)..va_off(0x0080_0000)].iter().all(|&b| b == 0),
+            "{name}: stock Bank A not zero"
+        );
+        assert!(
+            stock_s2[va_off(0x0038_0000)..va_off(VA_BANK_B_END)].iter().all(|&b| b == 0),
+            "{name}: stock Bank B not zero"
+        );
+
+        let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
+            .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
+        assert_eq!(built.len(), S2_LEN);
+        assert_eq!(&built[NOR_END_OFF..], &stock_s2[NOR_END_OFF..], "{name}: tail >= 0x800000 modified");
+        assert_eq!(stored_checksum(&built), m5_checksum(&built), "{name}: M5 checksum mismatch");
+    }
+}

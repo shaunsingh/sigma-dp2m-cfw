@@ -17,17 +17,20 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
   <img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
 </p>
 
-- Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
-- Physically accurate film simulation (dedicated `Film` menu tab)
-  - HW-accelerated LUTs + 3D spectral processing, print paper sim, grain, halation, & X3 Fill Light
-- Backported Quattro colour modes & features, plus layer-direct monochrome optical filters
+- Full Merrill lineup support: **DP1 Merrill** (`DP1MV104.bin`), **DP2 Merrill** (`DP2MV105.bin`), and **DP3 Merrill** (`DP3MV102.bin`)
+- 40 built-in color & film modes (dedicated `Film` menu tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+  - HW-accelerated LUTs + 3D spectral processing, 11-row Print/Darkroom Paper (`Auto`, 8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
+  - 5-state film grain & halation (`Off / Auto / Low / Medium / High`), X3 Fill Light, and `-5..+5` Color Mode Effect strength scaling
+  - Backported Quattro modes, Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, and `DuoTone` w/ 8 curated palettes), plus layer-direct optical filter monochrome modes
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
 - min shutter speed for Auto ISO
-- live-view enhancements
+- Unlocked AF Limit (`Screen 0x1C`) on DP1 Merrill (`0.20m`) & DP2 Merrill (`0.28m`) (native on DP3 Merrill)
+- Live-view & Quick Set enhancements
+  - QS auto-hide for live-preview items (`WB`, `Color Mode`, `Color Effect`, `Contrast`, `Sharpness`, `Saturation`, `Grid/Aspect`, `Print/Darkroom Paper`) w/ an upper-right vertical D-pad guide & live ARGB Grid/Aspect preview
   - level, additional grids, & aspect masks (`21:9` XPan, `16:9`, `1:1`, `7:6`, `4:3`) w/ corresponding crops & EXIF dimension sync
   - focus peaking (configurable color & sensitivity/Auto), zebras (90%/95%/100% IRE & dual Hi+Lo), RGB histogram, false colour
-- Imager temperature readout
+- Imager temperature readout, shutter count, & AEL screenshot capture (`Setup page 4`)
 - DOOM
 
 <p align="center">
@@ -54,7 +57,7 @@ See `dp2m.example.fnl` for additional configuration
   - (optional) `wasm32-unknown-unknown` for wasm sim
 - LLVM clang & `ld.lld`
 - Host C compiler & `make` for `LuaJIT`
-- V1.05 current firmware (vendored under `data/DP2MV105.bin`)
+- Stock Merrill firmware package: `data/DP2MV105.bin` (vendored for DP2M), or pass a stock `DP1MV104.bin` / `DP3MV102.bin` path to `build`
 
 or `nix develop` if you have nix installed https://docs.determinate.systems/determinate-nix/
 
@@ -62,7 +65,9 @@ or `nix develop` if you have nix installed https://docs.determinate.systems/dete
 
 ```sh
 cp dp2m.example.fnl dp2m.fnl   # optional
-cargo run --release -- build
+cargo run --release -- build                      # DP2M (default from dp2m.example.fnl)
+cargo run --release -- build path/to/DP1MV104.bin # DP1M -> out/DP1MV200.bin
+cargo run --release -- build path/to/DP3MV102.bin # DP3M -> out/DP3MV200.bin
 ```
 
 w/o `dp2m.fnl`, the builder uses `dp2m.example.fnl`.
@@ -104,13 +109,13 @@ As this is a full fennel program you can use it interactively if you so prefer e
 
 ## Install
 
-1. Copy `out/DP2MV200.bin` to the SD card root.
+1. Copy the matching package (`out/DP1MV200.bin`, `out/DP2MV200.bin`, or `out/DP3MV200.bin`) to the SD card root.
 2. On the camera, open **Setup > Firmware Update**.
 3. Confirm the update. Do not remove power until both processors have flashed and the camera has restarted.
 
-The updater accepts package versions from 1.05 onward
+The updater accepts package versions from stock onward (`1.04+` DP1M, `1.05+` DP2M, `1.02+` DP3M)
 
-`Firm.bin` or `C78FRM.bin` are single-processor debug updates
+`Firm.bin` or `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` are single-processor debug updates
 
 To copy firmware and optional DOOM files to a mounted card and verify the copies:
 

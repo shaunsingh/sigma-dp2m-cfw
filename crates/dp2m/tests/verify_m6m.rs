@@ -182,8 +182,12 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             let guide_nz: usize = (92..332usize)
                 .map(|y| osd[y * 640 + 550..y * 640 + 640].iter().filter(|&&b| b != 0).count())
                 .sum();
+            let borderless = (92..332usize).all(|y| osd[y * 640 + 551] == 0);
+            let right_accent = (92..332usize).any(|y| matches!(osd[y * 640 + 636], 0x27 | 0x33 | 0x34 | 0x2B));
             assert_eq!(main_nz, 0, "{} QS Color Mode DialRight must clear main LV area", model.name());
-            assert!((12_000..=22_000).contains(&guide_nz), "{} QS right-edge guide nz={guide_nz}", model.name());
+            assert!(borderless, "{} QS right-edge guide must be borderless (no card box at x=551)", model.name());
+            assert!(right_accent, "{} QS right-edge guide must draw bank accent bar at x=636", model.name());
+            assert!((1_200..=10_000).contains(&guide_nz), "{} QS borderless right-edge guide nz={guide_nz}", model.name());
             cam.advance_ms(1_900);
             let osd_restored_nz: usize = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + 640 * 424]
                 .iter()

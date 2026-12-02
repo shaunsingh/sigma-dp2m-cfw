@@ -267,7 +267,7 @@ fn analyze_function_stack(
 pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditReport, String> {
     let elf = Elf::parse(elf_bytes)?;
 
-    // 1. 7-cave usage
+    // 1. M6M flash cave usage
     let mut used_map: HashMap<&'static str, u32> = HashMap::new();
     for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0 && s.kind != elf::SHT_NOBITS) {
         let lo = sec.addr;
@@ -522,12 +522,13 @@ mod tests {
             let _c78 = m6m::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg)
                 .unwrap_or_else(|e| panic!("{name}: build_m6m failed: {e}"));
             let elf_bytes = std::fs::read(work.join("m6m.elf")).expect("read m6m.elf");
-            let rep = audit_m6m_elf(&elf_bytes, ModelSpec::for_model(model))
+            let spec = ModelSpec::for_model(model);
+            let rep = audit_m6m_elf(&elf_bytes, spec)
                 .unwrap_or_else(|e| panic!("{name}: audit_m6m_elf failed: {e}"));
             enforce_m6m_audit(&rep).unwrap_or_else(|e| panic!("{name}: hardware-constraint audit failed:\n{e}"));
             assert!(rep.arm_insns_checked > 100, "{name}: expected ARM instructions checked");
             assert!(rep.thumb_insns_checked > 500, "{name}: expected Thumb instructions checked");
-            assert_eq!(rep.caves.len(), 7, "{name}: expected 7 M6M caves");
+            assert_eq!(rep.caves.len(), spec.regions.len(), "{name}: expected all {} M6M caves", spec.regions.len());
         }
 
         let _ = std::fs::remove_dir_all(&base_tmp);

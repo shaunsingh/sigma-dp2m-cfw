@@ -102,7 +102,7 @@ enum FsmAction {
     SetBwAutoIsoMax(u8),     // 0..=6
     SetAfLimit(bool),        // toggle AF limit flag + bounds
     StepExpoMode(u8),        // step MODE strip through P/A/S/M/C1..C3/F1..F2
-    QsAutoHideAndRestore,    // open QS -> QS2 -> Down -> DialRight (auto-hide) -> 1.9s idle restore -> Ok
+    QsAutoHideAndRestore(u8), // open QS -> step 0..3 banks (QS1..QS4) -> D-pad -> DialRight -> 1.9s idle restore -> Ok
     CaptureAndPlayback,      // Key::Shutter (full M6M->M5 IPC) -> verify capture -> Key::Play return to LV
     FlushAndColdReboot(u8),  // flush_nvram -> cold reboot w/ dirty .bss fill byte + early lv_gamma_hook
 }
@@ -226,13 +226,19 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 model.bw_auto_iso_max = cam.cpu().r8(nv_bw_auto_iso_max);
                 model.af_limit = cam.cpu().r8(nv_af_limit);
             }
-            FsmAction::QsAutoHideAndRestore => {
+            FsmAction::QsAutoHideAndRestore(bank_hops) => {
                 cam.press(Key::Qs);
                 if cam.screen_id() != 0x1A {
                     return Err(format!("step {step_idx}: Key::Qs did not open QS (screen {:#x})", cam.screen_id()));
                 }
-                cam.press(Key::Qs); // flip page
-                cam.press(Key::Down);
+                for _ in 0..(bank_hops & 3) {
+                    cam.press(Key::Qs); // cycle QS1 -> QS2 -> QS3 -> QS4 -> QS1
+                }
+                if (bank_hops & 1) == 0 {
+                    cam.press(Key::Up);
+                } else {
+                    cam.press(Key::Down);
+                }
                 cam.press(Key::DialRight);
                 cam.advance_ms(900);
                 let _ = cam.cpu_mut().call(sym_qs_idle, &[], &[], CALL_SP, MAX_STEPS)?;
@@ -242,8 +248,15 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 if cam.screen_id() != 0x15 {
                     return Err(format!("step {step_idx}: Key::Ok did not close QS (screen {:#x})", cam.screen_id()));
                 }
-                // QS DialRight may have stepped Color Mode or Drive; resync model
+                // QS1..QS4 DialRight may step Color Mode, Color Effect, Paper, Grain, or Halation; resync model
                 model.cm = cam.color_mode() as u8;
+                model.cm_effect = cam.cpu().r8(nv_cm_effect);
+                model.color_paper = cam.cpu().r8(nv_color_paper);
+                model.bw_paper = cam.cpu().r8(nv_bw_paper);
+                model.grain = cam.cpu().r8(nv_grain);
+                model.halation = cam.cpu().r8(nv_halation);
+                model.bw_auto_iso_max = cam.cpu().r8(nv_bw_auto_iso_max);
+                model.af_limit = cam.cpu().r8(nv_af_limit);
             }
             FsmAction::CaptureAndPlayback => {
                 let insns = cam.press(Key::Shutter);
@@ -302,9 +315,12 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
     let img = built_dp2m();
     let mut rng = Rng::from_env(0xF541_0001);
 
-    // 1. Deterministic full-coverage sweep of all 49 color modes (0..=48) + LV hooks
+    // 1. Deterministic full-coverage sweep of all 49 color modes (0..=48) + all 4 QS banks + cold reboot
     {
         let mut sweep: Vec<FsmAction> = (0u8..=48).map(FsmAction::SetColorMode).collect();
+        for hops in 0u8..4 {
+            sweep.push(FsmAction::QsAutoHideAndRestore(hops));
+        }
         sweep.push(FsmAction::FlushAndColdReboot(0xFF));
         sweep.push(FsmAction::CaptureAndPlayback);
         if let Err(e) = run_fsm_sequence(img, &sweep) {
@@ -331,7 +347,7 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
                 6 => FsmAction::SetBwAutoIsoMax(rng.range(0, 6) as u8),
                 7 => FsmAction::SetAfLimit(rng.range(0, 1) == 1),
                 8 => FsmAction::StepExpoMode(rng.range(1, 5) as u8),
-                9 => FsmAction::QsAutoHideAndRestore,
+                9 => FsmAction::QsAutoHideAndRestore(rng.range(0, 3) as u8),
                 10 => {
                     had_capture = true;
                     FsmAction::CaptureAndPlayback
@@ -419,5 +435,114 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
             "NVRAM={pattern:#04x} bss={dirty_bss:#04x}: CPU error {:?}",
             cold.cpu().last_error
         );
+    }
+}
+
+#[test]
+fn pbt_qs4_nor_corruption_and_cold_boot() {
+    // NOR bank 0 offsets for struct cs at NOR_REC = 0x400:
+    // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic("FX04")@0x51C, fx[5][12]+fx_bak[12]@0x520,
+    // qs_magic("QS04")@0x568, uint16_t qs[8]@0x56C..0x57C
+    const NOR_CS_MAGIC: usize = 0x400;
+    const NOR_FX_MAGIC: usize = 0x51C;
+    const NOR_QS_MAGIC: usize = 0x568;
+    const NOR_QS_SLOTS: usize = 0x56C;
+
+    let img = built_dp2m();
+    let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
+    let sym_qs_ext_get = va("qs_ext_get") | 1;
+    let sym_qs_slot_valid = va("qs_slot_valid") | 1;
+
+    // Seed a valid NOR snapshot first
+    let mut base = Camera::from_package(&img.pkg).expect("boot DP2M");
+    base.press(Key::Qs);
+    base.press(Key::Ok);
+    base.flush_nvram();
+    let base_nor = base.nor_bytes();
+
+    // Capture valid defaults for all 8 extended QS slots (QS3 + QS4)
+    let mut defs = [0u16; 8];
+    for (i, slot) in defs.iter_mut().enumerate() {
+        let (v, _) = base
+            .cpu_mut()
+            .call(sym_qs_ext_get, &[i as u32], &[], CALL_SP, MAX_STEPS)
+            .expect("qs_ext_get");
+        let (ok, _) = base
+            .cpu_mut()
+            .call(sym_qs_slot_valid, &[v], &[], CALL_SP, MAX_STEPS)
+            .expect("qs_slot_valid");
+        assert_ne!(ok, 0, "default QS3/QS4 slot {i} ({v:#x}) must be valid");
+        *slot = v as u16;
+    }
+
+    let mut rng = Rng::from_env(0x0504_CAFE);
+    for trial in 0..16usize {
+        let mut nor = base_nor;
+        // ensure C4C5 + FX04 + QS04 headers are present (except trial 0 & 1 which test bad/missing QS04 magic)
+        nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(b"C4C5");
+        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX04");
+        let bad_magic = trial < 2;
+        if bad_magic {
+            let fill = if trial == 0 { 0xFF } else { 0x00 };
+            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].fill(fill);
+        } else {
+            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].copy_from_slice(b"QS04");
+        }
+
+        // mix valid custom overrides (swapped valid slot IDs) with random corrupt bytes in cs.qs[0..8]
+        let mut preserved_valid = [None::<u16>; 8];
+        for (i, slot) in preserved_valid.iter_mut().enumerate() {
+            let off = NOR_QS_SLOTS + i * 2;
+            if !bad_magic && rng.range(0, 2) == 0 {
+                // keep a distinct valid slot ID from defs[(i + 1) % 8] to confirm per-slot preservation
+                let valid_id = defs[(i + 1) % 8];
+                nor[off..off + 2].copy_from_slice(&valid_id.to_be_bytes());
+                *slot = Some(valid_id);
+            } else {
+                // inject random corrupt bytes (including 0x0000, 0xFFFF, random u16)
+                let b0 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.u8() };
+                let b1 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.u8() };
+                nor[off] = b0;
+                nor[off + 1] = b1;
+            }
+        }
+
+        let dirty_bss = rng.u8();
+        let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(dirty_bss), true)
+            .unwrap_or_else(|e| panic!("QS04 corrupt trial {trial} (bss={dirty_bss:#04x}) cold boot failed: {e}"));
+        assert_eq!(cam.screen_id(), 0x15);
+
+        // every single QS3/QS4 slot must now sanitize to a valid menu ID, preserving valid custom edits
+        for (i, expected) in preserved_valid.into_iter().enumerate() {
+            let (v, _) = cam
+                .cpu_mut()
+                .call(sym_qs_ext_get, &[i as u32], &[], CALL_SP, MAX_STEPS)
+                .expect("qs_ext_get after cold boot");
+            let (ok, _) = cam
+                .cpu_mut()
+                .call(sym_qs_slot_valid, &[v], &[], CALL_SP, MAX_STEPS)
+                .expect("qs_slot_valid after cold boot");
+            assert_ne!(ok, 0, "trial {trial}: QS3/QS4 slot {i} sanitized to invalid id {v:#x}");
+            if let Some(expected) = expected {
+                assert_eq!(
+                    v as u16, expected,
+                    "trial {trial}: valid custom QS slot {i} was clobbered ({v:#x} != {expected:#x})"
+                );
+            }
+        }
+
+        // cycle all 4 QS banks (QS1 -> QS2 -> QS3 -> QS4) + D-pad + DialRight + idle restore + Ok
+        cam.press(Key::Qs);
+        assert_eq!(cam.screen_id(), 0x1A);
+        for _ in 0..4 {
+            cam.press(Key::Up);
+            cam.press(Key::DialRight);
+            cam.advance_ms(1_950);
+            cam.press(Key::Qs);
+            assert_eq!(cam.screen_id(), 0x1A);
+        }
+        cam.press(Key::Ok);
+        assert_eq!(cam.screen_id(), 0x15);
+        assert!(cam.cpu().last_error.is_none(), "trial {trial}: CPU error {:?}", cam.cpu().last_error);
     }
 }

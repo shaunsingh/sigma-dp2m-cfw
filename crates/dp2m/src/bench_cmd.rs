@@ -234,11 +234,12 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     );
     let _ = writeln!(
         md,
-        "- Real-hardware timing anchor: physical DP2M max-res (4704×3136, 14.8 MP) Film + Halation + Grain ≈ **{REAL_HW_ANCHOR_SECS:.1} s** (implied effective FR80 rate: **{mips_fx7:.1} MIPS** if 3D `fx=7`, **{mips_fx6:.1} MIPS** if HW `fx=6`; D-cache is OFF so uncached SDRAM bandwidth scales alongside cycles).\n"
+        "- Physical DP2M stopwatch benchmarks (14.8 MP JPEG L, shutter click -> green LED off): Stock Standard **8.53 s**, Vision 500T HW **8.67 s** (+0.14 s), Standard + Halation Auto **11.00 s** (+2.47 s), Standard + Grain Med **18.88 s** (+10.35 s, 4.2× slower than Halation).\n- Emulated cycle calibration anchor ({REAL_HW_ANCHOR_SECS:.1} s): **{mips_fx7:.1} MIPS** if `fx=7`, **{mips_fx6:.1} MIPS** if `fx=6` (note: D-cache is OFF on real FR80 silicon, so SDRAM burst/page-miss and byte-RMW stalls cause Grain to cost 4.2× more wall time than Halation per instruction).\n"
     );
 
-    // 1. M6M 7-cave & static hardware-constraint audit
-    let _ = writeln!(md, "## 1. M6M 7-Cave Headroom & Static ISA/Veneer Audit\n");
+    // 1. M6M flash caves & static hardware-constraint audit
+    let cave_n = scores.first().map_or(0, |s| s.audit.caves.len());
+    let _ = writeln!(md, "## 1. M6M {cave_n}-Cave Headroom & Static ISA/Veneer Audit\n");
     let _ = writeln!(
         md,
         "| Model | Cave | Used (B) | Cap (B) | Free (B) | Util (%) |"
@@ -265,8 +266,9 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         let tot_free = tot_lim.saturating_sub(tot_used);
         let _ = writeln!(
             md,
-            "| **{} TOTAL** | **7 caves** | **{}** | **{}** | **{}** | **{:.1}%** |",
+            "| **{} TOTAL** | **{} caves** | **{}** | **{}** | **{}** | **{:.1}%** |",
             s.model.name(),
+            s.audit.caves.len(),
             tot_used,
             tot_lim,
             tot_free,

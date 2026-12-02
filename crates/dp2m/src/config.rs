@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 use serde::Deserialize;
 
+use dp2m_emu::image::CameraModel;
+
 use crate::catalog::{self, FilmKind, Paper};
 
 const FENNEL: &str = include_str!("../lua/fennel.lua");
@@ -179,10 +181,18 @@ impl Config {
 
     /// `(major, minor)` as parsed by the stock updater (`strtoul` on both halves).
     pub fn version_pair(&self) -> Result<(u8, u8), String> {
-        let bad = || format!("version '{}' must be 'major.minor' >= 1.05 (e.g. \"2.00\")", self.version);
+        self.version_pair_min((1, 2))
+    }
+
+    pub fn version_pair_for(&self, model: CameraModel) -> Result<(u8, u8), String> {
+        self.version_pair_min(model.stock_version())
+    }
+
+    fn version_pair_min(&self, min: (u8, u8)) -> Result<(u8, u8), String> {
+        let bad = || format!("version '{}' must be 'major.minor' >= {}.{:02} (e.g. \"2.00\")", self.version, min.0, min.1);
         let (a, b) = self.version.split_once('.').ok_or_else(bad)?;
         let v = (a.parse::<u8>().map_err(|_| bad())?, b.parse::<u8>().map_err(|_| bad())?);
-        if v < (1, 5) || b.len() != 2 {
+        if v < min || b.len() != 2 {
             return Err(bad());
         }
         Ok(v)
@@ -314,6 +324,10 @@ mod tests {
         assert!(load_str("{:films {:velvia-100 {:paper :kodak-2383}}}").is_err());
         assert!(load_str("{:films {:kodak-trix-400 {:paper :kodak-2383}}}").is_err());
         assert!(load_str("{:films {:kodak-trix-400 {:paper :selenium-tone}}}").is_ok());
-        assert!(load_str("{:version \"1.04\"}").is_err());
+        assert!(load_str("{:version \"1.01\"}").is_err());
+        let v104 = load_str("{:version \"1.04\"}").unwrap();
+        assert!(v104.version_pair_for(CameraModel::Dp1m).is_ok());
+        assert!(v104.version_pair_for(CameraModel::Dp2m).is_err());
+        assert!(v104.version_pair_for(CameraModel::Dp3m).is_ok());
     }
 }

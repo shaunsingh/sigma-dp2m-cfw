@@ -1,60 +1,32 @@
-//! m6m (arm946e-s BE, `C78FRM.bin`): link the C/asm payload into reclaimed S3 regions & apply its hooks
+//! m6m (arm946e-s BE, `C77/C78/C79FRM.bin`): link the C/asm payload into reclaimed S3 regions & apply its hooks
 
 #[cfg(test)]
 mod bench;
 mod codegen;
+pub(crate) mod model;
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use dp2m_emu::image::CameraModel;
+
 use crate::config::Config;
 use crate::elf::{self, Elf};
 use crate::pack::FilmPack;
+use model::{ModelSpec, RAM};
 
-pub const C78_S3_OFF: usize = 0x010A_4100;
 pub const C78_LEN: usize = 0x0082_0000;
 const S3_IN_C78: usize = 0x0002_0000;
 const VA_BASE: u32 = 0xA000_0000;
 
-/// S3 image (`C78FRM.bin[0x20000..]`) addressed by VA.
+/// S3 image (`C7xFRM.bin[0x20000..]`) addressed by VA.
 pub type S3 = [u8];
 
-// payload regions, emitted as the linker MEMORY block; S3 runs from SDRAM so all are RAM seeded by the image
-const REGIONS: &[(&str, u32, u32)] = &[
-    // factory screens 33..49 (vtable slots retired to dp2m_ret0; slot 33 hosts SCREEN_DOOM when enabled)
-    ("CODE", 0xA005_9D50, 0xA005_D924),
-    // f64 table reachable only from orphaned 0xA0034870 / 0xA00348CA
-    ("DATA", 0xA026_5670, 0xA026_8870),
-    // orphaned Im_TFR driver (23 fns, no references)
-    ("LOOKS", 0xA009_4658, 0xA009_688C),
-    // factory service menus 0x18..0x22 + their submenus; menu 0xA3 at 0xA07EDC0C stays
-    ("MENU", 0xA07E_C9CC, 0xA07E_DC0C),
-    // verified zero-xref stock-orphan code runs outside 0xA0070000..0xA00B8000:
-    // the D2AP applet loader (applet.c), overlay code, and 12-sector LV MCAS tables
-    ("APPLET", 0xA002_A834, 0xA002_B5E0),
-    ("LVCODE", 0xA014_0CB0, 0xA014_15B0),
-    // uncalled fj_gpio_select_ex..fj_gpio_get_pud_enable_ex HAL fns (0 external callers/branches/ptrs)
-    ("MCAS", 0xA010_A4B0, 0xA010_E038),
-];
-// unreferenced SDRAM between the uITRON task stacks (0xA1B5717C) and the OSD planes (0xA2130000)
-const RAM: (u32, u32) = (0xA1C0_0000, 0xA1E0_0000);
-
-// never touch
-const FPGA: (u32, u32) = (0xA017_9000, 0xA023_D35A);
-const VECTOR_SOURCE: (u32, u32) = (0xA07F_BC1C, 0xA080_0000);
-const SHARED_LITERAL: (u32, u32) = (0xA004_D3D0, 0xA07E_EFCC);
-const LIVE_SCREENS: (u32, u32) = (0xA005_D924, 0xA005_F1A0);
-const LIVE_VTABLE: (u32, u32) = (0xA07D_EBF0, 0xA07D_EC0C);
-
-/// Screen vtable slots (`0xA07DEB28 + 4 * id`) of factory-only screens 33..49 now holding payload.
-const DEAD_SCREEN_SLOTS: (u32, u32) = (0xA07D_EBAC, 0xA07D_EBF0);
-
-const VERSION_IMM: u32 = 0xA005_F87C;
-const UPDATER_BANNERS: &[(u32, &[u8], &[u8])] = &[
-    (0xA005_FC3C, b"M6M5 Both Debug Write.\0\0", b"dp2m-fw (M6M + M5)"),
-    (0xA005_FC5C, b"M6M Only Debug Write.\0\0\0", b"dp2m-fw (M6M)"),
-    (0xA005_FC7C, b"M5 Only Debug Write.\0\0\0\0", b"dp2m-fw (M5)"),
+const UPDATER_BANNER_ORIG: &[(&[u8], &[u8])] = &[
+    (b"M6M5 Both Debug Write.\0\0", b"dp2m-fw (M6M + M5)"),
+    (b"M6M Only Debug Write.\0\0\0", b"dp2m-fw (M6M)"),
+    (b"M5 Only Debug Write.\0\0\0\0", b"dp2m-fw (M5)"),
 ];
 
 const HOOK_CALL: u32 = 1;
@@ -140,13 +112,8 @@ impl Toolchain<'_> {
         Ok(obj)
     }
 
-    fn link(&self, objs: &[std::path::PathBuf]) -> Result<Vec<u8>, String> {
-        let mut mem = String::from("MEMORY {\n");
-        for (name, lo, hi) in REGIONS.iter().copied().chain([("RAM", RAM.0, RAM.1)]) {
-            mem += &format!("  {name} : ORIGIN = {lo:#X}, LENGTH = {:#X}\n", hi - lo);
-        }
-        mem += "}\n";
-        fs::write(self.work.join("regions.ld"), mem).map_err(|e| e.to_string())?;
+    fn link(&self, spec: &ModelSpec, objs: &[std::path::PathBuf]) -> Result<Vec<u8>, String> {
+        fs::write(self.work.join("regions.ld"), spec.emit_regions_ld()).map_err(|e| e.to_string())?;
         let elf = self.work.join("m6m.elf");
         Self::run(
             Command::new("ld.lld")
@@ -166,15 +133,21 @@ impl Toolchain<'_> {
 }
 
 pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
-    if fw_raw.len() < C78_S3_OFF + C78_LEN || &fw_raw[C78_S3_OFF..C78_S3_OFF + 8] != b"FUJITSU!" {
-        return Err("DP2MV105.bin has no M6M C78FRM image at 0x10A4100".into());
+    let model = CameraModel::from_pkg_bytes(fw_raw)
+        .ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
+    let spec = ModelSpec::for_model(model);
+    let s3_off = model.s3_off();
+    if fw_raw.len() < s3_off + C78_LEN || &fw_raw[s3_off..s3_off + 8] != b"FUJITSU!" {
+        return Err(format!("{} package has no M6M {} image at {s3_off:#x}", model.name(), model.m6m_filename()));
     }
-    let stock = &fw_raw[C78_S3_OFF..C78_S3_OFF + C78_LEN];
+    let stock = &fw_raw[s3_off..s3_off + C78_LEN];
     let mut c78 = stock.to_vec();
     let stock_s3 = &stock[S3_IN_C78..];
 
-    let g = codegen::generate(stock_s3, pack, cfg)?;
+    let g = codegen::generate(stock_s3, spec, pack, cfg)?;
     fs::create_dir_all(work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
+    fs::write(work.join("model.h"), spec.emit_model_h()).map_err(|e| e.to_string())?;
+    fs::write(work.join("model_stock.S"), spec.emit_stock_s()).map_err(|e| e.to_string())?;
     fs::write(work.join("catalog.h"), &g.header).map_err(|e| e.to_string())?;
     fs::write(work.join("catalog.c"), &g.source).map_err(|e| e.to_string())?;
 
@@ -185,9 +158,10 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "S")))
         .collect();
     sources.sort();
+    sources.push(work.join("model_stock.S"));
     sources.push(work.join("catalog.c"));
     let objs = sources.iter().map(|s| tc.compile(s)).collect::<Result<Vec<_>, _>>()?;
-    let image = tc.link(&objs)?;
+    let image = tc.link(spec, &objs)?;
     let elf = Elf::parse(&image)?;
 
     let s3 = &mut c78[S3_IN_C78..];
@@ -201,7 +175,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             }
             continue;
         }
-        let region = REGIONS.iter().find(|r| lo >= r.1 && hi <= r.2).ok_or_else(|| format!("{} {lo:#x}..{hi:#x} outside payload regions", sec.name))?;
+        let region = spec.regions.iter().find(|r| lo >= r.1 && hi <= r.2).ok_or_else(|| format!("{} {lo:#x}..{hi:#x} outside payload regions", sec.name))?;
         if sec.flags & elf::SHF_EXECINSTR != 0 && lo < 0xA00B_8000 && hi > 0xA007_0000 {
             return Err(format!("executable section {} {lo:#x}..{hi:#x} overlaps simulator HLE stub range 0xA0070000..0xA00B8000", sec.name));
         }
@@ -211,12 +185,12 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
 
     let ret0 = elf.symbol("dp2m_ret0").ok_or("payload lacks dp2m_ret0")?.value;
     let doom_scr = elf.symbol("doom_screen").map(|s| s.value);
-    for slot in (DEAD_SCREEN_SLOTS.0..DEAD_SCREEN_SLOTS.1).step_by(4) {
+    for slot in (spec.dead_screen_slots.0..spec.dead_screen_slots.1).step_by(4) {
         let old = be32(stock_s3, slot);
-        if !(REGIONS[0].1..REGIONS[0].2).contains(&(old & !1)) {
+        if !(spec.regions[0].1..spec.regions[0].2).contains(&(old & !1)) {
             return Err(format!("screen vtable {slot:#x} = {old:#x} is not a reclaimed factory screen"));
         }
-        let target = if slot == DEAD_SCREEN_SLOTS.0 {
+        let target = if slot == spec.dead_screen_slots.0 {
             doom_scr.unwrap_or(ret0)
         } else {
             ret0
@@ -255,12 +229,12 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         }
     }
 
-    let (major, minor) = cfg.version_pair()?;
-    if read(s3, VERSION_IMM, 4) != [0x22, 0x01, 0x23, 0x05] {
-        return Err("'Current version' immediates mismatch @ 0xA005F87C".into());
+    let (major, minor) = cfg.version_pair_for(model)?;
+    if read(s3, spec.version_imm, 4) != spec.stock_version_bytes {
+        return Err(format!("'Current version' immediates mismatch @ {:#010x}", spec.version_imm));
     }
-    write(s3, VERSION_IMM, &[0x22, major, 0x23, minor]);
-    for &(va, orig, repl) in UPDATER_BANNERS {
+    write(s3, spec.version_imm, &[0x22, major, 0x23, minor]);
+    for (&va, &(orig, repl)) in spec.updater_banners.iter().zip(UPDATER_BANNER_ORIG) {
         if read(s3, va, orig.len()) != orig {
             return Err(format!("updater banner mismatch @ {va:#010x}"));
         }
@@ -277,35 +251,35 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         .collect();
     fs::write(work.join("m6m.syms"), syms).map_err(|e| e.to_string())?;
 
-    for (region, lo, hi) in REGIONS {
+    for (region, lo, hi) in &spec.regions {
         let n: u32 = used.iter().filter(|u| u.0 == *region).map(|u| u.2).sum();
         print!("  [M6M {region}] {n}/{} B", hi - lo);
     }
-    println!("\n  [M6M payload] {} hooks, {}", hooks.len(), g.stats);
+    println!("\n  [M6M {} payload] {} hooks, {}", model.name(), hooks.len(), g.stats);
 
-    verify_m6m_invariants(&c78, stock)?;
+    verify_m6m_invariants(&c78, stock, spec)?;
     Ok(c78)
 }
 
-fn verify_m6m_invariants(c78: &[u8], stock: &[u8]) -> Result<(), String> {
+fn verify_m6m_invariants(c78: &[u8], stock: &[u8], spec: &ModelSpec) -> Result<(), String> {
     let (s3, st) = (&c78[S3_IN_C78..], &stock[S3_IN_C78..]);
     let same = |lo: u32, hi: u32| read(s3, lo, (hi - lo) as usize) == read(st, lo, (hi - lo) as usize);
     for (what, (lo, hi)) in [
-        ("Spartan-6 FPGA bitstream", FPGA),
-        ("live screens 50..55", LIVE_SCREENS),
-        ("live screen vtable", LIVE_VTABLE),
-        ("exception vector source", VECTOR_SOURCE),
+        ("Spartan-6 FPGA bitstream", spec.fpga),
+        ("live screens 50..55", spec.live_screens),
+        ("live screen vtable", spec.live_vtable),
+        ("exception vector source", spec.vector_source),
     ] {
         if !same(lo, hi) {
             return Err(format!("CRITICAL: {what} modified"));
         }
     }
-    if be32(s3, SHARED_LITERAL.0) != SHARED_LITERAL.1 {
-        return Err("CRITICAL: shared literal 0xA004D3D0 modified".into());
+    if be32(s3, spec.shared_literal.0) != spec.shared_literal.1 {
+        return Err(format!("CRITICAL: shared literal {:#010x} modified", spec.shared_literal.0));
     }
     if c78[..S3_IN_C78] != stock[..S3_IN_C78] {
         return Err("CRITICAL: IPL modified".into());
     }
-    println!("  [VERIFY M6M] FPGA, IPL, vector source, shared literal, live screens & vtable: PASS");
+    println!("  [VERIFY M6M {}] FPGA, IPL, vector source, shared literal, live screens & vtable: PASS", spec.model.name());
     Ok(())
 }

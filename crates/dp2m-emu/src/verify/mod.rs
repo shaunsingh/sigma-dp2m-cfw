@@ -218,20 +218,20 @@ impl Build {
             let p = entry.map_err(|e| e.to_string())?.path();
             if p.file_name()
                 .and_then(|s| s.to_str())
-                .is_some_and(|s| s.starts_with("DP2MV") && s.ends_with(".bin"))
+                .is_some_and(|s| (s.starts_with("DP1MV") || s.starts_with("DP2MV") || s.starts_with("DP3MV")) && s.ends_with(".bin"))
             {
                 pkgs.push(p);
             }
         }
         pkgs.sort();
         if pkgs.len() != 1 {
-            return Err(format!("{}: expected one DP2MVxxx.bin, found {}", out.display(), pkgs.len()));
+            return Err(format!("{}: expected one DPxMVxxx.bin, found {}", out.display(), pkgs.len()));
         }
         let pkg_path = &pkgs[0];
         let pkg_name = pkg_path.file_name().unwrap().to_string_lossy().into_owned();
         let pkg = Package::from_bytes(fs::read(pkg_path).map_err(|e| format!("read {}: {e}", pkg_path.display()))?)?;
         let stock = Image::load(fw)?;
-        let img = Image::load(&out.join("C78FRM.bin"))?;
+        let img = Image::load(&out.join(pkg.model.m6m_filename()))?;
         let syms = load_syms(&out.join("m6m/m6m.syms"))?;
 
         let cat_txt = fs::read_to_string(out.join("m6m/catalog.h")).map_err(|e| format!("read catalog.h: {e}"))?;

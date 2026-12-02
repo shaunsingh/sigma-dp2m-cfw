@@ -1,9 +1,11 @@
 // ARM946E-S (ARMv5TE BE) label tile kernels:
 // 32-byte burst line-buffer ink-box scan with clz column bounds, and r=2 5x5 outline merge
+#include "model.h"
+
     .syntax unified
     .arm
 
-.equ LINE_BUF_ADDR, 0xA093A514
+.equ LINE_BUF_ADDR, M_LINE_BUF
 .equ LB_W,          640
 
 .macro arm_fn name, sec=.text.\name

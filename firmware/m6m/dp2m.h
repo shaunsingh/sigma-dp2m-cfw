@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "model.h"
 
 /* rt.S */
 void *memcpy(void *d, const void *s, size_t n);
@@ -116,21 +117,22 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define REG16(a) (*(volatile uint16_t *)(a))
 #define REG32(a) (*(volatile uint32_t *)(a))
 
-/* NVRAM block 0xA0939684 (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x10..+0x13 unused */
-#define NV_COLOR_PAPER 0xA0939688u /* 0 = Auto, 1..8 = papers, 9 = Off (no paper MCAS/3D LUT) */
-#define NV_ENGINE      0xA0939689u /* 0 = HW fast, 1 = 3D spectral */
-#define NV_FILL        0xA093968Au /* X3 fill 0..3 */
-#define NV_MINSHUTTER  0xA093968Bu /* 0..6 */
-#define NV_PEAKCOL     0xA093968Cu /* 0 red, 1 yellow, 2 white, 3 black */
-#define NV_GRAIN       0xA093968Du /* 0/1 */
-#define NV_HALATION    0xA093968Eu /* 0/1 */
-#define NV_BW_PAPER    0xA093968Fu /* 0 = Auto, 1..8 = papers, 9 = Off (neutral untoned) */
-#define NV_LUT_SLOT    0xA0939690u /* 0 = Auto, 1..8 */
-#define NV_PEAKSENS    0xA0939691u /* 0 = Med (PEAKING_THRESH, def 44), 1 = High (24), 2 = Low (72), 3 = Auto (MF High / 1x Med) */
-#define NV_ZEBRALVL    0xA0939692u /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
-#define NV_SAVED_CROP  0xA0939693u /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
+/* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x10..+0x13 unused */
+#define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0 = Auto, 1..8 = papers, 9 = Off (no paper MCAS/3D LUT) */
+#define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
+#define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
+#define NV_MINSHUTTER  (M_NV_BLOCK + 0x07u) /* 0..6 */
+#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* 0 red, 1 yellow, 2 white, 3 black */
+#define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0/1 */
+#define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0/1 */
+#define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Off (neutral untoned) */
+#define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
+#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* 0 = Med (PEAKING_THRESH, def 44), 1 = High (24), 2 = Low (72), 3 = Auto (MF High / 1x Med) */
+#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
+#define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 
-#define MF_SPOT_ACTIVE 0xA0939A53u /* stock MF magnification active flag (0xA0939A44 + 0xF, getter 0xA01681CA) */
+#define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu) /* stock MF magnification active flag */
+#define DP2M_RLS_STATE M_RLS_STATE
 
 #define ARGB_FB        ((uint16_t *)0xA21D8C00u)
 

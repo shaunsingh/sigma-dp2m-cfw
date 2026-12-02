@@ -1,11 +1,11 @@
 use crate::arm9::Cpu;
-use crate::stock::{NV_AUTO_ISO_MAX, NV_WB};
+use crate::stock::StockMap;
 
 use super::{LCD_W, LV_H};
 
-// Synthetic diagonal WB coefficients in signed 12-bit Q7 (128 = unity).
-pub(crate) fn wb_q7_matrix(c: &Cpu) -> [i32; 9] {
-    let wb = c.r8(NV_WB);
+// synthetic diagonal WB coefficients in signed 12-bit Q7 (128 = unity)
+pub(crate) fn wb_q7_matrix(c: &Cpu, s: &StockMap) -> [i32; 9] {
+    let wb = c.r8(s.nv_wb);
     let (rg, gg, bg) = match wb {
         2 => (134, 128, 122), // Daylight (~5400K)
         3 => (154, 128, 100), // Shade (~7500K)
@@ -16,7 +16,7 @@ pub(crate) fn wb_q7_matrix(c: &Cpu) -> [i32; 9] {
         8..=10 => (130, 128, 126),
         11 => {
             // The host approximation uses 0xA09396DC, also the stock Auto-ISO maximum field.
-            let step = c.r8(NV_AUTO_ISO_MAX).min(75) as i32;
+            let step = c.r8(s.nv_auto_iso_max).min(75) as i32;
             let r = (86 + step * 80 / 75).clamp(72, 180);
             let b = (184 - step * 92 / 75).clamp(80, 196);
             (r, 128, b)

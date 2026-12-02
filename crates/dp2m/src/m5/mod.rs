@@ -7,12 +7,12 @@ mod verify;
 pub use verify::verify_m5;
 
 use dp2m_emu::fr80::{assemble_file, assemble_sections};
+use dp2m_emu::image::CameraModel;
 
 use crate::catalog::{FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_SD0};
 use crate::config::Config;
 use crate::pack::{build_argb_std_lut, build_mcas_struct, calibrate_lut_dp2m, rint_even, FilmPack};
 
-pub const S2_OFF: usize = 0x0082_0080;
 pub const S2_LEN: usize = 0x0088_4080;
 pub const DELTA: u32 = 0x0003_BF80;
 
@@ -147,10 +147,13 @@ fn scale_meta(mut meta: [u8; 4], cfg: &Config) -> [u8; 4] {
 }
 
 pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
-    if fw_raw.len() < S2_OFF + S2_LEN {
-        return Err("DP2MV105.bin too small for M5Slave section".into());
+    let model = CameraModel::from_pkg_bytes(fw_raw)
+        .ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
+    let s2_off = model.s2_off();
+    if fw_raw.len() < s2_off + S2_LEN {
+        return Err(format!("{} package too small for M5Slave section", model.name()));
     }
-    let s2_stock = &fw_raw[S2_OFF..S2_OFF + S2_LEN];
+    let s2_stock = &fw_raw[s2_off..s2_off + S2_LEN];
     if &s2_stock[0..16] != b"SIGMA.CODSLRSD15" {
         return Err("unexpected M5Slave header magic".into());
     }

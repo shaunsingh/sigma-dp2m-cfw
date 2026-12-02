@@ -89,7 +89,7 @@ uint32_t grid_widget_get(void) {
     hud.tilt_fresh = 1u;
     return m << 16 | t.portrait << 8 | (uint32_t)((t.slope + 64) & 0xFF);
 }
-HOOK_WORD(0xA07FA4A4, grid_widget_get, 0xA0167F99);
+HOOK_WORD(M_GRID_WIDGET_SITE, grid_widget_get, M_GET_GRID_OLD);
 
 __attribute__((noinline))
 static void clear_level_box(uint32_t portrait) {
@@ -488,5 +488,5 @@ void grid_draw_hook(uint32_t arg) {
     }
     grid_draw(m, changed);
 }
-HOOK_CALL(0xA016C708, grid_draw_hook, 0xA004C3EC);
-HOOK_CALL(0xA004C5AE, grid_draw_hook, 0xA004C3EC);
+HOOK_CALL(M_GRID_DRAW1_SITE, grid_draw_hook, M_GRID_DRAW_OLD);
+HOOK_CALL(M_GRID_DRAW2_SITE, grid_draw_hook, M_GRID_DRAW_OLD);

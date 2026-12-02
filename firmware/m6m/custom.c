@@ -8,9 +8,9 @@
 #define EXPO_F1       9u
 #define NO_SLOT       0xFFu
 
-#define NV_CUR   0xA09396C0u           /* shooting settings, the unit a slot stores */
-#define NV_SLOTS 0xA0939818u           /* C1..C3 */
-#define ROM_CUR  (0xA07F9E68u + 0x3Cu) /* NVRAM defaults */
+#define NV_CUR   (M_NV_BLOCK + 0x3Cu)    /* shooting settings, the unit a slot stores */
+#define NV_SLOTS (M_NV_BLOCK + 0x194u)   /* C1..C3 */
+#define ROM_CUR  (M_NV_DEFAULTS + 0x3Cu) /* NVRAM defaults */
 #define SLOT_SZ  0x8Cu
 #define NOR_REC  0x400u                /* bank 0 offset; the stock record ends at 0x3E4 */
 #define CS_MAGIC 0x43344335u           /* "C4C5" */
@@ -96,12 +96,12 @@ void slot_save(uint32_t i) {
         fx_capture(cs.fx[i]);
     }
 }
-HOOK_CALL(0xA0059A7E, slot_save, 0xA0167584); // Custom Mode Setting "Yes"
+HOOK_CALL(M_SLOT_SAVE_SITE, slot_save, M_SLOT_SAVE_OLD); // Custom Mode Setting "Yes"
 
-// slot compare 0xA0167618 reads the slot relative to `NVRAM + 0x194`: `cmp r0,#3; bhs` -> bl slot_ptr; r0 -= 0x194
-HOOK_BL(0xA016761C, slot_ptr, 0x2803D275);
-HOOK_HALF(0xA0167622, 0x38FF, 0x4350);
-HOOK_HALF(0xA0167628, 0x3895, 0x1880);
+// slot compare reads the slot relative to `NVRAM + 0x194`: `cmp r0,#3; bhs` -> bl slot_ptr; r0 -= 0x194
+HOOK_BL(M_SLOT_PTR_SITE, slot_ptr, M_SLOT_PTR_EXPECT);
+HOOK_HALF(M_SLOT_PTR_H1, 0x38FF, 0x4350);
+HOOK_HALF(M_SLOT_PTR_H2, 0x3895, 0x1880);
 
 // backup on entering the custom range from 0..4, restore on leaving it for 0..4; returning from playback (8) only re-applies
 void expo_switch(uint32_t old, uint32_t mode) {
@@ -136,16 +136,16 @@ void expo_boot_reload(void) {
     uint32_t s = cslot(stock_get_expo_mode());
     if (s != NO_SLOT) slot_load(s);
 }
-HOOK_CALL(0xA01689C2, expo_boot_reload, 0xA016F400);
+HOOK_CALL(M_EXPO_BOOT_SITE, expo_boot_reload, M_EXPO_BOOT_OLD);
 
 // stock "is custom" checks only know 5..7
 uint32_t expo_mode_c1(void) {
     uint32_t m = stock_get_expo_mode();
     return cslot(m) != NO_SLOT ? EXPO_C1 : m;
 }
-HOOK_CALL(0xA016A7FC, expo_mode_c1, 0xA0167892); // LV widget 0x2E visibility
-HOOK_CALL(0xA0169884, expo_mode_c1, 0xA0167892); // still-mode apply switch
-HOOK_CALL(0xA016BAE8, expo_mode_c1, 0xA0167892); // widget 0x2E draw: every custom mode takes the C1 path
+HOOK_CALL(M_EXPO_C1_S1, expo_mode_c1, M_GET_EXPO_OLD); // LV widget 0x2E visibility
+HOOK_CALL(M_EXPO_C1_S2, expo_mode_c1, M_GET_EXPO_OLD); // still-mode apply switch
+HOOK_CALL(M_EXPO_C1_S3, expo_mode_c1, M_GET_EXPO_OLD); // widget 0x2E draw: every custom mode takes the C1 path
 
 static const uint16_t widget_icons[5] = {
     0xB7, 0xB8, 0xB9, LABEL(ICON_LABEL_WIDGET, SID_F1), LABEL(ICON_LABEL_WIDGET, SID_F2),
@@ -155,7 +155,7 @@ const void *widget_icon(void) {
     uint32_t s = cslot(stock_get_expo_mode());
     return s < 5u ? stock_icon(widget_icons[s]) : 0;
 }
-HOOK_CALL(0xA016BC26, widget_icon, 0xA0042AAC);
+HOOK_CALL(M_WIDGET_ICON_SITE, widget_icon, M_ICON_OLD);
 
 uint32_t widget_slot_same(void) {
     uint32_t s = cslot(stock_get_expo_mode());
@@ -163,7 +163,7 @@ uint32_t widget_slot_same(void) {
     cs_ready();
     return stock_slot_same(s) && fx_same(cs.fx[s]);
 }
-HOOK_CALL(0xA016BBBA, widget_slot_same, 0xA0167618);
+HOOK_CALL(M_WIDGET_SAME_SITE, widget_slot_same, M_SLOT_SAME_OLD);
 
 // MODE screen (23): ring Movie, M, S, A, P, C1..C3, F1, F2; the screen keeps its u16 cursor in the word before the cells
 struct mode_cell {
@@ -178,43 +178,43 @@ static struct {
     { 5, 0xB4, 0 }, { 6, 0xB5, 0 }, { 7, 0xB6, 0 },
     { 9, LABEL(ICON_LABEL_MODE, SID_F1), 0 }, { 10, LABEL(ICON_LABEL_MODE, SID_F2), 0 },
 } };
-HOOK_WORD(0xA005247C, mode_strip.cell, 0xA07F215C);
-HOOK_HALF(0xA00522A2, 0x2C0A, 0x2C08); // draw loop
-HOOK_HALF(0xA00522EC, 0x2109, 0x2107); // cursor max, both directions
-HOOK_HALF(0xA0052342, 0x2109, 0x2107);
-HOOK_HALF(0xA00523AC, 0x280A, 0x2808); // cursor search on open
-// x0 = (X - 8w) / 2 with cell w = 60 (rect 0xA04F30A0): X = 640 -> 520 centers 10 cells at 20..620
-HOOK_HALF(0xA005220E, 0x2082, 0x2005);
-HOOK_HALF(0xA0052210, 0x0080, 0x01C0);
+HOOK_WORD(M_MODE_SCR_BASE + 0x26Eu, mode_strip.cell, M_MODE_STRIP_OLD);
+HOOK_HALF(M_MODE_SCR_BASE + 0x094u, 0x2C0A, 0x2C08); // draw loop
+HOOK_HALF(M_MODE_SCR_BASE + 0x0DEu, 0x2109, 0x2107); // cursor max, both directions
+HOOK_HALF(M_MODE_SCR_BASE + 0x134u, 0x2109, 0x2107);
+HOOK_HALF(M_MODE_SCR_BASE + 0x19Eu, 0x280A, 0x2808); // cursor search on open
+// x0 = (X - 8w) / 2 with cell w = 60: X = 640 -> 520 centers 10 cells at 20..620
+HOOK_HALF(M_MODE_SCR_BASE + 0x000u, 0x2082, 0x2005);
+HOOK_HALF(M_MODE_SCR_BASE + 0x002u, 0x0080, 0x01C0);
 
 // Custom Mode Setting screen (31): 5 slots in 120 px cells from x = 20 (stock 3 x 188 px from 36)
 static const uint16_t custom_icons[5] __attribute__((aligned(4))) = {
     0xB4, 0xB5, 0xB6, LABEL(ICON_LABEL_MODE, SID_F1), LABEL(ICON_LABEL_MODE, SID_F2),
 };
-HOOK_WORD(0xA0059AE0, custom_icons, 0xA04F3188);
-HOOK_HALF(0xA0059898, 0x4991, 0xA909); // icons[i] through the pool word, not the 4-entry stack copy
-HOOK_HALF(0xA0059914, 0x4872, 0xA809);
-HOOK_HALF(0xA00598F4, 0x2C05, 0x2C03); // draw loop
-HOOK_HALF(0xA00599E4, 0x2104, 0x2102); // cursor max, both directions
-HOOK_HALF(0xA0059A02, 0x2104, 0x2102);
-HOOK_HALF(0xA00597D6, 0x2178, 0x21BC); // cursor box
-HOOK_HALF(0xA00597DC, 0x3014, 0x3024);
-HOOK_HALF(0xA00597F0, 0x2178, 0x21BC); // left arrow, 6 px outside the box
-HOOK_HALF(0xA00597F6, 0x3001, 0x3011);
-HOOK_HALF(0xA0059838, 0x2178, 0x21BC); // right arrow
-HOOK_HALF(0xA005983E, 0x3092, 0x30E6);
-HOOK_HALF(0xA0059880, 0x2178, 0x21BC); // icon rect, 58 px centered in the cell
-HOOK_HALF(0xA0059886, 0x3033, 0x3065);
+HOOK_WORD(M_CUST_SCR_BASE + 0x30Au, custom_icons, M_CUST_ICONS_OLD);
+HOOK_HALF(M_CUST_SCR_BASE + 0x0C2u, 0x4991, 0xA909); // icons[i] through the pool word, not the 4-entry stack copy
+HOOK_HALF(M_CUST_SCR_BASE + 0x13Eu, 0x4872, 0xA809);
+HOOK_HALF(M_CUST_SCR_BASE + 0x11Eu, 0x2C05, 0x2C03); // draw loop
+HOOK_HALF(M_CUST_SCR_BASE + 0x20Eu, 0x2104, 0x2102); // cursor max, both directions
+HOOK_HALF(M_CUST_SCR_BASE + 0x22Cu, 0x2104, 0x2102);
+HOOK_HALF(M_CUST_SCR_BASE + 0x000u, 0x2178, 0x21BC); // cursor box
+HOOK_HALF(M_CUST_SCR_BASE + 0x006u, 0x3014, 0x3024);
+HOOK_HALF(M_CUST_SCR_BASE + 0x01Au, 0x2178, 0x21BC); // left arrow, 6 px outside the box
+HOOK_HALF(M_CUST_SCR_BASE + 0x020u, 0x3001, 0x3011);
+HOOK_HALF(M_CUST_SCR_BASE + 0x062u, 0x2178, 0x21BC); // right arrow
+HOOK_HALF(M_CUST_SCR_BASE + 0x068u, 0x3092, 0x30E6);
+HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC); // icon rect, 58 px centered in the cell
+HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
-// boot load 0xA0040110 reads the whole 2 KB bank into buf and copies buf + 0x20 into NVRAM
+// boot load reads the whole 2 KB bank into buf and copies buf + 0x20 into NVRAM
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     memcpy(dst, src, n);
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
     cs_ready();
 }
-HOOK_CALL(0xA0040168, nv_load_copy, 0xA000EE68);
+HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);
 
-// flush 0xA004017A writes buf to bank 0 from `off` = 8: extend it over a zeroed gap and the F1/F2 record
+// flush writes buf to bank 0 from `off` = 8: extend it over a zeroed gap and the F1/F2 record
 void nv_flush_write(uint32_t off, uint32_t n, uint8_t *buf) {
     if (off > NOR_REC || n > NOR_REC - off) {
         stock_nor_write(off, n, buf);
@@ -225,11 +225,11 @@ void nv_flush_write(uint32_t off, uint32_t n, uint8_t *buf) {
     memcpy(buf + NOR_REC - off, &cs, sizeof cs);
     stock_nor_write(off, NOR_REC - off + sizeof cs, buf);
 }
-HOOK_CALL(0xA00401E6, nv_flush_write, 0xA00206FA);
+HOOK_CALL(M_NV_FLUSH_SITE, nv_flush_write, M_NOR_WRITE_OLD);
 
-// camera reset 0xA0167574 restores the persisted block (incl. C1..C3) from ROM
+// camera reset restores the persisted block (incl. C1..C3) from ROM
 void nv_reset_copy(void *dst, const void *src, uint32_t n) {
     memcpy(dst, src, n);
     cs_reset();
 }
-HOOK_CALL(0xA016757E, nv_reset_copy, 0xA000EE68);
+HOOK_CALL(M_NV_RESET_SITE, nv_reset_copy, M_MEMCPY_OLD);

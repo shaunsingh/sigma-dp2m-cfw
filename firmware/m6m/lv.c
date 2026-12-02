@@ -132,7 +132,7 @@ void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
     uint32_t cm = stock_get_cm();
     gamma_apply(packed_cm(cm), color_paper_off(cm), 1u);
 }
-HOOK_CALL(0xA0039890, lv_gamma_hook, 0xA009D940);
+HOOK_CALL(M_LV_GAMMA_SITE, lv_gamma_hook, M_B2Y_GAMMA_OLD);
 
 // 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper setters), so tone curve/MCAS/tint follow live
 void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
@@ -148,7 +148,7 @@ void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
     }
     if (gamma.magic != GAMMA_MAGIC || (packed | (no_mcas << 8)) != gamma.applied) gamma_apply(packed, no_mcas, 0u);
 }
-HOOK_CALL(0xA003A1E6, lv_mono_hook, 0xA003989C);
+HOOK_CALL(M_LV_MONO_SITE, lv_mono_hook, M_LV_MONO_OLD);
 
 // per-frame ARM 3x3 q10 film CMCM x signed 12-bit live q7 CCMatrix (zero stack spills, ARMv5TE smlabb)
 __attribute__((noinline, target("arm")))
@@ -185,4 +185,4 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     }
     stock_b2y_set_mat(m);
 }
-HOOK_CALL(0xA003A20A, lv_cmcm_hook, 0xA0039CE2);
+HOOK_CALL(M_LV_CMCM_SITE, lv_cmcm_hook, M_LV_CMCM_OLD);

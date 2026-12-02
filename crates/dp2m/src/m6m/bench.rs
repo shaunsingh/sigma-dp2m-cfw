@@ -7,7 +7,7 @@ use std::time::Instant;
 use dp2m_emu::image::load_syms;
 use dp2m_emu::sim::{Camera, Key, LCD_W, LV_H};
 
-const UI_DISPATCH: u32 = 0xA004_3234;
+// UI_DISPATCH resolved from cam.model().stock()
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 500_000_000;
 
@@ -16,14 +16,19 @@ fn boot() -> (Camera, std::collections::HashMap<String, dp2m_emu::image::Sym>) {
     let pkg = std::fs::read_dir(&out)
         .expect("out/ (run dp2m build)")
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .find(|p| p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("DP2MV") && s.ends_with(".bin")))
-        .expect("out/DP2MVxxx.bin");
+        .find(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| (s.starts_with("DP1MV") || s.starts_with("DP2MV") || s.starts_with("DP3MV")) && s.ends_with(".bin"))
+        })
+        .expect("out/DP{1,2,3}MVxxx.bin");
     let syms = load_syms(&out.join("m6m/m6m.syms")).expect("out/m6m/m6m.syms (run dp2m build)");
     (Camera::from_package(&std::fs::read(pkg).unwrap()).expect("boot"), syms)
 }
 
 fn refresh(cam: &mut Camera) -> u64 {
-    cam.cpu_mut().call(UI_DISPATCH | 1, &[4, 3], &[], CALL_SP, MAX_STEPS).expect("LV refresh").1
+    let ui_dispatch = cam.model().stock().ui_dispatch;
+    cam.cpu_mut().call(ui_dispatch | 1, &[4, 3], &[], CALL_SP, MAX_STEPS).expect("LV refresh").1
 }
 
 fn frame(cam: &mut Camera, fcnt: u32) -> u64 {

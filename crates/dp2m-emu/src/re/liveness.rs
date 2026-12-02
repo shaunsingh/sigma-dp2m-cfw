@@ -2,15 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use crate::image::{BASE, BSS, CODE_END, FPGA, Image, S3_LEN};
+use crate::image::{BASE, CameraModel, Image, S3_LEN};
 
 pub const MODE_NONE: u8 = 0;
 pub const MODE_ARM: u8 = 1;
 pub const MODE_THUMB: u8 = 2;
 pub const MODE_LIT: u8 = 3;
-
-const ROOTS: &[(u32, bool)] = &[(0xA000_0000, false), (0xA016_57EA, true)]; // (va, is_thumb): reset, main
-const VECTORS: (u32, u32) = (0xA07F_BC1C, 0xA07F_BC1C + 0x338);
 const SWITCH8: (u32, u32) = (0xE55E_C001, 0xE12F_FF1C); // __ARM_common_switch8 words 0 & 5
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,8 +40,8 @@ fn rd32(s3: &[u8], va: u32) -> u32 {
 }
 
 #[inline]
-fn in_code(va: u32) -> bool {
-    (BASE..CODE_END).contains(&va)
+fn in_code(va: u32, code_end: u32) -> bool {
+    (BASE..code_end).contains(&va)
 }
 
 #[inline]
@@ -53,8 +50,8 @@ fn in_s3(va: u32) -> bool {
 }
 
 #[inline]
-fn looks_arm(s3: &[u8], va: u32) -> bool {
-    if (va & 3) != 0 || !(BASE..CODE_END - 12).contains(&va) {
+fn looks_arm(s3: &[u8], va: u32, code_end: u32) -> bool {
+    if (va & 3) != 0 || !(BASE..code_end - 12).contains(&va) {
         return false;
     }
     (rd32(s3, va) >> 28) == 0xE
@@ -79,18 +76,20 @@ pub struct CodeMap {
     pub edges: HashMap<u32, Vec<(u32, EdgeKind)>>,
     pub root: HashMap<u32, u32>,
     pub black: HashSet<u32>,
+    code_end: u32,
     cur: u32,
     sw_cache: HashMap<u32, bool>,
 }
 
 impl CodeMap {
-    fn new(black: HashSet<u32>) -> Self {
+    fn new(code_end: u32, black: HashSet<u32>) -> Self {
         Self {
             mode: vec![0; S3_LEN],
             entry: HashMap::with_capacity(16384),
             edges: HashMap::with_capacity(65536),
             root: HashMap::with_capacity(65536),
             black,
+            code_end,
             cur: 0,
             sw_cache: HashMap::new(),
         }
@@ -100,9 +99,9 @@ impl CodeMap {
         if let Some(&v) = self.sw_cache.get(&t) {
             return v;
         }
-        let v = in_code(t)
+        let v = in_code(t, self.code_end)
             && (t & 3) == 0
-            && t + 24 <= CODE_END
+            && t + 24 <= self.code_end
             && (rd32(s3, t), rd32(s3, t + 20)) == SWITCH8;
         self.sw_cache.insert(t, v);
         v
@@ -129,7 +128,7 @@ impl CodeMap {
     }
 
     fn add_fn(&mut self, va: u32, is_thumb: bool, wl: &mut VecDeque<(u32, bool)>, origin: Origin) {
-        if !in_code(va) {
+        if !in_code(va, self.code_end) {
             return;
         }
         self.entry.entry(va).or_insert((is_thumb, origin));
@@ -169,14 +168,14 @@ impl CodeMap {
 
     fn walk_t(&mut self, s3: &[u8], mut va: u32, wl: &mut VecDeque<(u32, bool)>) {
         let mut regs = [None::<u32>; 16];
-        while in_code(va) {
+        while in_code(va, self.code_end) {
             let m = self.mode[(va - BASE) as usize];
             if m == MODE_ARM || m == MODE_THUMB {
                 return;
             }
             let hw = rd16(s3, va) as u32;
             if (hw & 0xF800) == 0xF000 {
-                if va + 4 > CODE_END {
+                if va + 4 > self.code_end {
                     return;
                 }
                 let lo = rd16(s3, va + 2) as u32;
@@ -260,7 +259,7 @@ impl CodeMap {
                     let t = rv.wrapping_add(va + 4);
                     if in_s3(t) {
                         self.add_edge(va, t, EdgeKind::Lit);
-                        if in_code(t) && (t & 1) != 0 {
+                        if in_code(t, self.code_end) && (t & 1) != 0 {
                             self.add_fn(t & !1, true, wl, Origin::PcRel);
                         }
                     }
@@ -284,7 +283,7 @@ impl CodeMap {
     fn walk_a(&mut self, s3: &[u8], mut va: u32, wl: &mut VecDeque<(u32, bool)>) {
         va &= !3;
         let mut regs = [None::<u32>; 16];
-        while in_code(va) {
+        while in_code(va, self.code_end) {
             let o = (va - BASE) as usize;
             if self.mode[o] == MODE_ARM || self.mode[o] == MODE_THUMB {
                 return;
@@ -340,7 +339,7 @@ impl CodeMap {
                 // add pc, pc, rm, lsl #2: inline branch table
                 let mut p = va + 4;
                 for _ in 0..1024 {
-                    if !in_code(p) {
+                    if !in_code(p, self.code_end) {
                         break;
                     }
                     let ww = rd32(s3, p);
@@ -360,11 +359,11 @@ impl CodeMap {
                 // ldr pc, [pc, rm, lsl #2]: inline pointer table
                 let mut p = va + 8;
                 for _ in 0..1024 {
-                    if !in_code(p) || self.mode[(p - BASE) as usize] != MODE_NONE {
+                    if !in_code(p, self.code_end) || self.mode[(p - BASE) as usize] != MODE_NONE {
                         break;
                     }
                     let v = rd32(s3, p);
-                    if !in_code(v) {
+                    if !in_code(v, self.code_end) {
                         break;
                     }
                     self.mark(p, 4, MODE_LIT);
@@ -386,7 +385,7 @@ impl CodeMap {
                 let v = self.lit(s3, va, la);
                 if rd == 15 {
                     if let Some(vv) = v
-                        && in_code(vv)
+                        && in_code(vv, self.code_end)
                     {
                         self.add_edge(va, vv, EdgeKind::Jmp);
                         wl.push_back((vv & !1, (vv & 1) != 0));
@@ -409,7 +408,7 @@ impl CodeMap {
                     let t = rv.wrapping_add(va + 8);
                     if in_s3(t) {
                         self.add_edge(va, t, EdgeKind::Lit);
-                        if in_code(t) {
+                        if in_code(t, self.code_end) {
                             self.add_fn(t & !1, (t & 1) != 0, wl, Origin::PcRel);
                         }
                     }
@@ -437,18 +436,18 @@ impl CodeMap {
     }
 }
 
-/// Collects `(src_va, u32_be_val)` for every halfword-aligned word outside `FPGA` pointing into `[BASE, CODE_END)`.
-fn code_ptr_words(s3: &[u8]) -> Vec<(u32, u32)> {
+/// Collects `(src_va, u32_be_val)` for every halfword-aligned word outside `fpga` pointing into `[BASE, code_end)`.
+fn code_ptr_words(s3: &[u8], fpga: (u32, u32), code_end: u32) -> Vec<(u32, u32)> {
     let mut out = Vec::with_capacity(65536);
     let mut o = 0usize;
     while o + 4 <= s3.len() {
         let va = BASE + o as u32;
-        if va == FPGA.0 {
-            o = ((FPGA.1 - BASE) as usize + 1) & !1;
+        if va == fpga.0 {
+            o = ((fpga.1 - BASE) as usize + 1) & !1;
             continue;
         }
         let w = u32::from_be_bytes([s3[o], s3[o + 1], s3[o + 2], s3[o + 3]]);
-        if in_code(w) {
+        if in_code(w, code_end) {
             out.push((va, w));
         }
         o += 2;
@@ -456,26 +455,29 @@ fn code_ptr_words(s3: &[u8]) -> Vec<(u32, u32)> {
     out
 }
 
-pub fn build(s3: &[u8], black: HashSet<u32>) -> CodeMap {
-    let mut cm = CodeMap::new(black);
-    let mut roots: Vec<(u32, bool)> = ROOTS.to_vec();
-    let mut a = VECTORS.0;
-    while a < VECTORS.1 {
+pub fn build(s3: &[u8], model: CameraModel, black: HashSet<u32>) -> CodeMap {
+    let code_end = model.code_end();
+    let fpga = model.fpga();
+    let vectors = (model.bss(), model.bss() + 0x338);
+    let mut cm = CodeMap::new(code_end, black);
+    let mut roots: Vec<(u32, bool)> = vec![(0xA000_0000, false), (model.stock().main_entry, true)];
+    let mut a = vectors.0;
+    while a < vectors.1 {
         let v = rd32(s3, a);
-        if in_code(v) {
+        if in_code(v, code_end) {
             roots.push((v & !1, (v & 1) != 0));
         }
         a += 4;
     }
     cm.run(s3, &roots, Origin::Root);
 
-    let ptrs = code_ptr_words(s3);
+    let ptrs = code_ptr_words(s3, fpga, code_end);
     let mut done: HashSet<u32> = HashSet::with_capacity(16384);
     loop {
         let mut arm = Vec::new();
         let mut th_cand = Vec::new();
         for &(src, v) in &ptrs {
-            if src < CODE_END {
+            if src < code_end {
                 let m = cm.mode[(src - BASE) as usize];
                 if m == MODE_ARM || m == MODE_THUMB {
                     continue;
@@ -486,10 +488,10 @@ pub fn build(s3: &[u8], black: HashSet<u32>) -> CodeMap {
             }
             if (v & 1) != 0 {
                 let t = v & !1;
-                if cm.mode[(t - BASE) as usize] == MODE_NONE && !looks_arm(s3, t & !3) {
+                if cm.mode[(t - BASE) as usize] == MODE_NONE && !looks_arm(s3, t & !3, code_end) {
                     th_cand.push(t);
                 }
-            } else if looks_arm(s3, v) && cm.mode[(v - BASE) as usize] == MODE_NONE {
+            } else if looks_arm(s3, v, code_end) && cm.mode[(v - BASE) as usize] == MODE_NONE {
                 arm.push((v, false));
             }
         }
@@ -511,7 +513,7 @@ pub fn build(s3: &[u8], black: HashSet<u32>) -> CodeMap {
                         || (w & 0x0E10_8000) == 0x0810_8000)
             } else {
                 cm.mode[(aligned - BASE) as usize] != MODE_ARM
-                    && (aligned + 4 >= CODE_END || cm.mode[(aligned + 4 - BASE) as usize] != MODE_ARM)
+                    && (aligned + 4 >= code_end || cm.mode[(aligned + 4 - BASE) as usize] != MODE_ARM)
             };
             if ok {
                 th.push((t, true));
@@ -524,13 +526,13 @@ pub fn build(s3: &[u8], black: HashSet<u32>) -> CodeMap {
     }
 
     // Orphan prologues: Thumb push {.., lr} (0xB5xx) and ARM stmdb sp!, {.., lr} (0xE92D_4xxx)
-    let lim = (CODE_END - BASE) as usize - 4;
+    let lim = (code_end - BASE) as usize - 4;
     let mut o = 0usize;
     while o < lim {
         if cm.mode[o] == MODE_NONE {
             let va = BASE + o as u32;
             if s3[o] == 0xB5 {
-                if !looks_arm(s3, va & !3) {
+                if !looks_arm(s3, va & !3, code_end) {
                     cm.run(s3, &[(va, true)], Origin::Orphan);
                 }
             } else if (o & 3) == 0 && s3[o] == 0xE9 && s3[o + 1] == 0x2D && (s3[o + 2] & 0x40) != 0 {
@@ -544,7 +546,7 @@ pub fn build(s3: &[u8], black: HashSet<u32>) -> CodeMap {
 
 fn collisions(s3: &[u8], cm: &CodeMap) -> Vec<u32> {
     let mut out = Vec::new();
-    let lim = (CODE_END - BASE) as usize - 8;
+    let lim = (cm.code_end - BASE) as usize - 8;
     let mut a = 0usize;
     while a < lim {
         if cm.mode[a] == MODE_ARM && cm.mode[a + 4] == MODE_THUMB {
@@ -563,9 +565,9 @@ fn collisions(s3: &[u8], cm: &CodeMap) -> Vec<u32> {
     out
 }
 
-pub fn build_clean(s3: &[u8]) -> CodeMap {
+pub fn build_clean(s3: &[u8], model: CameraModel) -> CodeMap {
     let mut black = HashSet::new();
-    let mut cm = build(s3, black.clone());
+    let mut cm = build(s3, model, black.clone());
     for _ in 0..12 {
         let mut added = false;
         for c in collisions(s3, &cm) {
@@ -579,7 +581,7 @@ pub fn build_clean(s3: &[u8]) -> CodeMap {
         if !added {
             return cm;
         }
-        cm = build(s3, black.clone());
+        cm = build(s3, model, black.clone());
     }
     cm
 }
@@ -589,12 +591,13 @@ pub struct Liveness {
     pub ents: Vec<u32>,
     pub live: HashSet<u32>,
     pub roots: HashSet<u32>,
+    code_end: u32,
 }
 
 impl Liveness {
     pub fn fn_of(&self, va: u32) -> Option<u32> {
         let va = va & !1;
-        if !in_code(va) {
+        if !in_code(va, self.code_end) {
             return None;
         }
         let i = self.ents.partition_point(|&e| e <= va);
@@ -603,19 +606,21 @@ impl Liveness {
 
     pub fn fn_end(&self, e: u32) -> u32 {
         let i = self.ents.partition_point(|&x| x <= e);
-        if i < self.ents.len() { self.ents[i] } else { CODE_END }
+        if i < self.ents.len() { self.ents[i] } else { self.code_end }
     }
 }
 
 pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
     let s3 = img.s3();
-    let cm = build_clean(s3);
+    let code_end = img.code_end();
+    let fpga = img.fpga();
+    let cm = build_clean(s3, img.model);
     let mut ents: Vec<u32> = cm.entry.keys().copied().collect();
     ents.sort_unstable();
 
     let fn_of = |va: u32| -> Option<u32> {
         let va = va & !1;
-        if !in_code(va) {
+        if !in_code(va, code_end) {
             return None;
         }
         let i = ents.partition_point(|&e| e <= va);
@@ -639,7 +644,7 @@ pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
             }
         }
     }
-    let code_len = (CODE_END - BASE) as usize;
+    let code_len = (code_end - BASE) as usize;
     let mut a = 0usize;
     while a + 4 <= code_len {
         if cm.mode[a] == MODE_LIT {
@@ -651,7 +656,7 @@ pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
 
     // Conservative linear sweep of undecoded bytes inside each function extent
     for (i, &e) in ents.iter().enumerate() {
-        let end = if i + 1 < ents.len() { ents[i + 1] } else { CODE_END };
+        let end = if i + 1 < ents.len() { ents[i + 1] } else { code_end };
         let is_thumb = cm.entry[&e].0;
         let mut va = e;
         while va + 3 < end {
@@ -700,11 +705,11 @@ pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
         .iter()
         .filter_map(|(&e, &(_, o))| (o == Origin::Root).then_some(e))
         .collect();
-    for (src, val) in code_ptr_words(s3) {
+    for (src, val) in code_ptr_words(s3, fpga, code_end) {
         if in_any(src, dead_data) {
             continue;
         }
-        if src < CODE_END && cm.mode[(src - BASE) as usize] != MODE_NONE {
+        if src < code_end && cm.mode[(src - BASE) as usize] != MODE_NONE {
             continue;
         }
         let tm = cm.mode[((val & !1) - BASE) as usize];
@@ -728,12 +733,13 @@ pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
         }
     }
 
-    Liveness { cm, ents, live, roots }
+    Liveness { cm, ents, live, roots, code_end }
 }
 
 pub fn code_runs(img: &Image, lv: &Liveness, used: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let s3 = img.s3();
-    let code_len = (CODE_END - BASE) as usize;
+    let code_end = img.code_end();
+    let code_len = (code_end - BASE) as usize;
     let mut keep = vec![0u8; code_len];
     for &e in &lv.live {
         let a = (e - BASE) as usize;
@@ -746,7 +752,7 @@ pub fn code_runs(img: &Image, lv: &Liveness, used: &[(u32, u32)]) -> Vec<(u32, u
         }
         for &(raw_t, k) in ts {
             let t = raw_t & !1;
-            if !in_code(t) || keep[(t - BASE) as usize] != 0 {
+            if !in_code(t, code_end) || keep[(t - BASE) as usize] != 0 {
                 continue;
             }
             let o = (t - BASE) as usize;
@@ -771,7 +777,7 @@ pub fn code_runs(img: &Image, lv: &Liveness, used: &[(u32, u32)]) -> Vec<(u32, u
     }
     for &(lo, hi) in used {
         let a = (lo.max(BASE) - BASE) as usize;
-        let b = (hi.min(CODE_END) - BASE) as usize;
+        let b = (hi.min(code_end) - BASE) as usize;
         if a < b {
             keep[a..b].fill(1);
         }
@@ -794,10 +800,12 @@ pub fn code_runs(img: &Image, lv: &Liveness, used: &[(u32, u32)]) -> Vec<(u32, u
 
 pub fn data_runs(img: &Image, lv: &Liveness, dead_data: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let s3 = img.s3();
-    let lo_d = FPGA.1;
+    let lo_d = img.fpga().1;
+    let bss = img.bss();
+    let code_end = img.code_end();
     let mut live_ref: BTreeMap<u32, bool> = BTreeMap::new();
     let mut mark_ref = |t: u32, is_live: bool| {
-        if (lo_d..BSS).contains(&t) {
+        if (lo_d..bss).contains(&t) {
             let e = live_ref.entry(t).or_insert(false);
             *e |= is_live;
         }
@@ -811,7 +819,7 @@ pub fn data_runs(img: &Image, lv: &Liveness, dead_data: &[(u32, u32)]) -> Vec<(u
             }
         }
     }
-    let code_len = (CODE_END - BASE) as usize;
+    let code_len = (code_end - BASE) as usize;
     let mut a = 0usize;
     while a + 4 <= code_len {
         if lv.cm.mode[a] == MODE_LIT {
@@ -823,12 +831,12 @@ pub fn data_runs(img: &Image, lv: &Liveness, dead_data: &[(u32, u32)]) -> Vec<(u
     }
 
     let mut d = ((lo_d - BASE) as usize + 3) & !3;
-    let bss_o = (BSS - BASE) as usize;
+    let bss_o = (bss - BASE) as usize;
     while d + 4 <= bss_o {
         let va = BASE + d as u32;
         if !in_any(va, dead_data) {
             let w = u32::from_be_bytes([s3[d], s3[d + 1], s3[d + 2], s3[d + 3]]);
-            if (lo_d..BSS).contains(&w) {
+            if (lo_d..bss).contains(&w) {
                 mark_ref(w, true);
             }
         }
@@ -842,7 +850,7 @@ pub fn data_runs(img: &Image, lv: &Liveness, dead_data: &[(u32, u32)]) -> Vec<(u
         if is_live {
             continue;
         }
-        let b = if i + 1 < keys.len() { keys[i + 1].0 } else { BSS };
+        let b = if i + 1 < keys.len() { keys[i + 1].0 } else { bss };
         if let Some(last) = runs.last_mut()
             && last.1 == a
         {

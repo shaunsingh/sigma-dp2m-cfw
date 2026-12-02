@@ -24,7 +24,7 @@ static void app_present_argb(void) {
 static uint32_t app_get_ms(void) {
     uint64_t t __attribute__((aligned(8))) = 0u;
     stock_get_tim(&t);
-    return t ? (uint32_t)t : REG32(0xA07F378Cu);
+    return t ? (uint32_t)t : REG32(M_TICK_FALLBACK);
 }
 
 static void app_sleep_ms(uint32_t ms) {
@@ -41,9 +41,9 @@ static int32_t app_mdf_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) 
 static void app_poll_input(struct dp2m_input_snapshot *out) {
     /* 0xA07FAA1C (KEY0): 2-bit slot per key k=0..11 (1=press, 3=repeat); 0xA07FAA28 (SW28): raw for HUD;
      * shutter comes from dp2m_release_sources(), masking lines already held when DOOM opened */
-    uint32_t k0 = REG32(0xA07FAA1Cu);
-    uint32_t sw = REG32(0xA07FAA28u);
-    uint32_t dial = REG8(0xA07AF38Cu);
+    uint32_t k0 = REG32(M_KEY0);
+    uint32_t sw = REG32(M_SW28);
+    uint32_t dial = REG8(M_DIAL);
     uint32_t mask = 0u;
     for (uint32_t k = 0u; k < 12u; k++) {
         if (((k0 >> (30u - 2u * k)) & 3u) != 0u)
@@ -74,7 +74,7 @@ static void app_poll_input(struct dp2m_input_snapshot *out) {
 }
 
 static void app_input_reset(void) {
-    app_rt.dial_prev = REG8(0xA07AF38Cu);
+    app_rt.dial_prev = REG8(M_DIAL);
     app_rt.rls_inherit = (uint8_t)dp2m_release_sources();
 }
 
@@ -278,8 +278,8 @@ static void doom_notice_wait(void **sys_msg) {
 static void doom_hw_exit_to_lv(void *sys_msg) {
     stock_psave_release(PSAVE_DOOM_MASK);
     /* sync SW28 & key edge snapshots so changes during DOOM never replay in LV */
-    REG32(0xA07FAB20u) = REG32(0xA07FAA28u);
-    REG32(0xA07FAB24u) = REG32(0xA07FAA1Cu);
+    REG32(M_SW28_SNAP) = REG32(M_SW28);
+    REG32(M_KEY0_SNAP) = REG32(M_KEY0);
     /* drain remaining UI messages back to MPF 0x10 */
     void *msg = 0;
     while (stock_prcv_mbx(DOOM_MBX_UI, &msg) == 0 && msg) {

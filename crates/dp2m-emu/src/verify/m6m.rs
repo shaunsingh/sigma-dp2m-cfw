@@ -6,26 +6,18 @@ use std::fs;
 use std::rc::Rc;
 use std::cell::RefCell;
 
-use crate::image::{BSS, END, FPGA, IPL_LEN, elf_section};
+use crate::image::{CameraModel, END, IPL_LEN, elf_section};
 use crate::machine::{Machine, Nor, SCRATCH, STACK, outside};
 use crate::stock;
 
 use super::{Build, FilmEntry, Report, menu_tables, read_rows_img, read_rows_mach};
 
 const FILM_MODE0: u32 = 9;
-const NV_RESERVED: (u32, u32) = (stock::NV_BLOCK + 0x04, stock::NV_BLOCK + 0x14);
-const LV_DIRTY: (u32, u32) = (0xA07B_1398, 0xA07B_139C);
 const LV_CMCM: u32 = 1;
 const LV_MONO_Q7: u32 = 2;
 const LV_KNOTS: u32 = 4;
 const LV_MCAS: u32 = 8;
 const LV_TINT: u32 = 16;
-const PAGE_RESET: u32 = 0xA005_8A0A;
-const PAGE_LIST: u32 = 0xA07F_230E;
-const MN_SWITCH_SETUP: u32 = 0xA014_8CE4;
-const MN_SWITCH_DONE: u32 = 0xA014_8D2E;
-const MN_TAG_3D: u32 = 0xA07F_7D78;
-const MN_TAG_59: u32 = 0xA07F_8320;
 
 fn paper_nv(cls: u32) -> &'static str {
     match cls {
@@ -36,18 +28,13 @@ fn paper_nv(cls: u32) -> &'static str {
     }
 }
 
-fn qs_slot_of(getter_va: u32) -> Option<(u32, u32)> {
-    match getter_va {
-        0xA016_84FE => Some((0, 0)),
-        0xA016_8504 => Some((0, 1)),
-        0xA016_850A => Some((0, 2)),
-        0xA016_8510 => Some((0, 3)),
-        0xA016_8516 => Some((1, 0)),
-        0xA016_851C => Some((1, 1)),
-        0xA016_8522 => Some((1, 2)),
-        0xA016_8528 => Some((1, 3)),
-        _ => None,
+fn qs_slot_of(s: &crate::stock::StockMap, getter_va: u32) -> Option<(u32, u32)> {
+    for k in 0..8u32 {
+        if getter_va == s.qs_slot_gs_base + 6 * k {
+            return Some((k / 4, k % 4));
+        }
     }
+    None
 }
 
 fn menu_map(b: &Build) -> BTreeMap<u32, u32> {
@@ -113,18 +100,22 @@ fn lv_matrix(cmcm: &[i32; 9], flags: u32, cc: &[i32; 9]) -> [u16; 14] {
 }
 
 fn check_invariants(b: &Build, r: &mut Report) {
+    let s = b.img.stock();
+    let fpga = b.img.fpga();
+    let bss = b.img.bss();
     r.check(b.img.c78[..IPL_LEN] == b.stock.c78[..IPL_LEN], "IPL is stock");
     r.check(
-        b.img.rd(FPGA.0, (FPGA.1 - FPGA.0) as usize) == b.stock.rd(FPGA.0, (FPGA.1 - FPGA.0) as usize),
+        b.img.rd(fpga.0, (fpga.1 - fpga.0) as usize) == b.stock.rd(fpga.0, (fpga.1 - fpga.0) as usize),
         "FPGA bitstream is stock",
     );
     r.check(
-        b.img.rd(BSS, (END - BSS) as usize) == b.stock.rd(BSS, (END - BSS) as usize),
+        b.img.rd(bss, (END - bss) as usize) == b.stock.rd(bss, (END - bss) as usize),
         ".bss tail is stock",
     );
-    r.eq(b.img.u32(0xA004_D3D0), 0xA07E_EFCC, "shared literal 0xA004D3D0 intact");
+    r.eq(b.img.u32(s.shared_literal.0), s.shared_literal.1, format!("shared literal {:#x} intact", s.shared_literal.0));
     r.check(
-        b.img.rd(0xA005_D924, 0xA005_F1A0 - 0xA005_D924) == b.stock.rd(0xA005_D924, 0xA005_F1A0 - 0xA005_D924),
+        b.img.rd(s.live_screens.0, (s.live_screens.1 - s.live_screens.0) as usize)
+            == b.stock.rd(s.live_screens.0, (s.live_screens.1 - s.live_screens.0) as usize),
         "live screens 50..55 intact",
     );
     let bss_end = b.sym("__bss_end");
@@ -133,13 +124,14 @@ fn check_invariants(b: &Build, r: &mut Report) {
         format!("payload __bss_end ({bss_end:#x}) stays below D2AP applet arena 0xA1CC0000"),
     );
     r.eq(
-        (b.img.u32(0xA017_2170), b.img.u32(0xA017_2190)),
+        (b.img.u32(s.mpu_icache_word), b.img.u32(s.mpu_exec_word)),
         (0xE3A0_000C, 0xE380_0C06),
         "boot MPU Region 2 enables I-cache (c2=0xC) and Priv/User execute AP (c5.i R2=6)",
     );
 }
 
 fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let elf_raw = fs::read(b.dir.join("m6m/m6m.elf")).map_err(|e| format!("read m6m.elf: {e}"))?;
     let sec = elf_section(&elf_raw, b".dp2m.hooks")?;
     let n = sec.len() / 16;
@@ -170,27 +162,28 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         }
     }
     r.eq(bad_stock, vec![], format!(".dp2m.hooks expect values match stock across all {n} sites"));
-    r.eq(bad_img, vec![], format!(".dp2m.hooks patches applied in C78FRM.bin across all {n} sites"));
+    r.eq(bad_img, vec![], format!(".dp2m.hooks patches applied in {} across all {n} sites", b.pkg.model.m6m_filename()));
 
     let ret0 = b.sym("dp2m_ret0") | 1;
     let doom_scr = b.syms.get("doom_screen").map(|s| s.va() | 1);
-    let dead_ok = (0xA07D_EBAC..0xA07D_EBF0).step_by(4).all(|s| {
-        let st = b.stock.u32(s) & !1;
-        let exp = if s == 0xA07D_EBAC { doom_scr.unwrap_or(ret0) } else { ret0 };
-        (0xA005_9D50..0xA005_D924).contains(&st) && b.img.u32(s) == exp
+    let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
+        let st = b.stock.u32(slot) & !1;
+        let exp = if slot == s.dead_screen_slots.0 { doom_scr.unwrap_or(ret0) } else { ret0 };
+        (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
     r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom_screen / dp2m_ret0");
     r.check(
-        b.img.rd(0xA07D_EB28, 0x84) == b.stock.rd(0xA07D_EB28, 0x84)
-            && b.img.rd(0xA07D_EBF0, 0x1C) == b.stock.rd(0xA07D_EBF0, 0x1C),
+        b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
+            && b.img.rd(s.live_vtable.0, (s.live_vtable.1 - s.live_vtable.0) as usize)
+                == b.stock.rd(s.live_vtable.0, (s.live_vtable.1 - s.live_vtable.0) as usize),
         "live screen vtable slots 0..32 & 50..55 intact",
     );
     let mut m = Machine::new(&b.img, 0);
     r.eq(m.call(b.sym("dp2m_ret0"), &[])?, 0, "dp2m_ret0 returns 0");
 
-    // Verify sw28_guard_hook @ 0xA01690B6 reports busy on SCREEN_DOOM (0x21) and delegates on LV (0x15)
+    // sw28_guard_hook reports busy on SCREEN_DOOM (0x21) and delegates on LV (0x15)
     let sg = b.sym("sw28_guard_hook");
-    r.eq(b.img.bl_target(0xA016_90B6), Some(sg), "BL @ 0xA01690B6 -> sw28_guard_hook");
+    r.eq(b.img.bl_target(s.sw28_guard_site), Some(sg), "sw28_guard_site BL -> sw28_guard_hook");
     let cur_scr = Rc::new(std::cell::Cell::new(0x21u32));
     {
         let cs = cur_scr.clone();
@@ -205,6 +198,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
@@ -251,14 +245,14 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut exp_pages = vec![0x0Eu16, 0x0F, film_page as u16];
     exp_pages.extend(0x10u16..0x18);
     let rd_pages = |raw: &[u8]| -> Vec<u16> { raw.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect() };
-    r.eq(rd_pages(b.img.rd(0xA07F_22E6, 22)), exp_pages.clone(), "menu page template (state + 0x14) = 11 pages");
-    r.eq(rd_pages(b.img.rd(PAGE_LIST, 22)), exp_pages.clone(), "menu live page list (state + 0x3C) = 11 pages");
-    m.wr(PAGE_LIST, &[0u8; 22]);
-    m.call(PAGE_RESET, &[])?;
-    r.eq(rd_pages(&m.rd(PAGE_LIST, 22)), exp_pages.clone(), "menu page list after the entry reset 0xA0058A0A");
+    r.eq(rd_pages(b.img.rd(s.page_template, 22)), exp_pages.clone(), "menu page template (state + 0x14) = 11 pages");
+    r.eq(rd_pages(b.img.rd(s.page_list, 22)), exp_pages.clone(), "menu live page list (state + 0x3C) = 11 pages");
+    m.wr(s.page_list, &[0u8; 22]);
+    m.call(s.page_reset, &[])?;
+    r.eq(rd_pages(&m.rd(s.page_list, 22)), exp_pages.clone(), "menu page list after the entry reset");
 
     let pg = b.sym("page_group");
-    let pg_sites = [0xA005_811Cu32, 0xA005_8144, 0xA005_8204, 0xA005_82C6, 0xA005_8308, 0xA005_84E8];
+    let pg_sites = s.page_group_sites;
     r.check(pg_sites.iter().all(|&s| b.img.bl_target(s) == Some(pg)), "all 6 menu page_group call sites hooked");
     let mut pg_got = Vec::new();
     for p in 0..11u32 {
@@ -267,10 +261,13 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(pg_got, vec![0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2], "page_group(0..10) -> shoot 0..4, playback 5..6, setup 7..10");
 
     let tab_geom = [
-        b.img.u16(0xA005_844A), b.img.u16(0xA005_8454),
-        b.img.u16(0xA005_868A), b.img.u16(0xA005_86A0), b.img.u16(0xA005_871C), b.img.u16(0xA005_8734),
-        b.img.u16(0xA04F_3100), b.img.u16(0xA04F_3104), b.img.u16(0xA04F_3110), b.img.u16(0xA04F_3114),
-        b.img.u16(0xA04F_3118), b.img.u16(0xA04F_311C), b.img.u16(0xA04F_3120), b.img.u16(0xA04F_3124),
+        b.img.u16(s.menu_step_sites[0]), b.img.u16(s.menu_step_sites[1]),
+        b.img.u16(s.menu_step_sites[2]), b.img.u16(s.menu_step_sites[3]),
+        b.img.u16(s.menu_step_sites[4]), b.img.u16(s.menu_step_sites[5]),
+        b.img.u16(s.tab_geom_base), b.img.u16(s.tab_geom_base + 4),
+        b.img.u16(s.tab_geom_base + 0x10), b.img.u16(s.tab_geom_base + 0x14),
+        b.img.u16(s.tab_geom_base + 0x18), b.img.u16(s.tab_geom_base + 0x1C),
+        b.img.u16(s.tab_geom_base + 0x20), b.img.u16(s.tab_geom_base + 0x24),
     ];
     r.eq(
         tab_geom,
@@ -280,10 +277,10 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
 
     let mut pin_got = Vec::new();
     for (expo, pages) in [(8u8, &[0u16, 4, 5, 6, 7, 10][..]), (1, &[0, 2, 5, 6, 10][..])] {
-        m.w8(stock::NV_EXPO, expo);
+        m.w8(s.nv_expo, expo);
         for &p in pages {
             m.w16(SCRATCH + 4, p);
-            m.run_slice(0xA005_87F8, 0xA005_882E, 1_000_000, STACK.1, &[(4, SCRATCH)])?;
+            m.run_slice(s.pb_menu_slice.0, s.pb_menu_slice.1, 1_000_000, STACK.1, &[(4, SCRATCH)])?;
             pin_got.push(m.u16(SCRATCH + 4));
         }
     }
@@ -292,7 +289,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
 
     for cls in 0..4u32 {
         let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls).map_or(0, |f| f.cm);
-        m.w8(stock::NV_CM, cm as u8);
+        m.w8(s.nv_cm, cm as u8);
         r.eq(m.menu_table(paper)?, gmap[&(paper0 + cls)], format!("Get_Menu_Table({paper:#x}) for cm {cm} -> paper class {cls}"));
         r.eq(
             m.menu_table(paper | qs)?,
@@ -349,35 +346,35 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     };
     r.check(page_ids(&mut m, 0x0F)?.contains(&0x23), "Shoot P2 (0x0F) preserves AEL Button Settings (0x23)");
     r.check(
-        page_ids(&mut m, 0x10)?.contains(&0x37) && page_ids(&mut m, 0x10)?.contains(&0xFA),
-        "Shoot P3 (0x10) has Grid Segment Display (0x37) and Match LV Mask (0xFA)",
+        page_ids(&mut m, 0x10)?.contains(&s.menu_grid) && page_ids(&mut m, 0x10)?.contains(&0x12A),
+        "Shoot P3 (0x10) has Grid Segment Display and Match LV Mask (0x12A)",
     );
     r.check(
-        page_ids(&mut m, 0x11)?.contains(&0x38) && page_ids(&mut m, 0x11)?.contains(&0xF4),
-        "Shoot P4 (0x11) has focus options and Peaking Color (0xF4)",
+        page_ids(&mut m, 0x11)?.contains(&s.menu_shoot_p4_focus) && page_ids(&mut m, 0x11)?.contains(&0x124),
+        "Shoot P4 (0x11) has focus options and Peaking Color (0x124)",
     );
     r.check(
-        page_ids(&mut m, 0x14)?.contains(&0xF9) && page_ids(&mut m, 0x14)?.contains(&0xF8),
-        "Setup P1 (0x14) has Zebra Level (0xF9) and Peaking Level (0xF8)",
+        page_ids(&mut m, 0x14)?.contains(&0x129) && page_ids(&mut m, 0x14)?.contains(&0x128),
+        "Setup P1 (0x14) has Zebra Level (0x129) and Peaking Level (0x128)",
     );
     let p4_ids = page_ids(&mut m, 0x17)?;
     r.check(
-        p4_ids.contains(&0xA3) && p4_ids.contains(&0xCB) && p4_ids.contains(&0xCA),
-        "Setup P4 (0x17) exposes Imager Temp (0xA3), Shutter Count (0xCB), and AEL Screenshot (0xCA)",
+        p4_ids.contains(&s.menu_imager_temp) && p4_ids.contains(&s.menu_shutter_count) && p4_ids.contains(&s.menu_screenshot_ael),
+        "Setup P4 (0x17) exposes Imager Temp, Shutter Count, and AEL Screenshot",
     );
 
-    for mid in 0xE5u32..0xED {
+    for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {
         let slot_tbl = m.menu_table(mid)?;
         let items: Vec<_> = read_rows_mach(&m, slot_tbl, 128).into_iter().filter(|row| row.value() & qs != 0).collect();
         let Some(first) = items.first() else {
             r.check(false, format!("QS slot menu {mid:#x}: expected custom items, found 0"));
             continue;
         };
-        let (page, slot) = qs_slot_of(first.get() & !1).ok_or("unknown QS slot getter")?;
+        let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
         let mut ok = items.len() == 7;
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
-            let got_slot = m.call(stock::QS_SLOT_ROWS, &[page, slot])?;
+            let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
             let got_tbl = m.menu_table(row.value())?;
             let exp = gmap.get(&row.value()).copied().unwrap_or_else(|| gmap[&(paper0 | qs)]);
             if got_slot != got_tbl || got_tbl != exp {
@@ -391,12 +388,12 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut iso_vas = BTreeSet::new();
     for (mid, n1, n3) in [
         (stock::MENU_ISO, "m_iso_1ev", "m_iso_3ev"),
-        (stock::MENU_ISO_MIN, "m_iso_min_1ev", "m_iso_min_3ev"),
+        (s.menu_iso_min, "m_iso_min_1ev", "m_iso_min_3ev"),
     ] {
         for (step, name) in [(0u8, n1), (1u8, n3)] {
             if let Some(sym) = b.syms.get(name) {
                 iso_vas.insert(sym.va());
-                m.w8(stock::NV_ISO_STEP, step);
+                m.w8(s.nv_iso_step, step);
                 r.eq(
                     m.menu_table(mid)?,
                     sym.va(),
@@ -407,7 +404,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     m.load_nv_defaults();
 
-    const RECLAIMED_MENU: std::ops::Range<u32> = 0xA07E_C9CC..0xA07E_DC0C;
+    let reclaimed_menu = s.reclaimed_menu.0..s.reclaimed_menu.1;
     let st = menu_tables(&mut ms, 0..0x200);
     let bt = menu_tables(&mut m, 0..0x200);
     let all_ids: BTreeSet<u32> = st.keys().chain(bt.keys()).copied().collect();
@@ -416,8 +413,8 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         .filter(|i| {
             !gmap.contains_key(i)
                 && *i != paper
-                && !(0xE5..0xED).contains(i)
-                && !st.get(i).is_some_and(|v| RECLAIMED_MENU.contains(v))
+                && !(s.menu_qs_slot0..s.menu_qs_slot0 + 8).contains(i)
+                && !st.get(i).is_some_and(|v| reclaimed_menu.contains(v))
                 && !bt.get(i).is_some_and(|v| iso_vas.contains(v))
                 && st.get(i) != bt.get(i)
         })
@@ -427,6 +424,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
@@ -449,14 +447,14 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     let exp_titles = ["Print Paper", "Print Paper", "Darkroom Paper", "LUT Slot"];
     for (cls, exp) in exp_titles.iter().enumerate() {
         let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls as u32).map_or(0, |f| f.cm);
-        m.w8(stock::NV_CM, cm as u8);
+        m.w8(s.nv_cm, cm as u8);
         r.eq(m.ui_string(title, 0)?, Some((*exp).to_owned()), format!("paper title for cm {cm} (class {cls}) -> {exp}"));
     }
 
     let auto_base = (auto_sid - sid0) as usize;
     let mut bad_auto = Vec::new();
     for f in &b.catalog.films {
-        m.w8(stock::NV_CM, f.cm as u8);
+        m.w8(s.nv_cm, f.cm as u8);
         let exp_idx = if (1..=3).contains(&f.paper_cls) {
             auto_base + 1 + ((f.paper_cls - 1) * 8 + f.auto_paper) as usize
         } else {
@@ -475,7 +473,7 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
         .filter(|f| strs[(f.cm - 9) as usize].starts_with("Vision3 "))
         .filter_map(|f| {
             let name = &strs[(f.cm - 9) as usize];
-            m.w8(stock::NV_CM, f.cm as u8);
+            m.w8(s.nv_cm, f.cm as u8);
             let got = m.ui_string(auto_sid, 0).ok().flatten();
             (f.auto_paper != 6 || got.as_deref() != Some("Auto: Kodak 2393")).then_some((name.clone(), f.auto_paper, got))
         })
@@ -497,6 +495,8 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, String> {
+    let s = b.img.stock();
+    let nv_reserved = (s.nv_block + 0x04, s.nv_block + 0x14);
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let mut values: HashMap<u32, BTreeSet<u32>> = HashMap::new();
@@ -520,17 +520,17 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         if !r.check(vs.len() > 1, format!("nv {name}: menu values {vs:?}")) {
             continue;
         }
-        let before = m.rd(stock::NV_BLOCK, stock::NV_LEN);
-        m.cpu.start_write_log(&[STACK, LV_DIRTY]);
+        let before = m.rd(s.nv_block, stock::NV_LEN);
+        m.cpu.start_write_log(&[STACK, s.lv_dirty]);
         m.call(put, &[*vs.last().unwrap()])?;
         let log = m.cpu.stop_write_log();
-        let after = m.rd(stock::NV_BLOCK, stock::NV_LEN);
+        let after = m.rd(s.nv_block, stock::NV_LEN);
         let changed: Vec<u32> = (0..stock::NV_LEN)
             .filter(|&i| before[i] != after[i])
-            .map(|i| stock::NV_BLOCK + i as u32)
+            .map(|i| s.nv_block + i as u32)
             .collect();
         let addr = (changed.len() == 1).then(|| changed[0]);
-        let ok = addr.is_some_and(|a| a >= NV_RESERVED.0 && a < NV_RESERVED.1 && outside(&log, &[(a, a + 1)]).is_empty());
+        let ok = addr.is_some_and(|a| a >= nv_reserved.0 && a < nv_reserved.1 && outside(&log, &[(a, a + 1)]).is_empty());
         r.check(
             ok,
             format!("nv_set_{name} writes only NVRAM {:?} (reserved +0x04..+0x13)", addr.map(|a| format!("{a:#x}"))),
@@ -559,12 +559,12 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
     for (name, &v) in &vals {
         m.call(b.sym(&format!("nv_set_{name}")), &[v])?;
     }
-    m.call(stock::NV_FLUSH, &[])?;
+    m.call(s.nv_flush, &[])?;
     let (off, n, buf) = nor.writes.borrow().last().cloned().unwrap_or((0, 0, Vec::new()));
     let mut rec = BTreeMap::new();
     if off == 8 {
         for (name, &a) in &addrs {
-            rec.insert(name.clone(), buf[0x18 + (a - stock::NV_BLOCK) as usize] as u32);
+            rec.insert(name.clone(), buf[0x18 + (a - s.nv_block) as usize] as u32);
         }
     }
     r.eq(rec, vals.clone(), "stock flush writes the settings into the NOR record (block at NOR 0x20)");
@@ -573,8 +573,8 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         d[0..4].copy_from_slice(&0x2012_0918u32.to_be_bytes());
         d[off as usize..(off + n) as usize].copy_from_slice(&buf);
     }
-    m.wr(stock::NV_BLOCK, &vec![0u8; stock::NV_PERSIST]);
-    m.call(stock::NV_LOAD, &[stock::NV_BLOCK])?;
+    m.wr(s.nv_block, &vec![0u8; stock::NV_PERSIST]);
+    m.call(s.nv_load, &[s.nv_block])?;
     let mut got = BTreeMap::new();
     for name in vals.keys() {
         got.insert(name.clone(), m.call(b.sym(&format!("nv_get_{name}")), &[])?);
@@ -584,21 +584,22 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
 }
 
 fn check_bracketing(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     for idx in [1u16, 3] {
-        m.w16(stock::BKT_STEP_IDX, idx);
-        let step = b.img.u32(stock::BKT_STEP_TBL + 4 * idx as u32) as i32;
+        m.w16(s.bkt_step_idx, idx);
+        let step = b.img.u32(s.bkt_step_tbl + 4 * idx as u32) as i32;
         for (order, ev) in [
             (0u8, &[0i32, 1, -1][..]),
             (4, &[0, 2, 1, -1, -2][..]),
             (6, &[2, 1, 0, -1, -2][..]),
             (7, &[-2, -1, 0, 1, 2][..]),
         ] {
-            m.w8(stock::NV_BKT_ORD, order);
-            let cnt = m.call(stock::BKT_COUNT, &[])? as usize;
+            m.w8(s.nv_bkt_ord, order);
+            let cnt = m.call(s.bkt_count, &[])? as usize;
             let mut got_ev = Vec::new();
             for i in 0..ev.len() {
-                got_ev.push(m.call(stock::BKT_EV_Q16, &[i as u32])? as i32);
+                got_ev.push(m.call(s.bkt_ev_q16, &[i as u32])? as i32);
             }
             let exp_ev: Vec<i32> = ev.iter().map(|&e| e * step).collect();
             r.eq((cnt, got_ev), (ev.len(), exp_ev), format!("bracketing order {order} step {:.3} EV", step as f64 / 65536.0));
@@ -608,22 +609,24 @@ fn check_bracketing(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     let tv = &b.catalog.tv_min;
+    let a_stop = s.autoiso_a + if b.img.model == CameraModel::Dp1m { 16 } else { 14 };
     let (mut a_bad, mut p_bad) = (Vec::new(), Vec::new());
     for idx in [0u8, 1, 2, 3, 4, 5, 6, 7, 0xFF] {
         m.w8(nv, idx);
-        m.run_slice(stock::AUTOISO_A, stock::AUTOISO_A + 14, 1_000_000, STACK.1, &[(0, 0), (1, 0x1234_5678)])?;
+        m.run_slice(s.autoiso_a, a_stop, 1_000_000, STACK.1, &[(0, 0), (1, 0x1234_5678)])?;
         let exp_a = tv[if idx <= 6 { idx as usize } else { 0 }] as u32;
         if (m.cpu.r[0], m.cpu.r[1]) != (exp_a, 0x1234_5678) {
             a_bad.push(idx);
         }
-        for site in stock::AUTOISO_P {
-            m.run_slice(site, site + 4, 1_000_000, STACK.1, &[(0, 0)])?;
+        for site in s.autoiso_p {
+            m.run_slice(site, site + 4, 1_000_000, STACK.1, &[(0, 0), (6, 0)])?;
             let exp_p = if (1..=6).contains(&idx) {
                 (tv[idx as usize] + 0x30000) as u32
             } else {
-                0x90000
+                s.autoiso_p_default_q16
             };
             if m.cpu.r[0] != exp_p {
                 p_bad.push((site, idx));
@@ -631,36 +634,27 @@ fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<(), String> {
         }
     }
     r.eq(a_bad, vec![], "ISO Auto min shutter, A mode: table value, idx > 6 -> Auto, r1 kept");
-    r.eq(p_bad, vec![], "ISO Auto min shutter, P mode (both sites): table value + 3 EV, Auto -> stock 9.0");
+    r.eq(p_bad, vec![], "ISO Auto min shutter, P mode (both sites): table value + 3 EV, Auto -> model stock default");
     Ok(())
 }
 
 fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     use std::cell::Cell;
 
     if !b.syms.contains_key("m_iso_min_1ev") {
         return Ok(());
     }
 
-    const SET_AUTO_ISO_MIN: u32 = 0xA016_F572;
-    const ISO_NEXT_1EV_UP: u32 = 0xA003_F30A;
-    const UPDATE_D2_ROWS: u32 = 0xA004_B650;
-    const UPDATE_D3_ROWS: u32 = 0xA004_CC08;
-    const GET_COMMITTED_ISO: u32 = 0xA016_80EE;
-    const ISO_IDX_TO_SPEED: u32 = 0xA000_1C0E;
-    const ISO_SPEED_TO_M5: u32 = 0xA000_1D04;
-    const ISO_SPEED_TO_GAIN: u32 = 0xA001_491C;
-    const IPC_ISO_LOAD: u32 = 0xA003_5FE4;
-
     let mut m = Machine::new(&b.img, 0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
 
-    // 1. Lower-limit menu 0xD2 row 0 is ISO 50 (value 1, sid 53, stock ISO 50 icons, id 0x157 untouched by 0xA004B650)
+    // 1. Lower-limit menu row 0 is ISO 50 (value 1, sid 53, stock ISO 50 icons, id 0x157 untouched by update_d2_rows)
     for (step, name) in [(0u8, "m_iso_min_1ev"), (1u8, "m_iso_min_3ev")] {
-        m.w8(stock::NV_ISO_STEP, step);
-        let d2_va = m.menu_table(stock::MENU_ISO_MIN)?;
+        m.w8(s.nv_iso_step, step);
+        let d2_va = m.menu_table(s.menu_iso_min)?;
         let rows = read_rows_mach(&m, d2_va, 16);
         let r0 = &rows[0];
         r.check(
@@ -674,69 +668,69 @@ fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
         );
     }
 
-    // 2. Setter/getter round-trip for min = 1 in 1-EV and 1/3-EV modes + dynamic row enable updaters 0xA004B650/0xA004CC08
+    // 2. Setter/getter round-trip for min = 1 in 1-EV and 1/3-EV modes + dynamic row enable updaters
     for step in [0u8, 1] {
-        m.w8(stock::NV_ISO_STEP, step);
-        m.w8(stock::NV_AUTO_ISO_MAX, 5); // ISO 200 (lowest valid 0xD3 row)
-        m.call(SET_AUTO_ISO_MIN, &[1])?;
-        let got_ui = m.call(stock::GET_AUTO_ISO_MIN_UI, &[])?;
-        let nv_min = m.u8(stock::NV_AUTO_ISO_MIN);
-        let ae_min = m.u8(stock::AE_STATE + 0x20);
-        m.call(UPDATE_D2_ROWS, &[])?;
-        m.call(UPDATE_D3_ROWS, &[])?;
-        let d2_va = m.menu_table(stock::MENU_ISO_MIN)?;
-        let d3_va = m.menu_table(0xD3)?;
+        m.w8(s.nv_iso_step, step);
+        m.w8(s.nv_auto_iso_max, 5); // ISO 200 (lowest valid auto-ISO max row)
+        m.call(s.set_auto_iso_min, &[1])?;
+        let got_ui = m.call(s.get_auto_iso_min_ui, &[])?;
+        let nv_min = m.u8(s.nv_auto_iso_min);
+        let ae_min = m.u8(s.ae_state + 0x20);
+        m.call(s.update_d2_rows, &[])?;
+        m.call(s.update_d3_rows, &[])?;
+        let d2_va = m.menu_table(s.menu_iso_min)?;
+        let d3_va = m.menu_table(s.menu_iso_max)?;
         let d2 = read_rows_mach(&m, d2_va, 16);
         let d3 = read_rows_mach(&m, d3_va, 32);
         let iso50_en = d2[0].w[1] >> 24 == 1;
         let d3_200_en = d3[0].w[1] >> 24 == 1;
         r.check(
             got_ui == 1 && nv_min == 1 && ae_min == 1 && iso50_en && d3_200_en,
-            format!("Auto-ISO min=1 (step {step}): getter=1, NV=1, AE=1, 0xD2[0] & 0xD3[0] enabled"),
+            format!("Auto-ISO min=1 (step {step}): getter=1, NV=1, AE=1, min/max row 0 enabled"),
         );
     }
     r.eq(
-        m.call(ISO_NEXT_1EV_UP, &[1])?,
+        m.call(s.iso_next_1ev_up, &[1])?,
         5,
-        "0xA003F30A(1) -> 5 (ISO 200, lowest valid 0xD3 row)",
+        "iso_next_1ev_up(1) -> 5 (ISO 200, lowest valid auto-ISO max row)",
     );
 
     // 3. Native AE solver (ae_solve_core via AE_SOLVE_UI) in A, P and S modes across bright, borderline & dim EVs
     let bv_m = Rc::new(Cell::new(0i32));
     let bv_s = Rc::new(Cell::new(0i32));
-    { let bv = bv_m.clone(); m.stub_on(stock::AE_SENSOR_EV100, move |_| Some(bv.get() as u32)); }
-    { let bv = bv_s.clone(); ms.stub_on(stock::AE_SENSOR_EV100, move |_| Some(bv.get() as u32)); }
+    { let bv = bv_m.clone(); m.stub_on(s.ae_sensor_ev100, move |_| Some(bv.get() as u32)); }
+    { let bv = bv_s.clone(); ms.stub_on(s.ae_sensor_ev100, move |_| Some(bv.get() as u32)); }
     m.load_nv_defaults();
     ms.load_nv_defaults();
-    m.w8(stock::FLASH_STATE, 1);
-    ms.w8(stock::FLASH_STATE, 1);
-    m.call(stock::AE_ENABLE_LV_METER, &[1, 1])?;
-    ms.call(stock::AE_ENABLE_LV_METER, &[1, 1])?;
+    m.w8(s.flash_state, 1);
+    ms.w8(s.flash_state, 1);
+    m.call(s.ae_enable_lv_meter, &[1, 1])?;
+    ms.call(s.ae_enable_lv_meter, &[1, 1])?;
 
     let solve = |mach: &mut Machine, bv_cell: &Cell<i32>, ae_mode: u32, step: u8, min_ui: u8, max_ui: u8, bv_q16: i32| -> Result<(i32, u8, u16, u16), String> {
         bv_cell.set(bv_q16);
         mach.load_nv_defaults();
-        mach.w8(stock::FLASH_STATE, 1);
-        mach.w8(stock::NV_ISO_STEP, step);
-        mach.w8(stock::NV_AUTO_ISO_MIN, min_ui);
-        mach.w8(stock::NV_AUTO_ISO_MAX, max_ui);
-        mach.w8(stock::NV_ISO, 0); // Auto ISO
-        mach.w8(0xA093_968B, 0);   // stock min shutter
-        let min_ae = mach.call(stock::AE_MAP_ISO_IDX, &[min_ui as u32])?;
-        let max_ae = mach.call(stock::AE_MAP_ISO_IDX, &[max_ui as u32])?;
-        mach.call(stock::AE_SET_MODE, &[ae_mode])?;
-        mach.call(stock::AE_SET_ISO_STEP, &[step as u32])?;
-        mach.call(stock::AE_SET_AUTO_ISO_MIN, &[min_ae])?;
-        mach.call(stock::AE_SET_AUTO_ISO_MAX, &[max_ae])?;
-        mach.call(stock::AE_SYNC_ISO, &[0])?;
-        mach.call(stock::AE_SYNC_AV, &[])?;
-        mach.call(stock::AE_SYNC_TV, &[])?;
-        mach.call(stock::AE_SYNC_EV, &[9])?; // 0.0 EV comp
-        mach.call(stock::AE_SOLVE_UI, &[])?;
-        let sv = mach.u32(stock::AE_STATE + 0x10) as i32;
-        let committed = mach.call(GET_COMMITTED_ISO, &[])? as u8;
-        let av = mach.u16(stock::AE_OUT_AV_IDX);
-        let tv = mach.u16(stock::AE_OUT_TV_IDX);
+        mach.w8(s.flash_state, 1);
+        mach.w8(s.nv_iso_step, step);
+        mach.w8(s.nv_auto_iso_min, min_ui);
+        mach.w8(s.nv_auto_iso_max, max_ui);
+        mach.w8(s.nv_iso, 0); // Auto ISO
+        mach.w8(s.nv_minshutter, 0);   // stock min shutter
+        let min_ae = mach.call(s.ae_map_iso_idx, &[min_ui as u32])?;
+        let max_ae = mach.call(s.ae_map_iso_idx, &[max_ui as u32])?;
+        mach.call(s.ae_set_mode, &[ae_mode])?;
+        mach.call(s.ae_set_iso_step, &[step as u32])?;
+        mach.call(s.ae_set_auto_iso_min, &[min_ae])?;
+        mach.call(s.ae_set_auto_iso_max, &[max_ae])?;
+        mach.call(s.ae_sync_iso, &[0])?;
+        mach.call(s.ae_sync_av, &[])?;
+        mach.call(s.ae_sync_tv, &[])?;
+        mach.call(s.ae_sync_ev, &[9])?; // 0.0 EV comp
+        mach.call(s.ae_solve_ui, &[])?;
+        let sv = mach.u32(s.ae_state + 0x10) as i32;
+        let committed = mach.call(s.get_committed_iso, &[])? as u8;
+        let av = mach.u16(s.ae_out_av_idx);
+        let tv = mach.u16(s.ae_out_tv_idx);
         Ok((sv, committed, av, tv))
     };
 
@@ -754,12 +748,16 @@ fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
     }
 
     // Borderline EV in 1/3-EV mode (< 1 EV spare below ISO 100): must jump directly 4.0 -> 5.0 (no ISO 64/80) and match stock
+    let a_bv0 = (s.autoiso_default_q16 + 0x0003_5556) as i32;
+    let a_bv1 = (s.autoiso_default_q16 + 0x0003_AAAB) as i32;
+    let p_bv0 = s.autoiso_p_default_q16 as i32;
+    let p_bv1 = (s.autoiso_p_default_q16 + 0x0000_5555) as i32;
     let mut border_bad = Vec::new();
     for (ae_mode, bv_q16) in [
-        (2u32, 0x0009_0000i32), // A @ f/2.8: Tv(50)=5.0 < 5.67, Tv(100)=6.0 >= 5.67
-        (2, 0x0009_5555),       // A @ f/2.8: Tv(50)=5.33 < 5.67, Tv(100)=6.33 >= 5.67
-        (4, 0x0009_0000),       // P: EV(50)=8.0 < 8.67, EV(100)=9.0 >= 8.67
-        (4, 0x0009_5555),       // P: EV(50)=8.33 < 8.67, EV(100)=9.33 >= 8.67
+        (2u32, a_bv0), // A @ f/2.8: Tv(50) = thresh - 2/3 < thresh, Tv(100) = thresh + 1/3 >= thresh
+        (2, a_bv1),    // A @ f/2.8: Tv(50) = thresh - 1/3 < thresh, Tv(100) = thresh + 2/3 >= thresh
+        (4, p_bv0),    // P: EV(50) < p_thresh, EV(100) >= p_thresh
+        (4, p_bv1),    // P: EV(50) < p_thresh, EV(100) >= p_thresh
     ] {
         let got = solve(&mut m, &bv_m, ae_mode, 1, 1, 14, bv_q16)?;
         let exp = solve(&mut ms, &bv_s, ae_mode, 1, 2, 14, bv_q16)?;
@@ -801,12 +799,12 @@ fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // 4. Committed ISO 1 -> capture speed 50 -> IPC cmd 0x20 byte 0x18 (M5 LinLUTs50) & sensor gain 0x01FF
     let (_, idx50, _, _) = solve(&mut m, &bv_m, 2, 1, 1, 14, 12 << 16)?;
-    let speed = m.call(ISO_IDX_TO_SPEED, &[idx50 as u32])?;
-    let ipc_code = m.call(ISO_SPEED_TO_M5, &[speed])?;
-    let gain = m.call(ISO_SPEED_TO_GAIN, &[speed])?;
-    // Run the actual M6M capture IPC ISO conversion slice (0xA0035FE4: ldrh r0,[r0,#0x1c]; bl 0xA0001D04)
+    let speed = m.call(s.iso_idx_to_speed, &[idx50 as u32])?;
+    let ipc_code = m.call(s.iso_speed_to_m5, &[speed])?;
+    let gain = m.call(s.iso_speed_to_gain, &[speed])?;
+    // Run the actual M6M capture IPC ISO conversion slice (ldrh r0,[r0,#0x1c]; bl iso_speed_to_m5)
     m.w16(SCRATCH + 0x1C, speed as u16);
-    m.run_slice(IPC_ISO_LOAD, IPC_ISO_LOAD + 6, 100_000, STACK.1, &[(0, SCRATCH)])?;
+    m.run_slice(s.ipc_iso_load, s.ipc_iso_load + 6, 100_000, STACK.1, &[(0, SCRATCH)])?;
     let slice_ipc = m.cpu.r[0];
     r.eq(
         (idx50, speed, ipc_code, slice_ipc, gain),
@@ -817,6 +815,7 @@ fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let (cmd, meta) = (SCRATCH + 0x100, SCRATCH + 0x200);
@@ -832,7 +831,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         m.w32(STACK.1 + 0x04, u32::from(cs == 2));
         m.w32(STACK.1 + 0x14, meta);
         m.wr(cmd, &[0u8; 8]);
-        m.run_slice(stock::IPC_CMD20, stock::IPC_CMD20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+        m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
         if (m.cpu.r[0], m.cpu.r[1]) != (0, 0x3F80_0000) {
             regs_bad.push((cm, cs));
         }
@@ -937,14 +936,14 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         for sc in [0u8, 1u8] {
             m.w8(sc_addr, sc);
             for (grid, exp_crop) in [(0u32, 0u32), (7, 0), (8, 1), (9, 2), (10, 3), (11, 0), (15, 4), (16, 5)] {
-                m.call(stock::SET_GRID | 1, &[grid])?;
+                m.call(s.set_grid | 1, &[grid])?;
                 for cs in [1u32, 2u32] {
                     let adobe = u32::from(cs == 2);
                     m.wr(meta + 0x1D, &[cs as u8, f0.cm as u8]);
                     m.w32(STACK.1 + 0x04, adobe);
                     m.w32(STACK.1 + 0x14, meta);
                     m.wr(cmd, &[0u8; 8]);
-                    m.run_slice(stock::IPC_CMD20, stock::IPC_CMD20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+                    m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
                     let got = m.u32(STACK.1 + 0x04);
                     let exp = adobe | (if sc == 1 { exp_crop << 1 } else { 0 });
                     if got != exp {
@@ -954,13 +953,14 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
             }
         }
         m.w8(sc_addr, 0);
-        m.call(stock::SET_GRID | 1, &[0])?;
+        m.call(s.set_grid | 1, &[0])?;
         r.eq(bad_crop, vec![], "cmd[0x0C] staging slot encodes (crop_mode << 1) | adobe_bit only when Saved Photo = Match LV Mask");
     }
     Ok(())
 }
 
 fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     let (sp, rec, txt) = (STACK.1 - 0x200, SCRATCH, SCRATCH + 0x100);
     let mut cms: Vec<u32> = vec![0, 1, 2, 3, 4];
@@ -968,9 +968,9 @@ fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut bad = Vec::new();
     for cm in cms {
         m.w8(rec + 0x8E, cm as u8);
-        m.run_slice(MN_SWITCH_SETUP, MN_SWITCH_DONE, 1_000_000, sp, &[(7, rec + 0x80)])?;
-        let tag3d = m.rd(MN_TAG_3D, 11);
-        let tag59 = m.rd(MN_TAG_59, 15);
+        m.run_slice(s.mn_switch_setup, s.mn_switch_setup + 0x4A, 1_000_000, sp, &[(7, rec + 0x80)])?;
+        let tag3d = m.rd(s.mn_tag_3d, 11);
+        let tag59 = m.rd(s.mn_tag_59, 15);
         let ok = if cm < FILM_MODE0 {
             let exp: &[u8] = match cm {
                 1 => b"Sepia",
@@ -992,8 +992,8 @@ fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         }
         for (site, until, rs, rr) in [
-            (0xA014_7938u32, 0xA014_793Cu32, 7usize, 4usize),
-            (0xA013_2E9A, 0xA013_2E9E, 6, 5),
+            (s.pb_cm_jpg_site, s.pb_cm_jpg_site + 4, 7usize, 4usize),
+            (s.pb_cm_x3f_site, s.pb_cm_x3f_site + 4, 6, 5),
         ] {
             let mut z = tag3d.clone();
             z.push(0);
@@ -1015,14 +1015,15 @@ fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     let sp = STACK.1 - 0x200;
     let job = SCRATCH;
     let buf = SCRATCH + 0x200;
 
-    // stub both stock jpg savers so we run the patched BLs at 0xA01434D6 & 0xA01434E0
+    // stub both stock jpg savers so we run the patched BLs at jpg_save1_site & jpg_save2_site
     let calls: Rc<RefCell<Vec<(u32, u16, u16)>>> = Rc::new(RefCell::new(Vec::new()));
-    for (tag, target) in [(1u32, 0xA014_1D1Cu32), (2u32, 0xA014_1F70u32)] {
+    for (tag, target) in [(1u32, s.jpg_save1_fn), (2u32, s.jpg_save2_fn)] {
         let c = calls.clone();
         m.stub_on(target, move |cpu| {
             let j = cpu.r[0];
@@ -1066,12 +1067,12 @@ fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
     };
 
     let cases = [
-        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, make_jpeg(true, 0xC0, 4704, 2640), (4704u16, 2640u16), "save1 SOI+decoy DQT+SOF0 4704x2640"),
-        (0xA014_34E0u32, 0xA014_34E4u32, 2u32, make_jpeg(false, 0xC0, 3136, 3136), (3136u16, 3136u16), "save2 no-SOI+SOF0 3136x3136"),
-        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, make_jpeg(true, 0xC1, 3648, 3136), (3648u16, 3136u16), "save1 SOF1 extended 3648x3136"),
-        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, make_jpeg(true, 0xC2, 4192, 3136), (4192u16, 3136u16), "save1 SOF2 progressive 4192x3136"),
-        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x07, 0xE0, 0x12, 0x60], (4704u16, 3136u16), "save1 malformed segment len<2 keeps stock"),
-        (0xA014_34D6u32, 0xA014_34DAu32, 1u32, vec![0u8; 32], (4704u16, 3136u16), "save1 non-JPEG keeps stock 4704x3136"),
+        (s.jpg_save1_site, s.jpg_save1_site + 4, 1u32, make_jpeg(true, 0xC0, 4704, 2640), (4704u16, 2640u16), "save1 SOI+decoy DQT+SOF0 4704x2640"),
+        (s.jpg_save2_site, s.jpg_save2_site + 4, 2u32, make_jpeg(false, 0xC0, 3136, 3136), (3136u16, 3136u16), "save2 no-SOI+SOF0 3136x3136"),
+        (s.jpg_save1_site, s.jpg_save1_site + 4, 1u32, make_jpeg(true, 0xC1, 3648, 3136), (3648u16, 3136u16), "save1 SOF1 extended 3648x3136"),
+        (s.jpg_save1_site, s.jpg_save1_site + 4, 1u32, make_jpeg(true, 0xC2, 4192, 3136), (4192u16, 3136u16), "save1 SOF2 progressive 4192x3136"),
+        (s.jpg_save1_site, s.jpg_save1_site + 4, 1u32, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x07, 0xE0, 0x12, 0x60], (4704u16, 3136u16), "save1 malformed segment len<2 keeps stock"),
+        (s.jpg_save1_site, s.jpg_save1_site + 4, 1u32, vec![0u8; 32], (4704u16, 3136u16), "save1 non-JPEG keeps stock 4704x3136"),
     ];
     for (site, until, tag, data, (exp_w, exp_h), label) in cases {
         calls.borrow_mut().clear();
@@ -1085,27 +1086,29 @@ fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
         r.eq(calls.borrow().clone(), vec![(tag, exp_w, exp_h)], format!("exif dims: {label}"));
     }
 
-    // stock 0xA01482D8..0xA01482EA writes synced meta+4/+6 to exif PixelX/YDimension
-    m.w32(sp + 0x14, 0xA07F_641C);
+    // stock exif_dim_slice writes synced meta+4/+6 to exif PixelX/YDimension
+    m.w32(sp + 0x14, s.exif_meta_base);
     m.w16(job + 0x1C, 3136);
     m.w16(job + 0x1E, 2640);
-    m.w32(0xA07F_6538, 0);
-    m.w32(0xA07F_6544, 0);
-    m.run_slice(0xA014_82D8, 0xA014_82EA, 10_000, sp, &[(5, job + 0x18)])?;
-    r.eq((m.u32(0xA07F_6538), m.u32(0xA07F_6544)), (3136, 2640), "stock EXIF 0xA0148036 writes synced PixelX/YDimension");
+    m.w32(s.exif_dim_x, 0);
+    m.w32(s.exif_dim_y, 0);
+    m.run_slice(s.exif_dim_slice.0, s.exif_dim_slice.1, 10_000, sp, &[(5, job + 0x18)])?;
+    r.eq((m.u32(s.exif_dim_x), m.u32(s.exif_dim_y)), (3136, 2640), "stock EXIF slice writes synced PixelX/YDimension");
     Ok(())
 }
 
 fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result<(), String> {
+    let s = b.img.stock();
     let qv_fn = b.sym("qv_crop_fill");
-    for site in [0xA003_4DD6u32, 0xA016_60D4] {
+    let qv_crop_site = s.qv_crop_sites[1];
+    for site in s.qv_crop_sites {
         r.eq(b.img.bl_target(site), Some(qv_fn), format!("BL @ {site:#x} -> qv_crop_fill (post-capture QV)"));
     }
     // live view frame renderers keep stock_qv_black so LV stays translucent via draw_mask
-    for site in [0xA016_61DCu32, 0xA016_6334, 0xA016_640E] {
-        r.eq(b.img.bl_target(site), Some(0xA003_362C), format!("BL @ {site:#x} -> stock_qv_black (LV untouched)"));
+    for site in s.qv_lv_untouched_sites {
+        r.eq(b.img.bl_target(site), Some(s.qv_black_fn), format!("BL @ {site:#x} -> stock_qv_black (LV untouched)"));
     }
-    for site in [0xA005_297Eu32, 0xA005_3F9E] {
+    for site in s.pb_hires_sites {
         r.eq(
             b.img.bl_target(site),
             Some(b.sym("pb_hires_resize")),
@@ -1117,12 +1120,12 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     m.load_nv_defaults();
     let sp = STACK.1 - 0x400;
 
-    // quick-preview crop matte: stub stock_qv_black (0xA003362C) and exercise all 5 masks + off
+    // quick-preview crop matte: stub stock_qv_black and exercise all 5 masks + off
     type QvCall = (u32, u32, u32, u32, u32);
     let qv_calls: Rc<RefCell<Vec<QvCall>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let c = qv_calls.clone();
-        m.stub_on(0xA003_362C, move |cpu| {
+        m.stub_on(s.qv_black_fn, move |cpu| {
             let p = cpu.r[0];
             c.borrow_mut().push((cpu.r32(p), cpu.r32(p + 4), cpu.r32(p + 8), cpu.r[1], cpu.r[2]));
             Some(0)
@@ -1153,7 +1156,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     qv_calls.borrow_mut().clear();
     m.w8(nv_saved_crop, 0);
     *grid_val.borrow_mut() = 8;
-    m.run_slice(0xA016_60D4, 0xA016_60D8, 100_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+    m.run_slice(qv_crop_site, qv_crop_site + 4, 100_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
     r.eq(
         qv_calls.borrow().clone(),
         vec![(qv_y0 + 0x4_2900, qv_cb0 + 0x1_0A40, qv_cr0 + 0x1_0A40, 640, 54)],
@@ -1173,7 +1176,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         reset_qv(&mut m);
         qv_calls.borrow_mut().clear();
         *grid_val.borrow_mut() = grid;
-        m.run_slice(0xA016_60D4, 0xA016_60D8, 2_000_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+        m.run_slice(qv_crop_site, qv_crop_site + 4, 2_000_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
         let ok = if vert {
             let rx = 640 - s;
             let bar_y = m.u8(qv_y0) == 0 && m.u8(qv_y0 + s - 1) == 0
@@ -1197,13 +1200,13 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         r.check(ok && qv_calls.borrow().len() == 1, format!("qv_crop_fill {label} (grid={grid}, bar={s})"));
     }
 
-    // stage-2 sharp playback resize: stub clear_buf (0xA0057BEE) and HW resizer (0xA0128508) w/ 16B alignment check
+    // stage-2 sharp playback resize: stub clear_buf and HW resizer w/ 16B alignment check
     type ResizeCall = (u16, u16, u16, u32, u32, u32);
     let clears: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
     let resizes: Rc<RefCell<Vec<ResizeCall>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let cl = clears.clone();
-        m.stub_on(0xA005_7BEE, move |cpu| {
+        m.stub_on(s.pb_clear_buf_fn, move |cpu| {
             let y = cpu.r[0];
             cl.borrow_mut().push(y);
             cpu.write_bytes(y, &vec![0x00u8; 640 * 480]);
@@ -1214,7 +1217,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     }
     {
         let rs = resizes.clone();
-        m.stub_on(0xA012_8508, move |cpu| {
+        m.stub_on(s.pb_resize_fn, move |cpu| {
             let d = cpu.r[2];
             let w = cpu.r16(d);
             let h = cpu.r16(d + 2);
@@ -1224,7 +1227,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
             let cb = cpu.r32(d + 12);
             let cr = cpu.r32(d + 16);
             rs.borrow_mut().push((w, h, align_w, y, cb, cr));
-            // mirror real HW resizer 16-byte alignment assertion at 0xA00ADC5C
+            // mirror real HW resizer 16-byte alignment assertion
             if (y & 0xF) != 0 || (cb & 0xF) != 0 || (cr & 0xF) != 0 || (stride & 0xF) != 0 {
                 return Some(0x0C00_0099);
             }
@@ -1262,7 +1265,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     resizes.borrow_mut().clear();
     write_desc(&mut m, src_d, 4704, 3136, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
     write_desc(&mut m, dst_d, 640, 424, 640, 640, pb_y, pb_cb, pb_cr);
-    m.run_slice(0xA005_297E, 0xA005_2982, 500_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    m.run_slice(s.pb_hires_sites[0], s.pb_hires_sites[0] + 4, 500_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
     let rc = m.cpu.r[0];
     r.eq(
         (rc, clears.borrow().len(), resizes.borrow().clone()),
@@ -1283,7 +1286,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         resizes.borrow_mut().clear();
         write_desc(&mut m, src_d, sw, sh, sw, sw, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
         write_desc(&mut m, dst_d, dw, dh, 640, (dw + 15) & !15, pb_y, pb_cb, pb_cr);
-        m.run_slice(0xA005_297E, 0xA005_2982, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+        m.run_slice(s.pb_hires_sites[0], s.pb_hires_sites[0] + 4, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
         let rc = m.cpu.r[0];
         let restored = (
             m.u16(dst_d),
@@ -1335,7 +1338,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     resizes.borrow_mut().clear();
     write_desc(&mut m, src_d, 4704, 2640, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
     write_desc(&mut m, dst_d, 640, 424, 640, 640, alt_y, alt_cb, alt_cr);
-    m.run_slice(0xA005_297E, 0xA005_2982, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    m.run_slice(s.pb_hires_sites[0], s.pb_hires_sites[0] + 4, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
     let alt_ok = m.cpu.r[0] == 0
         && clears.borrow().is_empty()
         && m.u8(alt_y) == 0
@@ -1350,7 +1353,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     resizes.borrow_mut().clear();
     write_desc(&mut m, src_d, 4704, 2016, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
     write_desc(&mut m, dst_d, 640, 424, 656, 640, alt_y, alt_cb, alt_cr);
-    m.run_slice(0xA005_297E, 0xA005_2982, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    m.run_slice(s.pb_hires_sites[0], s.pb_hires_sites[0] + 4, 20_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
     let s656_ok = m.cpu.r[0] == 0
         && resizes.borrow().len() == 1
         && resizes.borrow()[0].3 == alt_y + 72 * 656
@@ -1360,7 +1363,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         && (resizes.borrow()[0].5 & 15) == 0;
     r.check(s656_ok, "pb_hires_resize stride=656 aligns oy to 4 so chroma ptrs stay 16 B aligned");
 
-    // playback zoom resampler (0xA0053F9E): 1280x832 zoom box w/ stride=1600
+    // playback zoom resampler: 1280x832 zoom box w/ stride=1600
     let zm_y = 0xA260_0000u32;
     let zm_cb = 0xA280_0000u32;
     let zm_cr = 0xA290_0000u32;
@@ -1372,14 +1375,14 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     resizes.borrow_mut().clear();
     write_desc(&mut m, src_d, 4704, 3136, 4704, 4704, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
     write_desc(&mut m, dst_d, 1280, 832, zm_st as u16, 1280, zm_y, zm_cb, zm_cr);
-    m.run_slice(0xA005_3F9E, 0xA005_3FA2, 500_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+    m.run_slice(s.pb_hires_sites[1], s.pb_hires_sites[1] + 4, 500_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
     r.eq(
         (m.cpu.r[0], clears.borrow().len(), resizes.borrow().clone()),
         (0, 0, vec![(1280, 832, 1280, zm_y, zm_cb, zm_cr)]),
         "pb_hires_resize zoom 3:2 passthrough (1280x832)",
     );
 
-    // 21:9 letterbox and 7:6 pillarbox (32B-aligned ox, margin-only clear) via zoom hook 0xA0053F9E
+    // 21:9 letterbox and 7:6 pillarbox (32B-aligned ox, margin-only clear) via zoom hook
     let zm_y_fill = vec![0x77u8; (zm_st * 832) as usize];
     let zm_cb_fill = vec![0x33u8; (zm_cst * 416) as usize];
     let zm_cr_fill = vec![0xCCu8; (zm_cst * 416) as usize];
@@ -1394,7 +1397,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         resizes.borrow_mut().clear();
         write_desc(&mut m, src_d, sw, sh, sw, sw, 0xA300_0000, 0xA380_0000, 0xA3C0_0000);
         write_desc(&mut m, dst_d, 1280, 832, zm_st as u16, 1280, zm_y, zm_cb, zm_cr);
-        m.run_slice(0xA005_3F9E, 0xA005_3FA2, 80_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
+        m.run_slice(s.pb_hires_sites[1], s.pb_hires_sites[1] + 4, 80_000_000, sp, &[(0, src_d), (1, 0), (2, dst_d), (3, 1)])?;
         let rc = m.cpu.r[0];
         let restored = (
             m.u16(dst_d),
@@ -1483,10 +1486,11 @@ fn expected_mcas_buf(q7: Option<&[i8; 72]>) -> Vec<u8> {
 }
 
 fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     for (site, name) in [
-        (stock::LV_GAMMA_SITE, "lv_gamma_hook"),
-        (stock::LV_MONO_SITE, "lv_mono_hook"),
-        (stock::LV_CMCM_SITE, "lv_cmcm_hook"),
+        (s.lv_gamma_site, "lv_gamma_hook"),
+        (s.lv_mono_site, "lv_mono_hook"),
+        (s.lv_cmcm_site, "lv_cmcm_hook"),
     ] {
         r.eq(b.img.bl_target(site), Some(b.sym(name)), format!("BL @ {site:#x} -> {name}"));
     }
@@ -1595,7 +1599,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         let gamma_sym = b.sym_info("gamma");
         m.wr(gamma_sym.va(), &vec![0xFFu8; gamma_sym.size as usize]);
         m.w32(gamma_sym.va() + 4, 0xDEAD_BEEF);
-        m.w8(stock::NV_CM, 0);
+        m.w8(s.nv_cm, 0);
         r.eq(
             call_lv(&mut m, "lv_mono_hook", &[1, 0])?,
             vec![LvCall::Mono(1, 0)],
@@ -1614,15 +1618,15 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         );
     }
 
-    m.w8(stock::NV_CM, 0);
+    m.w8(s.nv_cm, 0);
     r.eq(call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?, vec![LvCall::Gamma(lut, stock_lut.clone())], "gamma hook, stock color mode: stock LUT, no MCAS");
-    m.w8(stock::NV_CM, kf.cm as u8);
+    m.w8(s.nv_cm, kf.cm as u8);
     r.eq(
         call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
         vec![LvCall::Gamma(gbuf, curve.clone()), LvCall::Mcas(1, kf_mcas.clone())],
         format!("gamma hook, film cm {}: expanded knots + 12-sector MCAS", kf.cm),
     );
-    m.w8(stock::NV_CM, 0);
+    m.w8(s.nv_cm, 0);
     r.eq(
         call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
         vec![LvCall::Gamma(lut, stock_lut.clone()), LvCall::Mcas(1, ident_mcas.clone()), LvCall::Mcas(0, ident_mcas.clone())],
@@ -1648,7 +1652,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // color negative paper switch updates both 18-knot gamma and 12-sector MCAS live
     if let Some(nf) = b.catalog.films.iter().find(|f| f.paper_cls == 1) {
-        let nv_cp = stock::NV_BLOCK + 0x04;
+        let nv_cp = s.nv_block + 0x04;
         m.w8(nv_cp, 1); // paper 0
         let p0 = nf.packed;
         let l0 = look_packed(p0);
@@ -1702,13 +1706,13 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             format!("negative cm {} Paper Off (9) steady state: MCAS stays idle", nf.cm),
         );
         // lv_gamma_hook with paper off keeps MCAS disabled
-        m.w8(stock::NV_CM, nf.cm as u8);
+        m.w8(s.nv_cm, nf.cm as u8);
         r.eq(
             call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
             vec![LvCall::Gamma(gbuf, expand_knots(&l_off.knots))],
             format!("negative cm {} lv_gamma_hook under Paper Off (9): gamma only, no MCAS", nf.cm),
         );
-        m.w8(stock::NV_CM, 0);
+        m.w8(s.nv_cm, 0);
         // switching back from paper off -> explicit base paper re-enables MCAS without rewriting gamma
         m.w8(nv_cp, nf.off_paper as u8 + 1);
         r.eq(
@@ -1726,7 +1730,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // B&W silver paper toning: neutral papers keep stock mono (0,0), toned papers write (cb,cr) via B2Y_SET_MONO
     if let Some(bf) = b.catalog.films.iter().find(|f| f.paper_cls == 2) {
-        let nv_bp = stock::NV_BLOCK + 0x0B;
+        let nv_bp = s.nv_block + 0x0B;
         m.w8(nv_bp, 1); // paper 0: Neutral Glossy (0, 0)
         let l0 = look_packed(bf.packed);
         r.eq(l0.flags & LV_TINT, 0, "B&W paper 0 (Neutral Glossy) leaves LV_TINT clear");
@@ -1786,7 +1790,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         hw.stub_on(b.sym("stock_lv_mono"), |_| None);
         hw.stub_on(b.sym("stock_b2y_set_gamma"), |_| None);
         let hw_lut = lut;
-        hw.w8(stock::NV_CM, 0);
+        hw.w8(s.nv_cm, 0);
         hw.call(b.sym("lv_gamma_hook"), &[0, hw_lut, 0x400])?;
 
         // Teal & Orange -> programs MCYC, MCB, MCID, and all 12 Q12 MCK sectors in B2Y MMIO
@@ -1818,7 +1822,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 
         // B&W Gold Sepia -> stock ARM Im_B2Y_Ctrl_Tone sets MONO bit (0x4000) and signed (cb, cr) in 0x60020C00..0x60020C02
         if let Some(bf) = b.catalog.films.iter().find(|f| f.paper_cls == 2) {
-            hw.w8(stock::NV_BLOCK + 0x0B, 8);
+            hw.w8(s.nv_block + 0x0B, 8);
             hw.call(b.sym("lv_mono_hook"), &[1, bf.cm])?;
             let t7 = b.catalog.bw_tints[7];
             let exp_cbcr = ((t7[0] as u8 as u16) << 8) | (t7[1] as u8 as u16);
@@ -1830,13 +1834,14 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_ycap(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     let lp = b.sym_info("lv_planes");
     r.check(
-        !(stock::NV_BLOCK..stock::NV_BLOCK + stock::NV_LEN as u32).contains(&lp.va()),
+        !(s.nv_block..s.nv_block + stock::NV_LEN as u32).contains(&lp.va()),
         format!("lv_planes @ {:#x} outside the NVRAM block", lp.va()),
     );
-    let site = stock::LV_YCAP + 2;
+    let site = s.lv_ycap + 2;
     let lit = b.stock.u32(((site + 4) & !3) + ((b.stock.u16(site) & 0xFF) as u32) * 4);
     let planes = [0xA230_0000u32, 0xA236_0000, 0xA239_0000];
     let mut pbuf = Vec::with_capacity(12);
@@ -1847,7 +1852,7 @@ fn check_ycap(b: &Build, r: &mut Report) -> Result<(), String> {
     let f0 = m.u32(lp.va() + 12);
     m.cpu.start_write_log(&[STACK]);
     for _ in 0..3 {
-        m.run_slice(stock::LV_YCAP, stock::LV_YCAP + 6, 1_000_000, STACK.1, &[(0, SCRATCH)])?;
+        m.run_slice(s.lv_ycap, s.lv_ycap + 6, 1_000_000, STACK.1, &[(0, SCRATCH)])?;
     }
     let log = m.cpu.stop_write_log();
     r.eq(
@@ -1860,10 +1865,11 @@ fn check_ycap(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, zebralvl_addr: u32) -> Result<(), String> {
+    let s = b.img.stock();
     let (wget, gdraw) = (b.sym("grid_widget_get"), b.sym("grid_draw_hook"));
-    r.eq(b.img.u32(0xA07F_A4A4), wget | 1, "LV widget 0x14 getter -> grid_widget_get");
+    r.eq(b.img.u32(s.grid_widget_slot), wget | 1, "LV widget 0x14 getter -> grid_widget_get");
     r.check(
-        b.img.bl_target(0xA016_C708) == Some(gdraw) && b.img.bl_target(0xA004_C5AE) == Some(gdraw),
+        b.img.bl_target(s.grid_draw_sites[0]) == Some(gdraw) && b.img.bl_target(s.grid_draw_sites[1]) == Some(gdraw),
         "both stock_grid_draw call sites -> grid_draw_hook",
     );
 
@@ -1876,14 +1882,14 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     { let s = st.clone(); m.stub_on(b.sym("stock_accel_y"), move |_| Some(s.borrow().3 as u8 as u32)); }
     { let s = st.clone(); m.stub_on(b.sym("stock_grid_draw"), move |c| { s.borrow_mut().4.push(c.r[0]); None }); }
 
-    m.w8(stock::NV_GRID, 3);
+    m.w8(s.nv_grid, 3);
     r.eq(m.call(wget, &[])?, 3, "grid_widget_get passes stock grid 3 through");
     m.call(gdraw, &[0x1234])?;
     r.eq(st.borrow().4.clone(), vec![0x1234], "grid_draw_hook delegates stock grids 0..6 to stock_grid_draw");
     m.call(gdraw, &[0x5678])?;
     r.eq(st.borrow().4.clone(), vec![0x1234, 0x5678], "grid_draw_hook steady-state stock grid fast path still delegates to stock_grid_draw");
 
-    m.w8(stock::NV_GRID, 7);
+    m.w8(s.nv_grid, 7);
     for (scr, lv) in [(0x1Bu32, 1u32), (0x15, 0)] {
         { let mut s = st.borrow_mut(); s.0 = scr; s.1 = lv; }
         m.cpu.start_write_log(&[STACK]);
@@ -1913,7 +1919,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     let mut fkeys = Vec::new();
     let mut fexp = Vec::new();
     for mode in [11u32, 12, 13, 14, 17] {
-        m.w8(stock::NV_GRID, mode as u8);
+        m.w8(s.nv_grid, mode as u8);
         for fc in [4u32, 5, 6] {
             m.w32(lp + 12, fc);
             fkeys.push(m.call(wget, &[])?);
@@ -1923,7 +1929,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     r.eq(fkeys, fexp, "grid_widget_get modes 11..14 & 17 key on fcnt >> 1");
 
     m.wr(lp, &[0u8; 16]);
-    m.w8(stock::NV_GRID, 11);
+    m.w8(s.nv_grid, 11);
     m.cpu.start_write_log(&[STACK]);
     m.call(gdraw, &[SCRATCH])?;
     let log = m.cpu.stop_write_log();
@@ -1952,7 +1958,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
 
     let px = |m: &Machine, x: usize, y: usize| m.u16(stock::ARGB_FB + ((y * 640 + x) * 2) as u32);
     let draw = |m: &mut Machine, mode: u8| -> Result<(), String> {
-        m.w8(stock::NV_GRID, mode);
+        m.w8(s.nv_grid, mode);
         m.call(gdraw, &[SCRATCH])?;
         Ok(())
     };
@@ -2017,7 +2023,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         soft_y[row + 320..row + 360].fill(136); // step = 56
     }
     m.wr(yv, &soft_y);
-    m.w8(0xA093_9A53, 0); // MF_SPOT_ACTIVE = 0
+    m.w8(s.mf_spot_active, 0); // MF_SPOT_ACTIVE = 0
     m.w8(peaksens_addr, 0); // Med (44)
     draw(&mut m, 11)?;
     let med_ok = px(&m, 160, 120) == 0 && px(&m, 320, 120) == 0xF11E;
@@ -2028,13 +2034,13 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     draw(&mut m, 11)?;
     let low_ok = px(&m, 160, 120) == 0 && px(&m, 320, 120) == 0;
     m.w8(peaksens_addr, 3); // Auto (MF High)
-    m.w8(0xA093_9A53, 0);
+    m.w8(s.mf_spot_active, 0);
     draw(&mut m, 11)?;
     let auto_1x = px(&m, 160, 120) == 0 && px(&m, 320, 120) == 0xF11E;
-    m.w8(0xA093_9A53, 1); // MF magnification engaged
+    m.w8(s.mf_spot_active, 1); // MF magnification engaged
     draw(&mut m, 11)?;
     let auto_mf = px(&m, 160, 120) == 0xF11E && px(&m, 320, 120) == 0xF11E;
-    m.w8(0xA093_9A53, 0);
+    m.w8(s.mf_spot_active, 0);
     m.w8(peaksens_addr, 0);
     r.check(
         med_ok && high_ok && low_ok && auto_1x && auto_mf,
@@ -2921,7 +2927,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
                 mt.stub_on(b.sym("stock_lv_active"), |_| Some(1));
                 mt.stub_on(b.sym("stock_accel_x"), |_| Some(0));
                 mt.stub_on(b.sym("stock_accel_y"), |_| Some(64));
-                mt.w8(stock::NV_GRID, 14);
+                mt.w8(s.nv_grid, 14);
                 mt.wr(ya, &y_a);
                 mt.wr(cba, &cb_a);
                 mt.wr(cra, &cr_a);
@@ -2984,14 +2990,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
 }
 
 fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
-    const NV_EXP_COMP: u32 = 0xA093_96E8;
-    const AE_LIVE_EXP_IDX: u32 = 0xA07F_BE58;
-    const AE_GAIN_F32: u32 = 0xA07D_D6D8;
-    const GET_EV_F64: u32 = 0xA000_2F9F;
-    const GET_EV_Q16: u32 = 0xA000_2DBB;
-    const LV_OSD_DRAW: u32 = 0xA016_BE7D;
-    const STOCK_TEXT: u32 = 0xA004_2684;
-
+    let s = b.img.stock();
     let read_cstr = |bytes: &[u8]| -> String {
         let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
         String::from_utf8_lossy(&bytes[..end]).into_owned()
@@ -2999,10 +2998,10 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
-    m.stub_on(0xA00C_5B9C, |_| Some(0)); // HW AE target register
-    m.stub_on(0xA007_33F8, |_| Some(0)); // stock_timer_start
-    m.stub_on(0xA016_FFEC, |_| Some(0)); // stock_lv_ev_notify
-    m.stub_on(stock::AE_SOLVE_UI, |_| Some(0));
+    m.stub_on(s.hw_ae_target, |_| Some(0)); // HW AE target register
+    m.stub_on(s.timer_start, |_| Some(0)); // stock_timer_start
+    m.stub_on(s.lv_ev_notify, |_| Some(0)); // stock_lv_ev_notify
+    m.stub_on(s.ae_solve_ui, |_| Some(0));
 
     let inc = b.sym("exp_comp_inc");
     let dec = b.sym("exp_comp_dec");
@@ -3010,18 +3009,18 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     let exif_steps = b.sym("ev_exif_steps");
 
     // 1. Step up 0.0 -> +5.0 EV (15 clicks) + 2 extra clicks stay clamped at idx 24 (+5.0)
-    m.w8(NV_EXP_COMP, 9);
-    m.call(stock::AE_SYNC_EV, &[9])?;
+    m.w8(s.nv_exp_comp, 9);
+    m.call(s.ae_sync_ev, &[9])?;
     for _ in 0..17 {
         m.call(inc, &[])?;
     }
-    let idx_hi = m.u8(NV_EXP_COMP);
-    let live_hi = m.u16(AE_LIVE_EXP_IDX);
-    let gain_hi = f32::from_bits(m.u32(AE_GAIN_F32));
-    let q16_hi = m.call(GET_EV_Q16, &[])? as i32;
+    let idx_hi = m.u8(s.nv_exp_comp);
+    let live_hi = m.u16(s.ae_live_exp_idx);
+    let gain_hi = f32::from_bits(m.u32(s.ae_gain_f32));
+    let q16_hi = m.call(s.get_ev_q16 | 1, &[])? as i32;
     let exif_hi = m.call(exif_steps, &[idx_hi as u32])? as i32;
     let clamp_hi = m.call(clamped, &[])?;
-    m.call(GET_EV_F64, &[])?;
+    m.call(s.get_ev_f64 | 1, &[])?;
     let ev_hi = f64::from_bits((u64::from(m.cpu.r[0]) << 32) | u64::from(m.cpu.r[1]));
     r.check(
         idx_hi == 24
@@ -3040,13 +3039,13 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     for _ in 0..32 {
         m.call(dec, &[])?;
     }
-    let idx_lo = m.u8(NV_EXP_COMP);
-    let live_lo = m.u16(AE_LIVE_EXP_IDX);
-    let gain_lo = f32::from_bits(m.u32(AE_GAIN_F32));
-    let q16_lo = m.call(GET_EV_Q16, &[])? as i32;
+    let idx_lo = m.u8(s.nv_exp_comp);
+    let live_lo = m.u16(s.ae_live_exp_idx);
+    let gain_lo = f32::from_bits(m.u32(s.ae_gain_f32));
+    let q16_lo = m.call(s.get_ev_q16 | 1, &[])? as i32;
     let exif_lo = m.call(exif_steps, &[idx_lo as u32])? as i32;
     let clamp_lo = m.call(clamped, &[])?;
-    m.call(GET_EV_F64, &[])?;
+    m.call(s.get_ev_f64 | 1, &[])?;
     let ev_lo = f64::from_bits((u64::from(m.cpu.r[0]) << 32) | u64::from(m.cpu.r[1]));
     r.check(
         idx_lo == 25
@@ -3064,7 +3063,7 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     // 3. Round-trip every step -15..+15 in exact monotonic order: idx 25..30, 0..18, 19..24
     let mut seq = Vec::with_capacity(31);
     for step in 0..31 {
-        seq.push(m.u8(NV_EXP_COMP));
+        seq.push(m.u8(s.nv_exp_comp));
         if step < 30 {
             m.call(inc, &[])?;
         }
@@ -3072,7 +3071,7 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     let expected: Vec<u8> = (25u8..=30).chain(0u8..=24).collect();
     r.eq(seq, expected, "31-step monotonic sweep -5.0..+5.0 EV (idx 25..30, 0..18, 19..24)");
 
-    // 4. Stock EXIF ExposureBias encoder + AEB combine clamp (ev_exif_steps -> ev_exif_combine -> 0xA0001FCA)
+    // 4. Stock EXIF ExposureBias encoder + AEB combine clamp (ev_exif_steps -> ev_exif_combine)
     let exif_combine = b.sym("ev_exif_combine");
     let mut exif_vals = Vec::new();
     for (bkt, idx) in [(0i32, 24u32), (0, 25), (0, 9), (6, 24), (-6, 25)] {
@@ -3083,14 +3082,14 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         exif_vals,
         vec![50, -50, 0, 63, -63],
-        "EXIF ExposureBias (ev_exif_combine -> 0xA0001FCA): +5.0, -5.0, 0.0, and +-5.0+2.0 AEB clamped to +-6.3 EV",
+        "EXIF ExposureBias (ev_exif_combine): +5.0, -5.0, 0.0, and +-5.0+2.0 AEB clamped to +-6.3 EV",
     );
 
-    // 5. Real LV OSD renderer (0xA016BE7C via ev_osd_str_hook) renders "+5.0" / "-5.0" in P mode
+    // 5. Real LV OSD renderer (via ev_osd_str_hook) renders "+5.0" / "-5.0" in P mode
     let drawn: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let log = drawn.clone();
-        m.stub_on(STOCK_TEXT, move |cpu| {
+        m.stub_on(s.text_draw, move |cpu| {
             let mut buf = [0u8; 16];
             for (i, b) in buf.iter_mut().enumerate() {
                 *b = cpu.r8(cpu.r[1].wrapping_add(i as u32));
@@ -3100,18 +3099,18 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
             Some(0)
         });
     }
-    m.stub_on(0xA004_1198, |_| Some(0));
-    m.w8(0xA093_96C0, 2); // P mode (expo_sub: 1=M, 2=P, 3=A, 4=S)
+    m.stub_on(s.ev_osd_icon_stub, |_| Some(0));
+    m.w8(s.nv_cur, 2); // P mode (expo_sub: 1=M, 2=P, 3=A, 4=S)
     for (idx, want) in [(24u8, "+5.0"), (25u8, "-5.0"), (9u8, "$0.0")] {
         drawn.borrow_mut().clear();
-        m.w8(NV_EXP_COMP, idx);
-        m.call(LV_OSD_DRAW, &[])?;
+        m.w8(s.nv_exp_comp, idx);
+        m.call(s.lv_osd_draw | 1, &[])?;
         let got = drawn.borrow().first().cloned().unwrap_or_default();
-        r.eq(got.as_str(), want, format!("LV OSD 0xA016BE7C idx {idx} -> {want:?}"));
+        r.eq(got.as_str(), want, format!("LV OSD idx {idx} -> {want:?}"));
     }
 
     // 6. Manual mode (expo_sub = 1): stock underflow/overflow warning preserved
-    m.w8(0xA093_96C0, 1);
+    m.w8(s.nv_cur, 1);
     let warn_ptr = SCRATCH + 0x100;
     let ev_osd = b.sym("ev_osd_str");
     let mut m_ok = true;
@@ -3127,24 +3126,24 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // 7. End-to-end native AE solver (A mode, fixed ISO 100, BV 7.0): +-5.0 EV shifts Tv index by exact +-15 third-stops
     let mut ae = Machine::new(&b.img, 0);
-    ae.stub_on(stock::AE_SENSOR_EV100, |_| Some((7 << 16) as u32));
-    ae.stub_on(0xA00C_5B9C, |_| Some(0));
+    ae.stub_on(s.ae_sensor_ev100, |_| Some((7 << 16) as u32));
+    ae.stub_on(s.hw_ae_target, |_| Some(0));
     ae.load_nv_defaults();
-    ae.w8(stock::FLASH_STATE, 1);
-    ae.call(stock::AE_ENABLE_LV_METER, &[1, 1])?;
+    ae.w8(s.flash_state, 1);
+    ae.call(s.ae_enable_lv_meter, &[1, 1])?;
     let solve_tv_idx = |mach: &mut Machine, ev_idx: u32| -> Result<i32, String> {
-        mach.w8(0xA093_96C0, 3); // A mode
-        mach.w8(stock::NV_ISO_STEP, 1); // 1/3 EV
-        mach.w8(stock::NV_ISO, 2);      // fixed ISO 100
-        mach.w8(0xA093_968B, 0);
-        mach.call(stock::AE_SET_MODE, &[2])?; // A mode
-        mach.call(stock::AE_SET_ISO_STEP, &[1])?;
-        mach.call(stock::AE_SYNC_ISO, &[2])?;
-        mach.call(stock::AE_SYNC_AV, &[])?;
-        mach.call(stock::AE_SYNC_TV, &[])?;
-        mach.call(stock::AE_SYNC_EV, &[ev_idx])?;
-        mach.call(stock::AE_SOLVE_UI, &[])?;
-        Ok(i32::from(mach.u16(stock::AE_OUT_TV_IDX)))
+        mach.w8(s.nv_cur, 3); // A mode
+        mach.w8(s.nv_iso_step, 1); // 1/3 EV
+        mach.w8(s.nv_iso, 2);      // fixed ISO 100
+        mach.w8(s.nv_minshutter, 0);
+        mach.call(s.ae_set_mode, &[2])?; // A mode
+        mach.call(s.ae_set_iso_step, &[1])?;
+        mach.call(s.ae_sync_iso, &[2])?;
+        mach.call(s.ae_sync_av, &[])?;
+        mach.call(s.ae_sync_tv, &[])?;
+        mach.call(s.ae_sync_ev, &[ev_idx])?;
+        mach.call(s.ae_solve_ui, &[])?;
+        Ok(i32::from(mach.u16(s.ae_out_tv_idx)))
     };
     let tv0 = solve_tv_idx(&mut ae, 9)?;
     let tv_hi = solve_tv_idx(&mut ae, 24)?; // +5.0 EV -> 15 third-stops slower
@@ -3159,16 +3158,17 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_updater_and_package(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     let ver = b.pkg.version();
     let mut parts = ver.split('.');
     let maj: u8 = parts.next().unwrap_or("0").parse().map_err(|_| "bad major ver")?;
     let mi: u8 = parts.next().unwrap_or("0").parse().map_err(|_| "bad minor ver")?;
     r.eq(
-        b.img.rd(stock::VERSION_IMM, 4),
+        b.img.rd(s.version_imm, 4),
         &[0x22, maj, 0x23, mi][..],
         format!("'Current version' immediates = {maj}.{mi:02}"),
     );
-    for va in stock::UPDATER_BANNERS {
+    for va in s.updater_banners {
         let old = b.stock.cstr(va, 64);
         let new = b.img.cstr(va, 64);
         let slot = (old.len() + 4) & !3;
@@ -3182,8 +3182,8 @@ fn check_updater_and_package(b: &Build, r: &mut Report) -> Result<(), String> {
         r.check(ok, format!("updater banner {va:#x}: {old:?} -> {new:?}"));
     }
 
-    let s = b.stock.pkg.as_ref().ok_or("stock firmware must be a DP2MVxxx.bin package")?;
-    r.eq(b.pkg_name.as_str(), &format!("DP2MV{maj}{mi:02}.bin"), "package file name matches the version");
+    let spkg = b.stock.pkg.as_ref().ok_or_else(|| format!("stock firmware must be a {} package", b.pkg.model.pkg_prefix()))?;
+    r.eq(b.pkg_name.as_str(), &format!("{}{maj}{mi:02}.bin", b.pkg.model.pkg_prefix()), "package file name matches the version");
     let vs = b.pkg.versions();
     let ver_ok = vs[0] == vs[1] && vs[1] == vs[2] && ver.len() == 4 && ver.as_bytes()[1] == b'.';
     r.check(ver_ok, format!("header versions {vs:?}"));
@@ -3191,17 +3191,17 @@ fn check_updater_and_package(b: &Build, r: &mut Report) -> Result<(), String> {
     r.check(date.len() == 8 && date.starts_with("20") && date.bytes().all(|c| c.is_ascii_digit()), format!("header date {date}"));
     r.eq(
         (b.pkg.raw.len(), b.pkg.flags(), b.pkg.c78_off()),
-        (s.raw.len(), s.flags(), s.c78_off()),
+        (spkg.raw.len(), spkg.flags(), spkg.c78_off()),
         "size, stage flags, M6M segment offset = stock",
     );
     let diff_hdr: Vec<usize> = (0..0x80)
-        .filter(|&i| !(0x10..0x20).contains(&i) && !(0x30..0x58).contains(&i) && b.pkg.raw[i] != s.raw[i])
+        .filter(|&i| !(0x10..0x20).contains(&i) && !(0x30..0x58).contains(&i) && b.pkg.raw[i] != spkg.raw[i])
         .collect();
     r.eq(diff_hdr, vec![], "header bytes outside version/date = stock");
-    r.check(b.pkg.segment("bridge") == s.segment("bridge"), "bridge M6M segment is stock");
+    r.check(b.pkg.segment("bridge") == spkg.segment("bridge"), "bridge M6M segment is stock");
     let firm = fs::read(b.dir.join("Firm.bin")).map_err(|e| format!("read Firm.bin: {e}"))?;
     r.check(b.pkg.segment("m5") == firm.as_slice(), "M5 segment = Firm.bin");
-    r.check(b.pkg.segment("m6m") == b.img.c78.as_slice(), "M6M segment = C78FRM.bin");
+    r.check(b.pkg.segment("m6m") == b.img.c78.as_slice(), format!("M6M segment = {}", b.pkg.model.m6m_filename()));
     Ok(())
 }
 
@@ -3369,16 +3369,8 @@ fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
     use crate::arm9::HookAction;
-    const DISPATCHER: u32 = 0xA004_314D;
-    const SCREEN_STACK: u32 = 0xA07D_EB20;
-    const AEL_EN: u32 = 0xA093_9AC8;
-    const RTC_GET: u32 = 0xA008_0684;
-    const MDF_CREATE: u32 = 0xA011_13D8;
-    const MDF_WRITE: u32 = 0xA011_12EC;
-    const MDF_CLOSE: u32 = 0xA011_125A;
-    const BMP_HDR: u32 = 0xA04F_2820;
-
     #[derive(Default)]
     struct IoLog {
         create_rc: i32,
@@ -3392,7 +3384,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
     m.load_nv_defaults();
     let io = Rc::new(RefCell::new(IoLog { create_rc: 7, ..IoLog::default() }));
 
-    m.cpu.add_hook(RTC_GET, |cpu| {
+    m.cpu.add_hook(s.rtc_get, |cpu| {
         let p = cpu.r[0];
         cpu.w16(p, 2026);
         cpu.w8(p + 2, 11);
@@ -3405,7 +3397,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
     });
     {
         let io = io.clone();
-        m.cpu.add_hook(MDF_CREATE, move |cpu| {
+        m.cpu.add_hook(s.mdf_create, move |cpu| {
             let mut s = Vec::new();
             let mut a = cpu.r[0];
             while s.len() < 64 {
@@ -3424,7 +3416,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     {
         let io = io.clone();
-        m.cpu.add_hook(MDF_WRITE, move |cpu| {
+        m.cpu.add_hook(s.mdf_write, move |cpu| {
             let mut st = io.borrow_mut();
             let idx = st.writes.len();
             st.writes.push((cpu.r[0] as i32, cpu.r[1], cpu.r[2]));
@@ -3438,29 +3430,29 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     {
         let io = io.clone();
-        m.cpu.add_hook(MDF_CLOSE, move |cpu| {
+        m.cpu.add_hook(s.mdf_close, move |cpu| {
             io.borrow_mut().closed.push(cpu.r[0] as i32);
             HookAction::Return(Some(0))
         });
     }
 
     // Active screen = 0x10 (non-LV menu); stub its handler so Off test returns cleanly
-    m.w8(SCREEN_STACK, 0x10);
-    let h10 = m.u32(SCREEN_STACK + 8 + 0x10 * 4);
+    m.w8(s.screen_stack, 0x10);
+    let h10 = m.u32(s.screen_stack + 8 + 0x10 * 4);
     m.cpu.add_hook(h10, |_| HookAction::Return(Some(0)));
 
     // 1. Setting Off (0): pressing AEL (event=5, key=8) must not touch SD
-    m.w8(AEL_EN, 0);
-    m.call(DISPATCHER, &[5, 8])?;
+    m.w8(s.ael_en, 0);
+    m.call(s.disp_dispatcher | 1, &[5, 8])?;
     r.check(
         io.borrow().created.is_empty() && io.borrow().writes.is_empty(),
         "AEL screenshot Off: pressing AEL key performs no SD I/O",
     );
 
     // 2. Setting On (1): pressing AEL saves I:\2026-11-29_14_05_09.bmp (BMP hdr + active OSD FB) and closes fd
-    let exp_fb = m.call(0xA004_18FF, &[])?;
-    m.w8(AEL_EN, 1);
-    m.call(DISPATCHER, &[5, 8])?;
+    let exp_fb = m.call(s.osd_fb | 1, &[])?;
+    m.w8(s.ael_en, 1);
+    m.call(s.disp_dispatcher | 1, &[5, 8])?;
     {
         let st = io.borrow();
         r.eq(
@@ -3470,7 +3462,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         );
         r.eq(
             st.writes.as_slice(),
-            &[(7, BMP_HDR, 0x436), (7, exp_fb, 0x4B000)],
+            &[(7, s.bmp_hdr, 0x436), (7, exp_fb, 0x4B000)],
             "AEL screenshot On: writes 1078 B BMP header + 307200 B active OSD buffer",
         );
         r.eq(st.closed.as_slice(), &[7], "AEL screenshot On: closes fd after write");
@@ -3484,7 +3476,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         st.closed.clear();
         st.write_fail_at = Some(0);
     }
-    m.call(DISPATCHER, &[5, 8])?;
+    m.call(s.disp_dispatcher | 1, &[5, 8])?;
     {
         let st = io.borrow();
         r.check(
@@ -3502,7 +3494,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         st.create_rc = -30;
         st.write_fail_at = None;
     }
-    m.call(DISPATCHER, &[5, 8])?;
+    m.call(s.disp_dispatcher | 1, &[5, 8])?;
     {
         let st = io.borrow();
         r.check(

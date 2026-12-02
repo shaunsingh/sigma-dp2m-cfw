@@ -79,8 +79,8 @@ int32_t jpg_save2_hook(uint8_t *job) {
     sync_exif_dims(job);
     return stock_jpg_save2(job);
 }
-HOOK_CALL(0xA01434D6, jpg_save1_hook, 0xA0141D1C);
-HOOK_CALL(0xA01434E0, jpg_save2_hook, 0xA0141F70);
+HOOK_CALL(M_JPG_SAVE1_SITE, jpg_save1_hook, M_JPG_SAVE1_OLD);
+HOOK_CALL(M_JPG_SAVE2_SITE, jpg_save2_hook, M_JPG_SAVE2_OLD);
 
 #define LV_TEXT __attribute__((section(".lv_text")))
 
@@ -119,8 +119,8 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     qv_bar_pair((uint8_t *)(planes[2] - 0x10A40u), 320u, coff, bw >> 1, bh >> 1, 0x80u);
     hw_dcache_clean();
 }
-HOOK_CALL(0xA0034DD6, qv_crop_fill, 0xA003362C);
-HOOK_CALL(0xA01660D4, qv_crop_fill, 0xA003362C);
+HOOK_CALL(M_QV_CROP1_SITE, qv_crop_fill, M_QV_BLACK_OLD);
+HOOK_CALL(M_QV_CROP2_SITE, qv_crop_fill, M_QV_BLACK_OLD);
 
 static LV_TEXT __attribute__((noinline)) void fill_rect_ycc(
     const struct ycc_desc *d, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -190,8 +190,8 @@ LV_TEXT uint32_t pb_hires_resize(const struct ycc_desc *src, uint32_t src_fmt, s
     *dst = saved;
     return rc;
 }
-HOOK_CALL(0xA005297E, pb_hires_resize, 0xA0128508);
-HOOK_CALL(0xA0053F9E, pb_hires_resize, 0xA0128508);
+HOOK_CALL(M_PB_HIRES1_SITE, pb_hires_resize, M_PB_RESIZE_OLD);
+HOOK_CALL(M_PB_HIRES2_SITE, pb_hires_resize, M_PB_RESIZE_OLD);
 
 // maker note: tag 0x3D (11 B, parsed back by playback) "Film NN", tag 0x59 (15 B) the film name; NUL padded,
 // as both buffers are static templates. No stock name is a prefix of "Film", so stock firmware reads it as 0
@@ -273,7 +273,7 @@ static const struct menu_row *qs_slot_table(uint32_t k) {
 }
 
 const struct menu_row *menu_lookup(uint32_t id) {
-    if (id - 0xE5u < 8u) return qs_slot_table(id - 0xE5u);
+    if (id - M_MENU_QS_SLOT0 < 8u) return qs_slot_table(id - M_MENU_QS_SLOT0);
     if ((id & ~MENU_QS_COPY) == MENU_PAPER) id += MENU_PAPER_CLS0 - MENU_PAPER + paper_cls();
     for (const struct menu_map *m = dp2m_menus; m->rows; m++)
         if (m->id == id) return m->rows;
@@ -312,34 +312,34 @@ void ael_screenshot(void) {
     uint32_t got = 0u;
     const void *fb = stock_osd_fb();
     hw_dcache_clean();
-    if (stock_mdf_write(fd, (const void *)0xA04F2820u, 0x436u, &got) == 0)
+    if (stock_mdf_write(fd, (const void *)M_BMP_HDR, 0x436u, &got) == 0)
         stock_mdf_write(fd, fb, 0x4B000u, &got);
     stock_mdf_close(fd);
 }
-HOOK_CALL(0xA0043176, ael_screenshot, 0xA004A7F6);
+HOOK_CALL(M_AEL_SS_SITE, ael_screenshot, M_AEL_SS_OLD);
 
 // LV info icon: films show their own label (osd_map)
 uint32_t osd_cm(void) {
     return osd_map(stock_get_cm());
 }
-HOOK_CALL(0xA016BC4E, osd_cm, 0xA0167926);
+HOOK_CALL(M_OSD_CM_SITE, osd_cm, M_GET_CM_OLD);
 
 // Film page inserted as menu page 2: shoot 0..4, playback 5..6, setup 7..10
 uint32_t page_group(uint32_t page) {
     return page < 5u ? 0u : page < 7u ? 1u : 2u;
 }
-HOOK_CALL(0xA005811C, page_group, 0xA0058994);
-HOOK_CALL(0xA0058144, page_group, 0xA0058994);
-HOOK_CALL(0xA0058204, page_group, 0xA0058994);
-HOOK_CALL(0xA00582C6, page_group, 0xA0058994);
-HOOK_CALL(0xA0058308, page_group, 0xA0058994);
-HOOK_CALL(0xA00584E8, page_group, 0xA0058994);
+HOOK_CALL(M_MENU_UI_BASE + 0x000u, page_group, M_PAGE_GROUP_OLD);
+HOOK_CALL(M_MENU_UI_BASE + 0x028u, page_group, M_PAGE_GROUP_OLD);
+HOOK_CALL(M_MENU_UI_BASE + 0x0E8u, page_group, M_PAGE_GROUP_OLD);
+HOOK_CALL(M_MENU_UI_BASE + 0x1AAu, page_group, M_PAGE_GROUP_OLD);
+HOOK_CALL(M_MENU_UI_BASE + 0x1ECu, page_group, M_PAGE_GROUP_OLD);
+HOOK_CALL(M_MENU_UI_BASE + 0x3CCu, page_group, M_PAGE_GROUP_OLD);
 
-// page lists 0x0E 0x0F FILM 0x10..0x17: menu entry (0xA0058A0A) copies the template at state + 0x14 over
+// page lists 0x0E 0x0F FILM 0x10..0x17: menu entry copies the template at state + 0x14 over
 // the live list at + 0x3C, so both change and the copy grows to 11 pages (template slot 10 held factory page 0x18)
 #define PAGE(i, id)                                \
-    HOOK_HALF(0xA07F22E6 + 2 * (i), id, 0x0E + (i)); \
-    HOOK_HALF(0xA07F230E + 2 * (i), id, (i) < 10 ? 0x0E + (i) : 0)
+    HOOK_HALF(M_PAGE_TEMPLATE + 2 * (i), id, 0x0E + (i)); \
+    HOOK_HALF(M_PAGE_LIST + 2 * (i), id, (i) < 10 ? 0x0E + (i) : 0)
 PAGE(2, MENU_FILM_PAGE);
 PAGE(3, 0x10);
 PAGE(4, 0x11);
@@ -349,32 +349,32 @@ PAGE(7, 0x14);
 PAGE(8, 0x15);
 PAGE(9, 0x16);
 PAGE(10, 0x17);
-HOOK_HALF(0xA0058A12, 0x2216, 0x2214);
+HOOK_HALF(M_MENU_UI_BASE + 0x8F6u, 0x2216, 0x2214);
 
 // page stepping wraps at index 10, tab strip draws 11 tabs 52 px apart
-HOOK_HALF(0xA005868A, 0x210A, 0x2109);
-HOOK_HALF(0xA00586A0, 0x210A, 0x2109);
-HOOK_HALF(0xA005871C, 0x210A, 0x2109);
-HOOK_HALF(0xA0058734, 0x210A, 0x2109);
-HOOK_HALF(0xA0058454, 0x2D0B, 0x2D0A);
-HOOK_HALF(0xA005844A, 0x3034, 0x3038);
+HOOK_HALF(M_MENU_UI_BASE + 0x56Eu, 0x210A, 0x2109);
+HOOK_HALF(M_MENU_UI_BASE + 0x584u, 0x210A, 0x2109);
+HOOK_HALF(M_MENU_UI_BASE + 0x600u, 0x210A, 0x2109);
+HOOK_HALF(M_MENU_UI_BASE + 0x618u, 0x210A, 0x2109);
+HOOK_HALF(M_MENU_UI_BASE + 0x338u, 0x2D0B, 0x2D0A);
+HOOK_HALF(M_MENU_UI_BASE + 0x32Eu, 0x3034, 0x3038);
 
 // playback mode (expo 8) pins the menu to the playback pages, now 5..6
-HOOK_HALF(0xA0058806, 0x2805, 0x2804);
-HOOK_HALF(0xA005880A, 0x2806, 0x2805);
-HOOK_HALF(0xA005880E, 0x2005, 0x2004);
-HOOK_HALF(0xA005881E, 0x2805, 0x2804);
-HOOK_HALF(0xA0058822, 0x2806, 0x2805);
+HOOK_HALF(M_MENU_UI_BASE + 0x6EAu, 0x2805, 0x2804);
+HOOK_HALF(M_MENU_UI_BASE + 0x6EEu, 0x2806, 0x2805);
+HOOK_HALF(M_MENU_UI_BASE + 0x6F2u, 0x2005, 0x2004);
+HOOK_HALF(M_MENU_UI_BASE + 0x702u, 0x2805, 0x2804);
+HOOK_HALF(M_MENU_UI_BASE + 0x706u, 0x2806, 0x2805);
 
-// tab geometry 0xA04F3100: first tab {x,y,w,h}, group headers & group icons for 5/2/4 pages
-HOOK_HALF(0xA04F3100, 34, 0x28);
-HOOK_HALF(0xA04F3104, 48, 0x34);
-HOOK_HALF(0xA04F3110, 32, 0x26);
-HOOK_HALF(0xA04F3114, 260, 0xE0);
-HOOK_HALF(0xA04F3118, 292, 0x106);
-HOOK_HALF(0xA04F311C, 104, 0x70);
-HOOK_HALF(0xA04F3120, 396, 0x176);
-HOOK_HALF(0xA04F3124, 208, 0xE0);
-HOOK_HALF(0xA04F3128, 143, 0x84);
-HOOK_HALF(0xA04F3130, 325, 0x12A);
-HOOK_HALF(0xA04F3138, 481, 0x1D0);
+// tab geometry: first tab {x,y,w,h}, group headers & group icons for 5/2/4 pages
+HOOK_HALF(M_TAB_GEOM + 0x00u, 34, 0x28);
+HOOK_HALF(M_TAB_GEOM + 0x04u, 48, 0x34);
+HOOK_HALF(M_TAB_GEOM + 0x10u, 32, 0x26);
+HOOK_HALF(M_TAB_GEOM + 0x14u, 260, 0xE0);
+HOOK_HALF(M_TAB_GEOM + 0x18u, 292, 0x106);
+HOOK_HALF(M_TAB_GEOM + 0x1Cu, 104, 0x70);
+HOOK_HALF(M_TAB_GEOM + 0x20u, 396, 0x176);
+HOOK_HALF(M_TAB_GEOM + 0x24u, 208, 0xE0);
+HOOK_HALF(M_TAB_GEOM + 0x28u, 143, 0x84);
+HOOK_HALF(M_TAB_GEOM + 0x30u, 325, 0x12A);
+HOOK_HALF(M_TAB_GEOM + 0x38u, 481, 0x1D0);

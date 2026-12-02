@@ -2,6 +2,10 @@ mod common;
 
 use std::process::Command;
 
+use std::path::PathBuf;
+
+use dp2m_emu::image::CameraModel;
+use dp2m_emu::sim::{Camera, Key};
 use dp2m_emu::verify::{Build, run_suites_with_artifacts};
 
 fn check_labels_png(png: &[u8]) {
@@ -96,4 +100,70 @@ fn native_m6m_verify_all_suites() {
             "missing skipped-suite error:\n{stderr}"
         );
     });
+}
+
+#[test]
+fn multi_merrill_dp1m_dp3m_verify_and_sim() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cases = [
+        (CameraModel::Dp1m, "DP1M_FW", "data/ref/DP1MV104.bin", "DP1MV200.bin", "C77FRM.bin"),
+        (CameraModel::Dp3m, "DP3M_FW", "data/ref/DP3MV102.bin", "DP3MV200.bin", "C79FRM.bin"),
+    ];
+    for (model, env_var, rel_path, pkg_name, m6m_name) in cases {
+        let fw = std::env::var_os(env_var).map(PathBuf::from).unwrap_or_else(|| root.join(rel_path));
+        if !fw.is_file() {
+            continue;
+        }
+        common::with_fresh_build_for(Some(&fw), |out, _| {
+            assert!(out.join(pkg_name).is_file(), "missing {pkg_name}");
+            assert!(out.join(m6m_name).is_file(), "missing {m6m_name}");
+            assert!(out.join("Firm.bin").is_file(), "missing Firm.bin");
+
+            let build = Build::load(out, &fw).expect("load multi-model build artifacts");
+            assert_eq!(build.img.model, model);
+            assert_eq!(build.stock.model, model);
+            let results = run_suites_with_artifacts(&build, &[], false, None);
+            for (s, (name, min_pass)) in results.iter().zip([("m6m", 405), ("custom", 136), ("labels", 200)]) {
+                assert_eq!(s.name, name);
+                assert!(!s.skipped, "{} suite {} skipped", model.name(), s.name);
+                assert_eq!(s.failed, 0, "{} {name} failures: {:?}", model.name(), s.fails);
+                assert!(s.passed >= min_pass, "{} {name}: got {} < {min_pass}", model.name(), s.passed);
+            }
+
+            let pkg = std::fs::read(out.join(pkg_name)).expect("read patched package");
+            let mut cam = Camera::from_package(&pkg).expect("boot patched multi-model package");
+            assert_eq!(cam.model(), model);
+            assert_eq!(cam.screen_id(), 0x15, "{} did not boot to LV", model.name());
+            cam.press(Key::Menu);
+            assert_eq!(cam.screen_id(), 0x1B);
+            cam.press(Key::Right);
+            cam.press(Key::Right);
+            cam.press(Key::Menu);
+            assert_eq!(cam.screen_id(), 0x15);
+            cam.press(Key::Qs);
+            assert_eq!(cam.screen_id(), 0x1A);
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x15);
+
+            // Film mode (Velvia 100) + 3D spectral + grain + halation + X3 fill -> full dual-CPU FR80 capture
+            let s = cam.stock();
+            let (nv_engine, nv_grain, nv_halation, nv_fill) = (s.nv_engine, s.nv_grain, s.nv_halation, s.nv_fill);
+            cam.cpu_mut().w8(nv_engine, 1);
+            cam.cpu_mut().w8(nv_grain, 1);
+            cam.cpu_mut().w8(nv_halation, 1);
+            cam.cpu_mut().w8(nv_fill, 1);
+            cam.set_color_mode(19);
+            cam.set_grid_mode(14);
+            let _ = cam.render_lcd();
+            let insns = cam.press(Key::Shutter);
+            assert!(insns > 500_000, "{} expected FR80 capture insns, got {insns}", model.name());
+            assert!(cam.in_playback());
+            let cap = cam.last_capture().expect("capture recorded");
+            assert_eq!(cap.p1d, (1 << 5) | (7 << 2) | 1);
+            assert_eq!(cap.tag59, "Velvia 100");
+            assert!(cap.m5_insns > 500_000);
+            cam.press(Key::Play);
+            assert!(!cam.in_playback());
+        });
+    }
 }

@@ -1,37 +1,42 @@
-//! `DP2MVxxx.bin` package for the stock updater: header + stock bridge M6M + M5 + final M6M
+//! `DP{1,2,3}MVxxx.bin` package for the stock updater: header + stock bridge M6M + M5 + final M6M
 //!
 //! The running firmware flashes the bridge image (segment 1, header 0x70 bit 0), reboots into it, and the
 //! bridge flashes the M5 (bit 5, follows segment 1) and the final M6M (bit 4, file offset LE u32 @ 0x64).
 
-use crate::config::Config;
-use crate::m5::{S2_LEN, S2_OFF};
-use crate::m6m::{C78_LEN, C78_S3_OFF};
+use dp2m_emu::image::CameraModel;
 
-const MAGIC: &[u8] = b"SIGMA.CODP2M";
+use crate::config::Config;
+use crate::m5::S2_LEN;
+use crate::m6m::C78_LEN;
+
 const VERSION_FIELDS: [usize; 3] = [0x10, 0x30, 0x40];
 const DATE: usize = 0x50;
 
-pub fn file_name(cfg: &Config) -> Result<String, String> {
-    let (major, minor) = cfg.version_pair()?;
-    Ok(format!("DP2MV{major}{minor:02}.bin"))
+pub fn file_name(model: CameraModel, cfg: &Config) -> Result<String, String> {
+    let (major, minor) = cfg.version_pair_for(model)?;
+    Ok(format!("{}{major}{minor:02}.bin", model.pkg_prefix()))
 }
 
 pub fn build(stock: &[u8], firm: &[u8], c78: &[u8], cfg: &Config) -> Result<Vec<u8>, String> {
-    if stock.len() != C78_S3_OFF + C78_LEN || !stock.starts_with(MAGIC) {
-        return Err("stock package is not a DP2M updater image".into());
+    let model = CameraModel::from_pkg_bytes(stock)
+        .ok_or_else(|| "stock package is not a Merrill (DP1M/DP2M/DP3M) updater image".to_owned())?;
+    let s3_off = model.s3_off();
+    let s2_off = model.s2_off();
+    if stock.len() != s3_off + C78_LEN {
+        return Err(format!("stock {} package size {} != expected {}", model.name(), stock.len(), s3_off + C78_LEN));
     }
-    if u32::from_le_bytes(stock[0x64..0x68].try_into().unwrap()) as usize != C78_S3_OFF || stock[0x70] & 0x31 != 0x31 {
-        return Err("unexpected DP2M package layout (segment offset / stage flags)".into());
+    if u32::from_le_bytes(stock[0x64..0x68].try_into().unwrap()) as usize != s3_off || stock[0x70] & 0x31 != 0x31 {
+        return Err(format!("unexpected {} package layout (segment offset / stage flags)", model.name()));
     }
     if firm.len() != S2_LEN || c78.len() != C78_LEN {
         return Err("image sizes do not match the package segments".into());
     }
     let mut pkg = Vec::with_capacity(stock.len());
-    pkg.extend_from_slice(&stock[..S2_OFF]);
+    pkg.extend_from_slice(&stock[..s2_off]);
     pkg.extend_from_slice(firm);
     pkg.extend_from_slice(c78);
 
-    let (major, minor) = cfg.version_pair()?;
+    let (major, minor) = cfg.version_pair_for(model)?;
     let ver = format!("{major}.{minor:02}");
     for off in VERSION_FIELDS {
         pkg[off..off + 16].fill(0);

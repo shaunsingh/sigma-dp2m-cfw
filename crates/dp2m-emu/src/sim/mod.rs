@@ -1,6 +1,6 @@
-//! Dual-CPU Sigma DP2 Merrill firmware simulator (`arm9` M6M + `fr80` M5Slave).
+//! Dual-CPU Sigma DP1/DP2/DP3 Merrill firmware simulator (`arm9` M6M + `fr80` M5Slave).
 //!
-//! The host drives selected `C78FRM.bin` (ARM9) and `Firm.bin` (FR80) routines
+//! The host drives selected `C77/C78/C79FRM.bin` (ARM9) and `Firm.bin` (FR80) routines
 //! and supplies virtual peripherals, capture fixtures and playback buffers.
 
 use std::cell::RefCell;
@@ -8,18 +8,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::arm9::{Cpu, SDRAM_BASE};
-use crate::stock::{
-    AE_AV_TO_Q16, AE_ENABLE_LV_METER, AE_MAP_ISO_IDX, AE_OUT_AV_IDX, AE_OUT_TV_IDX,
-    AE_SET_AUTO_ISO_MAX, AE_SET_AUTO_ISO_MIN, AE_SET_ISO_STEP, AE_SET_MODE, AE_SOLVE_UI, AE_STATE,
-    AE_SYNC_AV, AE_SYNC_EV, AE_SYNC_ISO, AE_SYNC_TV, AE_TV_TO_Q16, ARGB_FB, CLUT, DCF_DIR_COUNTS,
-    FLASH_STATE, FONT_SCALE, GET_AUTO_ISO_MAX_UI, GET_AUTO_ISO_MIN_UI, GET_CM, GET_COLOR_SPACE,
-    GET_EV_IDX, GET_EXPO_MODE, GET_GRID, GET_ISO_IDX, IPC_CMD20, IPC_CMD20_END, LV_CONFIG,
-    LV_MARK_CONTRAST_DIRTY, LV_MARK_SHARP_DIRTY, LV_REFRESH_DIRTY, LV_YCAP, LV_YCAP_END,
-    MN_CM_END, MN_CM_SITE, NV_BLOCK, NV_CONTRAST, NV_CUR, NV_DEFAULTS, NV_DISPLAY_MODE, NV_EXPO,
-    NV_FLUSH, NV_ISO_STEP, NV_LEN, NV_LOAD, NV_LUT_ENABLE, NV_LUT_SLOT, NV_SAT, NV_SHARP, NV_WB,
-    OSD, PB_CM_PARSE_END, PB_CM_PARSE_START, PB_CUR_INDEX, PB_VBUF_DEFAULT_VA, PB_VBUFS,
-    RELEASE_PORT, SET_CARD_READY, SET_CM, SET_GRID, UI_DISPATCH, UI_INIT_A, UI_INIT_B, UI_SCREEN_ID,
-};
+use crate::image::{CameraModel, IPL_LEN, S2_LEN, S3_LEN};
+use crate::stock::{ARGB_FB, NV_LEN, OSD, PB_VBUF_DEFAULT_VA, PB_VBUFS, RELEASE_PORT, StockMap};
 mod hooks;
 mod isp;
 mod m5;
@@ -32,23 +22,11 @@ pub const LCD_W: usize = 640;
 pub const LCD_H: usize = 480;
 pub const LV_H: usize = 424;
 
-pub(crate) const PKG_MAGIC: &[u8] = b"SIGMA.CODP2M";
-pub(crate) const PKG_S2_OFF: usize = 0x0082_0080;
-pub(crate) const PKG_S2_LEN: usize = 0x0088_4080;
-pub(crate) const PKG_C78_OFF: usize = 0x010A_4100;
-pub(crate) const PKG_C78_LEN: usize = 0x0082_0000;
-pub(crate) const C78_S3_OFF: usize = 0x0002_0000;
-pub(crate) const S3_LEN: usize = 0x0080_0000;
-
-pub(crate) const S3_BSS_START: usize = 0x007F_BC1C;
-pub(crate) const S3_BSS_END: usize = 0x00A1_F398;
-
-pub(crate) const STOCK_LV_LUT1024_OFF: usize = 0x0026_8A14;
+pub(crate) const PKG_C78_LEN: usize = IPL_LEN + S3_LEN;
 
 // LCD planes in M6M SDRAM
 pub(crate) const OSD_OFF: usize = (OSD - SDRAM_BASE) as usize;
 pub(crate) const ARGB_OFF: usize = (ARGB_FB - SDRAM_BASE) as usize;
-pub(crate) const CLUT_OFF: usize = (CLUT - SDRAM_BASE) as usize;
 pub(crate) const LV_Y_VA: u32 = 0xA2A0_0000;
 pub(crate) const LV_CB_VA: u32 = 0xA2A5_0000;
 pub(crate) const LV_CR_VA: u32 = 0xA2A8_0000;
@@ -228,6 +206,7 @@ pub(crate) struct ExposureParams {
 }
 
 pub struct Camera {
+    pub(crate) model: CameraModel,
     pub(crate) cpu: Cpu,
     pub(crate) hw: Rc<RefCell<HwState>>,
     pub(crate) m5_flash: Vec<u8>,
@@ -245,52 +224,69 @@ pub struct Camera {
 }
 
 impl Camera {
+    pub fn model(&self) -> CameraModel {
+        self.model
+    }
+
+    pub fn stock(&self) -> &'static StockMap {
+        self.model.stock()
+    }
+
     pub fn from_package(pkg: &[u8]) -> Result<Self, &'static str> {
-        if pkg.len() < PKG_C78_OFF + PKG_C78_LEN || !pkg.starts_with(PKG_MAGIC) {
-            return Err("not a valid DP2MVxxx.bin firmware package");
+        let model = CameraModel::from_pkg_bytes(pkg)
+            .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
+        if pkg.len() < model.s3_off() + PKG_C78_LEN {
+            return Err("firmware package truncated");
         }
-        let firm = &pkg[PKG_S2_OFF..PKG_S2_OFF + PKG_S2_LEN];
-        let c78 = &pkg[PKG_C78_OFF..PKG_C78_OFF + PKG_C78_LEN];
+        let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
+        let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
         Self::new(c78, firm)
     }
 
     pub fn new(c78: &[u8], firm: &[u8]) -> Result<Self, &'static str> {
-        if c78.len() < C78_S3_OFF + S3_LEN {
-            return Err("C78FRM.bin truncated");
+        if c78.len() < IPL_LEN + S3_LEN {
+            return Err("M6M firmware image truncated");
         }
         if firm.len() < M5_FLASH_LIMIT {
             return Err("Firm.bin truncated");
         }
-        let s3 = &c78[C78_S3_OFF..C78_S3_OFF + S3_LEN];
+        let model = CameraModel::from_c78_bytes(c78)
+            .ok_or("unrecognized DP1/DP2/DP3 Merrill M6M image")?;
+        let s = model.stock();
+        let s3 = &c78[IPL_LEN..IPL_LEN + S3_LEN];
 
-        let lv_inv_lut = invert_monotonic_lut(&s3[STOCK_LV_LUT1024_OFF..STOCK_LV_LUT1024_OFF + 1024], 1023);
+        let lv_lut_off = s.lv_lut1024_off;
+        let lv_inv_lut = invert_monotonic_lut(&s3[lv_lut_off..lv_lut_off + 1024], 1023);
         let m5_std_off = (M5_STD_LUT_VA - M5_DELTA) as usize;
         let m5_inv_lut = invert_monotonic_lut(&firm[m5_std_off..m5_std_off + 4096], 4095);
 
         let mut b2y_gamma = [0u8; 1024];
-        b2y_gamma.copy_from_slice(&s3[STOCK_LV_LUT1024_OFF..STOCK_LV_LUT1024_OFF + 1024]);
+        b2y_gamma.copy_from_slice(&s3[lv_lut_off..lv_lut_off + 1024]);
 
         let hw = Rc::new(RefCell::new(HwState::new(b2y_gamma)));
 
         let mut cpu = Cpu::new();
         cpu.sdram_mut()[..S3_LEN].copy_from_slice(s3);
-        cpu.sdram_mut()[S3_BSS_START..S3_BSS_END].fill(0);
-        cpu.w32(FONT_SCALE, 1);
-        cpu.w32(FONT_SCALE + 4, 1);
+        let bss_start = (model.bss() - SDRAM_BASE) as usize;
+        let bss_end = (model.bss_end() - SDRAM_BASE) as usize;
+        cpu.sdram_mut()[bss_start..bss_end].fill(0);
+        cpu.w32(s.font_scale, 1);
+        cpu.w32(s.font_scale + 4, 1);
 
         for &vbuf_va in &PB_VBUFS {
             clear_yuv420_buf(cpu.sdram_mut(), vbuf_va);
         }
 
-        install_m6m_hooks(&mut cpu, &hw);
+        install_m6m_hooks(&mut cpu, &hw, model);
 
-        let nv_def_off = (NV_DEFAULTS - SDRAM_BASE) as usize;
-        cpu.write_bytes(NV_BLOCK, &s3[nv_def_off..nv_def_off + NV_LEN]);
+        let nv_def_off = (s.nv_defaults - SDRAM_BASE) as usize;
+        cpu.write_bytes(s.nv_block, &s3[nv_def_off..nv_def_off + NV_LEN]);
 
         let scene_srgb = default_scene_srgb();
         let ref_scene_luma = mean_scene_luma(&scene_srgb);
 
         let mut cam = Self {
+            model,
             cpu,
             hw,
             m5_flash: firm[..M5_FLASH_LIMIT].to_vec(),
@@ -312,16 +308,17 @@ impl Camera {
     }
 
     fn boot_m6m(&mut self) {
-        // Default NV_DISP_LV = 4 (status bar + icons + grid, without unpopulated HW luma histogram)
-        self.cpu.w8(NV_DISPLAY_MODE, 4);
-        self.call_thumb(NV_FLUSH, &[]);
-        self.call_thumb(NV_LOAD, &[NV_BLOCK]);
-        self.call_thumb(UI_INIT_A, &[]);
-        self.call_thumb(UI_INIT_B, &[]);
-        // Enable Live View AE metering path (0xA0002CB2(1, 1)), mark flash detached (1), and mark SD card ready
-        self.call_thumb(AE_ENABLE_LV_METER, &[1, 1]);
-        self.cpu.w8(FLASH_STATE, 1);
-        self.call_thumb(SET_CARD_READY, &[2]);
+        let s = self.model.stock();
+        // default NV_DISP_LV = 4 (status bar + icons + grid, without unpopulated HW luma histogram)
+        self.cpu.w8(s.nv_display_mode, 4);
+        self.call_thumb(s.nv_flush, &[]);
+        self.call_thumb(s.nv_load, &[s.nv_block]);
+        self.call_thumb(s.ui_init_a, &[]);
+        self.call_thumb(s.ui_init_b, &[]);
+        // enable Live View AE metering path, mark flash detached (1), and mark SD card ready
+        self.call_thumb(s.ae_enable_lv_meter, &[1, 1]);
+        self.cpu.w8(s.flash_state, 1);
+        self.call_thumb(s.set_card_ready, &[2]);
         // Shutter release lines (bits 3 and 2) read 1 while the switches are open
         self.cpu.w32(RELEASE_PORT, 0x0000_000C);
 
@@ -342,17 +339,18 @@ impl Camera {
     }
 
     fn drain_events(&mut self) -> u64 {
+        let s = self.model.stock();
         let mut total = 0u64;
         let mut guard = 0usize;
         while guard < 64 {
             let ev = self.hw.borrow_mut().events.pop_front();
             let Some((ty, val)) = ev else { break };
             guard += 1;
-            if let Ok((_, n)) = self.cpu.call(UI_DISPATCH | 1, &[ty, val], &[], CALL_SP, 250_000_000) {
+            if let Ok((_, n)) = self.cpu.call(s.ui_dispatch | 1, &[ty, val], &[], CALL_SP, 250_000_000) {
                 total += n;
             }
         }
-        let scr = self.call_thumb(UI_SCREEN_ID, &[]);
+        let scr = self.call_thumb(s.ui_screen_id, &[]);
         if scr == 0x19 {
             self.pb_menu_parent = true;
         } else if scr != 0x1B {
@@ -363,58 +361,58 @@ impl Camera {
         total
     }
 
-    // Supply scene EV through the 0xA000273C hook and invoke the AE solver at 0xA003EABE.
+    // supply scene EV through the sensor hook and invoke the AE solver
     fn sync_ae_and_solve(&mut self) -> (ExposureParams, u64) {
+        let s = self.model.stock();
         let mut insns = 0u64;
         let scene_ev100_q16 = (self.scene_bv_ev * 65536.0).round() as i32;
         self.hw.borrow_mut().scene_ev100_q16 = scene_ev100_q16;
 
-        // Map UI expo_mode (`0xA09396AC`) -> active AE program (`0xA09396C0`: 1=M, 2=P, 3=A, 4=S)
-        // and AE_STATE[0] (`1=M, 2=A, 3=S, 4=P`)
-        let ui_mode = self.cpu.r8(NV_EXPO);
+        // map UI expo_mode -> active AE program (1=M, 2=P, 3=A, 4=S) and AE_STATE[0] (1=M, 2=A, 3=S, 4=P)
+        let ui_mode = self.cpu.r8(s.nv_expo);
         let prog = match ui_mode {
             0 => 1u8, // M
             1 => 4u8, // S
             2 => 3u8, // A
             3 => 2u8, // P
-            _ => self.cpu.r8(NV_CUR).clamp(1, 4),
+            _ => self.cpu.r8(s.nv_cur).clamp(1, 4),
         };
-        self.cpu.w8(NV_CUR, prog);
+        self.cpu.w8(s.nv_cur, prog);
         let ae_mode = match prog {
             1 => 1u32, // M
-            2 => 4u32, // P (program line 0xA000E218)
+            2 => 4u32, // P
             3 => 2u32, // A (user Av, solve Tv)
             _ => 3u32, // S (user Tv, solve Av)
         };
 
-        let iso_ext = self.cpu.r8(NV_ISO_STEP) as u32;
-        let min_iso_ui = self.call_thumb(GET_AUTO_ISO_MIN_UI, &[]);
-        let max_iso_ui = self.call_thumb(GET_AUTO_ISO_MAX_UI, &[]);
-        let min_iso_ae = self.call_thumb(AE_MAP_ISO_IDX, &[min_iso_ui]);
-        let max_iso_ae = self.call_thumb(AE_MAP_ISO_IDX, &[max_iso_ui]);
-        let iso_idx = self.call_thumb(GET_ISO_IDX, &[]);
-        let ev_idx = self.call_thumb(GET_EV_IDX, &[]);
+        let iso_ext = self.cpu.r8(s.nv_iso_step) as u32;
+        let min_iso_ui = self.call_thumb(s.get_auto_iso_min_ui, &[]);
+        let max_iso_ui = self.call_thumb(s.get_auto_iso_max_ui, &[]);
+        let min_iso_ae = self.call_thumb(s.ae_map_iso_idx, &[min_iso_ui]);
+        let max_iso_ae = self.call_thumb(s.ae_map_iso_idx, &[max_iso_ui]);
+        let iso_idx = self.call_thumb(s.get_iso_idx, &[]);
+        let ev_idx = self.call_thumb(s.get_ev_idx, &[]);
         for (fn_va, arg) in [
-            (AE_SET_MODE, Some(ae_mode)),
-            (AE_SET_ISO_STEP, Some(iso_ext)),
-            (AE_SET_AUTO_ISO_MIN, Some(min_iso_ae)),
-            (AE_SET_AUTO_ISO_MAX, Some(max_iso_ae)),
-            (AE_SYNC_ISO, Some(iso_idx)),
-            (AE_SYNC_AV, None),
-            (AE_SYNC_TV, None),
-            (AE_SYNC_EV, Some(ev_idx)),
-            (AE_SOLVE_UI, None),
+            (s.ae_set_mode, Some(ae_mode)),
+            (s.ae_set_iso_step, Some(iso_ext)),
+            (s.ae_set_auto_iso_min, Some(min_iso_ae)),
+            (s.ae_set_auto_iso_max, Some(max_iso_ae)),
+            (s.ae_sync_iso, Some(iso_idx)),
+            (s.ae_sync_av, None),
+            (s.ae_sync_tv, None),
+            (s.ae_sync_ev, Some(ev_idx)),
+            (s.ae_solve_ui, None),
         ] {
             if let Ok((_, n)) = self.cpu.call(fn_va | 1, arg.as_slice(), &[], CALL_SP, 1_000_000) {
                 insns += n;
             }
         }
 
-        let av_idx = self.cpu.r16_be(AE_OUT_AV_IDX).min(15);
-        let tv_idx = self.cpu.r16_be(AE_OUT_TV_IDX).min(48);
-        let sv_q16 = self.cpu.r32_be(AE_STATE + 0x10) as i32;
-        let av_q16 = self.call_thumb(AE_AV_TO_Q16, &[av_idx as u32]) as i32;
-        let tv_q16 = self.call_thumb(AE_TV_TO_Q16, &[tv_idx as u32]) as i32;
+        let av_idx = self.cpu.r16_be(s.ae_out_av_idx).min(15);
+        let tv_idx = self.cpu.r16_be(s.ae_out_tv_idx).min(48);
+        let sv_q16 = self.cpu.r32_be(s.ae_state + 0x10) as i32;
+        let av_q16 = self.call_thumb(s.ae_av_to_q16, &[av_idx as u32]) as i32;
+        let tv_q16 = self.call_thumb(s.ae_tv_to_q16, &[tv_idx as u32]) as i32;
 
         // M6M 0xA000D6B6 uncompensated APEX law: EV_scene = (scene_ev100_q16 - 5.0_Q16) + SV_Q16
         let uncomp_ev_q16 = (scene_ev100_q16 - 0x0005_0000).saturating_add(sv_q16);
@@ -587,12 +585,12 @@ impl Camera {
     }
 
     pub fn set_color_mode(&mut self, cm: u32) {
-        self.call_thumb(SET_CM, &[cm]);
+        self.call_thumb(self.model.stock().set_cm, &[cm]);
         self.refresh_lv_pipeline();
     }
 
     pub fn set_grid_mode(&mut self, grid: u32) {
-        self.call_thumb(SET_GRID, &[grid]);
+        self.call_thumb(self.model.stock().set_grid, &[grid]);
         self.refresh_lv_pipeline();
     }
 
@@ -602,9 +600,10 @@ impl Camera {
         if !(1..=8).contains(&slot) || data.len() < 0x1040 || &data[0..4] != b"D2ML" {
             return false;
         }
+        let s = self.model.stock();
         self.sd_luts[slot - 1] = Some(Rc::new(data));
-        self.cpu.w8(NV_LUT_SLOT, slot as u8);
-        self.cpu.w8(NV_LUT_ENABLE, 1); // enable 3D LUT engine
+        self.cpu.w8(s.nv_lut_slot, slot as u8);
+        self.cpu.w8(s.nv_engine, 1); // enable 3D LUT engine
         let cmd_va = SCRATCH_VA + 0x100;
         let meta_va = SCRATCH_VA + 0x200;
         for cand in 9u8..64 {
@@ -614,8 +613,8 @@ impl Camera {
             self.cpu.r[4] = cmd_va;
             self.cpu.r[1] = 0x3F80_0000;
             self.cpu.r[13] = CALL_SP;
-            self.cpu.branch_exchange(IPC_CMD20 | 1);
-            if self.cpu.run(IPC_CMD20_END, 50_000).is_ok() {
+            self.cpu.branch_exchange(s.ipc_cmd20 | 1);
+            if self.cpu.run(s.ipc_cmd20_end, 50_000).is_ok() {
                 let p = self.cpu.r8(cmd_va + 5);
                 if (191..=198).contains(&p) {
                     self.set_color_mode(cand as u32);
@@ -627,13 +626,14 @@ impl Camera {
     }
 
     fn refresh_lv_isp_and_ycap(&mut self) -> u64 {
+        let s = self.model.stock();
         let (exp, mut insns) = self.sync_ae_and_solve();
-        for dirty_fn in [LV_MARK_SHARP_DIRTY, LV_REFRESH_DIRTY, LV_MARK_CONTRAST_DIRTY] {
+        for dirty_fn in [s.lv_mark_sharp_dirty, s.lv_refresh_dirty, s.lv_mark_contrast_dirty] {
             if let Ok((_, n)) = self.cpu.call(dirty_fn | 1, &[], &[], CALL_SP, 100_000) {
                 insns += n;
             }
         }
-        if let Ok((_, n)) = self.cpu.call(LV_CONFIG | 1, &[2, 2, exp.iso_speed as u32], &[], CALL_SP, 2_000_000) {
+        if let Ok((_, n)) = self.cpu.call(s.lv_config | 1, &[2, 2, exp.iso_speed as u32], &[], CALL_SP, 2_000_000) {
             insns += n;
         }
         self.develop_lv_planes(exp);
@@ -661,9 +661,10 @@ impl Camera {
         let mono_cb = st.b2y_mono_cb;
         let mono_cr = st.b2y_mono_cr;
         let chroma_gain = st.b2y_chroma_gain;
-        let sharp = self.cpu.r8(NV_SHARP).min(10) as i32;
-        let contrast = self.cpu.r8(NV_CONTRAST).min(10) as i32;
-        let sat = self.cpu.r8(NV_SAT).min(10) as i32;
+        let s = self.model.stock();
+        let sharp = self.cpu.r8(s.nv_sharp).min(10) as i32;
+        let contrast = self.cpu.r8(s.nv_contrast).min(10) as i32;
+        let sat = self.cpu.r8(s.nv_sat).min(10) as i32;
         let contrast_q8 = 256 + (contrast - 5) * 26;
         let chroma_q8 = ((chroma_gain as i32) * (256 + (sat - 5) * 32) / 200).clamp(0, 640);
 
@@ -751,8 +752,9 @@ impl Camera {
         self.cpu.w32(SCRATCH_VA + 8, LV_CR_VA);
         self.cpu.r[0] = SCRATCH_VA;
         self.cpu.r[13] = CALL_SP;
-        self.cpu.branch_exchange(LV_YCAP | 1);
-        self.cpu.run(LV_YCAP_END, 10_000).unwrap_or(0)
+        let s = self.model.stock();
+        self.cpu.branch_exchange(s.lv_ycap | 1);
+        self.cpu.run(s.lv_ycap_end, 10_000).unwrap_or(0)
     }
 
     /// Runs selected M6M and M5 capture routines and presents the simulated frame in playback.
@@ -765,14 +767,15 @@ impl Camera {
         } else if self.last_screen_id == 0x17 {
             pre_insns += self.press(Key::Mode);
         }
+        let s = self.model.stock();
         let (exp, ae_insns) = self.sync_ae_and_solve();
         let mut total_insns = pre_insns + ae_insns;
         let cm = self.color_mode() as u8;
-        let cs_meta = (self.call_thumb(GET_COLOR_SPACE, &[]) as u8).clamp(1, 2);
-        let wb = self.cpu.r8(NV_WB).max(1);
-        let sharp = self.cpu.r8(NV_SHARP).min(10);
-        let contrast = self.cpu.r8(NV_CONTRAST).min(10);
-        let sat = self.cpu.r8(NV_SAT).min(10);
+        let cs_meta = (self.call_thumb(s.get_color_space, &[]) as u8).clamp(1, 2);
+        let wb = self.cpu.r8(s.nv_wb).max(1);
+        let sharp = self.cpu.r8(s.nv_sharp).min(10);
+        let contrast = self.cpu.r8(s.nv_contrast).min(10);
+        let sat = self.cpu.r8(s.nv_sat).min(10);
 
         let cmd_va = SCRATCH_VA + 0x100;
         let meta_va = SCRATCH_VA + 0x200;
@@ -785,11 +788,11 @@ impl Camera {
         self.cpu.r[4] = cmd_va;
         self.cpu.r[1] = 0x3F80_0000;
         self.cpu.r[13] = CALL_SP;
-        self.cpu.branch_exchange(IPC_CMD20 | 1);
-        if let Ok(n) = self.cpu.run(IPC_CMD20_END, 500_000) {
+        self.cpu.branch_exchange(s.ipc_cmd20 | 1);
+        if let Ok(n) = self.cpu.run(s.ipc_cmd20_end, 500_000) {
             total_insns += n;
         }
-        // mirror stock 0xA00360F8..0xA00360FC: cmd[0x0C] = (u8)caller_sp[1]
+        // mirror stock cmd[0x0C] = (u8)caller_sp[1]
         let cs_crop = self.cpu.r32(CALL_SP + 0x04) as u8;
         self.cpu.w8(cmd_va + 0x0C, cs_crop);
         let raw_packed_cm = self.cpu.r8(cmd_va + 5);
@@ -806,22 +809,22 @@ impl Camera {
             self.cpu.w32(CALL_SP + 0x40, t59_va);
             self.cpu.r[3] = cm as u32;
             self.cpu.r[13] = CALL_SP;
-            self.cpu.branch_exchange(MN_CM_SITE | 1);
-            if let Ok(n) = self.cpu.run(MN_CM_END, 500_000) {
+            self.cpu.branch_exchange(s.mn_cm_site | 1);
+            if let Ok(n) = self.cpu.run(s.mn_cm_end, 500_000) {
                 total_insns += n;
             }
             (read_cstr(&self.cpu, t3d_va, 16), read_cstr(&self.cpu, t59_va, 32))
         } else {
-            let s = stock_cm_name(cm);
-            self.cpu.write_bytes(t3d_va, s.as_bytes());
-            (s.into(), s.into())
+            let name = stock_cm_name(cm);
+            self.cpu.write_bytes(t3d_va, name.as_bytes());
+            (name.into(), name.into())
         };
 
         self.cpu.r[7] = t3d_va;
         self.cpu.r[4] = rec_va;
         self.cpu.r[13] = CALL_SP;
-        self.cpu.branch_exchange(PB_CM_PARSE_START | 1);
-        let decoded_cm = if let Ok(n) = self.cpu.run(PB_CM_PARSE_END, 200_000) {
+        self.cpu.branch_exchange(s.pb_cm_parse_start | 1);
+        let decoded_cm = if let Ok(n) = self.cpu.run(s.pb_cm_parse_end, 200_000) {
             total_insns += n;
             let d = self.cpu.r8(rec_va + 0x17);
             if d != 0 { d } else { cm }
@@ -829,7 +832,7 @@ impl Camera {
             cm
         };
 
-        let wb_mat = wb_q7_matrix(&self.cpu);
+        let wb_mat = wb_q7_matrix(&self.cpu, s);
         let (rgba, (width, height), m5_insns) = self.run_m5_capture(cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat);
         total_insns += m5_insns;
 
@@ -865,10 +868,10 @@ impl Camera {
             let len = st.captures.len();
             st.dcf_cur = len - 1;
             st.pb_open_idx = Some(len - 1);
-            self.cpu.w32(DCF_DIR_COUNTS, len as u32);
+            self.cpu.w32(s.dcf_dir_counts, len as u32);
         }
-        // Reset PB_STATE current DCF index (+0x34) to 0 so SCREEN_PB queries PB_STEP_OR_CUR for the newest photo
-        self.cpu.w32(PB_CUR_INDEX, 0);
+        // reset PB_STATE current DCF index (+0x34) to 0 so SCREEN_PB queries PB_STEP_OR_CUR for the newest photo
+        self.cpu.w32(s.pb_cur_index, 0);
         if self.last_screen_id == 0x15 {
             // If LV EV/dial bar is active (`0xA0020148() == 2`), first Play dismisses it, second enters SCREEN_PB
             for _ in 0..2 {
@@ -908,9 +911,10 @@ impl Camera {
         };
         let sdram = self.cpu.sdram();
 
+        let clut_off = (self.model.stock().clut - SDRAM_BASE) as usize;
         let mut clut_rgba = [[0u8; 4]; 256];
         for (i, entry) in clut_rgba.iter_mut().enumerate() {
-            let c = &sdram[CLUT_OFF + i * 4..CLUT_OFF + i * 4 + 4];
+            let c = &sdram[clut_off + i * 4..clut_off + i * 4 + 4];
             let a = c[0].min(15);
             if a > 0 {
                 let [r, g, b] = ycbcr_to_rgb(c[1] as i32, c[2] as i32, c[3] as i32);
@@ -996,21 +1000,21 @@ impl Camera {
     }
 
     pub fn screen_id(&mut self) -> u32 {
-        let scr = self.call_thumb(UI_SCREEN_ID, &[]);
+        let scr = self.call_thumb(self.model.stock().ui_screen_id, &[]);
         self.last_screen_id = scr;
         scr
     }
 
     pub fn color_mode(&mut self) -> u32 {
-        self.call_thumb(GET_CM, &[])
+        self.call_thumb(self.model.stock().get_cm, &[])
     }
 
     pub fn expo_mode(&mut self) -> u32 {
-        self.call_thumb(GET_EXPO_MODE, &[])
+        self.call_thumb(self.model.stock().get_expo_mode, &[])
     }
 
     pub fn grid_mode(&mut self) -> u32 {
-        self.call_thumb(GET_GRID, &[])
+        self.call_thumb(self.model.stock().get_grid, &[])
     }
 
     pub fn in_playback(&self) -> bool {
@@ -1087,7 +1091,7 @@ impl Camera {
             let ev = self.hw.borrow_mut().events.pop_front();
             let Some((ty, val)) = ev else { break };
             guard += 1;
-            match self.cpu.call(UI_DISPATCH | 1, &[ty, val], &[], CALL_SP, max_insns) {
+            match self.cpu.call(self.model.stock().ui_dispatch | 1, &[ty, val], &[], CALL_SP, max_insns) {
                 Ok((_, n)) => total += n,
                 Err(e) => {
                     res = Err(format!("UI_DISPATCH({ty}, {val:#x}) trap: {e:?}"));
@@ -1100,7 +1104,7 @@ impl Camera {
             st.sim_tid = 0;
             st.sleep_hook = None;
         }
-        let scr = self.call_thumb(UI_SCREEN_ID, &[]);
+        let scr = self.call_thumb(self.model.stock().ui_screen_id, &[]);
         self.last_screen_id = scr;
         if scr == 0x15 {
             total += self.refresh_lv_isp_and_ycap();

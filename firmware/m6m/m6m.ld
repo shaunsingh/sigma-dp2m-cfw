@@ -1,4 +1,4 @@
-/* M6M payload placement; MEMORY (regions.ld) is generated from `REGIONS` in crates/dp2m/src/m6m/mod.rs */
+/* M6M payload placement; MEMORY (regions.ld) is generated from ModelSpec in crates/dp2m/src/m6m/model.rs */
 
 INCLUDE regions.ld
 

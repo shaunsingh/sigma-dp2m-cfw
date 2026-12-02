@@ -2,11 +2,11 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define ICON_RESULT ((struct icon *)0xA07DD77Cu)
-#define LINE_BUF    ((uint8_t *)0xA093A514u) /* stock text scratch: cleared on entry, read only within the call */
+#define ICON_RESULT ((struct icon *)M_ICON_RESULT)
+#define LINE_BUF    ((uint8_t *)M_LINE_BUF) /* stock text scratch: cleared on entry, read only within the call */
 #define LB_W        640u
-#define FONT_SCALE  0xA07DD774u              /* stock text width scale {num, den}, set by some screens around text */
-#define OSD_DIRTY   0xA07DD760u              /* 8bpp OSD dirty rect; the offscreen text blit still widens it */
+#define FONT_SCALE  M_FONT_SCALE            /* stock text width scale {num, den}, set by some screens around text */
+#define OSD_DIRTY   M_OSD_DIRTY             /* 8bpp OSD dirty rect; the offscreen text blit still widens it */
 
 _Static_assert(ICON_LABEL_L == 1u << 10 && ICON_LABEL_QS == 6u << 10, "label id = class << 10 | string index");
 
@@ -297,7 +297,7 @@ void labels_boot(void) {
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
 }
-HOOK_CALL(0xA01689BE, labels_boot, 0xA0168D0C);
+HOOK_CALL(M_LABELS_BOOT_SITE, labels_boot, M_DISP_INIT_OLD);
 
 // films take the Vivid / B&W case of the stock color mode icon switches; osd_icon then swaps in their label
 uint32_t osd_map(uint32_t cm) {
@@ -311,20 +311,20 @@ const struct icon *osd_icon(uint32_t id) {
     osd_label = 0;
     return ic ? ic : stock_icon(id);
 }
-HOOK_CALL(0xA016BC86, osd_icon, 0xA0042AAC);
-HOOK_CALL(0xA004C80A, osd_icon, 0xA0042AAC);
+HOOK_CALL(M_OSD_ICON1_SITE, osd_icon, M_ICON_OLD);
+HOOK_CALL(M_OSD_ICON2_SITE, osd_icon, M_ICON_OLD);
 
 // color mode icon drawers without a film case; the label is dropped if the drawer bails before its lookup
 void lv_status_cm(uint32_t cm) {
     stock_lv_status_cm(osd_map(cm));
     osd_label = 0;
 }
-HOOK_CALL(0xA0048A62, lv_status_cm, 0xA004C7BC);
+HOOK_CALL(M_LV_STAT_CM_SITE, lv_status_cm, M_LV_STAT_CM_OLD);
 
 // playback detailed info (DISP mode 5); cm is the file's, from its info +0x17
 void pb_info_cm(uint32_t cm) {
     stock_pb_info_cm(osd_map(cm));
     osd_label = 0;
 }
-HOOK_CALL(0xA0048016, pb_info_cm, 0xA0047734);
-HOOK_CALL(0xA0047774, osd_icon, 0xA0042AAC);
+HOOK_CALL(M_PB_INFO_CM_SITE, pb_info_cm, M_PB_INFO_CM_OLD);
+HOOK_CALL(M_OSD_ICON3_SITE, osd_icon, M_ICON_OLD);

@@ -15,9 +15,6 @@ use crate::stock;
 use super::{Build, Report};
 
 const TOKEN_VA: u32 = SCRATCH + 0x10000;
-const GET_CM: u32 = stock::GET_CM | 1;
-const GET_ISO: u32 = 0xA016_F5AF;
-const LABELS_BOOT_SITE: u32 = 0xA016_89BE;
 const LABEL_MAGIC: u32 = 0x4C41_424C;
 
 const DIMS: &[(&str, usize, usize, &[u32])] = &[
@@ -52,6 +49,7 @@ struct IconBand {
 }
 
 fn write_sheet(dir: &Path, img: &Image, bands: &[IconBand]) -> Result<(), String> {
+    let s = img.stock();
     // Stock references on the left; rendered samples on the right. Each band
     // is one class, ordered as in DIMS, with native pixels sampled at 2x.
     const STOCK_COLS: usize = 4;
@@ -63,7 +61,7 @@ fn write_sheet(dir: &Path, img: &Image, bands: &[IconBand]) -> Result<(), String
     let height = DIMS.iter().map(|&(_, _, h, _)| band_height(h)).sum::<usize>() + PAD;
     let mut pixels = vec![[24, 24, 24]; width * height];
     let mut palette = [[0; 3]; stock::CLUT_N];
-    for (rgb, ayuv) in palette.iter_mut().zip(img.rd(stock::CLUT, 4 * stock::CLUT_N).as_chunks::<4>().0) {
+    for (rgb, ayuv) in palette.iter_mut().zip(img.rd(s.clut, 4 * stock::CLUT_N).as_chunks::<4>().0) {
         let (y, cb, cr) = (f64::from(ayuv[1]), f64::from(ayuv[2]) - 128.0, f64::from(ayuv[3]) - 128.0);
         *rgb = [y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb]
             .map(|v| v.clamp(0.0, 255.0) as u8);
@@ -105,7 +103,8 @@ fn write_sheet(dir: &Path, img: &Image, bands: &[IconBand]) -> Result<(), String
 }
 
 fn render_icon(m: &mut Machine, id: u32) -> Result<Option<RenderedIcon>, String> {
-    let res = m.call_ext(stock::ICON_GET, &[id], &[], 100_000_000)?;
+    let icon_get = m.stock().icon_get;
+    let res = m.call_ext(icon_get, &[id], &[], 100_000_000)?;
     if res == 0 {
         return Ok(None);
     }
@@ -148,17 +147,21 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     if !b.has_all(&["label_icon", "cache", "arena", "lv_status_cm"]) {
         return Ok(false);
     }
+    let s = b.img.stock();
+    let get_cm = s.get_cm | 1;
+    let get_iso = s.get_iso_idx | 1;
+    let labels_boot_site = s.labels_boot_site;
     for (site, sym) in [
-        (stock::ICON_GET + 2, "icon_hook"),
-        (stock::QS_STRIP_CHECK, "qs_strip_hook"),
-        (0xA004_3EAA, "qs_scroll_clamp"),
-        (0xA004_3D06, "qs_sel_clamp"),
+        (s.icon_get + 2, "icon_hook"),
+        (s.qs_strip_check, "qs_strip_hook"),
+        (s.qs_scroll_clamp_site, "qs_scroll_clamp"),
+        (s.qs_sel_clamp_site, "qs_sel_clamp"),
     ] {
         if b.syms.contains_key(sym) {
             r.eq(b.img.bl_target(site), Some(b.sym(sym)), format!("BL @ {site:#x} -> {sym}"));
         }
     }
-    r.eq(b.img.u16(0xA004_D51A), 0xE001, "0xA004D51A stays stock (0xA004D4F0 returns n on no-match)");
+    r.eq(b.img.u16(s.menu_sel_ret), 0xE001, "menu_sel_ret stays stock (menu_sel returns n on no-match)");
 
     let mut m = Machine::new(&b.img, 0);
     let arena = b.sym_info("arena");
@@ -199,10 +202,10 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let allowed = [
         STACK,
         bss,
-        (stock::LINE_BUF, stock::LINE_BUF + 0x28000),
-        (stock::ICON_RESULT, stock::ICON_RESULT + 8),
-        (stock::FONT_SCALE, stock::FONT_SCALE + 8),
-        (stock::OSD_DIRTY, stock::OSD_DIRTY + 8),
+        (s.line_buf, s.line_buf + 0x28000),
+        (s.icon_result, s.icon_result + 8),
+        (s.font_scale, s.font_scale + 8),
+        (s.osd_dirty, s.osd_dirty + 8),
         stock::GLYPH_RASTER,
         stock::FONT_WORK,
     ];
@@ -213,7 +216,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     for (class, &(_, _, _, ids)) in DIMS.iter().enumerate() {
         for &id in ids {
             let x = render_icon(&mut m, id)?;
-            if !matches!(x, Some(ref ic) if ic.res == stock::ICON_RESULT) {
+            if !matches!(x, Some(ref ic) if ic.res == s.icon_result) {
                 bad_stock.push(id);
             }
             if let (Some(bands), Some(icon)) = (&mut bands, x) {
@@ -222,9 +225,9 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         }
     }
     r.eq(bad_stock, vec![], "stock icon ids pass through the hooked getter");
-    m.w32(stock::FONT_SCALE, 5);
-    m.w32(stock::FONT_SCALE + 4, 7);
-    let dirty0 = m.rd(stock::OSD_DIRTY, 16);
+    m.w32(s.font_scale, 5);
+    m.w32(s.font_scale + 4, 7);
+    let dirty0 = m.rd(s.osd_dirty, 16);
 
     for (class, &(cls_name, w, h, _)) in DIMS.iter().enumerate() {
         let base = b.cat(&format!("ICON_LABEL_{cls_name}"));
@@ -251,7 +254,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                 if v > 16 { in_range = false; }
             }
             let gap = outline_gaps(&px, tw, th);
-            let ok = res == stock::ICON_RESULT
+            let ok = res == s.icon_result
                 && tw == w
                 && th == h
                 && p >= a0
@@ -270,15 +273,15 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             }
         }
     }
-    r.eq((m.u32(stock::FONT_SCALE), m.u32(stock::FONT_SCALE + 4)), (5, 7), "font scale restored");
-    r.check(m.rd(stock::OSD_DIRTY, 16) == dirty0, "OSD dirty rects unchanged");
+    r.eq((m.u32(s.font_scale), m.u32(s.font_scale + 4)), (5, 7), "font scale restored");
+    r.check(m.rd(s.osd_dirty, 16) == dirty0, "OSD dirty rects unchanged");
 
     r.check(
-        b.stock.u32(0xA07F_BED0) == 0xE281_101F
-            && b.stock.u32(0xA07F_BED4) == 0xE1A0_12A1
-            && b.stock.u32(0xA07F_BED8) == 0xEE07_0F3A
-            && b.stock.u32(0xA07F_BEE8) == 0xEE07_1F9A
-            && b.stock.u32(0xA07F_BEEC) == 0xE8BD_0003,
+        b.stock.u32(s.itcm_swi12_src) == 0xE281_101F
+            && b.stock.u32(s.itcm_swi12_src + 4) == 0xE1A0_12A1
+            && b.stock.u32(s.itcm_swi12_src + 8) == 0xEE07_0F3A
+            && b.stock.u32(s.itcm_swi12_src + 0x18) == 0xEE07_1F9A
+            && b.stock.u32(s.itcm_swi12_src + 0x1C) == 0xE8BD_0003,
         "stock SWI 12 cleans by address, drains the write buffer, and restores r0/r1",
     );
     let mut cache_m = Machine::new(&b.img, 0);
@@ -300,8 +303,8 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     r.eq(stray, vec![], "label rendering writes only allowed ranges");
 
     let onscreen = |mm: &mut Machine| -> Result<Vec<u8>, String> {
-        mm.w32(stock::FONT_SCALE, 1);
-        mm.w32(stock::FONT_SCALE + 4, 1);
+        mm.w32(s.font_scale, 1);
+        mm.w32(s.font_scale + 4, 1);
         mm.wr(stock::OSD, &vec![0u8; 640 * 480]);
         mm.text("ISO 100 F2.8", 24, 0x22, [20, 200, 600, 60], 0)?;
         Ok(mm.rd(stock::OSD, 640 * 480))
@@ -312,9 +315,9 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     r.check(after == fresh && after.iter().any(|&b| b != 0), "stock text drawn after label renders matches a fresh camera");
 
     if b.syms.contains_key("labels_boot") {
-        r.eq(b.img.bl_target(LABELS_BOOT_SITE), Some(b.sym("labels_boot")), format!("BL @ {LABELS_BOOT_SITE:#x} -> labels_boot"));
+        r.eq(b.img.bl_target(labels_boot_site), Some(b.sym("labels_boot")), format!("BL @ {labels_boot_site:#x} -> labels_boot"));
         let cache = b.sym("cache");
-        if let Some(orig) = b.stock.bl_target(LABELS_BOOT_SITE) {
+        if let Some(orig) = b.stock.bl_target(labels_boot_site) {
             m.stub(orig, None);
         }
         let mut seed = Vec::with_capacity(72);
@@ -338,7 +341,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     r.check(matches!(x, Some(ref ic) if ic.ptr == a0), "arena full -> reset & re-render at the arena base");
     let mut bad_inv = Vec::new();
     for id in [0x1C01u32, b.cat("ICON_LABEL_L") + strings.len() as u32, 0x1FFF] {
-        if m.call_ext(stock::ICON_GET, &[id], &[], 100_000_000)? != 0 {
+        if m.call_ext(s.icon_get, &[id], &[], 100_000_000)? != 0 {
             bad_inv.push(id);
         }
     }
@@ -353,14 +356,14 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     // UI checks: QS strip routing & LV icons
     m.load_nv_defaults();
-    m.stub(stock::STRIP_BG_CLEAR, None);
+    m.stub(s.strip_bg_clear, None);
     let in_arena = |p: u32| p >= a0 && p < a1;
     let blits: Rc<RefCell<Vec<[u32; 7]>>> = Rc::new(RefCell::new(Vec::new()));
     let fills: Rc<RefCell<Vec<[u16; 4]>>> = Rc::new(RefCell::new(Vec::new()));
     let null_calls = Rc::new(Cell::new(0u32));
     {
         let bl = blits.clone();
-        m.watch(stock::BLIT, move |c| {
+        m.watch(s.blit, move |c| {
             bl.borrow_mut().push([
                 c.r[0], c.r[1], c.r[2], c.r[3],
                 c.r32(c.r[13]), c.r32(c.r[13] + 4), c.r32(c.r[13] + 8),
@@ -369,14 +372,14 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
     {
         let fl = fills.clone();
-        m.watch(stock::FILL_BOX, move |c| {
+        m.watch(s.fill_box, move |c| {
             let p = c.r[0];
             fl.borrow_mut().push(core::array::from_fn(|k| c.r16_be(p + (2 * k) as u32)));
         });
     }
     {
         let nc = null_calls.clone();
-        m.watch(0xA004_3D62, move |c| {
+        m.watch(s.qs_tile_watch, move |c| {
             if c.r[0] == 0 {
                 nc.set(nc.get() + 1);
             }
@@ -385,40 +388,41 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     let mut slots = BTreeMap::new();
     for page in 0..2u32 {
-        for s in 0..4u32 {
-            let rows = m.call(stock::QS_SLOT_ROWS, &[page, s])?;
+        for slot in 0..4u32 {
+            let rows = m.call(s.qs_slot_rows, &[page, slot])?;
             if rows != 0 {
-                slots.insert((page, s), (rows, m.u32(rows + 0x14)));
+                slots.insert((page, slot), (rows, m.u32(rows + 0x14)));
             }
         }
     }
-    let cm_slot = slots.iter().find(|&(_, &(_, g))| g == GET_CM).map(|(&k, _)| k);
+    let cm_slot = slots.iter().find(|&(_, &(_, g))| g == get_cm).map(|(&k, _)| k);
     if !r.check(cm_slot.is_some(), format!("QS color mode slot found in {} slots", slots.len())) {
         return Ok(true);
     }
     let cm_slot = cm_slot.unwrap();
     let rows = slots[&cm_slot].0;
-    let n_rows = m.call(stock::MENU_ROW_COUNT, &[rows])? as usize;
+    let n_rows = m.call(s.menu_row_count, &[rows])? as usize;
     let values: Vec<u32> = (0..n_rows).map(|i| m.u32(rows + 32 * i as u32 + 0x10)).collect();
 
     let zero_osd = vec![0u8; 640 * 480];
     let strip = |m: &mut Machine, slot: (u32, u32), cm: u32| -> Result<(u16, Vec<[u32; 7]>), String> {
-        m.w16(stock::QS_STATE + 4, slot.0 as u16);
-        m.w16(stock::QS_STATE + 8 + 2 * slot.0, slot.1 as u16);
-        match slots[&slot].1 {
-            GET_CM => m.w8(stock::NV_CM, cm as u8),
-            GET_ISO => m.w8(stock::NV_ISO, cm as u8),
-            _ => {}
+        m.w16(s.qs_state + 4, slot.0 as u16);
+        m.w16(s.qs_state + 8 + 2 * slot.0, slot.1 as u16);
+        let g = slots[&slot].1;
+        if g == get_cm {
+            m.w8(s.nv_cm, cm as u8);
+        } else if g == get_iso {
+            m.w8(s.nv_iso, cm as u8);
         }
         m.wr(stock::OSD, &zero_osd);
         blits.borrow_mut().clear();
         fills.borrow_mut().clear();
         null_calls.set(0);
-        m.call_ext(stock::QS_STRIP, &[], &[], 200_000_000)?;
-        Ok((m.u16(stock::QS_STATE + 6), blits.borrow().clone()))
+        m.call_ext(s.qs_strip, &[], &[], 200_000_000)?;
+        Ok((m.u16(s.qs_state + 6), blits.borrow().clone()))
     };
 
-    m.w16(stock::QS_STATE + 6, 0);
+    m.w16(s.qs_state + 6, 0);
     let mid_idx = values.iter().position(|&v| v == 19).unwrap_or(n_rows / 2);
     let sels: BTreeSet<usize> = [0, 7.min(n_rows - 1), 8.min(n_rows - 1), mid_idx, n_rows - 1].into_iter().collect();
     let exp_tiles = n_rows.min(8);
@@ -435,11 +439,11 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
 
     // Every scroll-routed table must have eight drawable rows and a null getter after its terminator.
-    for (&slot, &(initial_rows, getter)) in slots.iter().filter(|&(_, &(_, g))| g == GET_CM || g == GET_ISO) {
-        for step in if getter == GET_ISO { &[0u8, 1][..] } else { &[0u8][..] } {
-            m.w8(stock::NV_ISO_STEP, *step);
-            let rows = if getter == GET_ISO { m.call(stock::QS_SLOT_ROWS, &[slot.0, slot.1])? } else { initial_rows };
-            let n = m.call(stock::MENU_ROW_COUNT, &[rows])? as usize;
+    for (&slot, &(initial_rows, getter)) in slots.iter().filter(|&(_, &(_, g))| g == get_cm || g == get_iso) {
+        for step in if getter == get_iso { &[0u8, 1][..] } else { &[0u8][..] } {
+            m.w8(s.nv_iso_step, *step);
+            let rows = if getter == get_iso { m.call(s.qs_slot_rows, &[slot.0, slot.1])? } else { initial_rows };
+            let n = m.call(s.menu_row_count, &[rows])? as usize;
             r.check(
                 n >= 8 && m.u32(rows + 32 * (n as u32 - 1) + 0x14) != 0 && m.u32(rows + 32 * n as u32 + 0x14) == 0,
                 format!("QS slot {slot:?} step {step}: {n} rows, valid last getter and null terminator"),
@@ -449,17 +453,17 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     // Colour Mode leaves its long-list scroll in shared state. Focusing ISO must clamp it before
     // the stock eight-iteration draw loop reaches the shorter table's null getter (blx 0).
-    let iso_slot = slots.iter().find(|&(_, &(_, g))| g == GET_ISO).map(|(&k, _)| k);
+    let iso_slot = slots.iter().find(|&(_, &(_, g))| g == get_iso).map(|(&k, _)| k);
     if !r.check(iso_slot.is_some(), "QS ISO slot found") {
         return Ok(true);
     }
     let iso_slot = iso_slot.unwrap();
     for (step, sel) in [(0u8, 2usize), (1, 19)] {
-        m.w8(stock::NV_ISO_STEP, step);
-        m.w16(stock::QS_STATE + 6, 0);
+        m.w8(s.nv_iso_step, step);
+        m.w16(s.qs_state + 6, 0);
         let (cm_scroll, _) = strip(&mut m, cm_slot, values[n_rows - 1])?;
-        let iso_rows = m.call(stock::QS_SLOT_ROWS, &[iso_slot.0, iso_slot.1])?;
-        let iso_n = m.call(stock::MENU_ROW_COUNT, &[iso_rows])? as usize;
+        let iso_rows = m.call(s.qs_slot_rows, &[iso_slot.0, iso_slot.1])?;
+        let iso_n = m.call(s.menu_row_count, &[iso_rows])? as usize;
         let iso_value = m.u32(iso_rows + 32 * sel as u32 + 0x10);
         let result = strip(&mut m, iso_slot, iso_value);
         let ok = match result {
@@ -478,12 +482,12 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         );
     }
 
-    m.w8(stock::NV_ISO_STEP, 0);
-    let iso_rows = m.call(stock::QS_SLOT_ROWS, &[iso_slot.0, iso_slot.1])?;
+    m.w8(s.nv_iso_step, 0);
+    let iso_rows = m.call(s.qs_slot_rows, &[iso_slot.0, iso_slot.1])?;
     let iso_value = m.u32(iso_rows + 32 * 2 + 0x10);
     let mut stale_ok = true;
     for stale in [2u16, 3, u16::MAX] {
-        m.w16(stock::QS_STATE + 6, stale);
+        m.w16(s.qs_state + 6, stale);
         match strip(&mut m, iso_slot, iso_value) {
             Ok((scroll, bl)) => {
                 stale_ok &= scroll <= 1 && bl.iter().filter(|x| x[3] == 54).count() == 8;
@@ -493,15 +497,15 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
     r.check(stale_ok, "QS ISO strip clamps stale scroll values 2, 3, and 0xffff");
 
-    // Narrow QS strip clamp at 0xA0043D06 (`qs_sel_clamp`): stock 0xA004D4F0 stays unmodified
-    // (returning row count n on no-match for callers like QS slot icons at 0xA00439C4), while
+    // Narrow QS strip clamp (`qs_sel_clamp`): stock menu_sel stays unmodified
+    // (returning row count n on no-match for callers like QS slot icons), while
     // the strip clamps sel >= n to n-1 so the 8-tile loop never dereferences the terminator.
-    const MENU_SEL: u32 = 0xA004_D4F0;
-    const QS_SLOT_ICONS: u32 = 0xA004_3976;
+    let menu_sel = s.menu_sel;
+    let qs_slot_icons = s.qs_slot_icons;
     let qs_sel_clamp = b.sym("qs_sel_clamp");
-    m.w8(stock::NV_CM, values[mid_idx] as u8);
-    r.eq(m.call(MENU_SEL, &[rows])?, mid_idx as u32, "0xA004D4F0 matches valid Colour Mode row");
-    r.eq(m.call(MENU_SEL, &[0])?, u32::MAX, "0xA004D4F0(NULL) keeps stock -1 return");
+    m.w8(s.nv_cm, values[mid_idx] as u8);
+    r.eq(m.call(menu_sel, &[rows])?, mid_idx as u32, "menu_sel matches valid Colour Mode row");
+    r.eq(m.call(menu_sel, &[0])?, u32::MAX, "menu_sel(NULL) keeps stock -1 return");
     r.eq(
         (m.call(qs_sel_clamp, &[0])?, m.call(qs_sel_clamp, &[rows])?),
         (u32::MAX, mid_idx as u32),
@@ -512,7 +516,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     for sel in [0usize, mid_idx, n_rows - 1] {
         let mut ok = true;
         for init_scroll in [0u16, (n_rows - 8) as u16] {
-            m.w16(stock::QS_STATE + 6, init_scroll);
+            m.w16(s.qs_state + 6, init_scroll);
             let (scroll, bl) = strip(&mut m, cm_slot, values[sel])?;
             let tiles: Vec<[u32; 7]> = bl.into_iter().filter(|x| x[3] == 54).collect();
             let exp_scroll = if sel < init_scroll as usize {
@@ -538,7 +542,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
 
     // No-match values (out-of-range NVRAM and disabled catalog film absent from m_9) leave
-    // 0xA004D4F0 returning n, clamp strip scroll to n-8 with 8 tiles, no null call, no highlight.
+    // menu_sel returning n; clamp strip scroll to n-8 with 8 tiles, no null call, no highlight.
     let disabled_cm = b.catalog.films.iter().map(|f| f.cm).find(|cm| !values.contains(cm));
     for (tag, bad_cm) in [
         ("corrupt NVRAM", 0x63u32),
@@ -547,12 +551,12 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     .into_iter()
     .chain(disabled_cm.map(|cm| ("disabled catalog film", cm)))
     {
-        m.w8(stock::NV_CM, bad_cm as u8);
-        let sel = m.call(MENU_SEL, &[rows])?;
+        m.w8(s.nv_cm, bad_cm as u8);
+        let sel = m.call(menu_sel, &[rows])?;
         let clamped = m.call(qs_sel_clamp, &[rows])?;
         let mut strip_ok = true;
         for init_scroll in [0u16, (n_rows - 8) as u16] {
-            m.w16(stock::QS_STATE + 6, init_scroll);
+            m.w16(s.qs_state + 6, init_scroll);
             match strip(&mut m, cm_slot, bad_cm) {
                 Ok((scroll, bl)) => {
                     strip_ok &= scroll == (n_rows - 8) as u16
@@ -565,20 +569,20 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         }
         r.check(
             sel == n_rows as u32 && clamped == (n_rows - 1) as u32 && strip_ok,
-            format!("QS Colour Mode {tag} ({bad_cm:#x}): 0xA004D4F0={sel}, clamped={clamped}, 8 tiles, no highlight"),
+            format!("QS Colour Mode {tag} ({bad_cm:#x}): menu_sel={sel}, clamped={clamped}, 8 tiles, no highlight"),
         );
     }
 
-    m.w8(stock::NV_ISO_STEP, 1);
-    let iso3_rows = m.call(stock::QS_SLOT_ROWS, &[iso_slot.0, iso_slot.1])?;
-    let iso3_n = m.call(stock::MENU_ROW_COUNT, &[iso3_rows])? as usize;
+    m.w8(s.nv_iso_step, 1);
+    let iso3_rows = m.call(s.qs_slot_rows, &[iso_slot.0, iso_slot.1])?;
+    let iso3_n = m.call(s.menu_row_count, &[iso3_rows])? as usize;
     for bad_iso in [0x19u32, 0xFF] {
-        m.w8(stock::NV_ISO, bad_iso as u8);
-        let sel = m.call(MENU_SEL, &[iso3_rows])?;
+        m.w8(s.nv_iso, bad_iso as u8);
+        let sel = m.call(menu_sel, &[iso3_rows])?;
         let clamped = m.call(qs_sel_clamp, &[iso3_rows])?;
         let mut strip_ok = true;
         for init_scroll in [0u16, (iso3_n - 8) as u16] {
-            m.w16(stock::QS_STATE + 6, init_scroll);
+            m.w16(s.qs_state + 6, init_scroll);
             match strip(&mut m, iso_slot, bad_iso) {
                 Ok((scroll, bl)) => {
                     strip_ok &= scroll == (iso3_n - 8) as u16
@@ -591,35 +595,35 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         }
         r.check(
             sel == iso3_n as u32 && clamped == (iso3_n - 1) as u32 && strip_ok,
-            format!("QS ISO 1/3-EV no-match {bad_iso:#x}: 0xA004D4F0={sel}, clamped={clamped}, 8 tiles, no highlight"),
+            format!("QS ISO 1/3-EV no-match {bad_iso:#x}: menu_sel={sel}, clamped={clamped}, 8 tiles, no highlight"),
         );
     }
 
-    // QS slot icon path 0xA00439C4 stays stock on no-match: zero terminator yields icon 0 -> no blit.
+    // QS slot icon path stays stock on no-match: zero terminator yields icon 0 -> no blit.
     m.load_nv_defaults();
-    m.w16(stock::QS_STATE + 4, 0);
-    let slot0_xy = (m.u16(stock::QS_STATE + 0x5C) as u32, m.u16(stock::QS_STATE + 0x5E) as u32);
+    m.w16(s.qs_state + 4, 0);
+    let slot0_xy = (m.u16(s.qs_state + 0x5C) as u32, m.u16(s.qs_state + 0x5E) as u32);
     blits.borrow_mut().clear();
-    m.call_ext(QS_SLOT_ICONS, &[], &[], 100_000_000)?;
+    m.call_ext(qs_slot_icons, &[], &[], 100_000_000)?;
     let def_slot_blits: Vec<[u32; 4]> = blits.borrow().iter().map(|x| [x[1], x[2], x[3], x[4]]).collect();
-    let t_e8 = m.call(stock::GET_MENU_TABLE, &[0xE8])?;
-    let slot0_set = m.u32(t_e8 + 0x18) & !1;
+    let t_qs3 = m.call(s.get_menu_table, &[s.menu_qs_slot0 + 3])?;
+    let slot0_set = m.u32(t_qs3 + 0x18) & !1;
     m.call(slot0_set, &[0xFFFF])?;
     blits.borrow_mut().clear();
-    m.call_ext(QS_SLOT_ICONS, &[], &[], 100_000_000)?;
+    m.call_ext(qs_slot_icons, &[], &[], 100_000_000)?;
     let nomatch_slot_blits: Vec<[u32; 4]> = blits.borrow().iter().map(|x| [x[1], x[2], x[3], x[4]]).collect();
     let mut stock_m = Machine::new(&b.stock, 0);
     stock_m.load_nv_defaults();
     let stock_blits: Rc<RefCell<Vec<[u32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let sb = stock_blits.clone();
-        stock_m.watch(stock::BLIT, move |c| {
+        stock_m.watch(s.blit, move |c| {
             sb.borrow_mut().push([c.r[1], c.r[2], c.r[3], c.r32(c.r[13])]);
         });
     }
-    stock_m.w16(stock::QS_STATE + 4, 0);
+    stock_m.w16(s.qs_state + 4, 0);
     stock_m.call(slot0_set, &[0xFFFF])?;
-    stock_m.call_ext(QS_SLOT_ICONS, &[], &[], 100_000_000)?;
+    stock_m.call_ext(qs_slot_icons, &[], &[], 100_000_000)?;
     r.check(
         def_slot_blits.len() == 4
             && def_slot_blits.iter().any(|b| (b[0], b[1]) == slot0_xy)
@@ -627,14 +631,14 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             && !nomatch_slot_blits.iter().any(|b| (b[0], b[1]) == slot0_xy)
             && nomatch_slot_blits == *stock_blits.borrow(),
         format!(
-            "QS slot icons (0xA00439C4): default draws 4, no-match draws {} without slot 0 (matches stock)",
+            "QS slot icons: default draws 4, no-match draws {} without slot 0 (matches stock)",
             nomatch_slot_blits.len()
         ),
     );
     m.load_nv_defaults();
 
-    if let Some(&other) = slots.iter().find(|&(_, &(_, g))| g != GET_CM && g != GET_ISO).map(|(k, _)| k) {
-        m.w16(stock::QS_STATE + 6, 0);
+    if let Some(&other) = slots.iter().find(|&(_, &(_, g))| g != get_cm && g != get_iso).map(|(k, _)| k) {
+        m.w16(s.qs_state + 6, 0);
         let (_, bl) = strip(&mut m, other, values[0])?;
         r.check(!bl.is_empty(), format!("other QS slot {other:?} keeps the generic strip ({} blits)", bl.len()));
     }
@@ -643,21 +647,22 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     // and bar sliders (strip_icon == 0) stay on their stock paths
     {
         let draw_slot0 = |m: &mut Machine| -> Result<u16, String> {
-            m.w16(stock::QS_STATE + 4, 0);
-            m.w16(stock::QS_STATE + 8, 0);
+            m.w16(s.qs_state + 4, 0);
+            m.w16(s.qs_state + 8, 0);
             m.wr(stock::OSD, &zero_osd);
             blits.borrow_mut().clear();
             fills.borrow_mut().clear();
             null_calls.set(0);
-            m.call_ext(stock::QS_STRIP, &[], &[], 200_000_000)?;
-            Ok(m.u16(stock::QS_STATE + 6))
+            m.call_ext(s.qs_strip, &[], &[], 200_000_000)?;
+            Ok(m.u16(s.qs_state + 6))
         };
 
-        // grid (0x237, 18 rows)
-        m.call(slot0_set, &[0x237])?;
+        // grid (0x200 | menu_grid, 18 rows)
+        let qs_grid = 0x200 | s.menu_grid;
+        m.call(slot0_set, &[qs_grid])?;
         for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (17, 10, 7)] {
-            m.w8(stock::NV_GRID, val);
-            m.w16(stock::QS_STATE + 6, 0);
+            m.w8(s.nv_grid, val);
+            m.w16(s.qs_state + 6, 0);
             let scroll = draw_slot0(&mut m)?;
             let bl = blits.borrow();
             let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
@@ -668,20 +673,20 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                     && null_calls.get() == 0
                     && hl.len() == 1
                     && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
-                format!("QS Grid (0x237, 18 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+                format!("QS Grid ({qs_grid:#x}, 18 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
             );
         }
 
-        // dynamic paper (0x2F0): color & B&W paper (10 rows) scroll, paper off (1 row) stays centered
-        m.call(slot0_set, &[0x2F0])?;
+        // dynamic paper (0x320 = MENU_PAPER | MENU_QS_COPY): color & B&W paper (10 rows) scroll, paper off (1 row) stays centered
+        m.call(slot0_set, &[0x320])?;
         for (label, cm, set_fn) in [
             ("Print Paper", 34u8, b.sym("nv_set_color_paper")),
             ("Darkroom Paper", 39u8, b.sym("nv_set_bw_paper")),
         ] {
-            m.w8(stock::NV_CM, cm);
+            m.w8(s.nv_cm, cm);
             for (val, exp_scroll, exp_tile) in [(9u32, 0u16, 1usize), (8, 2, 7)] {
                 m.call(set_fn, &[val])?;
-                m.w16(stock::QS_STATE + 6, 0);
+                m.w16(s.qs_state + 6, 0);
                 let scroll = draw_slot0(&mut m)?;
                 let bl = blits.borrow();
                 let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
@@ -696,8 +701,8 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                 );
             }
         }
-        m.w8(stock::NV_CM, 9);
-        m.w16(stock::QS_STATE + 6, 0);
+        m.w8(s.nv_cm, 9);
+        m.w16(s.qs_state + 6, 0);
         let _ = draw_slot0(&mut m)?;
         let tiles_off = blits.borrow().iter().filter(|x| x[3] == 54).count();
         r.check(
@@ -707,7 +712,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
         // stock bar slider (Contrast 0x0A, 11 rows, strip_icon == 0) stays on bar slider path
         m.call(slot0_set, &[0x0A])?;
-        m.w16(stock::QS_STATE + 6, 0);
+        m.w16(s.qs_state + 6, 0);
         let _ = draw_slot0(&mut m)?;
         let bl_slider = blits.borrow();
         let slider_tiles = bl_slider.iter().filter(|x| x[3] == 54).count();
@@ -721,10 +726,10 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     let film_cm = |name: &str| 9 + str_idx(name);
     for cm in [4, 2, film_cm("Velvia 100"), film_cm("Kodak Tri-X 400"), film_cm("FOV Classic Yellow"), film_cm("Teal & Orange")] {
-        m.w8(stock::NV_CM, cm as u8);
+        m.w8(s.nv_cm, cm as u8);
         for (name, fn_va, args) in [
             ("LV status", b.sym("lv_status_cm"), &[cm][..]),
-            ("LV info", stock::LV_INFO_CM, &[][..]),
+            ("LV info", s.lv_info_cm, &[][..]),
         ] {
             blits.borrow_mut().clear();
             m.call_ext(fn_va, args, &[], 100_000_000)?;
@@ -734,9 +739,9 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         }
     }
     for cm in [4, film_cm("Velvia 100")] {
-        m.w8(stock::NV_CM, cm as u8);
-        let i = m.call(stock::ROW_OSD_ICON, &[b.sym("m_f7"), 0])?;
-        let res = m.call(stock::ICON_GET, &[i])?;
+        m.w8(s.nv_cm, cm as u8);
+        let i = m.call(s.row_osd_icon, &[b.sym("m_127"), 0])?;
+        let res = m.call(s.icon_get, &[i])?;
         let (p, w, h) = if res != 0 {
             (m.u32(res), m.u16(res + 4), m.u16(res + 6))
         } else {
@@ -753,7 +758,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let auto_id = b.cat("ICON_LABEL_L") + (b.cat("SID_PAPER_AUTO") - stock::STOCK_SIDS);
     let mut auto_tiles = Vec::new();
     for name in ["Portra 400", "Vision3 250D", "Fuji Acros 100", "SD Custom LUT"] {
-        m.w8(stock::NV_CM, film_cm(name) as u8);
+        m.w8(s.nv_cm, film_cm(name) as u8);
         let tile = render_icon(&mut m, auto_id)?.ok_or_else(|| format!("auto paper tile failed for {name}"))?;
         let cached = render_icon(&mut m, auto_id)?.ok_or_else(|| format!("auto paper cached tile failed for {name}"))?;
         r.check(

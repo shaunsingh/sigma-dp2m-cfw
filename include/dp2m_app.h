@@ -35,7 +35,9 @@ enum {
  * half-press) and 0x28 (S2, full press); their handlers (0xA001FB70/0xA001FB94, 0xA001FBF0/0xA001FC0E)
  * hold DP2M_RLS_STATE[0] (S1) and [1] (S2) at 1 while the switch is closed. The task picks the edge
  * to arm from bits 3 (S1) and 2 (S2) of DP2M_RLS_PORT, which read 0 while the switch is closed. */
+#ifndef DP2M_RLS_STATE
 #define DP2M_RLS_STATE   0xA07AF398u
+#endif
 #define DP2M_RLS_PORT    0x90001018u
 #define DP2M_RLS_PORT_S1 0x8u
 #define DP2M_RLS_PORT_S2 0x4u

@@ -15,6 +15,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
+use dp2m_emu::image::CameraModel;
+
 use config::Config;
 use pack::FilmPack;
 
@@ -124,6 +126,8 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
     let pack_path = a.path("--pack").or_else(|| cfg.pack.clone().map(|p| rel(root, p))).unwrap_or_else(|| root.join("data/film_pack.bin"));
 
     let fw = read(&raw)?;
+    let model = CameraModel::from_pkg_bytes(&fw)
+        .ok_or_else(|| format!("{}: not a Merrill (DP1M/DP2M/DP3M) firmware package", raw.display()))?;
     let pack = FilmPack::load(&pack_path)?;
     let firm = m5::build_m5(&fw, &pack, &root.join("firmware/m5"), &cfg)?;
     if cfg.verify && !a.has("--skip-verify") {
@@ -132,14 +136,15 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
     let c78 = m6m::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &out.join("m6m"), &cfg)?;
     let pkg = package::build(&fw, &firm, &c78, &cfg)?;
 
-    let pkg_name = package::file_name(&cfg)?;
+    let pkg_name = package::file_name(model, &cfg)?;
+    let m6m_name = model.m6m_filename();
     write(&out.join(&pkg_name), &pkg)?;
     write(&out.join("Firm.bin"), &firm)?;
-    write(&out.join("C78FRM.bin"), &c78)?;
-    println!("Built {} (version {}):", out.display(), cfg.version);
+    write(&out.join(m6m_name), &c78)?;
+    println!("Built {} ({}, version {}):", out.display(), model.name(), cfg.version);
     println!("  {pkg_name:<12} : {:>9} B  stock updater (Setup > Firmware Update)", pkg.len());
     println!("  Firm.bin     : {:>9} B  M5 debug image, checksum {:#010x}", firm.len(), m5::m5_checksum(&firm));
-    println!("  C78FRM.bin   : {:>9} B  M6M debug image", c78.len());
+    println!("  {m6m_name:<12} : {:>9} B  M6M debug image", c78.len());
     Ok(())
 }
 
@@ -169,8 +174,10 @@ fn stage(root: &Path, args: &[String]) -> Result<(), String> {
     if !mount.is_dir() {
         return Err(format!("SD mount path does not exist: {}", mount.display()));
     }
-    let pkg = package::file_name(&cfg)?;
-    let names = [(cfg.sd.package, pkg.as_str()), (cfg.sd.firm, "Firm.bin"), (cfg.sd.c78, "C78FRM.bin")];
+    let model = detect_out_model(&from)?;
+    let pkg = package::file_name(model, &cfg)?;
+    let m6m_name = model.m6m_filename();
+    let names = [(cfg.sd.package, pkg.as_str()), (cfg.sd.firm, "Firm.bin"), (cfg.sd.c78, m6m_name)];
     for (_, name) in names.iter().filter(|(on, _)| *on) {
         stage_checked(&from.join(name), &mount.join(name), name)?;
     }
@@ -189,17 +196,27 @@ fn stage(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn detect_out_model(dir: &Path) -> Result<CameraModel, String> {
+    for model in [CameraModel::Dp2m, CameraModel::Dp1m, CameraModel::Dp3m] {
+        let p = dir.join(model.m6m_filename());
+        if p.is_file() {
+            return Ok(model);
+        }
+    }
+    Err(format!("no C77FRM.bin, C78FRM.bin, or C79FRM.bin found in {} (run `dp2m build` first)", dir.display()))
+}
+
 fn inspect(path: &str) -> Result<(), String> {
     let b = read(Path::new(path))?;
     println!("File : {path} ({} B)", b.len());
     if b.len() == m5::S2_LEN && b.starts_with(b"SIGMA.CODSLRSD15") {
         let hdr = m5::stored_checksum(&b);
         println!("Type : M5Slave (Firm.bin)\nSum  : header {hdr:#010x}, computed {:#010x}", m5::m5_checksum(&b));
-    } else if b.len() == m6m::C78_LEN && b.starts_with(b"FUJITSU!") {
-        println!("Type : M6M (C78FRM.bin)");
-    } else if b.len() == m6m::C78_S3_OFF + m6m::C78_LEN && b.starts_with(b"SIGMA.CODP2M") {
+    } else if let Some(model) = CameraModel::from_c78_bytes(&b) {
+        println!("Type : {} M6M ({})", model.name(), model.m6m_filename());
+    } else if let Some(model) = CameraModel::from_pkg_bytes(&b).filter(|m| b.len() == m.pkg_len()) {
         let field = |o: usize| String::from_utf8_lossy(&b[o..o + 16]).trim_end_matches('\0').to_owned();
-        println!("Type : DP2M updater package\nVer  : {} ({})", field(0x10), field(0x50));
+        println!("Type : {} updater package\nVer  : {} ({})", model.name(), field(0x10), field(0x50));
     } else if b.len() >= 32 && b.starts_with(b"D2AP") {
         let u32be = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
         println!(
@@ -232,13 +249,15 @@ fn sim(root: &Path, args: &[String]) -> Result<(), String> {
 
     let html_path = root.join("web/index.html");
     let wasm_path = root.join("target/wasm32-unknown-unknown/release/dp2m_web.wasm");
-    let c78_path = from.join("C78FRM.bin");
+    let model = detect_out_model(&from)?;
+    let c78_path = from.join(model.m6m_filename());
     let firm_path = from.join("Firm.bin");
     let doom_path = from.join("DOOM.BIN");
     let wad_path = a.path("--wad").unwrap_or_else(|| from.join("DOOM1.WAD"));
     if !c78_path.is_file() || !firm_path.is_file() {
         return Err(format!(
-            "missing C78FRM.bin or Firm.bin in {} (run `dp2m build` first)",
+            "missing {} or Firm.bin in {} (run `dp2m build` first)",
+            model.m6m_filename(),
             from.display()
         ));
     }
@@ -278,7 +297,7 @@ fn sim(root: &Path, args: &[String]) -> Result<(), String> {
             let (code, ctype, body) = match path {
                 "/" | "/index.html" => serve(&html_p, "text/html; charset=utf-8", b"missing index.html"),
                 "/dp2m_web.wasm" => serve(&wasm_p, "application/wasm", b"missing wasm"),
-                "/C78FRM.bin" => serve(&c78_p, "application/octet-stream", b"missing C78FRM.bin"),
+                "/C77FRM.bin" | "/C78FRM.bin" | "/C79FRM.bin" => serve(&c78_p, "application/octet-stream", b"missing M6M image"),
                 "/Firm.bin" => serve(&firm_p, "application/octet-stream", b"missing Firm.bin"),
                 "/DOOM.BIN" => serve(&doom_p, "application/octet-stream", b"missing DOOM.BIN"),
                 "/DOOM1.WAD" => serve(&wad_p, "application/octet-stream", b"missing DOOM1.WAD"),
@@ -326,7 +345,11 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
     let cfg = load_config(a.path("--config").as_deref(), root)?;
     let pkg_path = match a.positional.first() {
         Some(p) => PathBuf::from(p),
-        None => output_dir(root, None, &cfg).join(package::file_name(&cfg)?),
+        None => {
+            let dir = output_dir(root, None, &cfg);
+            let model = detect_out_model(&dir)?;
+            dir.join(package::file_name(model, &cfg)?)
+        }
     };
 
     let pkg = read(&pkg_path)?;
@@ -338,10 +361,12 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let watch_text = a.has("--watch-text");
     if watch_text {
-        cam.cpu_mut().set_write_watch(Some((0xA000_0000, 0xA017_9000)));
+        let code_end = cam.model().code_end();
+        cam.cpu_mut().set_write_watch(Some((0xA000_0000, code_end)));
     }
 
     let report = |label: &str, insns: u64, cam: &mut Camera| {
+        let st = cam.model().stock();
         let fb = cam.render_lcd();
         let mut sum = [0u64; 3];
         for px in fb.as_chunks::<4>().0 {
@@ -354,9 +379,9 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
             .iter()
             .filter(|&&b| b != 0)
             .count();
-        let av_idx = cam.cpu().r16_be(0xA07D_D6E0);
-        let tv_idx = cam.cpu().r16_be(0xA07D_D6E4);
-        let sv_q16 = cam.cpu().r32_be(0xA080_0908) as i32;
+        let av_idx = cam.cpu().r16_be(st.ae_out_av_idx);
+        let tv_idx = cam.cpu().r16_be(st.ae_out_tv_idx);
+        let sv_q16 = cam.cpu().r32_be(st.ae_state + 0x10) as i32;
         println!(
             "{label:<16} scr={:#04x} pb={} expo={} cm={:<2} av={:<2} tv={:<2} sv={:+.2} caps={} osd_nz={:<6} rgb=({:.1},{:.1},{:.1}) insns={insns}",
             cam.screen_id(),
@@ -576,19 +601,21 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         "nvram" => {
             let a = Args::parse(rest, &["--window", "--block", "--len", "--offset"], &[])?;
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
+            let st = ctx.img.stock();
             let (lo, hi) = if let Some(w) = a.value("--window") {
                 let (a_s, b_s) = w.split_once(':').ok_or("expected LO:HI for --window")?;
                 (parse_u32_auto(a_s)?, parse_u32_auto(b_s)?)
             } else {
-                (0xA093_9600, 0xA093_9B00)
+                let base = st.nv_block & !0xFF;
+                (base, base + 0x500)
             };
-            let block = a.value("--block").map_or(Ok(stock::NV_BLOCK), parse_u32_auto)?;
+            let block = a.value("--block").map_or(Ok(st.nv_block), parse_u32_auto)?;
             let len = a.value("--len").map_or(Ok(stock::NV_LEN), |v| parse_u32_auto(v).map(|x| x as usize))?;
             let offsets: Vec<u32> = a.values("--offset").map(parse_u32_auto).collect::<Result<_, _>>()?;
             let idx = XrefIndex::build(&ctx.img);
             let (acc, calls) = xref::nvram_scan(&ctx.img, lo, hi, &idx, 48);
             eprintln!("{} accesses, {} calls", acc.len(), calls.len());
-            for line in xref::nvram_report(&ctx.img, &acc, &calls, block, len, stock::NV_DEFAULTS, &offsets) {
+            for line in xref::nvram_report(&ctx.img, &acc, &calls, block, len, st.nv_defaults, &offsets) {
                 println!("{line}");
             }
         }

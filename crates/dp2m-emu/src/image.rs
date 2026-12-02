@@ -1,36 +1,201 @@
-//! DP2M firmware containers, ELF/symbol helpers, and PNG output for verifier artifacts.
+//! Merrill firmware containers (DP1M / DP2M / DP3M), ELF/symbol helpers, and PNG output.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-pub const PKG_MAGIC: &[u8] = b"SIGMA.CODP2M";
+use crate::stock::{self, StockMap};
+
 pub const C78_MAGIC: &[u8] = b"FUJITSU!";
-pub const C78_OFF: usize = 0x010A_4100;
 pub const C78_LEN: usize = 0x0082_0000;
+pub const S2_LEN: usize = 0x0088_4080;
 pub const IPL_LEN: usize = 0x0002_0000;
 pub const BASE: u32 = 0xA000_0000;
 pub const S3_LEN: usize = 0x0080_0000;
 pub const END: u32 = BASE + S3_LEN as u32;
-pub const CODE_END: u32 = 0xA017_9000; // Spartan-6 bitstream starts here
-pub const FPGA: (u32, u32) = (0xA017_9000, 0xA023_D35A);
-pub const BSS: u32 = 0xA07F_BC1C;
 pub const SDRAM_END: u32 = 0xB000_0000;
 
 pub const VERSION_FIELDS: [usize; 3] = [0x10, 0x30, 0x40];
 
+/// Spartan-6 FPGA sync word (`0xAA99_5566`) inside S3 (never modified by payload).
+const FPGA_SYNC_WORD: [u8; 4] = [0xAA, 0x99, 0x55, 0x66];
+const FPGA_SYNC_OFF_DP1M: usize = 0x0017_91F4;
+const FPGA_SYNC_OFF_DP2M: usize = 0x0017_9010;
+const FPGA_SYNC_OFF_DP3M: usize = 0x0017_95D0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CameraModel {
+    Dp1m,
+    Dp2m,
+    Dp3m,
+}
+
+impl CameraModel {
+    pub const ALL: [Self; 3] = [Self::Dp1m, Self::Dp2m, Self::Dp3m];
+
+    pub fn from_pkg_bytes(raw: &[u8]) -> Option<Self> {
+        if raw.starts_with(b"SIGMA.CODP1M") {
+            Some(Self::Dp1m)
+        } else if raw.starts_with(b"SIGMA.CODP2M") {
+            Some(Self::Dp2m)
+        } else if raw.starts_with(b"SIGMA.CODP3M") {
+            Some(Self::Dp3m)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_s3_bytes(s3: &[u8]) -> Option<Self> {
+        if s3.len() < S3_LEN {
+            return None;
+        }
+        if s3[FPGA_SYNC_OFF_DP1M..FPGA_SYNC_OFF_DP1M + 4] == FPGA_SYNC_WORD {
+            Some(Self::Dp1m)
+        } else if s3[FPGA_SYNC_OFF_DP2M..FPGA_SYNC_OFF_DP2M + 4] == FPGA_SYNC_WORD {
+            Some(Self::Dp2m)
+        } else if s3[FPGA_SYNC_OFF_DP3M..FPGA_SYNC_OFF_DP3M + 4] == FPGA_SYNC_WORD {
+            Some(Self::Dp3m)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_c78_bytes(c78: &[u8]) -> Option<Self> {
+        if c78.len() != C78_LEN || !c78.starts_with(C78_MAGIC) {
+            return None;
+        }
+        Self::from_s3_bytes(&c78[IPL_LEN..IPL_LEN + S3_LEN])
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Dp1m => "DP1M",
+            Self::Dp2m => "DP2M",
+            Self::Dp3m => "DP3M",
+        }
+    }
+
+    pub const fn pkg_magic(self) -> &'static [u8] {
+        match self {
+            Self::Dp1m => b"SIGMA.CODP1M",
+            Self::Dp2m => b"SIGMA.CODP2M",
+            Self::Dp3m => b"SIGMA.CODP3M",
+        }
+    }
+
+    pub const fn pkg_prefix(self) -> &'static str {
+        match self {
+            Self::Dp1m => "DP1MV",
+            Self::Dp2m => "DP2MV",
+            Self::Dp3m => "DP3MV",
+        }
+    }
+
+    pub const fn m6m_filename(self) -> &'static str {
+        match self {
+            Self::Dp1m => "C77FRM.bin",
+            Self::Dp2m => "C78FRM.bin",
+            Self::Dp3m => "C79FRM.bin",
+        }
+    }
+
+    pub const fn s1_len(self) -> usize {
+        match self {
+            Self::Dp1m => 0x0092_0000,
+            Self::Dp2m | Self::Dp3m => 0x0082_0000,
+        }
+    }
+
+    pub const fn s2_off(self) -> usize {
+        0x80 + self.s1_len()
+    }
+
+    pub const fn s3_off(self) -> usize {
+        self.s2_off() + S2_LEN
+    }
+
+    pub const fn pkg_len(self) -> usize {
+        self.s3_off() + C78_LEN
+    }
+
+    pub const fn model_name(self) -> &'static str {
+        match self {
+            Self::Dp1m => "SIGMA DP1 Merrill",
+            Self::Dp2m => "SIGMA DP2 Merrill",
+            Self::Dp3m => "SIGMA DP3 Merrill",
+        }
+    }
+
+    pub const fn stock_version(self) -> (u8, u8) {
+        match self {
+            Self::Dp1m => (1, 4),
+            Self::Dp2m => (1, 5),
+            Self::Dp3m => (1, 2),
+        }
+    }
+
+    pub const fn fpga(self) -> (u32, u32) {
+        match self {
+            Self::Dp1m => (0xA017_91E4, 0xA023_D53E),
+            Self::Dp2m => (0xA017_9000, 0xA023_D35A),
+            Self::Dp3m => (0xA017_95C0, 0xA023_D91A),
+        }
+    }
+
+    pub const fn code_end(self) -> u32 {
+        self.fpga().0
+    }
+
+    pub const fn bss(self) -> u32 {
+        match self {
+            Self::Dp1m => 0xA07F_C36C,
+            Self::Dp2m => 0xA07F_BC1C,
+            Self::Dp3m => 0xA07F_C74C,
+        }
+    }
+
+    pub const fn bss_end(self) -> u32 {
+        match self {
+            Self::Dp1m => 0xA0A1_FA00,
+            Self::Dp2m => 0xA0A1_F398,
+            Self::Dp3m => 0xA0A2_2020,
+        }
+    }
+
+    pub const fn stock(self) -> &'static StockMap {
+        stock::for_model(self)
+    }
+}
+
+impl std::fmt::Display for CameraModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 #[derive(Clone)]
 pub struct Package {
+    pub model: CameraModel,
     pub raw: Vec<u8>,
 }
 
 impl Package {
     pub fn from_bytes(raw: Vec<u8>) -> Result<Self, String> {
-        if !raw.starts_with(PKG_MAGIC) || raw.len() < C78_OFF + C78_LEN {
-            return Err("not a DP2M updater package".into());
+        let model = CameraModel::from_pkg_bytes(&raw)
+            .ok_or_else(|| "not a Merrill (DP1M/DP2M/DP3M) updater package".to_owned())?;
+        if raw.len() < model.pkg_len() {
+            return Err(format!("truncated {} updater package", model.name()));
         }
-        Ok(Self { raw })
+        let s3_off = u32::from_le_bytes(raw[0x64..0x68].try_into().unwrap()) as usize;
+        if s3_off != model.s3_off() {
+            return Err(format!(
+                "unexpected {} package S3 offset {s3_off:#x} (expected {:#x})",
+                model.name(),
+                model.s3_off()
+            ));
+        }
+        Ok(Self { model, raw })
     }
 
     pub fn field(&self, off: usize, n: usize) -> String {
@@ -62,8 +227,8 @@ impl Package {
     pub fn segments(&self) -> [(&'static str, usize, usize); 4] {
         [
             ("header", 0, 0x80),
-            ("bridge", 0x80, 0x0082_0000),
-            ("m5", 0x0082_0080, 0x0088_4080),
+            ("bridge", 0x80, self.model.s1_len()),
+            ("m5", self.model.s2_off(), S2_LEN),
             ("m6m", self.c78_off(), C78_LEN),
         ]
     }
@@ -76,6 +241,7 @@ impl Package {
 
 #[derive(Clone)]
 pub struct Image {
+    pub model: CameraModel,
     pub c78: Vec<u8>,
     pub pkg: Option<Package>,
 }
@@ -87,15 +253,35 @@ impl Image {
     }
 
     pub fn from_bytes(raw: Vec<u8>) -> Result<Self, String> {
-        if raw.starts_with(PKG_MAGIC) {
+        if CameraModel::from_pkg_bytes(&raw).is_some() {
             let pkg = Package::from_bytes(raw)?;
+            let model = pkg.model;
             let c78 = pkg.segment("m6m").to_vec();
-            return Ok(Self { c78, pkg: Some(pkg) });
+            return Ok(Self { model, c78, pkg: Some(pkg) });
         }
-        if raw.len() != C78_LEN || !raw.starts_with(C78_MAGIC) {
-            return Err("not a DP2M package or C78FRM.bin".into());
-        }
-        Ok(Self { c78: raw, pkg: None })
+        let model = CameraModel::from_c78_bytes(&raw)
+            .ok_or_else(|| "not a Merrill package or C77/C78/C79FRM.bin".to_owned())?;
+        Ok(Self { model, c78: raw, pkg: None })
+    }
+
+    #[inline]
+    pub const fn stock(&self) -> &'static StockMap {
+        self.model.stock()
+    }
+
+    #[inline]
+    pub const fn fpga(&self) -> (u32, u32) {
+        self.model.fpga()
+    }
+
+    #[inline]
+    pub const fn code_end(&self) -> u32 {
+        self.model.code_end()
+    }
+
+    #[inline]
+    pub const fn bss(&self) -> u32 {
+        self.model.bss()
     }
 
     #[inline]

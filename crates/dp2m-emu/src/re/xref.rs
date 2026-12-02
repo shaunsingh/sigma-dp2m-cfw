@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::image::{BASE, CODE_END, END, FPGA, Image, SDRAM_END};
+use crate::image::{BASE, END, Image, SDRAM_END};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RefKind {
@@ -48,13 +48,16 @@ pub struct Xref {
 
 pub struct XrefIndex {
     by_val: Vec<Xref>,
+    code_end: u32,
 }
 
 impl XrefIndex {
     /// Builds full S3 reference index in a single linear pass (~15 ms in release).
     pub fn build(img: &Image) -> Self {
         let s3 = img.s3();
-        let code_len = (CODE_END - BASE) as usize;
+        let code_end = img.code_end();
+        let fpga = img.fpga();
+        let code_len = (code_end - BASE) as usize;
         let mut refs = Vec::with_capacity(600_000);
 
         let rd32 = |va: u32| -> Option<u32> {
@@ -137,7 +140,7 @@ impl XrefIndex {
         // SDRAM pointer words outside FPGA bitstream
         for i in 0..(s3.len() / 4) {
             let va = BASE + (i * 4) as u32;
-            if (FPGA.0..FPGA.1).contains(&va) {
+            if (fpga.0..fpga.1).contains(&va) {
                 continue;
             }
             let w = u32::from_be_bytes(s3[i * 4..i * 4 + 4].try_into().unwrap());
@@ -146,7 +149,7 @@ impl XrefIndex {
             }
         }
         // Halfword-aligned SDRAM pointers past FPGA bitstream
-        let start_w2 = ((FPGA.1 - BASE) as usize).max(2);
+        let start_w2 = ((fpga.1 - BASE) as usize).max(2);
         let mut o = start_w2 | 2;
         while o + 4 <= s3.len() {
             let w = u32::from_be_bytes(s3[o..o + 4].try_into().unwrap());
@@ -158,7 +161,7 @@ impl XrefIndex {
         }
 
         refs.sort_unstable_by_key(|r| (r.val, r.src));
-        Self { by_val: refs }
+        Self { by_val: refs, code_end }
     }
 
     pub fn refs(&self, value: u32, filter: Option<&[RefKind]>) -> Vec<Xref> {
@@ -208,7 +211,7 @@ impl XrefIndex {
         let mut out: Vec<Xref> = self.by_val[lo..]
             .iter()
             .take_while(|r| r.val < hi_val)
-            .filter(|r| r.kind == RefKind::Tlit && (BASE..CODE_END).contains(&r.src))
+            .filter(|r| r.kind == RefKind::Tlit && (BASE..self.code_end).contains(&r.src))
             .copied()
             .collect();
         out.sort_by_key(|r| r.src);
@@ -246,6 +249,7 @@ pub struct NvCall {
 
 /// Thumb register-tracking NVRAM coverage scanner.
 pub fn nvram_scan(img: &Image, lo: u32, hi: u32, idx: &XrefIndex, maxn: usize) -> (Vec<NvAccess>, Vec<NvCall>) {
+    let code_end = img.code_end();
     let mut acc = Vec::new();
     let mut calls = Vec::new();
     let win = |v: Option<u32>| v.is_some_and(|x| (lo..hi).contains(&x));
@@ -257,7 +261,7 @@ pub fn nvram_scan(img: &Image, lo: u32, hi: u32, idx: &XrefIndex, maxn: usize) -
 
         let mut va = seed.src + 2;
         for _ in 0..maxn {
-            if va >= CODE_END || !regs.iter().any(|&v| win(v)) {
+            if va >= code_end || !regs.iter().any(|&v| win(v)) {
                 break;
             }
             let op = img.u16(va) as u32;
@@ -433,7 +437,7 @@ pub fn nvram_scan(img: &Image, lo: u32, hi: u32, idx: &XrefIndex, maxn: usize) -
                     let sub = (op >> 11) & 3;
                     if sub == 0 {
                         break; // unconditional b
-                    } else if sub == 2 && va + 2 < CODE_END {
+                    } else if sub == 2 && va + 2 < code_end {
                         let lo_h = img.u16(va + 2) as u32;
                         if (lo_h & 0xE800) == 0xE800 {
                             calls.push(NvCall {

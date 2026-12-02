@@ -2,53 +2,40 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::arm9::{Cpu, HookAction, SDRAM_BASE};
+use crate::image::CameraModel;
 
 use super::isp::{wb_q7_matrix, ycbcr_to_rgb};
 use super::{
     CaptureFrame, HEAP_HI, HEAP_LO, HeapBlock, HwState, LCD_H, LCD_W, LV_H, OpenSdFile,
     PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name,
 };
-use crate::stock::{
-    ACCEL_X, ACCEL_Y, AE_SENSOR_EV100, B2Y_SET_CHROMA, B2Y_SET_GAMMA, B2Y_SET_MAT, B2Y_SET_MCAS,
-    B2Y_SET_MONO, B2Y_SET_SHARP_LUT, CALLOC, DCF_COUNT_IMAGES, DCF_DIR_COUNTS, DCF_GET_CUR, DCF_GET_ENTRY,
-    DCF_GET_FILE_INFO, DCF_GET_TOTAL, DCF_READ_JPEG_EXIF, DCF_READ_X3F_EXIF, DCF_SCAN_READY,
-    DCF_SET_CUR, DCF_STEP_NEXT, DCF_STEP_PREV, DCF_SYNC_CUR, DIAG_LOG_A, DIAG_LOG_B, DLY_TSK,
-    DMA_2D_COPY, DMA_2D_COPY_MODE, DMA_MEM_COPY, DMA_RECT_FILL, FREE, GET_LV_CC7, GET_LV_CCN,
-    GET_MPF, GET_MPL, GET_PRI, GET_TID, GET_TIM, LIBC_AEABI_MEMCLR, LIBC_AEABI_MEMCLR4,
-    LIBC_AEABI_MEMMOVE, LIBC_AEABI_MEMSET, LIBC_MEMCPY, LIBC_MEMSET, LV_ACTIVE, MALLOC, MDF_CLOSE,
-    MDF_FSTAT, MDF_LSEEK, MDF_OPEN, MDF_READ, NOR_READ, NOR_WRITE, NV_BUSY, NV_SYNC, PB_DEC_INIT,
-    PB_DECODE_RESAMPLE, PB_HW_JPEG_DEC, PB_IIP_HIST, PB_OPEN_IMAGE_A, PB_OPEN_IMAGE_B,
-    PB_OPEN_JPEG_A, PB_OPEN_JPEG_B, PB_SELECT_VBUF, PB_STEP_OR_CUR, PB_VBUF_DEFAULT_VA, PB_VBUFS,
-    PB_YCBCR_TO_RGB_PLANAR, PGET_MPF, PGET_MPL, POL_FLG, PRCV_MBX, RCV_MBX, REALLOC, REC_COUNTER_GET,
-    REC_COUNTER_SET, REF_ALM, REF_CYC, REF_FLG, REF_MBX, REF_MPF, REF_MPL, REF_SEM, REF_SYS,
-    REF_TSK, REL_MPF, REL_MPL, SCREEN_POST_MBOX, SCREEN_POST_RET, SD_FREE_SPACE, SD_MOUNT_STATUS,
-    SND_MBX, STA_CYC, STP_CYC, TGET_MPF, TRCV_MBX, UITRON, WAI_FLG,
-};
+use crate::stock::{PB_VBUF_DEFAULT_VA, PB_VBUFS, StockMap, UITRON};
 
-pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
+pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model: CameraModel) {
+    let sm = model.stock();
     cpu.stub_range(UITRON.0, 0xA00B_8000, Some(0));
-    install_kernel_hooks(cpu, hw);
-    cpu.stub(DIAG_LOG_A, Some(0));
-    cpu.stub(DIAG_LOG_B, Some(0));
+    install_kernel_hooks(cpu, hw, sm);
+    cpu.stub(sm.diag_log_a, Some(0));
+    cpu.stub(sm.diag_log_b, Some(0));
 
-    for &(va, ret_r0) in &[(LIBC_MEMCPY, true), (LIBC_AEABI_MEMMOVE, false)] {
+    for &(va, ret_r0) in &[(sm.libc_memcpy, true), (sm.libc_aeabi_memmove, false)] {
         cpu.add_hook(va, move |c| {
             let (dst, src, len) = (c.r[0], c.r[1], c.r[2] as usize);
             c.copy_within_bytes(dst, src, len);
             HookAction::Return(if ret_r0 { Some(dst) } else { None })
         });
     }
-    cpu.add_hook(LIBC_MEMSET, |c| {
+    cpu.add_hook(sm.libc_memset, |c| {
         let (dst, val, len) = (c.r[0], c.r[1] as u8, c.r[2] as usize);
         c.fill_bytes(dst, val, len);
         HookAction::Return(Some(dst))
     });
-    cpu.add_hook(LIBC_AEABI_MEMSET, |c| {
+    cpu.add_hook(sm.libc_aeabi_memset, |c| {
         let (dst, len, val) = (c.r[0], c.r[1] as usize, c.r[2] as u8);
         c.fill_bytes(dst, val, len);
         HookAction::Return(None)
     });
-    for &va in &[LIBC_AEABI_MEMCLR, LIBC_AEABI_MEMCLR4] {
+    for &va in &[sm.libc_aeabi_memclr, sm.libc_aeabi_memclr4] {
         cpu.add_hook(va, |c| {
             let (dst, len) = (c.r[0], c.r[1] as usize);
             c.fill_bytes(dst, 0, len);
@@ -57,7 +44,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
 
     // Milbeaut 2D DMA rectangular fill: (mode=r0, fill=r1, stride=r2, dst=r3, [sp]=w_bytes, [sp+4]=rows)
-    cpu.add_hook(DMA_RECT_FILL, |c| {
+    cpu.add_hook(sm.dma_rect_fill, |c| {
         let fill = c.r[1] as u8;
         let stride = c.r[2];
         let dst = c.r[3];
@@ -75,7 +62,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     });
 
     // Milbeaut 2D DMA copy with mode arg: (mode=r0, src=r1, src_stride=r2, dst_stride=r3, [sp]=dst, [sp+4]=w_bytes, [sp+8]=rows)
-    cpu.add_hook(DMA_2D_COPY_MODE, |c| {
+    cpu.add_hook(sm.dma_2d_copy_mode, |c| {
         let src = c.r[1];
         let src_stride = c.r[2];
         let dst_stride = c.r[3];
@@ -88,7 +75,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     });
 
     // Milbeaut 2D DMA block copy: (src=r0, src_stride=r1, dst_stride=r2, dst=r3, [sp]=w_bytes, [sp+4]=rows)
-    cpu.add_hook(DMA_2D_COPY, |c| {
+    cpu.add_hook(sm.dma_2d_copy, |c| {
         let src = c.r[0];
         let src_stride = c.r[1];
         let dst_stride = c.r[2];
@@ -101,20 +88,20 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     });
 
     // Milbeaut 1D DMA copy: (dst=r0, src=r1, len=r2)
-    cpu.add_hook(DMA_MEM_COPY, |c| {
+    cpu.add_hook(sm.dma_mem_copy, |c| {
         let (dst, src, len) = (c.r[0], c.r[1], c.r[2] as usize);
         c.copy_within_bytes(dst, src, len);
         HookAction::Return(Some(0))
     });
 
-    cpu.stub(REC_COUNTER_SET, None);
-    cpu.stub(REC_COUNTER_GET, Some(0));
-    cpu.stub(NV_SYNC, None);
-    cpu.stub(NV_BUSY, Some(0));
+    cpu.stub(sm.rec_counter_set, None);
+    cpu.stub(sm.rec_counter_get, Some(0));
+    cpu.stub(sm.nv_sync, None);
+    cpu.stub(sm.nv_busy, Some(0));
 
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(NOR_READ, move |c| {
+        cpu.add_hook(sm.nor_read, move |c| {
             let off = c.r[0] as usize;
             let n = c.r[1] as usize;
             let buf = c.r[2];
@@ -128,7 +115,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(NOR_WRITE, move |c| {
+        cpu.add_hook(sm.nor_write, move |c| {
             let off = c.r[0] as usize;
             let n = c.r[1] as usize;
             let buf = c.r[2];
@@ -143,7 +130,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
 
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(MALLOC, move |c| {
+        cpu.add_hook(sm.malloc, move |c| {
             let Some(sz) = heap_size(c.r[0]) else {
                 return HookAction::Return(Some(0));
             };
@@ -152,7 +139,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(CALLOC, move |c| {
+        cpu.add_hook(sm.calloc, move |c| {
             let Some(sz) = c.r[0].checked_mul(c.r[1]).and_then(heap_size) else {
                 return HookAction::Return(Some(0));
             };
@@ -165,14 +152,14 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(FREE, move |c| {
+        cpu.add_hook(sm.free, move |c| {
             heap_free(&mut st.borrow_mut(), c.r[0]);
             HookAction::Return(Some(0))
         });
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(REALLOC, move |c| {
+        cpu.add_hook(sm.realloc, move |c| {
             let ptr = c.r[0];
             let new_sz = c.r[1];
             if ptr == 0 {
@@ -210,37 +197,37 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     // At 0xA0042B4E, r6/r5 are the event type/value and r7 is the return code.
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(SCREEN_POST_MBOX, move |c| {
+        cpu.add_hook(sm.screen_post_mbox, move |c| {
             st.borrow_mut().events.push_back((c.r[6], c.r[5]));
             c.r[7] = 0;
-            HookAction::Jump(SCREEN_POST_RET | 1)
+            HookAction::Jump(sm.screen_post_ret | 1)
         });
     }
 
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(AE_SENSOR_EV100, move |_| {
+        cpu.add_hook(sm.ae_sensor_ev100, move |_| {
             HookAction::Return(Some(st.borrow().scene_ev100_q16 as u32))
         });
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(LV_ACTIVE, move |_| HookAction::Return(Some(st.borrow().lv_active as u32)));
+        cpu.add_hook(sm.lv_active, move |_| HookAction::Return(Some(st.borrow().lv_active as u32)));
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(ACCEL_X, move |_| HookAction::Return(Some((st.borrow().accel_x as u8) as u32)));
+        cpu.add_hook(sm.accel_x, move |_| HookAction::Return(Some((st.borrow().accel_x as u8) as u32)));
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(ACCEL_Y, move |_| HookAction::Return(Some((st.borrow().accel_y as u8) as u32)));
+        cpu.add_hook(sm.accel_y, move |_| HookAction::Return(Some((st.borrow().accel_y as u8) as u32)));
     }
 
     // Firmware reads signed Q7 coefficients at offsets +10..+27 of the returned CC packet.
-    for &va in &[GET_LV_CC7, GET_LV_CCN] {
-        cpu.add_hook(va, |c| {
+    for &va in &[sm.get_lv_cc7, sm.get_lv_ccn] {
+        cpu.add_hook(va, move |c| {
             let dst = c.r[0];
-            let wb = wb_q7_matrix(c);
+            let wb = wb_q7_matrix(c, sm);
             let mut buf = [0u8; 28];
             for (k, &v) in wb.iter().enumerate() {
                 let raw = ((v as i16) as u16) & 0x0FFF;
@@ -253,7 +240,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
 
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(B2Y_SET_MAT, move |c| {
+        cpu.add_hook(sm.b2y_set_mat, move |c| {
             let ptr = c.r[0];
             let mut m = [0i32; 9];
             for (i, slot) in m.iter_mut().enumerate() {
@@ -270,7 +257,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(B2Y_SET_MCAS, move |c| {
+        cpu.add_hook(sm.b2y_set_mcas, move |c| {
             let en = c.r[0] != 0;
             let ptr = c.r[1];
             let mut s = st.borrow_mut();
@@ -288,7 +275,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(B2Y_SET_MONO, move |c| {
+        cpu.add_hook(sm.b2y_set_mono, move |c| {
             let ptr = c.r[0];
             let mut s = st.borrow_mut();
             s.b2y_mono_en = c.r8(ptr + 1) != 0;
@@ -299,16 +286,16 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(B2Y_SET_CHROMA, move |c| {
+        cpu.add_hook(sm.b2y_set_chroma, move |c| {
             let ptr = c.r[0];
             st.borrow_mut().b2y_chroma_gain = c.r8(ptr + 0x11);
             HookAction::Return(Some(0))
         });
     }
-    cpu.stub(B2Y_SET_SHARP_LUT, Some(0));
+    cpu.stub(sm.b2y_set_sharp_lut, Some(0));
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(B2Y_SET_GAMMA, move |c| {
+        cpu.add_hook(sm.b2y_set_gamma, move |c| {
             let lut_ptr = c.r[1];
             let sz = c.r[2] as usize;
             if sz >= 1024 {
@@ -320,7 +307,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
 
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(PB_SELECT_VBUF, move |c| {
+        cpu.add_hook(sm.pb_select_vbuf, move |c| {
             let mask = c.r[0];
             let va = if mask.is_power_of_two() && mask <= 8 {
                 PB_VBUFS[mask.trailing_zeros() as usize]
@@ -331,12 +318,12 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
             HookAction::Return(Some(0))
         });
     }
-    cpu.stub(PB_DEC_INIT, Some(1));
-    cpu.stub(PB_HW_JPEG_DEC, Some(0));
-    cpu.stub(SD_MOUNT_STATUS, Some(3));
-    cpu.stub(DCF_SCAN_READY, Some(1));
-    cpu.stub(DCF_SYNC_CUR, Some(0));
-    cpu.add_hook(SD_FREE_SPACE, |c| {
+    cpu.stub(sm.pb_dec_init, Some(1));
+    cpu.stub(sm.pb_hw_jpeg_dec, Some(0));
+    cpu.stub(sm.sd_mount_status, Some(3));
+    cpu.stub(sm.dcf_scan_ready, Some(1));
+    cpu.stub(sm.dcf_sync_cur, Some(0));
+    cpu.add_hook(sm.sd_free_space, |c| {
         if c.r[0] >= SDRAM_BASE {
             c.w32(c.r[0], 999);
         }
@@ -345,15 +332,15 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
         }
         HookAction::Return(Some(0))
     });
-    for &va in &[DCF_COUNT_IMAGES, DCF_GET_TOTAL] {
+    for &va in &[sm.dcf_count_images, sm.dcf_get_total] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             let n = st.borrow().captures.len() as u32;
-            c.w32(DCF_DIR_COUNTS, n);
+            c.w32(sm.dcf_dir_counts, n);
             HookAction::Return(Some(n))
         });
     }
-    for (va, mode) in [(PB_STEP_OR_CUR, None), (DCF_STEP_NEXT, Some(1)), (DCF_STEP_PREV, Some(2))] {
+    for (va, mode) in [(sm.pb_step_or_cur, None), (sm.dcf_step_next, Some(1)), (sm.dcf_step_prev, Some(2))] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             let mut s = st.borrow_mut();
@@ -372,7 +359,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(DCF_GET_FILE_INFO, move |c| {
+        cpu.add_hook(sm.dcf_get_file_info, move |c| {
             let idx = c.r[0] as usize;
             let p_dir = c.r[1];
             let p_fnum = c.r[2];
@@ -402,7 +389,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
             HookAction::Return(Some(0))
         });
     }
-    for &va in &[DCF_READ_JPEG_EXIF, DCF_READ_X3F_EXIF] {
+    for &va in &[sm.dcf_read_jpeg_exif, sm.dcf_read_x3f_exif] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             let idx = c.r[0] as usize;
@@ -413,7 +400,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
                 return HookAction::Return(Some((-1i32) as u32));
             };
             if exif_main >= SDRAM_BASE {
-                populate_exif_main(c, exif_main, idx as u16, cap);
+                populate_exif_main(c, exif_main, idx as u16, cap, model);
             }
             if exif_ext >= SDRAM_BASE {
                 populate_exif_ext(c, exif_ext, idx);
@@ -423,7 +410,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(DCF_GET_CUR, move |_| {
+        cpu.add_hook(sm.dcf_get_cur, move |_| {
             let s = st.borrow();
             let cur = if s.captures.is_empty() {
                 0
@@ -435,7 +422,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(DCF_SET_CUR, move |c| {
+        cpu.add_hook(sm.dcf_set_cur, move |c| {
             let req = c.r[0] as usize;
             let mut s = st.borrow_mut();
             if req >= 1 && req <= s.captures.len() {
@@ -448,7 +435,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(DCF_GET_ENTRY, move |c| {
+        cpu.add_hook(sm.dcf_get_entry, move |c| {
             let idx = c.r[0] as usize;
             let out = c.r[1];
             if out >= SDRAM_BASE {
@@ -467,7 +454,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
         });
     }
 
-    for &va in &[PB_OPEN_JPEG_A, PB_OPEN_JPEG_B, PB_OPEN_IMAGE_A, PB_OPEN_IMAGE_B] {
+    for &va in &[sm.pb_open_jpeg_a, sm.pb_open_jpeg_b, sm.pb_open_image_a, sm.pb_open_image_b] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             let idx = c.r[0] as usize;
@@ -503,7 +490,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
                 c.w8(dec_ctx + 0x29, 1);
             }
             if exif_main >= SDRAM_BASE {
-                populate_exif_main(c, exif_main, idx as u16, cap);
+                populate_exif_main(c, exif_main, idx as u16, cap, model);
             }
             if exif_ext >= SDRAM_BASE {
                 populate_exif_ext(c, exif_ext, idx);
@@ -514,7 +501,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
 
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(PB_DECODE_RESAMPLE, move |c| {
+        cpu.add_hook(sm.pb_decode_resample, move |c| {
             let dst_va = c.r[1];
             let dst_w = c.r[2] as usize;
             let dst_h = c.r[3] as usize;
@@ -613,7 +600,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
 
     // Milbeaut IIP YCbCr420 -> planar RGB888 converter (`0xA0054AB2`) for SCREEN_PB R/G/B histograms
-    cpu.add_hook(PB_YCBCR_TO_RGB_PLANAR, |c| {
+    cpu.add_hook(sm.pb_ycbcr_to_rgb_planar, |c| {
         let y_va = c.r[0];
         let cb_va = c.r[1];
         let cr_va = c.r[2];
@@ -659,7 +646,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     });
 
     // Milbeaut IIP 256-bin byte-plane histogram engine (`0xA004A7AC` -> `0xA00B1D60`)
-    cpu.add_hook(PB_IIP_HIST, |c| {
+    cpu.add_hook(sm.pb_iip_hist, |c| {
         let src_va = c.r[0];
         let w = c.r[1] as usize;
         let h = c.r[2] as usize;
@@ -692,7 +679,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
         HookAction::Return(Some(0))
     });
 
-    install_mdf_hooks(cpu, hw);
+    install_mdf_hooks(cpu, hw, sm);
 }
 
 fn read_cstr_sdram(c: &Cpu, va: u32, max_len: usize) -> Option<String> {
@@ -706,10 +693,10 @@ fn read_cstr_sdram(c: &Cpu, va: u32, max_len: usize) -> Option<String> {
     std::str::from_utf8(&slice[..nul]).ok().map(str::to_owned)
 }
 
-fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
+fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static StockMap) {
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(MDF_OPEN, move |c| {
+        cpu.add_hook(sm.mdf_open, move |c| {
             let Some(raw_path) = read_cstr_sdram(c, c.r[0], 128) else {
                 return HookAction::Return(Some(-1i32 as u32));
             };
@@ -727,7 +714,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(MDF_CLOSE, move |c| {
+        cpu.add_hook(sm.mdf_close, move |c| {
             let fd = c.r[0] as i32;
             let mut s = st.borrow_mut();
             let idx = (fd - 3) as usize;
@@ -740,7 +727,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(MDF_READ, move |c| {
+        cpu.add_hook(sm.mdf_read, move |c| {
             let fd = c.r[0] as i32;
             let dst = c.r[1];
             let req = c.r[2] as usize;
@@ -773,7 +760,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(MDF_FSTAT, move |c| {
+        cpu.add_hook(sm.mdf_fstat, move |c| {
             let fd = c.r[0] as i32;
             let stat_va = c.r[1];
             // Stock mdf_fstat (0xA0111563) writes fields through +0x224 (0x228 B total).
@@ -796,7 +783,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(MDF_LSEEK, move |c| {
+        cpu.add_hook(sm.mdf_lseek, move |c| {
             let fd = c.r[0] as i32;
             let off = c.r[1] as i32 as i64;
             let whence = c.r[2];
@@ -839,9 +826,9 @@ fn out_in_sdram(c: &Cpu, addr: u32, size: usize, align: u32) -> bool {
         && addr.checked_sub(SDRAM_BASE).is_some_and(|off| off as usize <= c.sdram().len() - size)
 }
 
-fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
+fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static StockMap) {
     const FIXED_BLOCK_SIZE: u32 = 256;
-    for (va, fixed) in [(GET_MPF, true), (PGET_MPF, true), (TGET_MPF, true), (GET_MPL, false), (PGET_MPL, false)] {
+    for (va, fixed) in [(sm.get_mpf, true), (sm.pget_mpf, true), (sm.tget_mpf, true), (sm.get_mpl, false), (sm.pget_mpl, false)] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             let out = c.r[if fixed { 1 } else { 2 }];
@@ -860,7 +847,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
             HookAction::Return(Some(0))
         });
     }
-    for va in [REL_MPF, REL_MPL] {
+    for va in [sm.rel_mpf, sm.rel_mpl] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             heap_free(&mut st.borrow_mut(), c.r[1]);
@@ -868,7 +855,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
         });
     }
     // 0xA0071A3C and 0xA00722A0: no waiters; both report the simulator's shared heap.
-    for (va, fixed) in [(REF_MPF, true), (REF_MPL, false)] {
+    for (va, fixed) in [(sm.ref_mpf, true), (sm.ref_mpl, false)] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
             let out = c.r[1];
@@ -890,7 +877,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
         });
     }
     // 0xA0072Bxx..0xA00749xx status packets store a halfword and a word, not two words.
-    for va in [REF_FLG, REF_MBX, REF_SEM, REF_ALM, REF_CYC] {
+    for va in [sm.ref_flg, sm.ref_mbx, sm.ref_sem, sm.ref_alm, sm.ref_cyc] {
         cpu.add_hook(va, |c| {
             let out = c.r[1];
             if !out_in_sdram(c, out, 8, 4) {
@@ -903,7 +890,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(GET_TID, move |c| {
+        cpu.add_hook(sm.get_tid, move |c| {
             let out = c.r[0];
             if !out_in_sdram(c, out, 2, 2) {
                 return HookAction::Return(Some(E_PAR));
@@ -912,7 +899,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
             HookAction::Return(Some(0))
         });
     }
-    cpu.add_hook(REF_SYS, |c| {
+    cpu.add_hook(sm.ref_sys, |c| {
         let out = c.r[0];
         if !out_in_sdram(c, out, 2, 2) {
             return HookAction::Return(Some(E_PAR));
@@ -922,7 +909,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     });
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(GET_TIM, move |c| {
+        cpu.add_hook(sm.get_tim, move |c| {
             let out = c.r[0];
             // Stock 0xA0074614 uses ARMv5TE `strd`, which faults if `out` is not 8B-aligned.
             if !out_in_sdram(c, out, 8, 8) {
@@ -942,7 +929,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(DLY_TSK, move |c| {
+        cpu.add_hook(sm.dly_tsk, move |c| {
             let dly = c.r[0] as u64;
             let step;
             let mut cb;
@@ -968,7 +955,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(PRCV_MBX, move |c| {
+        cpu.add_hook(sm.prcv_mbx, move |c| {
             let mbxid = c.r[0];
             let out = c.r[1];
             if mbxid == 0 || !out_in_sdram(c, out, 4, 4) {
@@ -986,7 +973,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
     }
     {
         let st = Rc::clone(hw);
-        cpu.add_hook(SND_MBX, move |c| {
+        cpu.add_hook(sm.snd_mbx, move |c| {
             let mbxid = c.r[0];
             let pkt = c.r[1];
             if mbxid == 0 || !out_in_sdram(c, pkt, 16, 4) {
@@ -998,7 +985,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
             HookAction::Return(Some(0))
         });
     }
-    cpu.add_hook(REF_TSK, |c| {
+    cpu.add_hook(sm.ref_tsk, |c| {
         let out = c.r[1];
         if !out_in_sdram(c, out, 0x24, 4) {
             return HookAction::Return(Some(E_PAR));
@@ -1008,12 +995,12 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>) {
         c.w16(out, 0x10); // TTS_DMT
         HookAction::Return(Some(0))
     });
-    cpu.stub(GET_PRI, Some(E_OBJ)); // 0xA0075294 rejects dormant tasks.
+    cpu.stub(sm.get_pri, Some(E_OBJ)); // 0xA0075294 rejects dormant tasks.
     // Without a scheduler, release indefinite waits instead of returning success without data.
-    for va in [WAI_FLG, RCV_MBX] {
+    for va in [sm.wai_flg, sm.rcv_mbx] {
         cpu.stub(va, Some(E_RLWAI));
     }
-    for va in [POL_FLG, TRCV_MBX, STA_CYC, STP_CYC] {
+    for va in [sm.pol_flg, sm.trcv_mbx, sm.sta_cyc, sm.stp_cyc] {
         cpu.stub(va, Some(E_TMOUT));
     }
 }
@@ -1031,7 +1018,7 @@ fn populate_exif_ext(c: &mut Cpu, exif_ext: u32, idx: usize) {
     c.w16(exif_ext + 0x3E, 2026);
 }
 
-fn populate_exif_main(c: &mut Cpu, base: u32, fnum: u16, cap: &CaptureFrame) {
+fn populate_exif_main(c: &mut Cpu, base: u32, fnum: u16, cap: &CaptureFrame, model: CameraModel) {
     let off = (base - SDRAM_BASE) as usize;
     c.sdram_mut()[off..off + 0x188].fill(0);
     c.w16(base + 0x02, 100); // DCF directory number (100SIGMA -> 100-xxxx)
@@ -1056,12 +1043,19 @@ fn populate_exif_main(c: &mut Cpu, base: u32, fnum: u16, cap: &CaptureFrame) {
     c.w8(base + 0x4D, (fnum / 60) as u8);
     c.w8(base + 0x4E, (fnum % 60) as u8);
     c.write_bytes(base + 0x5C, b"SIGMA\0");
-    c.write_bytes(base + 0x68, b"SIGMA DP2 Merrill\0");
+    let mut model_buf = model.model_name().as_bytes().to_vec();
+    model_buf.push(0);
+    c.write_bytes(base + 0x68, &model_buf);
     c.w32(base + 0x90, cap.ev_steps as u32);
     c.w32(base + 0x94, 3);
     c.w8(base + 0x112, cap.wb);
     c.w8(base + 0x113, 1); // AF
-    c.write_bytes(base + 0x114, b"30\0");
+    let (fl_str, fl_mm): (&[u8], f64) = match model {
+        CameraModel::Dp1m => (b"19\0", 19.0),
+        CameraModel::Dp2m => (b"30\0", 30.0),
+        CameraModel::Dp3m => (b"50\0", 50.0),
+    };
+    c.write_bytes(base + 0x114, fl_str);
     c.w8(base + 0x124, 3); // FINE
     write_f64_be(c, base + 0x128, ((cap.sharp as f64) - 5.0) * 0.2);
     write_f64_be(c, base + 0x130, ((cap.contrast as f64) - 5.0) * 0.2);
@@ -1070,7 +1064,7 @@ fn populate_exif_main(c: &mut Cpu, base: u32, fnum: u16, cap: &CaptureFrame) {
     c.w8(base + 0x143, 3); // Single drive
     c.w8(base + 0x156, cap.cs.saturating_sub(1));
     c.w8(base + 0x157, cap.decoded_cm);
-    write_f64_be(c, base + 0x160, 30.0); // 30mm focal length
+    write_f64_be(c, base + 0x160, fl_mm);
     c.w32(base + 0x170, cap.ev_steps as u32);
     c.w32(base + 0x174, 3);
     c.w16(base + 0x17C, 292);
@@ -1165,20 +1159,22 @@ mod tests {
 
     #[test]
     fn kernel_hooks_write_stock_out_parameters() {
+        for model in [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m] {
+        let sm = model.stock();
         let mut c = Cpu::new();
         let hw = Rc::new(RefCell::new(HwState::new([0; 1024])));
-        install_kernel_hooks(&mut c, &hw);
+        install_kernel_hooks(&mut c, &hw, sm);
         let out = SCRATCH_VA;
         let call = |c: &mut Cpu, va, args: &[u32]| {
             c.fill_bytes(out, 0xA5, 0x28);
             c.call(va, args, &[], CALL_SP, 16).unwrap().0
         };
         for (va, args, block_size) in [
-            (GET_MPF, [1, out, 0, 0], 256),
-            (PGET_MPF, [1, out, 0, 0], 256),
-            (TGET_MPF, [1, out, 1, 0], 256),
-            (GET_MPL, [1, 31, out, 0], 32),
-            (PGET_MPL, [1, 31, out, 0], 32),
+            (sm.get_mpf, [1, out, 0, 0], 256),
+            (sm.pget_mpf, [1, out, 0, 0], 256),
+            (sm.tget_mpf, [1, out, 1, 0], 256),
+            (sm.get_mpl, [1, 31, out, 0], 32),
+            (sm.pget_mpl, [1, 31, out, 0], 32),
         ] {
             let base = hw.borrow().heap_bump;
             c.fill_bytes(base, 0xA5, block_size + 1);
@@ -1191,40 +1187,41 @@ mod tests {
         }
         let bump = hw.borrow().heap_bump;
         for (va, words) in [
-            (REF_MPF, [(HEAP_LO.end - bump + HEAP_HI.end - HEAP_HI.start) / 256, 0xA5A5_A5A5]),
-            (REF_MPL, [HEAP_LO.end - bump + HEAP_HI.end - HEAP_HI.start, HEAP_HI.end - HEAP_HI.start]),
-            (REF_FLG, [0, 0xA5A5_A5A5]),
-            (REF_MBX, [0, 0xA5A5_A5A5]),
-            (REF_SEM, [0, 0xA5A5_A5A5]),
-            (REF_ALM, [0, 0xA5A5_A5A5]),
-            (REF_CYC, [0, 0xA5A5_A5A5]),
+            (sm.ref_mpf, [(HEAP_LO.end - bump + HEAP_HI.end - HEAP_HI.start) / 256, 0xA5A5_A5A5]),
+            (sm.ref_mpl, [HEAP_LO.end - bump + HEAP_HI.end - HEAP_HI.start, HEAP_HI.end - HEAP_HI.start]),
+            (sm.ref_flg, [0, 0xA5A5_A5A5]),
+            (sm.ref_mbx, [0, 0xA5A5_A5A5]),
+            (sm.ref_sem, [0, 0xA5A5_A5A5]),
+            (sm.ref_alm, [0, 0xA5A5_A5A5]),
+            (sm.ref_cyc, [0, 0xA5A5_A5A5]),
         ] {
             assert_eq!(call(&mut c, va, &[1, out, 0x1234]), 0, "{va:#x}");
             assert_eq!(c.r32_be(out), 0x0000_A5A5);
             assert_eq!([c.r32_be(out + 4), c.r32_be(out + 8)], words);
         }
-        for va in [GET_TID, REF_SYS] {
+        for va in [sm.get_tid, sm.ref_sys] {
             assert_eq!(call(&mut c, va, &[out]), 0, "{va:#x}");
             assert_eq!(c.r32_be(out), 0x0000_A5A5);
         }
-        assert_eq!(call(&mut c, REF_TSK, &[1, out]), 0);
+        assert_eq!(call(&mut c, sm.ref_tsk, &[1, out]), 0);
         assert_eq!(c.r32_be(out), 0x0010_0000);
         for off in (4..0x24).step_by(4) {
             assert_eq!(c.r32_be(out + off), 0);
         }
         assert_eq!(c.r32_be(out + 0x24), 0xA5A5_A5A5);
         let ram_end = SDRAM_BASE + c.sdram().len() as u32;
-        assert_eq!(call(&mut c, GET_MPF, &[1, ram_end]), E_PAR);
-        assert_eq!(call(&mut c, REF_TSK, &[1, ram_end - 4]), E_PAR);
+        assert_eq!(call(&mut c, sm.get_mpf, &[1, ram_end]), E_PAR);
+        assert_eq!(call(&mut c, sm.ref_tsk, &[1, ram_end - 4]), E_PAR);
         assert_eq!(hw.borrow().heap_bump, bump);
-        for (va, error) in [(GET_PRI, E_OBJ), (PRCV_MBX, E_TMOUT), (RCV_MBX, E_RLWAI), (TRCV_MBX, E_TMOUT), (POL_FLG, E_TMOUT), (WAI_FLG, E_RLWAI)] {
+        for (va, error) in [(sm.get_pri, E_OBJ), (sm.prcv_mbx, E_TMOUT), (sm.rcv_mbx, E_RLWAI), (sm.trcv_mbx, E_TMOUT), (sm.pol_flg, E_TMOUT), (sm.wai_flg, E_RLWAI)] {
             assert_eq!(call(&mut c, va, &[1, out, 0, out]), error);
             assert_eq!(c.r32_be(out), 0xA5A5_A5A5);
         }
         let pkt = SCRATCH_VA + 0x100;
-        assert_eq!(call(&mut c, SND_MBX, &[0x11, pkt]), 0);
-        assert_eq!(call(&mut c, PRCV_MBX, &[1, out]), E_TMOUT);
-        assert_eq!(call(&mut c, PRCV_MBX, &[0x11, out]), 0);
+        assert_eq!(call(&mut c, sm.snd_mbx, &[0x11, pkt]), 0);
+        assert_eq!(call(&mut c, sm.prcv_mbx, &[1, out]), E_TMOUT);
+        assert_eq!(call(&mut c, sm.prcv_mbx, &[0x11, out]), 0);
         assert_eq!(c.r32_be(out), pkt);
+        }
     }
 }

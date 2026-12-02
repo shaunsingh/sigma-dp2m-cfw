@@ -73,25 +73,25 @@ static const struct ev_ae_entry ev_ae_tbl[31] = {
 
 /* OSD strings: reuse stock ROM pointers for 0..18, custom literals for 19..30 */
 static const struct ev_str_entry ev_str_tbl[31] = {
-    {  0u, (const char *)0xA0722308u }, /* -3.0 */
-    {  1u, (const char *)0xA0722557u }, /* -2.7 */
-    {  2u, (const char *)0xA07224AAu }, /* -2.3 */
-    {  3u, (const char *)0xA07222ECu }, /* -2.0 */
-    {  4u, (const char *)0xA072253Bu }, /* -1.7 */
-    {  5u, (const char *)0xA072248Eu }, /* -1.3 */
-    {  6u, (const char *)0xA07222D0u }, /* -1.0 */
-    {  7u, (const char *)0xA072251Fu }, /* -0.7 */
-    {  8u, (const char *)0xA0722472u }, /* -0.3 */
-    {  9u, (const char *)0xA0732A43u }, /* $0.0 */
-    { 10u, (const char *)0xA0722469u }, /* +0.3 */
-    { 11u, (const char *)0xA0722516u }, /* +0.7 */
-    { 12u, (const char *)0xA07222C7u }, /* +1.0 */
-    { 13u, (const char *)0xA0722485u }, /* +1.3 */
-    { 14u, (const char *)0xA0722532u }, /* +1.7 */
-    { 15u, (const char *)0xA07222E3u }, /* +2.0 */
-    { 16u, (const char *)0xA07224A1u }, /* +2.3 */
-    { 17u, (const char *)0xA072254Eu }, /* +2.7 */
-    { 18u, (const char *)0xA07222FFu }, /* +3.0 */
+    {  0u, (const char *)(0xA0722308u + M_EV_STR_DELTA) }, /* -3.0 */
+    {  1u, (const char *)(0xA0722557u + M_EV_STR_DELTA) }, /* -2.7 */
+    {  2u, (const char *)(0xA07224AAu + M_EV_STR_DELTA) }, /* -2.3 */
+    {  3u, (const char *)(0xA07222ECu + M_EV_STR_DELTA) }, /* -2.0 */
+    {  4u, (const char *)(0xA072253Bu + M_EV_STR_DELTA) }, /* -1.7 */
+    {  5u, (const char *)(0xA072248Eu + M_EV_STR_DELTA) }, /* -1.3 */
+    {  6u, (const char *)(0xA07222D0u + M_EV_STR_DELTA) }, /* -1.0 */
+    {  7u, (const char *)(0xA072251Fu + M_EV_STR_DELTA) }, /* -0.7 */
+    {  8u, (const char *)(0xA0722472u + M_EV_STR_DELTA) }, /* -0.3 */
+    {  9u, (const char *)(0xA0732A43u + M_EV_STR_DELTA) }, /* $0.0 */
+    { 10u, (const char *)(0xA0722469u + M_EV_STR_DELTA) }, /* +0.3 */
+    { 11u, (const char *)(0xA0722516u + M_EV_STR_DELTA) }, /* +0.7 */
+    { 12u, (const char *)(0xA07222C7u + M_EV_STR_DELTA) }, /* +1.0 */
+    { 13u, (const char *)(0xA0722485u + M_EV_STR_DELTA) }, /* +1.3 */
+    { 14u, (const char *)(0xA0722532u + M_EV_STR_DELTA) }, /* +1.7 */
+    { 15u, (const char *)(0xA07222E3u + M_EV_STR_DELTA) }, /* +2.0 */
+    { 16u, (const char *)(0xA07224A1u + M_EV_STR_DELTA) }, /* +2.3 */
+    { 17u, (const char *)(0xA072254Eu + M_EV_STR_DELTA) }, /* +2.7 */
+    { 18u, (const char *)(0xA07222FFu + M_EV_STR_DELTA) }, /* +3.0 */
     { 19u, "+3.3" },
     { 20u, "+3.7" },
     { 21u, "+4.0" },
@@ -109,11 +109,11 @@ static const struct ev_str_entry ev_str_tbl[31] = {
 static void exp_comp_step(int32_t delta) {
     if (stock_mf_spot_active()) return;
     uint32_t cur = stock_get_exp_comp();
-    REG32(0xA07DD6D4u) = cur;
+    REG32(M_EXP_COMP_UI_CUR) = cur;
     int32_t next = ev_steps(cur) + delta;
     if (next < -15 || next > 15) return;
     uint32_t idx = ev_encode(next);
-    REG32(0xA07DD6D4u) = idx;
+    REG32(M_EXP_COMP_UI_CUR) = idx;
     stock_set_exp_comp(idx);
     uint32_t tmp = 0u;
     stock_timer_start(0x38u, 1u, 1u, &tmp, 0x4E20u);
@@ -156,20 +156,20 @@ const char *ev_osd_str(int32_t idx, uint32_t *warn) {
     return ev_str_tbl[9].s;
 }
 
-HOOK_WORD(0xA0002EB8, ev_q16_tbl, 0xA0176EC8);
-HOOK_WORD(0xA003ED58, ev_ae_tbl,  0xA027B448);
-HOOK_WORD(0xA016B90C, ev_str_tbl, 0xA07FA984);
+HOOK_WORD(M_EV_Q16_SITE, ev_q16_tbl, M_EV_Q16_OLD);
+HOOK_WORD(M_EV_AE_SITE,  ev_ae_tbl,  M_EV_AE_OLD);
+HOOK_WORD(M_EV_STR_SITE, ev_str_tbl, M_EV_STR_OLD);
 
-HOOK_CALL(0xA016A402, exp_comp_inc, 0xA003EF84);
-HOOK_CALL(0xA016A4C4, exp_comp_inc, 0xA003EF84);
-HOOK_CALL(0xA016D25E, exp_comp_inc, 0xA003EF84);
-HOOK_CALL(0xA016A3D2, exp_comp_dec, 0xA003EFC2);
-HOOK_CALL(0xA016A4F4, exp_comp_dec, 0xA003EFC2);
-HOOK_CALL(0xA016D34C, exp_comp_dec, 0xA003EFC2);
+HOOK_CALL(M_EV_INC1_SITE, exp_comp_inc, M_EV_INC_OLD);
+HOOK_CALL(M_EV_INC2_SITE, exp_comp_inc, M_EV_INC_OLD);
+HOOK_CALL(M_EV_INC3_SITE, exp_comp_inc, M_EV_INC_OLD);
+HOOK_CALL(M_EV_DEC1_SITE, exp_comp_dec, M_EV_DEC_OLD);
+HOOK_CALL(M_EV_DEC2_SITE, exp_comp_dec, M_EV_DEC_OLD);
+HOOK_CALL(M_EV_DEC3_SITE, exp_comp_dec, M_EV_DEC_OLD);
 
-HOOK_CALL(0xA003B70A, ev_exif_steps,   0xA0167816);
-HOOK_CALL(0xA003B72A, ev_exif_combine, 0xA00025CE);
-HOOK_CALL(0xA003B758, ev_exif_combine, 0xA00025CE);
-HOOK_CALL(0xA001BC08, ev_get_clamped,  0xA0167BF0);
-HOOK_CALL(0xA001BCFA, ev_get_clamped, 0xA0167BF0);
-HOOK_CALL(0xA003F914, ev_get_clamped, 0xA0167BF0);
+HOOK_CALL(M_EV_EXIF_STEPS_SITE, ev_exif_steps,   M_EV_EXIF_STEPS_OLD);
+HOOK_CALL(M_EV_EXIF_COMB1_SITE, ev_exif_combine, M_EV_EXIF_COMB_OLD);
+HOOK_CALL(M_EV_EXIF_COMB2_SITE, ev_exif_combine, M_EV_EXIF_COMB_OLD);
+HOOK_CALL(M_EV_CLAMP1_SITE,     ev_get_clamped,  M_EV_GET_OLD);
+HOOK_CALL(M_EV_CLAMP2_SITE,     ev_get_clamped,  M_EV_GET_OLD);
+HOOK_CALL(M_EV_CLAMP3_SITE,     ev_get_clamped,  M_EV_GET_OLD);

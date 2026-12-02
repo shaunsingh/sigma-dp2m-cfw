@@ -7,7 +7,7 @@ pub mod xref;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use crate::image::{BASE, CODE_END, END, FPGA, Image, Package, Sym, load_syms};
+use crate::image::{BASE, END, Image, Package, Sym, load_syms};
 use crate::machine::Machine;
 use crate::stock;
 use crate::verify::{menu_tables, read_rows_mach};
@@ -31,7 +31,7 @@ impl ReCtx {
             },
             _ => HashMap::new(),
         };
-        let mut names: HashMap<u32, String> = stock::NAMES.iter().map(|&(va, n)| (va, n.to_owned())).collect();
+        let mut names: HashMap<u32, String> = img.stock().names.iter().map(|&(va, n)| (va, n.to_owned())).collect();
         let mut sized = Vec::new();
         for (n, s) in &syms {
             names.insert(s.va(), n.clone());
@@ -133,7 +133,8 @@ pub fn cmd_strings(ctx: &ReCtx, needle: Option<&str>, min_len: usize, with_refs:
             }
             if i < s3.len() && s3[i] == 0 && i - start >= min_len {
                 let va = BASE + start as u32;
-                if !(FPGA.0..FPGA.1).contains(&va) {
+                let fpga = ctx.img.fpga();
+                if !(fpga.0..fpga.1).contains(&va) {
                     let text = String::from_utf8_lossy(&s3[start..i]);
                     if needle_lo.as_ref().is_none_or(|p| text.to_ascii_lowercase().contains(p)) {
                         if let Some(ref ix) = idx {
@@ -220,10 +221,12 @@ pub fn cmd_menus(ctx: &ReCtx, ids: &[u32]) -> Vec<String> {
 
 pub fn cmd_screens(ctx: &ReCtx) -> Vec<String> {
     let mut out = Vec::new();
+    let s = ctx.img.stock();
+    let code_end = ctx.img.code_end();
     for i in 1..256u32 {
-        let slot = stock::SCREEN_VT + 4 * i;
+        let slot = s.screen_vt + 4 * i;
         let h = ctx.img.u32(slot);
-        if !(BASE..CODE_END).contains(&(h & !1)) {
+        if !(BASE..code_end).contains(&(h & !1)) {
             break;
         }
         let name = ctx.names.get(&(h & !1)).map_or("", String::as_str);
@@ -246,10 +249,11 @@ fn arm_ret(img: &Image, fn_va: u32) -> Option<u32> {
 
 pub fn cmd_icons(ctx: &ReCtx, ids: &[u32]) -> Vec<String> {
     let mut table: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
+    let icon_tbl = ctx.img.stock().icon_tbl;
     for i in 1..=stock::ICON_MAX {
-        let f0 = ctx.img.u32(stock::ICON_TBL + 12 * i) & !1;
-        let f1 = ctx.img.u32(stock::ICON_TBL + 12 * i + 4) & !1;
-        let f2 = ctx.img.u32(stock::ICON_TBL + 12 * i + 8) & !1;
+        let f0 = ctx.img.u32(icon_tbl + 12 * i) & !1;
+        let f1 = ctx.img.u32(icon_tbl + 12 * i + 4) & !1;
+        let f2 = ctx.img.u32(icon_tbl + 12 * i + 8) & !1;
         if let (Some(bits), Some(w), Some(h)) = (arm_ret(&ctx.img, f0), arm_ret(&ctx.img, f1), arm_ret(&ctx.img, f2))
             && bits >= BASE
             && w > 0

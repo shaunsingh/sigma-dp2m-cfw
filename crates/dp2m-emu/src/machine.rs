@@ -45,8 +45,9 @@ impl Machine {
             ptr
         };
 
+        let s = img.stock();
         cpu.stub_range(stock::UITRON.0, stock::UITRON.1, Some(0));
-        for va in [0xA007_1830u32, 0xA007_1970, 0xA007_1C54] {
+        for va in [s.get_mpf, s.pget_mpf, s.tget_mpf] {
             let b = bump.clone();
             cpu.add_hook(va, move |c| {
                 let p = c.r[1];
@@ -57,7 +58,7 @@ impl Machine {
                 HookAction::Return(Some(0))
             });
         }
-        for va in [0xA007_1F30u32, 0xA007_212C, 0xA007_22A0] {
+        for va in [s.get_mpl, s.pget_mpl, s.ref_mpl] {
             let b = bump.clone();
             cpu.add_hook(va, move |c| {
                 let (sz, p) = (c.r[1], c.r[2]);
@@ -68,21 +69,21 @@ impl Machine {
                 HookAction::Return(Some(0))
             });
         }
-        cpu.add_hook(0xA007_2C74, |c| {
+        cpu.add_hook(s.ref_mbx, |c| {
             let p = c.r[1];
             if (BASE..RAM_END - 8).contains(&p) {
                 c.write_bytes(p, &[0; 8]);
             }
             HookAction::Return(Some(0))
         });
-        cpu.add_hook(0xA007_3B70, |c| {
+        cpu.add_hook(s.get_tid, |c| {
             let p = c.r[0];
             if (BASE..RAM_END - 2).contains(&p) {
                 c.w16(p, 0);
             }
             HookAction::Return(Some(0))
         });
-        cpu.add_hook(0xA007_52D4, |c| {
+        cpu.add_hook(s.ref_tsk, |c| {
             let p = c.r[1];
             if (BASE..RAM_END - 0x24).contains(&p) {
                 c.write_bytes(p, &[0; 0x24]);
@@ -91,22 +92,22 @@ impl Machine {
             HookAction::Return(Some(0))
         });
 
-        cpu.stub(stock::GET_LANG, Some(lang));
+        cpu.stub(s.get_lang, Some(lang));
 
         // Milbeaut 2D DMA engines
-        cpu.add_hook(stock::DMA_2D_COPY_MODE, |c| {
+        cpu.add_hook(s.dma_2d_copy_mode, |c| {
             let (src, ss, ds) = (c.r[1], c.r[2], c.r[3]);
             let (dst, wb, rows) = (c.r32(c.r[13]), c.r32(c.r[13] + 4), c.r32(c.r[13] + 8));
             copy_2d(c, src, ss, dst, ds, wb, rows);
             HookAction::Return(Some(0))
         });
-        cpu.add_hook(stock::DMA_2D_COPY, |c| {
+        cpu.add_hook(s.dma_2d_copy, |c| {
             let (src, ss, ds, dst) = (c.r[0], c.r[1], c.r[2], c.r[3]);
             let (wb, rows) = (c.r32(c.r[13]), c.r32(c.r[13] + 4));
             copy_2d(c, src, ss, dst, ds, wb, rows);
             HookAction::Return(Some(0))
         });
-        cpu.add_hook(stock::DMA_RECT_FILL, |c| {
+        cpu.add_hook(s.dma_rect_fill, |c| {
             let (fill, stride, dst) = (c.r[1] as u8, c.r[2], c.r[3]);
             let (wb, rows) = (c.r32(c.r[13]), c.r32(c.r[13] + 4));
             if dst >= BASE && wb > 0 && rows > 0 && rows <= 2048 && stride <= 8192 {
@@ -124,7 +125,7 @@ impl Machine {
             }
             HookAction::Return(Some(0))
         });
-        cpu.add_hook(stock::DMA_MEM_COPY, |c| {
+        cpu.add_hook(s.dma_mem_copy, |c| {
             let (dst, src, n) = (c.r[0], c.r[1], c.r[2]);
             if dst >= BASE && src >= BASE && n > 0 && dst.saturating_add(n) <= RAM_END && src.saturating_add(n) <= RAM_END {
                 c.copy_within_bytes(dst, src, n as usize);
@@ -133,14 +134,19 @@ impl Machine {
         });
 
         // Neutral font scale (1, 1); screens set their own
-        cpu.w32(stock::FONT_SCALE, 1);
-        cpu.w32(stock::FONT_SCALE + 4, 1);
+        cpu.w32(s.font_scale, 1);
+        cpu.w32(s.font_scale + 4, 1);
 
         Self { cpu, img: img.clone() }
     }
 
+    pub fn stock(&self) -> &'static stock::StockMap {
+        self.img.stock()
+    }
+
     pub fn load_nv_defaults(&mut self) {
-        self.cpu.write_bytes(stock::NV_BLOCK, self.img.rd(stock::NV_DEFAULTS, stock::NV_LEN));
+        let s = self.img.stock();
+        self.cpu.write_bytes(s.nv_block, self.img.rd(s.nv_defaults, stock::NV_LEN));
     }
 
     pub fn rd(&self, va: u32, n: usize) -> Vec<u8> {
@@ -199,16 +205,19 @@ impl Machine {
     }
 
     pub fn ui_string(&mut self, sid: u32, lang: u32) -> Result<Option<String>, String> {
-        let p = self.call_ext(stock::UI_STRING, &[sid, lang], &[], 100_000)?;
+        let va = self.img.stock().ui_string;
+        let p = self.call_ext(va, &[sid, lang], &[], 100_000)?;
         Ok((BASE..0xB000_0000).contains(&p).then(|| self.cstr(p, 256)))
     }
 
     pub fn menu_table(&mut self, mid: u32) -> Result<u32, String> {
-        self.call_ext(stock::GET_MENU_TABLE, &[mid], &[], 100_000)
+        let va = self.img.stock().get_menu_table;
+        self.call_ext(va, &[mid], &[], 100_000)
     }
 
     /// Renders `s` via the stock BP4 font engine (`rect.y >= 480` is offscreen).
     pub fn text(&mut self, s: &str, px: u32, style: u32, rect: [u16; 4], lang: u32) -> Result<Vec<u8>, String> {
+        let st = self.img.stock();
         let mut rbuf = [0u8; 8];
         for (i, &v) in rect.iter().enumerate() {
             rbuf[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
@@ -218,12 +227,12 @@ impl Machine {
         sb.push(0);
         self.wr(SCRATCH + 8, &sb);
         self.call_ext(
-            stock::TEXT_DRAW,
+            st.text_draw,
             &[lang, SCRATCH + 8, u32::MAX, px],
             &[5, 0, 1, SCRATCH, style, 0],
             50_000_000,
         )?;
-        Ok(self.rd(stock::LINE_BUF, stock::LINE_W * stock::LINE_ROWS))
+        Ok(self.rd(st.line_buf, stock::LINE_W * stock::LINE_ROWS))
     }
 }
 
@@ -259,20 +268,21 @@ impl Nor {
     pub const BUF: u32 = 0xA1E0_0000;
 
     pub fn install(m: &mut Machine) -> Self {
+        let s = m.stock();
         let data = Rc::new(RefCell::new(vec![0u8; 0x800]));
         let writes = Rc::new(RefCell::new(Vec::new()));
-        m.stub(stock::MALLOC, Some(Self::BUF));
-        m.stub(stock::FREE, None);
+        m.stub(s.malloc, Some(Self::BUF));
+        m.stub(s.free, None);
         for &(va, ret) in &[
-            (0xA001_B020u32, None),
-            (0xA001_B026, Some(0)),
-            (0xA014_3336, None),
-            (0xA014_5650, Some(0)),
+            (s.rec_counter_set, None),
+            (s.rec_counter_get, Some(0)),
+            (s.nv_sync, None),
+            (s.nv_busy, Some(0)),
         ] {
             m.stub(va, ret);
         }
         let dr = data.clone();
-        m.stub_on(stock::NOR_READ, move |c| {
+        m.stub_on(s.nor_read, move |c| {
             let (off, n, buf) = (c.r[0] as usize, c.r[1] as usize, c.r[2]);
             let d = dr.borrow();
             if off + n <= d.len() {
@@ -281,7 +291,7 @@ impl Nor {
             None
         });
         let wr = writes.clone();
-        m.stub_on(stock::NOR_WRITE, move |c| {
+        m.stub_on(s.nor_write, move |c| {
             let (off, n, buf) = (c.r[0], c.r[1], c.r[2]);
             let mut tmp = vec![0u8; n as usize];
             c.read_bytes(buf, &mut tmp);

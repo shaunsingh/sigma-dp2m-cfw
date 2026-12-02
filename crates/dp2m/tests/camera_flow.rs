@@ -1564,142 +1564,38 @@ fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
 }
 
 #[test]
-fn bw_auto_iso_max_ui_switch_and_custom_slot_flow() {
+fn auto_iso_screen61_three_row_min_shutter_flow() {
     let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
-    const NV_ISO: u32 = 0xA093_96DA;
-    const NV_ISO_MIN: u32 = 0xA093_96DB;
-    const NV_ISO_MAX: u32 = 0xA093_96DC;
-    const NV_ISO_STEP: u32 = 0xA093_96DD;
     const NV_MINSH: u32 = 0xA093_968B;
-    const NV_BW_ISO_MAX: u32 = 0xA093_9696;
 
-    // 1. Navigate Auto ISO Settings (Screen 0x3D) -> row 2 (B&W Upper Limit 0x12C) -> select ISO 3200 (row 5)
+    // Navigate Auto ISO Settings (Screen 0x3D): row 0 Lower limit, row 1 Upper limit, row 2 Min Shutter
     cam.press(Key::Menu);
     cam.press(Key::Down);  // ISO row
     cam.press(Key::Right); // ISO options (row 0 = Auto)
     cam.press(Key::Right); // Screen 61 (0x3D): Auto ISO Settings
     assert_eq!(cam.screen_id(), 0x3D);
+    assert_eq!(cam.cpu().r16_be(0xA07F_2858), 0, "Screen 61 must open at row 0 (Lower limit)");
     cam.press(Key::Down);  // row 1: Upper limit
-    cam.press(Key::Down);  // row 2: B&W Upper Limit
-    cam.press(Key::Right); // open B&W Upper Limit (0x12C)
-    for _ in 0..5 {
-        cam.press(Key::Down); // row 0=Off(Same), 1=200, 2=400, 3=800, 4=1600, 5=3200
-    }
-    cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x3D);
-    assert_eq!(cam.cpu().r8(NV_BW_ISO_MAX), 5, "UI must set NV_BW_AUTO_ISO_MAX = 5 (ISO 3200)");
-    // Also verify Row 3 (Min Shutter) + cursor wrap (2 -> 3 -> 0 -> 3) inside Screen 61
-    cam.press(Key::Down);  // row 2 -> row 3 (Min Shutter)
+    assert_eq!(cam.cpu().r16_be(0xA07F_2858), 1);
+    cam.press(Key::Down);  // row 2: Min Shutter
+    assert_eq!(cam.cpu().r16_be(0xA07F_2858), 2);
     cam.press(Key::Right); // open Min Shutter (0x123)
     cam.press(Key::Down);  // 1/15s (Slow) = 1
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(NV_MINSH), 1, "Screen 61 row 3 must edit Min Shutter");
+    assert_eq!(cam.screen_id(), 0x3D);
+    assert_eq!(cam.cpu().r8(NV_MINSH), 1, "Screen 61 row 2 must edit Min Shutter");
     cam.press(Key::Right);
     cam.press(Key::Up);    // back to stock (0)
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_MINSH), 0);
-    cam.press(Key::Down);  // wrap 3 -> 0 (Lower limit)
-    cam.press(Key::Up);    // wrap 0 -> 3 (Min Shutter)
-    assert_eq!(cam.cpu().r16_be(0xA07F_2858), 3, "Screen 61 Up from row 0 must wrap to row 3");
+    // Verify 3-row cursor wrap: 2 -> 0 on Down, 0 -> 2 on Up
+    cam.press(Key::Down);
+    assert_eq!(cam.cpu().r16_be(0xA07F_2858), 0, "Screen 61 Down from row 2 must wrap to row 0");
+    cam.press(Key::Up);
+    assert_eq!(cam.cpu().r16_be(0xA07F_2858), 2, "Screen 61 Up from row 0 must wrap to row 2");
     while cam.screen_id() != 0x15 {
         cam.press(Key::Menu);
     }
-
-    // Helper to switch exposure mode via native MODE dial
-    let switch_expo = |cam: &mut Camera, target: u32| {
-        for _ in 0..16 {
-            if cam.expo_mode() == target {
-                break;
-            }
-            cam.press(Key::Mode);
-            cam.press(Key::DialRight);
-            cam.press(Key::Mode);
-        }
-        assert_eq!(cam.expo_mode(), target, "MODE dial must reach expo mode {target}");
-    };
-
-    // Configure dim scene + A mode + Auto ISO + Min 100 + Color Max 400
-    let dim_scene = vec![2u8; LCD_W * 424 * 4];
-    cam.set_scene_rgba(&dim_scene, LCD_W, 424);
-    switch_expo(&mut cam, 2); // A mode
-    cam.write_u8(NV_ISO_STEP, 1);
-    cam.write_u8(NV_ISO_MIN, 2);  // ISO 100
-    cam.write_u8(NV_ISO_MAX, 8);  // Color Upper Limit = ISO 400
-    cam.write_u8(NV_MINSH, 0);
-    cam.write_u8(NV_ISO, 0);      // Auto ISO
-    cam.set_color_mode(0);        // Standard
-
-    // Save C1 (slot 0) with B&W Upper Limit = ISO 3200 (5), and F1 (slot 3) with B&W Upper Limit = Off (0)
-    // Open Menu -> press Left to close remembered ISO submenu if open, Up to tab bar, Right x7 to Setup P1 (0x14)
-    let save_custom_slot = |cam: &mut Camera, steps_right: usize, first_open: bool| {
-        cam.press(Key::Menu);
-        if first_open {
-            // Main Menu remembers Shoot P1 row 0 after Screen 0x3D; Up returns to tab bar, Left x4 lands on Setup P1 (0x14)
-            cam.press(Key::Up);
-            for _ in 0..4 {
-                cam.press(Key::Left);
-            }
-            cam.press(Key::Down); // row 0: Custom Mode Setting
-        }
-        cam.press(Key::Ok); // Screen 31 (0x1F)
-        assert_eq!(cam.screen_id(), 0x1F, "Custom Mode Setting must open Screen 0x1F");
-        for _ in 0..steps_right {
-            cam.press(Key::Right);
-        }
-        cam.press(Key::Ok);   // confirmation dialog (defaults to No)
-        cam.press(Key::Left); // highlight Yes
-        cam.press(Key::Ok);   // confirm Yes -> slot_save(cursor)
-        while cam.screen_id() != 0x15 {
-            cam.press(Key::Menu);
-        }
-    };
-    save_custom_slot(&mut cam, 0, true);  // C1 (slot 0): Color Max=400, B&W Max=3200
-    cam.write_u8(NV_BW_ISO_MAX, 0);       // Off (Same)
-    save_custom_slot(&mut cam, 3, false); // F1 (slot 3): Color Max=400, B&W Max=Off
-
-    // 2. Enter C1: Color presets cap at ISO 400; B&W presets (Mono, B&W Silver film, DuoTone) jump to ISO 3200
-    switch_expo(&mut cam, 5); // C1
-    assert_eq!(cam.cpu().r8(NV_BW_ISO_MAX), 5, "Entering C1 must load B&W Upper Limit = ISO 3200");
-    assert_eq!(cam.cpu().r8(NV_ISO_MAX), 8, "C1 Color Upper Limit must stay ISO 400");
-
-    let cap_iso = |cam: &mut Camera, cm: u32| -> u16 {
-        cam.set_color_mode(cm);
-        cam.press(Key::Shutter);
-        let iso = cam.last_capture().expect("capture").iso;
-        cam.press(Key::Play);
-        assert_eq!(cam.screen_id(), 0x15);
-        iso
-    };
-
-    assert_eq!(cap_iso(&mut cam, 0), 400, "C1 Standard (Color) must cap Auto ISO at 400");
-    assert_eq!(cap_iso(&mut cam, 9), 400, "C1 Color look must cap Auto ISO at 400");
-    assert_eq!(cap_iso(&mut cam, 15), 400, "C1 Warm Gold (Color) must cap Auto ISO at 400");
-    assert_eq!(cap_iso(&mut cam, 7), 3200, "C1 Monochrome must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 18), 3200, "C1 True Mono (OpticalMono) must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 43), 3200, "C1 B&W Silver film (Tri-X 400) must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 17), 3200, "C1 DuoTone must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 9), 400, "C1 returning to Color film must drop Auto ISO cap back to 400");
-    assert_eq!(cam.cpu().r8(NV_ISO_MAX), 8, "Color NV_AUTO_ISO_MAX must never be overwritten");
-
-    // 3. Switch to F1 (B&W Upper Limit = Off): Monochrome caps at Color Max (400)
-    switch_expo(&mut cam, 9); // F1
-    assert_eq!(cam.cpu().r8(NV_BW_ISO_MAX), 0, "Entering F1 must load B&W Upper Limit = Off");
-    assert_eq!(cap_iso(&mut cam, 7), 400, "F1 Monochrome with B&W Upper Limit=Off must cap at 400");
-
-    // 4. Switch back to C1: B&W Upper Limit = 3200 restores automatically
-    switch_expo(&mut cam, 5); // C1
-    assert_eq!(cam.cpu().r8(NV_BW_ISO_MAX), 5, "Returning to C1 must restore B&W Upper Limit = 3200");
-    assert_eq!(cap_iso(&mut cam, 7), 3200, "C1 Monochrome after F1->C1 must cap at 3200");
-
-    // 5. Safety clamp (B&W Upper Limit = 200 < Auto ISO Min = 400) & corrupt 0xFF fallback
-    cam.write_u8(NV_ISO_MIN, 8);    // Min = ISO 400
-    cam.write_u8(NV_ISO_MAX, 14);   // Color Max = ISO 1600
-    cam.write_u8(NV_BW_ISO_MAX, 1); // B&W Max = ISO 200 (< Min 400)
-    assert_eq!(cap_iso(&mut cam, 7), 400, "B&W Max (200) < Min (400) must clamp safely to 400");
-    cam.write_u8(NV_ISO_MIN, 2);    // Min = ISO 100
-    cam.write_u8(NV_ISO_MAX, 8);    // Color Max = ISO 400
-    cam.write_u8(NV_BW_ISO_MAX, 0xFF);
-    assert_eq!(cap_iso(&mut cam, 7), 400, "Corrupt 0xFF NV_BW_AUTO_ISO_MAX must sanitize to Color Max 400");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
 

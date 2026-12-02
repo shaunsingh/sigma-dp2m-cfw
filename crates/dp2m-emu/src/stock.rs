@@ -34,7 +34,6 @@ pub const MENU_PEAKSENS: u32 = 0x128;
 pub const MENU_ZEBRALVL: u32 = 0x129;
 pub const MENU_SAVED_CROP: u32 = 0x12A;
 pub const MENU_CM_EFFECT: u32 = 0x12B;
-pub const MENU_BW_ISO_MAX: u32 = 0x12C;
 pub const MENU_DIFFUSION: u32 = 0x12D;
 pub const MENU_QUARTZ_DATE: u32 = 0x12E;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;

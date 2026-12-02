@@ -254,26 +254,6 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert_eq!(cap_dt.tag59, "DuoTone");
             cam.press(Key::Play);
 
-            // TASK-11 on DP1M & DP3M: B&W Upper Limit (Color Max 400 vs B&W Max 3200)
-            let dim_scene = vec![2u8; 640 * 424 * 4];
-            cam.set_scene_rgba(&dim_scene, 640, 424);
-            cam.write_u8(s.nv_iso_step, 1);
-            cam.write_u8(s.nv_auto_iso_min, 2);  // ISO 100
-            cam.write_u8(s.nv_auto_iso_max, 8);  // Color Upper Limit = ISO 400
-            cam.write_u8(s.nv_minshutter, 0);
-            cam.write_u8(s.nv_iso, 0);           // Auto ISO
-            cam.write_u8(s.nv_bw_auto_iso_max, 5); // B&W Upper Limit = ISO 3200
-            cam.set_color_mode(0); // Standard (Color)
-            cam.press(Key::Shutter);
-            let iso_color = cam.last_capture().expect("Color Auto ISO capture").iso;
-            cam.press(Key::Play);
-            cam.set_color_mode(7); // Monochrome (B&W)
-            cam.press(Key::Shutter);
-            let iso_bw = cam.last_capture().expect("Mono Auto ISO capture").iso;
-            cam.press(Key::Play);
-            assert_eq!(iso_color, 400, "{} Color mode must cap Auto ISO at 400", model.name());
-            assert_eq!(iso_bw, 3200, "{} Monochrome must raise Auto ISO cap to 3200", model.name());
-            assert_eq!(cam.cpu().r8(s.nv_auto_iso_max), 8, "{} NV_AUTO_ISO_MAX must remain 400", model.name());
 
             assert!(cam.cpu().last_error.is_none(), "{} {:?}", model.name(), cam.cpu().last_error);
         });

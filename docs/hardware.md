@@ -236,7 +236,7 @@ Block `0xA0939684`: `0x44C` B in RAM, initialised from ROM defaults `0xA07F9E68`
 | `0xA0939694` | `+0x10` | color mode effect | 0 = `0` (1.0x), `1..5` = `+1..+5` (`1.1x..1.5x`), `6..10` = `-1..-5` (`0.85x..0.25x`) |
 | `0xA0939695` | `+0x11` | DuoTone palette | 0 = Auto (`#1 Navy/Orange`), `1..8` = curated fp DuoTone palettes (`#1..#6, #8, #9`) |
 
-`0xA0939696` (`+0x12`) holds `NV_BW_AUTO_ISO_MAX` (`0` = Off/Same, `1..6` = ISO `200..6400`, AE idx `3*v+2`; Screen 61 `0x3D` Auto ISO Settings patched to 4 rows for Lower/Upper/B&W Upper Limit/Min Shutter); `0xA0939697` (`+0x13`) is free. Every reader sanitizes out-of-range / `0xFF` first-boot bytes back to `0`. Custom slots `C1..C3` / `F1..F2` persist 12 custom-FX bytes under magic `"FX04"` (cleanly resetting FX fields while keeping stock shooting settings on upgrade from `"FX01"`..`"FX03"`)
+`0xA0939696` (`+0x12`) is reserved/unused (retained in `"FX05"` slot 11 for binary compatibility); `0xA0939697` (`+0x13`) holds `NV_EXTRA_FX` (`bits[1:0]` = Highlight Diffusion `0..3`, `bits[4:2]` = Quartz Date `0..4`). Screen 61 (`0x3D`, Auto ISO Settings) is patched to 3 rows (Lower limit, Upper limit, Min Shutter). Every reader sanitizes out-of-range / `0xFF` first-boot bytes back to `0`. Custom slots `C1..C3` / `F1..F2` persist 13 custom-FX bytes under magic `"FX05"` (migrating cleanly from `"FX04"` and resetting FX fields while keeping stock shooting settings on upgrade from older versions)
 
 Stock fields used: exposure mode `0xA09396AC` (`+0x28`; 0..3 M/S/A/P, 4 Movie, 5..7 C1..C3, 8 playback, 9/10 F1/F2), shooting settings `0xA09396C0` (`+0x3C`, `0x8C` B), color mode `0xA09396C3`, C1..C3 slots `0xA0939818`, backup `0xA09399BC`
 

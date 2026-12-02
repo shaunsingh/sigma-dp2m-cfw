@@ -80,10 +80,6 @@ uint32_t stock_get_expo_sub(void);
 uint32_t stock_mf_spot_active(void);
 void stock_lv_ev_notify(void);
 void stock_ae_solve_ui(void);
-uint32_t stock_get_auto_iso_max_ui(void);
-uint32_t stock_ae_map_iso_idx(uint32_t ui_idx);
-void stock_ae_set_auto_iso_min(uint32_t ae_idx);
-void stock_ae_set_auto_iso_max(uint32_t ae_idx);
 int32_t stock_timer_start(uint32_t id, uint32_t flag, uint32_t mode, uint32_t *out, uint32_t timeout); /* ARM */
 uint32_t stock_ev_steps_f32(int32_t steps);
 struct ycc_desc { uint16_t w, h, stride, align_w; uint32_t y, cb, cr; };
@@ -158,7 +154,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_BW_AUTO_ISO_MAX (M_NV_BLOCK + 0x12u) /* 0 = Off (Same), 1..6 = ISO 200..6400 (AE idx 3*v+2) */
+#define NV_BW_AUTO_ISO_MAX (M_NV_BLOCK + 0x12u) /* reserved (FX05 slot 11 compat; unused) */
 #define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=0 */
 #define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
 #define ROM_QS_SLOTS       (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
@@ -229,8 +225,6 @@ extern const uint32_t dp2m_qs_slot_gs[8][2];
 uint32_t packed_cm(uint32_t cm);
 uint32_t paper_auto_off(void);
 const struct menu_row *menu_lookup(uint32_t id);
-uint32_t bw_iso_eff_max(uint32_t color_max_ae, uint32_t min_ae);
-void bw_iso_sync(void);
 
 /* build-time patches: verified against `expect` then applied by the builder */
 struct dp2m_hook {

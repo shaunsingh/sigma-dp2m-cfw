@@ -81,17 +81,12 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
     let (_, insns) = cam.cpu_mut().call(va("qs_idle_poll")? | 1, &[], &[], CALL_SP, MAX_STEPS)?;
     rows.push(ArmHookRow { label: "qs_idle_poll() [idle]", insns, notes: "per-tick QS restore poll" });
 
-    // 3. autoiso_bw_max_hook (Thumb, color mode vs B&W mode)
-    let bw_hook = va("autoiso_bw_max_hook")? | 1;
-    let (_, insns_c) = cam.cpu_mut().call(bw_hook, &[1600], &[], CALL_SP, MAX_STEPS)?;
-    rows.push(ArmHookRow { label: "autoiso_bw_max_hook() [color]", insns: insns_c, notes: "early-out non-B&W" });
-
-    // 4. lv_cmcm_hook (Thumb)
+    // 3. lv_cmcm_hook (Thumb)
     let cmcm_hook = va("lv_cmcm_hook")? | 1;
     let (_, insns_cmcm) = cam.cpu_mut().call(cmcm_hook, &[], &[], CALL_SP, MAX_STEPS)?;
     rows.push(ArmHookRow { label: "lv_cmcm_hook() [std]", insns: insns_cmcm, notes: "LV color matrix hook" });
 
-    // 5. lv_gamma_hook (Thumb, warm LV)
+    // 4. lv_gamma_hook (Thumb, warm LV)
     let gamma_hook = va("lv_gamma_hook")? | 1;
     let (_, insns_g) = cam.cpu_mut().call(gamma_hook, &[0, 0], &[], CALL_SP, MAX_STEPS)?;
     rows.push(ArmHookRow { label: "lv_gamma_hook() [warm]", insns: insns_g, notes: "LV 1D gamma hook" });

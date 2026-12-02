@@ -11,7 +11,6 @@ pub const HOT_HOOK_SYMS: &[&str] = &[
     "lv_cmcm_hook",
     "qs_idle_poll",
     "app_get_ms",
-    "autoiso_bw_max_hook",
 ];
 
 #[derive(Clone, Debug)]

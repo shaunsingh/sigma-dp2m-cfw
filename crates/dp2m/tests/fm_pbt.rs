@@ -99,7 +99,6 @@ enum FsmAction {
     SetBwPaper(u8),          // 0..=10
     SetGrain(u8),            // 0..=4
     SetHalation(u8),         // 0..=4
-    SetBwAutoIsoMax(u8),     // 0..=6
     SetAfLimit(bool),        // toggle AF limit flag + bounds
     StepExpoMode(u8),        // step MODE strip through P/A/S/M/C1..C3/F1..F2
     QsAutoHideAndRestore(u8), // open QS -> step 0..3 banks (QS1..QS4) -> D-pad -> DialRight -> 1.9s idle restore -> Ok
@@ -115,7 +114,6 @@ struct RefState {
     bw_paper: u8,
     grain: u8,
     halation: u8,
-    bw_auto_iso_max: u8,
     af_limit: u8,
 }
 
@@ -128,7 +126,6 @@ impl Default for RefState {
             bw_paper: 0,
             grain: 0,
             halation: 0,
-            bw_auto_iso_max: 0,
             af_limit: 0,
         }
     }
@@ -142,7 +139,6 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
     let nv_halation = nv + 0x0A;
     let nv_bw_paper = nv + 0x0B;
     let nv_cm_effect = nv + 0x10;
-    let nv_bw_auto_iso_max = nv + 0x12;
     let nv_af_limit = nv + 0x85; // 0xA093_9709 on DP2M
 
     let va = |name: &str| -> Result<u32, String> {
@@ -153,7 +149,6 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
     };
     let sym_lv_gamma = va("lv_gamma_hook")? | 1;
     let sym_lv_cmcm = va("lv_cmcm_hook")? | 1;
-    let sym_bw_iso = va("autoiso_bw_max_hook")? | 1;
     let sym_qs_idle = va("qs_idle_poll")? | 1;
 
     let mut model = RefState::default();
@@ -191,14 +186,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 cam.cpu_mut().w8(nv_halation, h);
                 model.halation = h;
             }
-            FsmAction::SetBwAutoIsoMax(v) => {
-                cam.cpu_mut().w8(nv_bw_auto_iso_max, v);
-                model.bw_auto_iso_max = v;
-                let (r0, _) = cam.cpu_mut().call(sym_bw_iso, &[1600], &[], CALL_SP, MAX_STEPS)?;
-                if r0 > 6400 {
-                    return Err(format!("step {step_idx}: autoiso_bw_max_hook returned bogus {r0}"));
-                }
-            }
+
             FsmAction::SetAfLimit(en) => {
                 let b = u8::from(en);
                 cam.cpu_mut().w8(nv_af_limit, b);
@@ -223,7 +211,6 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 model.bw_paper = cam.cpu().r8(nv_bw_paper);
                 model.grain = cam.cpu().r8(nv_grain);
                 model.halation = cam.cpu().r8(nv_halation);
-                model.bw_auto_iso_max = cam.cpu().r8(nv_bw_auto_iso_max);
                 model.af_limit = cam.cpu().r8(nv_af_limit);
             }
             FsmAction::QsAutoHideAndRestore(bank_hops) => {
@@ -255,7 +242,6 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 model.bw_paper = cam.cpu().r8(nv_bw_paper);
                 model.grain = cam.cpu().r8(nv_grain);
                 model.halation = cam.cpu().r8(nv_halation);
-                model.bw_auto_iso_max = cam.cpu().r8(nv_bw_auto_iso_max);
                 model.af_limit = cam.cpu().r8(nv_af_limit);
             }
             FsmAction::CaptureAndPlayback => {
@@ -292,7 +278,6 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                     bw_paper: cam.cpu().r8(nv_bw_paper),
                     grain: cam.cpu().r8(nv_grain),
                     halation: cam.cpu().r8(nv_halation),
-                    bw_auto_iso_max: cam.cpu().r8(nv_bw_auto_iso_max),
                     af_limit: cam.cpu().r8(nv_af_limit),
                 };
                 if actual != model {
@@ -336,7 +321,7 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
         let mut had_reboot = false;
         let mut had_capture = false;
         for _ in 0..len {
-            let pick = rng.range(0, 11);
+            let pick = rng.range(0, 10);
             let act = match pick {
                 0 => FsmAction::SetColorMode(rng.range(0, 48) as u8),
                 1 => FsmAction::SetColorEffect(rng.range(0, 10) as u8),
@@ -344,11 +329,10 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
                 3 => FsmAction::SetBwPaper(rng.range(0, 10) as u8),
                 4 => FsmAction::SetGrain(rng.range(0, 4) as u8),
                 5 => FsmAction::SetHalation(rng.range(0, 4) as u8),
-                6 => FsmAction::SetBwAutoIsoMax(rng.range(0, 6) as u8),
-                7 => FsmAction::SetAfLimit(rng.range(0, 1) == 1),
-                8 => FsmAction::StepExpoMode(rng.range(1, 5) as u8),
-                9 => FsmAction::QsAutoHideAndRestore(rng.range(0, 3) as u8),
-                10 => {
+                6 => FsmAction::SetAfLimit(rng.range(0, 1) == 1),
+                7 => FsmAction::StepExpoMode(rng.range(1, 5) as u8),
+                8 => FsmAction::QsAutoHideAndRestore(rng.range(0, 3) as u8),
+                9 => {
                     had_capture = true;
                     FsmAction::CaptureAndPlayback
                 }
@@ -387,7 +371,6 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
     let sym_lv_gamma = va("lv_gamma_hook") | 1;
     let sym_lv_cmcm = va("lv_cmcm_hook") | 1;
-    let sym_bw_iso = va("autoiso_bw_max_hook") | 1;
     let sym_qs_idle = va("qs_idle_poll") | 1;
     let sym_grid_draw = va("grid_draw_hook") | 1;
     let sym_get_diff = va("nv_get_diffusion") | 1;
@@ -407,11 +390,6 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         }
         cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS).expect("lv_cmcm_hook");
         cam.cpu_mut().call(sym_lv_gamma, &[0, 0], &[], CALL_SP, MAX_STEPS).expect("lv_gamma_hook");
-        let (iso, _) = cam
-            .cpu_mut()
-            .call(sym_bw_iso, &[1600], &[], CALL_SP, MAX_STEPS)
-            .expect("autoiso_bw_max_hook");
-        assert!(iso <= 6400, "byte {b:#04x}: autoiso_bw_max_hook returned bogus {iso}");
         cam.cpu_mut().call(sym_qs_idle, &[], &[], CALL_SP, MAX_STEPS).expect("qs_idle_poll");
         cam.cpu_mut().call(sym_grid_draw, &[0], &[], CALL_SP, MAX_STEPS).expect("grid_draw_hook");
         assert!(cam.cpu().last_error.is_none(), "byte {b:#04x}: CPU error {:?}", cam.cpu().last_error);

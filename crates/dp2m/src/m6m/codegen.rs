@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use dp2m_emu::stock::{
-    MENU_BW_ISO_MAX, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_FILL, MENU_FILM_PAGE,
-    MENU_GRAIN, MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL,
-    MENU_PEAKSENS, MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
+    MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_FILL, MENU_FILM_PAGE, MENU_GRAIN,
+    MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS,
+    MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
 };
 
 use crate::catalog::{
@@ -28,12 +28,6 @@ const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
 const SID_COLOR_MODE: u32 = 93;
 const SID_ISO50: u32 = 53;
-const SID_ISO200: u32 = 57;
-const SID_ISO400: u32 = 60;
-const SID_ISO800: u32 = 63;
-const SID_ISO1600: u32 = 66;
-const SID_ISO3200: u32 = 69;
-const SID_ISO6400: u32 = 72;
 const SID_GRID: u32 = 399;
 const SID_IMAGER_TEMP: u32 = 463;
 const SID_SCREENSHOT_AEL: u32 = 507;
@@ -261,18 +255,11 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_grain = st.add("Film Grain");
     let t_halation = st.add("Halation");
     let t_fill = st.add("X3 Fill Light");
-    let t_bw_iso_max = st.add("B&W Upper Limit");
     let t_minsh = st.add("Min Shutter");
     let t_peak = st.add("Peaking Color");
     let t_peaksens = st.add("Peaking Level");
     let t_zebralvl = st.add("Zebra Level");
     setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
-    let bw_iso_rows: Vec<Row> = [SID_OFF, SID_ISO200, SID_ISO400, SID_ISO800, SID_ISO1600, SID_ISO3200, SID_ISO6400]
-        .into_iter()
-        .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("bw_iso_max")), Fp::Sym(nv_set("bw_iso_max"))))
-        .collect();
-    menus.push((MENU_BW_ISO_MAX, ".qsmenu.menu", bw_iso_rows));
     let t_cm_effect = st.add("Color Effect");
     let eff_rows: Vec<Row> = [
         ("-1.0", 10u32), ("-0.8", 9), ("-0.6", 8), ("-0.4", 7), ("-0.2", 6), ("$0.0", 0),
@@ -510,7 +497,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     menus.push((
         spec.menu_iso_auto,
         ".menu.iso_auto",
-        page(sm.iso_auto, u32::MAX, &[Row::page(MENU_BW_ISO_MAX, t_bw_iso_max), Row::page(MENU_MINSHUTTER, t_minsh)])?,
+        page(sm.iso_auto, u32::MAX, &[Row::page(MENU_MINSHUTTER, t_minsh)])?,
     ));
 
     let bkt = stock_rows(s3, sm.bkt_order, 1)?;
@@ -598,7 +585,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "bw_iso_max", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "none"] {
+    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -733,7 +720,6 @@ fn nv_get(nv: &str) -> &'static str {
         "halation" => "nv_get_halation",
         "fill" => "nv_get_fill",
         "minshutter" => "nv_get_minshutter",
-        "bw_iso_max" => "nv_get_bw_iso_max",
         "diffusion" => "nv_get_diffusion",
         "quartz_date" => "nv_get_quartz_date",
         "peakcol" => "nv_get_peakcol",
@@ -757,7 +743,6 @@ fn nv_set(nv: &str) -> &'static str {
         "halation" => "nv_set_halation",
         "fill" => "nv_set_fill",
         "minshutter" => "nv_set_minshutter",
-        "bw_iso_max" => "nv_set_bw_iso_max",
         "diffusion" => "nv_set_diffusion",
         "quartz_date" => "nv_set_quartz_date",
         "peakcol" => "nv_set_peakcol",

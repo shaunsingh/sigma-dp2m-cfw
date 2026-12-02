@@ -72,16 +72,6 @@ fn autoiso_sv_step
     hook HOOK_BL, M_AUTOISO_SV_P1, autoiso_sv_step, 0x19A419AD
     hook HOOK_BL, M_AUTOISO_SV_P2, autoiso_sv_step, 0x19A419AD
 
-// Auto-ISO B&W Upper Limit in ae_solve_core: replaces `ldrb r0,[r0,#1]; lsls r0,r0,#2`
-// r0 = AE_STATE + 0x20 ([0]=min_ae, [1]=max_ae), r1 = sv_tbl + 0x60, r2 = min_sv
-fn autoiso_bw_max_hook
-    push {r1, r2, r3, lr}
-    ldrb r1, [r0, #0]
-    ldrb r0, [r0, #1]
-    bl   bw_iso_eff_max
-    lsls r0, r0, #2
-    pop  {r1, r2, r3, pc}
-    hook HOOK_BL, M_AE_MAX_READ_SITE, autoiso_bw_max_hook, 0x78400080
 
 // UI string lookup after `push {r4-r6,lr}` (SP 8B-aligned): r0 sid, r1 lang
 fn str_hook

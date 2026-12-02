@@ -304,11 +304,11 @@ static const struct boot_color boot_colors[11] = {
     { 0xF62Fu, 0x32u }, /* 2: lv_gamma_hook (orange) */
     { 0xFD0Fu, 0x2Fu }, /* 3: lv_mono_hook (yellow) */
     { 0x7F0Fu, 0x35u }, /* 4: lv_cmcm_hook (lime) */
-    { 0x0B4Fu, 0x34u }, /* 5: bw_iso_eff_max (emerald) */
+    { 0x0B4Fu, 0x34u }, /* 5: reserved (emerald) */
     { 0x0AFFu, 0x27u }, /* 6: labels_boot entry (cyan) */
     { 0x05FFu, 0x26u }, /* 7: labels_boot exit (blue) */
     { 0xF68Fu, 0x37u }, /* 8: expo_boot_reload (rose pink) */
-    { 0xF92Fu, 0x33u }, /* 9: cm_lv_refresh_hook (amber gold) */
+    { 0xF92Fu, 0x33u }, /* 9: reserved (amber gold) */
     { 0xBDFFu, 0xD4u }, /* 10: grid_draw_hook (lavender) */
 };
 

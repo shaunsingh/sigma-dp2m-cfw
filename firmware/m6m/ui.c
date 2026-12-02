@@ -281,52 +281,6 @@ NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
 #define CQS_TEXT __attribute__((section(".cqs_text")))
 #define LV_TEXT     __attribute__((section(".lv_text")))
 
-static APPLET_TEXT uint32_t is_bw_cm(uint32_t cm) {
-    if (cm == 7u) return 1u; /* stock Monochrome */
-    const struct film_info *f = film_of(cm);
-    return f && f->mono != 0u; /* OpticalMono + B&W Silver film presets + DuoTone */
-}
-
-APPLET_TEXT uint32_t bw_iso_eff_max(uint32_t color_max_ae, uint32_t min_ae) {
-    boot_mark(5u);
-    uint32_t eff = color_max_ae;
-    uint32_t bw = REG8(NV_BW_AUTO_ISO_MAX);
-    if (bw >= 1u && bw <= 6u && is_bw_cm(stock_get_cm()))
-        eff = bw * 3u + 2u; /* 1..6 -> ISO 200..6400 (AE idx 5..20) */
-    if (eff > 20u) eff = 20u;
-    if (min_ae <= 20u && eff < min_ae) eff = min_ae;
-    return eff;
-}
-
-static APPLET_TEXT void bw_iso_sync_min(uint32_t min_ae) {
-    uint32_t ui = stock_get_auto_iso_max_ui();
-    uint32_t color_max_ae = ui <= 20u ? stock_ae_map_iso_idx(ui) : 8u;
-    stock_ae_set_auto_iso_max(bw_iso_eff_max(color_max_ae, min_ae));
-}
-
-APPLET_TEXT void bw_iso_sync(void) {
-    bw_iso_sync_min(REG8(M_AE_STATE + 0x20u));
-}
-
-APPLET_TEXT void ae_set_auto_iso_max_hook(uint32_t max_ae) {
-    stock_ae_set_auto_iso_max(bw_iso_eff_max(max_ae, REG8(M_AE_STATE + 0x20u)));
-}
-HOOK_CALL(M_SET_ISO_MAX_AE_SITE, ae_set_auto_iso_max_hook, M_SET_ISO_MAX_AE_OLD);
-
-APPLET_TEXT void ae_set_auto_iso_min_hook(uint32_t min_ae) {
-    stock_ae_set_auto_iso_min(min_ae);
-    bw_iso_sync_min(min_ae);
-}
-HOOK_CALL(M_SET_ISO_MIN_AE_SITE, ae_set_auto_iso_min_hook, M_SET_ISO_MIN_AE_OLD);
-
-APPLET_TEXT void cm_lv_refresh_hook(void) {
-    boot_mark(9u);
-    bw_iso_sync();
-    stock_lv_refresh();
-}
-HOOK_CALL(M_SET_CM_LV_SITE, cm_lv_refresh_hook, M_LV_REFRESH_OLD);
-
-NV_SETTING(bw_iso_max, NV_BW_AUTO_ISO_MAX, 6u, bw_iso_sync())
 
 APPLET_TEXT uint32_t nv_get_diffusion(void) {
     return extra_fx_byte() & 3u;
@@ -346,15 +300,15 @@ APPLET_TEXT void nv_set_quartz_date(uint32_t v) {
 }
 
 // Screen 61 (0x3D, Auto ISO Settings): stock hardcodes 2 rows (Lower/Upper limit) and a 2-row UP/DOWN toggle;
-// extend draw loop and UP/DOWN cursor wrap to all 4 rows (Lower limit, Upper limit, B&W Upper Limit, Min Shutter)
-HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0x00u, 0x2C04u, 0x2C02u); // cmp r4, #4
+// extend draw loop and UP/DOWN cursor wrap to 3 rows (Lower limit, Upper limit, Min Shutter)
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0x00u, 0x2C03u, 0x2C02u); // cmp r4, #3
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA0u, 0x1E76u, 0x2E00u); // UP: subs r6, r6, #1
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA2u, 0xD500u, 0xD012u); //     bpl +2
-HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA4u, 0x2603u, 0x1E76u); //     movs r6, #3 (wrap 0 -> 3)
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA4u, 0x2602u, 0x1E76u); //     movs r6, #2 (wrap 0 -> 2)
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xC6u, 0x1C76u, 0x2E00u); // DOWN: adds r6, r6, #1
-HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xC8u, 0x2E04u, 0xD101u); //       cmp r6, #4
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xC8u, 0x2E03u, 0xD101u); //       cmp r6, #3
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCAu, 0xD300u, 0x80A5u); //       blo +2
-HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCCu, 0x2600u, 0xE7ECu); //       movs r6, #0 (wrap 3 -> 0)
+HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCCu, 0x2600u, 0xE7ECu); //       movs r6, #0 (wrap 2 -> 0)
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xCEu, 0x80A6u, 0x2000u); //       strh r6, [r4, #4]
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xD0u, 0xE7EAu, 0x80A0u); //       b draw_screen61
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xD2u, 0x46C0u, 0xE7E9u); //       nop

@@ -24,7 +24,7 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
   - Backported Quattro modes & Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, and `DuoTone` w/ 8 curated palettes) grouped before `True Mono` / optical filter mono & analog film stocks
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Auto ISO Settings (`Screen 0x3D`, 4 rows): optional separate **B&W Upper Limit** (`Off` or `ISO 200..6400`, per custom slot, auto-applied on Monochrome / Optical Mono / B&W Silver / DuoTone without altering Color limit) & min shutter speed
+- Auto ISO Settings (`Screen 0x3D`, 3 rows): Lower limit, Upper limit, & Min Shutter speed
 - Unlocked AF Limit (`Screen 0x1C`) on DP1 Merrill (`0.20m`) & DP2 Merrill (`0.28m`) (native on DP3 Merrill)
 - Live-view & Quick Set enhancements
   - QS dial-only auto-hide for live-preview items (`WB`, `Color Mode`, `Color Effect`, `Contrast`, `Sharpness`, `Saturation`, `Grid/Aspect`, `Print/Darkroom Paper`) w/ a readable translucent right-edge D-pad guide, `1.8 s` idle auto-restore, automatic v2.0 custom QS NVRAM migration, & live ARGB Grid/Aspect preview

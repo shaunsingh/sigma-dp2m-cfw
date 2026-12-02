@@ -1167,3 +1167,79 @@ fn pbt_m5_randomized_captures_and_effects() {
         },
     );
 }
+
+#[test]
+fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
+    let img = Ycc::synth(256, 128);
+    let pairs = f64::from(img.w / 2 * img.h);
+    // 1. Halation Auto: 0 NOR reads, <= 2.5 SDRAM/pair, SRAM actively used
+    let h_drv = run_driver(&FIRM, COLOR_TEST_MODE, (4 << 2) | 1, &img, None, false).unwrap();
+    let (_, _, h_mem) = run_engine(&FIRM, h_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    assert_eq!(h_mem[1], 0, "Halation fast path must perform 0 NOR reads");
+    assert!(h_mem[2] > 0, "Halation fast path must use 1-cycle on-chip SRAM");
+    assert!(h_mem[0] as f64 / pairs <= 2.5, "Halation SDRAM/pair too high: {:.2}", h_mem[0] as f64 / pairs);
+
+    // 2. Standalone GR HDF 1/4: 0 NOR reads, <= 3.5 SDRAM/pair, <= 80 insns/pair, SRAM actively used
+    let hdf_drv = run_driver(&FIRM, 3, (1 << 19) | 1, &img, None, false).unwrap();
+    let (_, hdf_steps, hdf_mem) = run_engine(&FIRM, hdf_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    assert_eq!(hdf_mem[1], 0, "GR HDF fast path must perform 0 NOR reads");
+    assert!(hdf_mem[2] > 0, "GR HDF fast path must use 1-cycle on-chip SRAM");
+    assert!(hdf_mem[0] as f64 / pairs <= 3.5, "GR HDF SDRAM/pair too high: {:.2}", hdf_mem[0] as f64 / pairs);
+    assert!(hdf_steps as f64 / pairs <= 80.0, "GR HDF insns/pair too high: {:.1}", hdf_steps as f64 / pairs);
+
+    // 3. Pure Grain (fx=2): <= 2.2 SDRAM/pair, SRAM actively used
+    let g_drv = run_driver(&FIRM, COLOR_TEST_MODE, (2 << 2) | 1, &img, None, false).unwrap();
+    let (_, _, g_mem) = run_engine(&FIRM, g_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    assert!(g_mem[2] > 0, "Grain fast path must use 1-cycle on-chip SRAM");
+    assert!(g_mem[0] as f64 / pairs <= 2.2, "Grain SDRAM/pair too high: {:.2}", g_mem[0] as f64 / pairs);
+}
+
+#[test]
+fn dcache_probe_opt_in_invariance_and_all_silicon_modes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("load film_pack");
+
+    // 1. Default build MUST leave VA_DCACHE_PROBE..VA_DCACHE_PROBE_END completely zero and never reference 0x03E3
+    let po = va_off(VA_DCACHE_PROBE);
+    let pe = va_off(VA_DCACHE_PROBE + 0x800);
+    assert!(FIRM[po..pe].iter().all(|&b| b == 0), "default Firm.bin must have zero bytes in VA_DCACHE_PROBE slot");
+    // Verify spatial_driver in default build has zero 0x03E3 / 0x83EF (andccr #0xEF) opcodes
+    let drv_slice = &FIRM[va_off(VA_SPATIAL_DRV)..va_off(VA_HALO_OPT_LUT)];
+    assert!(!drv_slice.windows(2).any(|w| w == [0x83, 0xEF]), "default spatial_driver must not contain andccr #0xEF");
+
+    // 2. Opt-in --dcache-probe builds cleanly across DP1M/DP2M/DP3M, passes post-stock-updater verify, Bank B = 0 B
+    let mut cfg = Config::default();
+    cfg.m5.dcache_probe = true;
+    for rel_path in ["data/ref/DP1MV104.bin", "data/DP2MV105.bin", "data/ref/DP3MV102.bin"] {
+        let p = root.join(rel_path);
+        if !p.is_file() {
+            continue;
+        }
+        let fw = std::fs::read(&p).expect("read stock fw");
+        let model = CameraModel::from_pkg_bytes(&fw).expect("Merrill model");
+        let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
+        let probe_firm = build_m5(&fw, &pack, &root.join("firmware/m5"), &cfg).expect("build --dcache-probe");
+        let stats = crate::m5::hillclimb::verify_m5_post_stock_updater(&probe_firm, stock_s2).expect("post-updater verify");
+        assert_eq!(stats.bank_b_diff_bytes, 0, "{} --dcache-probe touched Bank B", model.name());
+        assert_eq!(stats.updater_keep_diff_bytes, 0, "{} --dcache-probe touched updater-keep", model.name());
+
+        // Distinguish DC:01 OK vs DC:00 NO vs DC:01 WB stamped pixels on DP2M
+        if model == CameraModel::Dp2m {
+            let flat = Ycc {
+                w: 256,
+                h: 128,
+                p: [vec![120u8; 256 * 128], vec![128u8; 128 * 128], vec![128u8; 128 * 128]],
+            };
+            let (out_ok, dc_ok, irq_ok, _) = run_dcache_probe_case(&probe_firm, &flat, true, true).unwrap();
+            let (out_no, dc_no, irq_no, _) = run_dcache_probe_case(&probe_firm, &flat, false, true).unwrap();
+            let (out_wb, dc_wb, irq_wb, _) = run_dcache_probe_case(&probe_firm, &flat, true, false).unwrap();
+            assert_eq!((dc_ok, dc_no, dc_wb), (0, 0, 0), "DCHCR must always be restored to 0");
+            assert!(irq_ok && irq_no && irq_wb, "IRQs must always be restored");
+            assert_ne!(out_ok.p[0], out_no.p[0], "DC:01 OK stamp must differ from DC:00 NO stamp");
+            assert_ne!(out_ok.p[0], out_wb.p[0], "DC:01 OK stamp must differ from DC:01 WB stamp");
+            // Default build built again with dcache_probe=false is byte-identical to FIRM
+            let default_firm = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap();
+            assert_eq!(default_firm, *FIRM, "default build must remain byte-identical");
+        }
+    }
+}

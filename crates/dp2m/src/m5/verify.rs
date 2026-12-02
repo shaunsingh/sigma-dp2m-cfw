@@ -29,7 +29,9 @@ pub(super) const SCRATCH_STRENGTH: u32 = 0x8010_4548;
 pub(super) const SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const SCRATCH_SAK_STR: u32 = 0x8010_47F4;
 const SCRATCH_LUT1D_BUF: u32 = 0x8011_0000;
-const SCRATCH_TONER_BUF: u32 = 0x8011_1000;
+const SCRATCH_TONER_BUF: u32 = 0x6A01_9D00;
+const CPU_SRAM_T01_BASE: u32 = 0x0000_8F3C;
+const CPU_SRAM_T01_LEN: usize = 0x7B0;
 
 // emulated capture job: caller frame (job id @ +8), stack, {Y, Cb, Cr} table, planes, ctx for direct engine runs
 const EMU_FP: u32 = 0x8008_0200;
@@ -78,6 +80,8 @@ impl Ycc {
 pub(super) struct EngineCall {
     pub(super) ctx: [u32; 24],
     pub(super) scratch: Vec<u8>,
+    pub(super) cpu_sram_t01: Vec<u8>,
+    pub(super) toner_sram: Vec<u8>,
 }
 
 pub(super) struct Shot {
@@ -162,17 +166,25 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
         let (ret, sp) = (em.rp, em.r[15]);
         let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
         let scratch = em.sdram[si].data.clone();
+        let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
+        let cpu_sram_t01 = em.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].to_vec();
+        let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+        let toner_sram = em.work_sram[toner_off..toner_off + 512].to_vec();
         let result = if engine { em.run(VA_YCC_SUB, EMU_STEPS) } else { Ok(0) };
         *cc.borrow_mut() = Some(result.and_then(|_| {
             if em.r[15] != sp {
                 return Err("ycc engine stack imbalance".into());
             }
-            Ok(EngineCall { ctx, scratch })
+            Ok(EngineCall { ctx, scratch, cpu_sram_t01, toner_sram })
         }));
         ret
     });
     if !engine {
         e.set_handler(VA_NEG_INV_SUB, |em| em.rp);
+    }
+    if s2[va_off(VA_DCACHE_PROBE)..va_off(VA_DCACHE_PROBE) + 4] != [0; 4] {
+        // verify_dcache_probe_image exercises VA_DCACHE_PROBE directly; keep image-exactness subtests clean
+        e.set_handler(VA_DCACHE_PROBE, |em| em.rp);
     }
     let tail = Rc::new(std::cell::Cell::new(None));
     let tc = tail.clone();
@@ -196,7 +208,7 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
 
 /// runs the ycc engine on `img` with a captured driver ctx & scratch (planes, dims & strides rebound to `img`);
 /// `prof` receives per-halfword hits over `VA_YCC_SUB..VA_SPATIAL_DRV`
-pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&mut Vec<u64>>) -> Result<(Ycc, u64, [u64; 2]), String> {
+pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&mut Vec<u64>>) -> Result<(Ycc, u64, [u64; 3]), String> {
     run_engine_range(s2, call, img, prof.map(|p| (VA_YCC_SUB, VA_SPATIAL_DRV, p)))
 }
 
@@ -205,13 +217,17 @@ pub(super) fn run_engine_range(
     call: &EngineCall,
     img: &Ycc,
     prof: Option<(u32, u32, &mut Vec<u64>)>,
-) -> Result<(Ycc, u64, [u64; 2]), String> {
+) -> Result<(Ycc, u64, [u64; 3]), String> {
     let (mut e, planes, si) = emu_job(s2, img);
     let prof_out = prof.map(|(lo, hi, out)| {
         e.prof = Some((lo, vec![0; ((hi - lo) / 2) as usize]));
         out
     });
     e.sdram[si].data.copy_from_slice(&call.scratch);
+    let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
+    e.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].copy_from_slice(&call.cpu_sram_t01);
+    let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+    e.work_sram[toner_off..toner_off + 512].copy_from_slice(&call.toner_sram);
     let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
     for (i, v) in planes_and_dims.into_iter().chain(call.ctx[7..].iter().copied()).enumerate() {
         e.w32(EMU_CTX + 4 * i as u32, v);
@@ -227,6 +243,80 @@ pub(super) fn run_engine_range(
     Ok((emu_out(&e, planes, img)?, steps, e.mem))
 }
 
+pub(super) fn run_dcache_probe_case(
+    s2: &[u8],
+    img: &Ycc,
+    dcache_present: bool,
+    dcache_write_through: bool,
+) -> Result<(Ycc, u8, bool, u64), String> {
+    let (mut e, planes, _si) = emu_job(s2, img);
+    e.dcache_present = dcache_present;
+    e.dcache_write_through = dcache_write_through;
+    for (i, va) in IMG_VA.into_iter().enumerate() {
+        e.w32(EMU_PLANES + 4 * i as u32, va);
+    }
+    e.w32(EMU_FP + 8, 3);
+    e.w32(EMU_SP, 0);
+    let args = [EMU_PLANES, 0x8050_E000, 1, 1];
+    e.r[4..8].copy_from_slice(&args);
+    let (w, h) = (img.w, img.h);
+    e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
+    e.set_handler(SYM_GET_JOB_CM, |em| { em.r[4] = 3; em.rp });
+    e.set_handler(SYM_GET_IMG_DIM, move |em| { em.r[4] = if em.r[4] == 0 { w } else { h }; em.rp });
+    e.set_handler(SYM_STRIDE_DEFAULT, move |em| { em.r[4] = w; em.rp });
+    let tail = std::rc::Rc::new(std::cell::Cell::new(None));
+    let tc = tail.clone();
+    e.set_handler(SYM_HW_JPEG_ENCODE, move |em| {
+        tc.set(Some(([em.r[4], em.r[5], em.r[6], em.r[7]], em.r[15], em.rp)));
+        em.rp
+    });
+    let steps = e.run(VA_SPATIAL_DRV, EMU_STEPS)?;
+    if tail.get() != Some((args, EMU_SP, fr80::RETURN)) {
+        return Err("dcache_probe: unbalanced tail call into stock HW JPEG".into());
+    }
+    Ok((emu_out(&e, planes, img)?, e.dchcr, e.irq_enabled, steps))
+}
+
+fn verify_dcache_probe_image(s2: &[u8]) -> Result<(), String> {
+    let img = Ycc {
+        w: 256,
+        h: 128,
+        p: [vec![120u8; 256 * 128], vec![140u8; 128 * 128], vec![110u8; 128 * 128]],
+    };
+    for &(present, wt, label) in &[
+        (true, true, "present+WT"),
+        (false, true, "absent"),
+        (true, false, "present+WB"),
+    ] {
+        let (out, dchcr, irq_en, _) = run_dcache_probe_case(s2, &img, present, wt)?;
+        if dchcr != 0 {
+            return Err(format!("dcache_probe ({label}): DCHCR not restored to 0 (got {dchcr:#x})"));
+        }
+        if !irq_en {
+            return Err(format!("dcache_probe ({label}): IRQs left masked after probe"));
+        }
+        // top-left banner must have darkened box + bright white glyphs (Y == 244), while bottom half stays untouched
+        let mut white_dots = 0usize;
+        let mut dark_box = 0usize;
+        for y in 0..48usize {
+            for x in 0..256usize {
+                let v = out.p[0][y * 256 + x];
+                if v == 244 {
+                    white_dots += 1;
+                } else if v == 30 {
+                    dark_box += 1;
+                }
+            }
+        }
+        if white_dots < 200 || dark_box < 1000 {
+            return Err(format!("dcache_probe ({label}): top-left stamp missing (white={white_dots}, dark={dark_box})"));
+        }
+        if out.p[0][64 * 256..].iter().any(|&v| v != 120) {
+            return Err(format!("dcache_probe ({label}): modified pixels outside top-left banner"));
+        }
+    }
+    Ok(())
+}
 pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     if s2.len() < CHECKSUM_END {
         return Err(format!("Firm.bin too short ({} B < {CHECKSUM_END:#x})", s2.len()));
@@ -238,6 +328,9 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         return Err(format!("checksum mismatch: hdr={hdr_sum:#x} full={full_sum:#x} nor8={nor8_sum:#x}"));
     }
     check_stock_instructions(s2)?;
+    if s2[va_off(VA_DCACHE_PROBE)..va_off(VA_DCACHE_PROBE) + 4] != [0; 4] {
+        verify_dcache_probe_image(s2)?;
+    }
 
     let teal_off = va_off(VA_CMCM_TABLE + 4 * 32);
     let teal: [i16; 9] = core::array::from_fn(|k| i16::from_be_bytes(s2[teal_off + k * 2..teal_off + k * 2 + 2].try_into().unwrap()));
@@ -1276,12 +1369,11 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             return Err(format!("B&W toner str={s} ctx[10]={:#x} != {SCRATCH_TONER_BUF:#x}", c.ctx[10]));
         }
         let rom_off = va_off(VA_BW_TONER_40 + (bw_cm - 151) * 512);
-        let buf_off = (SCRATCH_TONER_BUF - SCRATCH_BASE) as usize;
         let a = EFFECT_ALPHA_Q8[s] as i32;
         for i in 0..512usize {
             let src = s2[rom_off + i] as i8 as i32;
             let exp = ((a * src + 128) >> 8).clamp(-127, 127) as i8 as u8;
-            let got = c.scratch[buf_off + i];
+            let got = c.toner_sram[i];
             if got != exp {
                 return Err(format!("B&W toner str={s} byte[{i}]: got {got} != {exp}"));
             }

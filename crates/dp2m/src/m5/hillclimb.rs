@@ -66,6 +66,7 @@ pub struct M5BenchRow {
     pub label: &'static str,
     pub driver_insns: u64,
     pub insns_per_pair: f64,
+    pub sram_per_pair: f64,
     pub sdram_per_pair: f64,
     pub rom_per_pair: f64,
     pub full_res_m_insns: f64,
@@ -340,13 +341,14 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         let str_off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
         sc[str_off..str_off + 4].copy_from_slice(&strength.to_be_bytes());
         let drv = run_driver_with_scratch(firm, cm, p1d, &img, None, false, Some(&sc)).map_err(|e| format!("{label} drv: {e}"))?;
-        let (eng_insns, sdram, rom) = if let Some(call) = &drv.call {
+        let (eng_insns, sdram, rom, sram) = if let Some(call) = &drv.call {
             let (_, steps, mem) = run_engine(firm, call, &img, None).map_err(|e| format!("{label} eng: {e}"))?;
-            (steps, mem[0], mem[1])
+            (steps, mem[0], mem[1], mem[2])
         } else {
-            (0, 0, 0)
+            (0, 0, 0, 0)
         };
         let ipp = eng_insns as f64 / pairs;
+        let srpp = sram as f64 / pairs;
         let spp = sdram as f64 / pairs;
         let rpp = rom as f64 / pairs;
         // extrapolate to 4704x3136: engine scales with pixel-pairs, driver pyramid scales ~3x (772k insns)
@@ -355,6 +357,7 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
             label,
             driver_insns: drv.steps,
             insns_per_pair: ipp,
+            sram_per_pair: srpp,
             sdram_per_pair: spp,
             rom_per_pair: rpp,
             full_res_m_insns: full_res_m,

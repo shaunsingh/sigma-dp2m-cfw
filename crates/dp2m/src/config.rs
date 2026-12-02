@@ -47,6 +47,9 @@ pub struct M5Cfg {
     pub halo_levels: [u8; 3],
     pub neg_mask: NegMaskCfg,
     pub sd_lut_defaults: SdLutCfg,
+    /// opt-in CLI-only (--dcache-probe): never active in default builds
+    #[serde(skip)]
+    pub dcache_probe: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -134,6 +137,7 @@ impl Default for M5Cfg {
             halo_levels: [44, 96, 180],
             neg_mask: NegMaskCfg::default(),
             sd_lut_defaults: SdLutCfg::default(),
+            dcache_probe: false,
         }
     }
 }

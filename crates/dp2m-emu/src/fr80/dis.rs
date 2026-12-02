@@ -95,8 +95,11 @@ fn dis_one(buf: &[u8], off: usize, va: u32) -> (usize, String) {
         0x17 if n1 == 0 => format!("st       r{}, @-r15", n0),
         0x17 if n1 == 8 => format!("st       {}, @-r15", dr_name(n0)),
         0x82 => format!("and      r{}, r{}", n1, n0),
+        0x83 => format!("andccr   #0x{:02x}", lo8),
+        0x87 => format!("stilm    #0x{:02x}", lo8),
         0x8B => format!("mov      r{}, r{}", n1, n0),
         0x92 => format!("or       r{}, r{}", n1, n0),
+        0x93 => format!("orccr    #0x{:02x}", lo8),
         0x97 => match n1 {
             0x0 => format!("jmp      @r{}", n0),
             0x1 => format!("call     @r{}", n0),

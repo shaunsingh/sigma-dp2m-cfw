@@ -36,12 +36,22 @@
 .equ SYM_STRIDE_4,        0x00490B06
 .equ SYM_STRIDE_5,        0x00490CA4
 
-// scratch 0x80100000..0x80113600 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
+// verified 1-cycle CPU-local SRAM: dead T01 boot stack 0x00008F3C..0x000096EB (1,968 B; identical DP1M/DP2M/DP3M)
+.equ SCRATCH_CLAMP_LUT,   0x00008F40  // 1024 B 1-cycle SRAM copy of VA_CLAMP_LUT (ends 0x9340)
+.equ SCRATCH_CLAMP_CENTER,0x00009040  // SCRATCH_CLAMP_LUT + 256
+.equ SCRATCH_GRAIN_SCALE, 0x00009340  // 256 B pre-scaled grain envelope (ends 0x9440)
+.equ SCRATCH_BLUR_LINE,   0x00009440  // 256 B: scaled halo LUT in driver, then 1D halo/fill rows in engine (ends 0x9540)
+.equ SCRATCH_HDF_CB_1D,   0x00009540  // 128 B 1D vertically blended HDF Cb row (ends 0x95C0)
+.equ SCRATCH_HDF_CR_1D,   0x000095C0  // 128 B 1D vertically blended HDF Cr row (ends 0x9640)
+.equ SCRATCH_FAST_FRAME,  0x000096C0  // 96 B 1-cycle SRAM local frame 0x9660..0x96BF (44 B margin < T01_SP 0x96EC)
+
+// verified Milbeaut on-chip Work SRAM: bottom of T06 12 KB stack 0x6A019C64..0x6A01CC63 (>10 KB below live SP)
+.equ SCRATCH_TONER_BUF,   0x6A019D00  // 512 B scaled B&W / DuoTone toner LUT (ends 0x6A019F00)
+
+// SDRAM scratch 0x80100000..0x80113500 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
 .equ SCRATCH_HALO_GRID,   0x80100000
 .equ SCRATCH_HALO_CORE,   0x80101100
 .equ SCRATCH_FILL_GRID,   0x80102200
-.equ SCRATCH_BLUR_LINE,   0x80103300  // 256 B: scaled halo LUT in driver, then 1D halo/fill rows in engine
-.equ SCRATCH_GRAIN_SCALE, 0x80103400
 .equ SCRATCH_SD_LUT,      0x80103500
 .equ SCRATCH_SD_NREAD,    0x80104540
 .equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..5) passed from spatial_driver -> crop_enc
@@ -53,14 +63,9 @@
 .equ SCRATCH_SAK_CACHE,   0x80104800  // 4096 x 8 B = 32 KB (ends 0x8010C800)
 .equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 vertices, two words each: Y:Cb in 16-bit lanes, then Cr
 .equ SCRATCH_LUT1D_BUF,   0x80110000  // 4096 B blended 1D tone LUT
-.equ SCRATCH_TONER_BUF,   0x80111000  // 512 B scaled B&W toner LUT
 .equ SCRATCH_MAT_TMP,     0x80111200  // 32 B blended Q10 CMCM or Q7 mono commit block
 .equ SCRATCH_HDF_CB,      0x80111300  // 4352 B 128-biased 80x53 HDF Cb grid
 .equ SCRATCH_HDF_CR,      0x80112400  // 4352 B 128-biased 80x53 HDF Cr grid
-.equ SCRATCH_HDF_CB_1D,   0x80113500  // 128 B 1D vertically blended HDF Cb row
-.equ SCRATCH_HDF_CR_1D,   0x80113580  // 128 B 1D vertically blended HDF Cr row
-.equ SCRATCH_CLAMP_LUT,   0x80113600  // 1024 B SDRAM copy of VA_CLAMP_LUT (0 NOR reads during pixel loops!)
-.equ SCRATCH_CLAMP_CENTER,0x80113700  // SCRATCH_CLAMP_LUT + 256
 
 // rom map (must stay < 0x00800000, 8 MB NOR limit)
 .equ VA_YCC_SUB,          0x005D03C0
@@ -124,3 +129,5 @@
 .equ VA_QUARTZ_LUT,       0x0074C800  // 256 x 4 B [Y, Cb, Cr, alpha] optical phosphor ramp
 .equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
 .equ VA_GRAIN_FAST,       0x00750E00  // 8x2 register-resident SWAR pure-grain fast path (0 NOR reads!)
+.equ VA_DCACHE_PROBE,     0x00751600  // opt-in (--dcache-probe only) FR80 DCHCR @ 0x03E3 write-through probe
+.equ VA_PROBE_FONT,       0x00751D00  // 256 B 5x7 bitmap font for --dcache-probe top-left JPEG stamp

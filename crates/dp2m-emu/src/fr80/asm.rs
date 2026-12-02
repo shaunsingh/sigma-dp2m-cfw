@@ -682,6 +682,18 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         "nop" => vec![0x9F, 0xA0],
         "ret" => vec![0x97, 0x20],
         "leave" => vec![0x9F, 0x90],
+        "andccr" | "orccr" | "stilm" => {
+            let imm = eval_expr(&ops[0], syms).map_err(e)?;
+            if !(0..=255).contains(&imm) {
+                return Err(e(format!("{} immediate {} out of [0..255]", mnem, imm)));
+            }
+            let op = match mnem.as_str() {
+                "andccr" => 0x83,
+                "orccr" => 0x93,
+                _ => 0x87,
+            };
+            vec![op, imm as u8]
+        }
         "enter" => {
             let sz = eval_expr(&ops[0], syms).map_err(e)?;
             if sz % 4 != 0 || !(4..=1020).contains(&sz) {

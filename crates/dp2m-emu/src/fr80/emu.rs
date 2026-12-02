@@ -106,6 +106,14 @@ impl SparseMem {
     }
 }
 
+pub const CPU_SRAM_BASE: u32 = 0x0000_8000;
+pub const CPU_SRAM_LEN: usize = 0x4000;
+pub const WORK_SRAM_BASE: u32 = 0x6A01_0000;
+pub const WORK_SRAM_LEN: usize = 0x2_0000;
+pub const SFR_TMR0: u32 = 0x0000_004A;
+pub const SFR_DCHCR: u32 = 0x0000_03E3;
+pub const TMR0_RELOAD: u64 = 0x9E34;
+
 pub struct Emulator<'a> {
     rom: &'a [u8],
     rom_delta: u32,
@@ -113,11 +121,20 @@ pub struct Emulator<'a> {
     pub rp: u32,
     pub mdl: u32,
     pub flags: (bool, bool, bool, bool), // (N, Z, V, C)
+    pub irq_enabled: bool,
+    pub ilm: u8,
+    pub dchcr: u8,
+    pub dcache_present: bool,
+    pub dcache_write_through: bool,
+    pub virtual_ticks: u64,
+    wb_shadow: Option<(u32, u32)>,
+    pub cpu_sram: Box<[u8; CPU_SRAM_LEN]>,
+    pub work_sram: Box<[u8; WORK_SRAM_LEN]>,
     pub sdram: Vec<SdramRegion>,
     sdram_tlb: [u8; TLB_PAGES],
     sparse: SparseMem,
-    /// data accesses per instruction: [sdram (>= 0x8000_0000), rom/other]
-    pub mem: [u64; 2],
+    /// data accesses per instruction: [sdram (>= 0x8000_0000), nor/rom, on-chip sram]
+    pub mem: [u64; 3],
     /// optional per-halfword execution counts over `base..base + 2 * len`
     pub prof: Option<(u32, Vec<u64>)>,
     handlers: Vec<(u32, Option<Handler>)>,
@@ -133,10 +150,19 @@ impl<'a> Emulator<'a> {
             rp: 0,
             mdl: 0,
             flags: (false, false, false, false),
+            irq_enabled: true,
+            ilm: 0x1F,
+            dchcr: 0,
+            dcache_present: true,
+            dcache_write_through: true,
+            virtual_ticks: 0,
+            wb_shadow: None,
+            cpu_sram: vec![0u8; CPU_SRAM_LEN].into_boxed_slice().try_into().unwrap(),
+            work_sram: vec![0u8; WORK_SRAM_LEN].into_boxed_slice().try_into().unwrap(),
             sdram: Vec::new(),
             sdram_tlb: [TLB_NONE; TLB_PAGES],
             sparse: SparseMem::new(),
-            mem: [0; 2],
+            mem: [0; 3],
             prof: None,
             handlers: Vec::new(),
             handler_bloom: 0,
@@ -200,6 +226,15 @@ impl<'a> Emulator<'a> {
     #[inline(never)]
     fn read_sparse<const N: usize>(&self, addr: u32) -> [u8; N] {
         let mut bytes = [0; N];
+        if N == 1 && addr == SFR_DCHCR {
+            bytes[0] = self.dchcr;
+            return bytes;
+        }
+        if N == 2 && addr == SFR_TMR0 {
+            let tmr = (TMR0_RELOAD - (self.virtual_ticks % (TMR0_RELOAD + 1))) as u16;
+            bytes.copy_from_slice(&tmr.to_be_bytes());
+            return bytes;
+        }
         match N {
             1 => bytes[0] = self.sparse.r8(addr),
             2 => bytes.copy_from_slice(&self.sparse.r16(addr).to_be_bytes()),
@@ -226,6 +261,16 @@ impl<'a> Emulator<'a> {
                     return *bytes;
                 }
             }
+        } else if (CPU_SRAM_BASE..CPU_SRAM_BASE + CPU_SRAM_LEN as u32).contains(&addr) {
+            let off = (addr - CPU_SRAM_BASE) as usize;
+            if let Some(bytes) = self.cpu_sram.get(off..).and_then(<[_]>::first_chunk::<N>) {
+                return *bytes;
+            }
+        } else if (WORK_SRAM_BASE..WORK_SRAM_BASE + WORK_SRAM_LEN as u32).contains(&addr) {
+            let off = (addr - WORK_SRAM_BASE) as usize;
+            if let Some(bytes) = self.work_sram.get(off..).and_then(<[_]>::first_chunk::<N>) {
+                return *bytes;
+            }
         } else if let Some(bytes) = self.rom_bytes(addr) {
             return *bytes;
         }
@@ -235,6 +280,22 @@ impl<'a> Emulator<'a> {
     #[cold]
     #[inline(never)]
     fn write_sparse<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        if N == 1 && addr == SFR_DCHCR {
+            let v = bytes[0];
+            if !self.dcache_present {
+                self.dchcr = 0;
+            } else {
+                if v & 0x02 != 0
+                    && !self.dcache_write_through
+                    && let Some((wb_addr, old_val)) = self.wb_shadow.take()
+                {
+                    self.write_sdram_raw_u32(wb_addr, old_val);
+                }
+                // bit 1 (FLSH) is self-clearing; bit 0 (ENAB) latches
+                self.dchcr = v & 0x01;
+            }
+            return;
+        }
         match N {
             1 => self.sparse.w8(addr, bytes[0]),
             2 => self.sparse.w16(addr, u16::from_be_bytes([bytes[0], bytes[1]])),
@@ -243,15 +304,43 @@ impl<'a> Emulator<'a> {
         }
     }
 
-    #[inline(always)]
-    fn write_bytes<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
-        if addr >= 0x8000_0000
-            && let Some(i) = self.sdram_region_idx(addr)
-        {
+    #[cold]
+    fn write_sdram_raw_u32(&mut self, addr: u32, val: u32) {
+        if let Some(i) = self.sdram_region_idx(addr) {
             let reg = &mut self.sdram[i];
             if let Some(off) = addr.checked_sub(reg.base)
-                && let Some(dst) = reg.data.get_mut(off as usize..).and_then(<[_]>::first_chunk_mut::<N>)
+                && let Some(dst) = reg.data.get_mut(off as usize..).and_then(<[_]>::first_chunk_mut::<4>)
             {
+                *dst = val.to_be_bytes();
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn write_bytes<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        if addr >= 0x8000_0000 {
+            if let Some(i) = self.sdram_region_idx(addr) {
+                let reg = &mut self.sdram[i];
+                if let Some(off) = addr.checked_sub(reg.base)
+                    && let Some(dst) = reg.data.get_mut(off as usize..).and_then(<[_]>::first_chunk_mut::<N>)
+                {
+                    if N == 4 && !self.dcache_write_through && (self.dchcr & 1 != 0) && self.wb_shadow.is_none() {
+                        let old = u32::from_be_bytes([dst[0], dst[1], dst[2], dst[3]]);
+                        self.wb_shadow = Some((addr, old));
+                    }
+                    *dst = bytes;
+                    return;
+                }
+            }
+        } else if (CPU_SRAM_BASE..CPU_SRAM_BASE + CPU_SRAM_LEN as u32).contains(&addr) {
+            let off = (addr - CPU_SRAM_BASE) as usize;
+            if let Some(dst) = self.cpu_sram.get_mut(off..).and_then(<[_]>::first_chunk_mut::<N>) {
+                *dst = bytes;
+                return;
+            }
+        } else if (WORK_SRAM_BASE..WORK_SRAM_BASE + WORK_SRAM_LEN as u32).contains(&addr) {
+            let off = (addr - WORK_SRAM_BASE) as usize;
+            if let Some(dst) = self.work_sram.get_mut(off..).and_then(<[_]>::first_chunk_mut::<N>) {
                 *dst = bytes;
                 return;
             }
@@ -324,7 +413,16 @@ impl<'a> Emulator<'a> {
         macro_rules! tally {
             ($addr:expr) => {{
                 let a: u32 = $addr;
-                mem[(a < 0x8000_0000) as usize] += 1;
+                if a >= 0x8000_0000 {
+                    mem[0] += 1;
+                    self.virtual_ticks = self.virtual_ticks.wrapping_add(if self.dchcr & 1 != 0 { 2 } else { 12 });
+                } else if (CPU_SRAM_BASE..CPU_SRAM_BASE + CPU_SRAM_LEN as u32).contains(&a)
+                    || (WORK_SRAM_BASE..WORK_SRAM_BASE + WORK_SRAM_LEN as u32).contains(&a)
+                {
+                    mem[2] += 1;
+                } else if a >= self.rom_delta && (a - self.rom_delta) < self.rom.len() as u32 {
+                    mem[1] += 1;
+                }
                 a
             }};
         }
@@ -394,6 +492,7 @@ impl<'a> Emulator<'a> {
             let op = u16::from_be_bytes(self.fetch(pc));
             pc = pc.wrapping_add(2);
             steps += 1;
+            self.virtual_ticks = self.virtual_ticks.wrapping_add(1);
 
             let hi8 = (op >> 8) as u8;
             let lo8 = op as u8;
@@ -498,10 +597,31 @@ impl<'a> Emulator<'a> {
                     r[n0] &= r[n1];
                     set_nz!(r[n0]);
                 }
+                0x83 => {
+                    fl_c &= lo8 & 0x01 != 0;
+                    fl_v &= lo8 & 0x02 != 0;
+                    fl_z &= lo8 & 0x04 != 0;
+                    fl_n &= lo8 & 0x08 != 0;
+                    if lo8 & 0x10 == 0 {
+                        self.irq_enabled = false;
+                    }
+                }
+                0x87 => {
+                    self.ilm = lo8 & 0x1F;
+                }
                 0x8B => r[n0] = r[n1],
                 0x92 => {
                     r[n0] |= r[n1];
                     set_nz!(r[n0]);
+                }
+                0x93 => {
+                    fl_c |= lo8 & 0x01 != 0;
+                    fl_v |= lo8 & 0x02 != 0;
+                    fl_z |= lo8 & 0x04 != 0;
+                    fl_n |= lo8 & 0x08 != 0;
+                    if lo8 & 0x10 != 0 {
+                        self.irq_enabled = true;
+                    }
                 }
                 0x97 => match n1 {
                     0x0 => pc = r[n0],
@@ -710,12 +830,12 @@ mod tests {
                 }
                 if handler {
                     emu.set_handler(ROM + 12, |e| {
-                        assert_eq!(e.mem, [2, 1]);
+                        assert_eq!(e.mem, [2, 1, 0]);
                         ROM + 14
                     });
                 }
                 assert_eq!(emu.run(ROM, 8).unwrap(), if handler { 5 } else { 6 });
-                assert_eq!(emu.mem, [2, 1]);
+                assert_eq!(emu.mem, [2, 1, 0]);
                 assert_eq!(emu.r[3], 0x1234_5678);
                 if let Some((_, hits)) = emu.prof {
                     assert_eq!(hits, [1, 0, 0, 1, 1, 1, u64::from(!handler), 1, 0, 0]);
@@ -738,5 +858,45 @@ mod tests {
         assert_eq!(emu.r32(BASE + 3), 0xABCD_EF01);
         assert_eq!(emu.r8(BASE + 3), 0x12);
         assert_eq!(emu.r8(BASE + 4), 0xCD);
+    }
+    #[test]
+    fn sram_regions_and_dchcr_tmr0_ccr_opcodes() {
+        // andccr #0xEF ; stb r1, @r2 (DCHCR=1) ; lduh @r3 (TMR0) ; ld @r4 (SDRAM) ; ld @r5 (CPU SRAM) ; ld @r6 (WORK SRAM) ; orccr #0x10 ; ret
+        let rom = [
+            0x83, 0xEF, // andccr #0xEF (mask IRQs)
+            0x16, 0x21, // stb r1, @r2 (DCHCR)
+            0x05, 0x37, // lduh @r3, r7 (TMR0 before)
+            0x04, 0x48, // ld @r4, r8 (SDRAM)
+            0x04, 0x59, // ld @r5, r9 (CPU SRAM)
+            0x04, 0x6A, // ld @r6, r10 (WORK SRAM)
+            0x05, 0x3B, // lduh @r3, r11 (TMR0 after)
+            0x93, 0x10, // orccr #0x10 (restore IRQs)
+            0x97, 0x20, // ret
+        ];
+        for present in [true, false] {
+            let mut e = Emulator::new(&rom, 0);
+            e.dcache_present = present;
+            e.map_sdram(0x8000_0000, 16);
+            e.w32(0x8000_0000, 0xAABB_CCDD);
+            e.w32(CPU_SRAM_BASE + 0xF40, 0x1122_3344);
+            e.w32(WORK_SRAM_BASE + 0x9D00, 0x5566_7788);
+            e.r[1] = 0x01;
+            e.r[2] = SFR_DCHCR;
+            e.r[3] = SFR_TMR0;
+            e.r[4] = 0x8000_0000;
+            e.r[5] = CPU_SRAM_BASE + 0xF40;
+            e.r[6] = WORK_SRAM_BASE + 0x9D00;
+            e.run(0, 32).unwrap();
+            assert!(e.irq_enabled, "orccr #0x10 must restore IRQ enable");
+            assert_eq!(e.dchcr, u8::from(present), "DCHCR latch must respect dcache_present={present}");
+            assert_eq!((e.r[8], e.r[9], e.r[10]), (0xAABB_CCDD, 0x1122_3344, 0x5566_7788));
+            assert_eq!(e.mem, [1, 0, 2], "1 SDRAM + 0 NOR + 2 SRAM (MMIO excluded)");
+            let dt = (e.r[7] as i32 - e.r[11] as i32).rem_euclid((TMR0_RELOAD + 1) as i32);
+            if present {
+                assert!(dt < 12, "cached SDRAM read must cost fewer ticks, got {dt}");
+            } else {
+                assert!(dt >= 14, "uncached SDRAM read must cost >=14 ticks, got {dt}");
+            }
+        }
     }
 }

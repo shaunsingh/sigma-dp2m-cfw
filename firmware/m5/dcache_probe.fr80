@@ -1,0 +1,306 @@
+// opt-in FR80 D-cache write-through hardware probe + top-left JPEG diagnostic stamp @ VA_DCACHE_PROBE
+// ONLY assembled and linked when built with `dp2m build --dcache-probe` (DEFAULT OFF)
+// in: r4 = &ctx ([0]=Y, [4]=Cb, [8]=Cr, [12]=W, [16]=H, [20]=y_str, [24]=c_str)
+// preserves r8..r11, r14, r15, RP; guarantees DCHCR @ 0x03E3 == 0x00 and IRQs enabled on return!
+
+.include "m5_addrs.inc"
+
+.equ SFR_TMR0,            0x0000004A  // 16-bit REALOS Reload Timer 0 down-counter (mod 0x9E35)
+.equ SFR_DCHCR,           0x000003E3  // FR80 Data Cache Control Register (b0=ENAB, b1=FLSH)
+.equ TMR0_MOD,            0x00009E35  // TMRLR0 (0x9E34) + 1
+.equ PROBE_SDRAM_BUF,     SCRATCH_HALO_GRID // 0x80100000 (safe scratch, already done before JPEG encode)
+
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    st      RP, @-r15
+    enter   #64
+
+    st      r4, @(r14, #-4)        // &ctx
+
+    // pre-seed probe SDRAM buffer (2 KB) while D-cache is guaranteed OFF
+    ldi:20  #SFR_DCHCR, r8
+    ldi:8   #0x00, r0
+    stb     r0, @r8
+    nop
+    ldi:32  #PROBE_SDRAM_BUF, r1
+    ldi:32  #0x11223344, r0
+    st      r0, @r1
+
+    // --- critical probe window (<1 ms): mask IRQs using exact stock Firm.bin @ 0x483164 opcode ---
+    andccr  #0xEF
+    nop
+    nop
+
+    // Pass A: DCHCR = 0x00 (uncached SDRAM baseline, 4 x 2 KB = 8 KB reads)
+    ldi:8   #0x00, r0
+    stb     r0, @r8
+    nop
+    nop
+    call    probe_bench_8kb
+    st      r0, @(r14, #-8)        // t_off
+
+    // Pass B: invalidate all tags (0x02), enable 8 KB D-cache (0x01), read back DCHCR
+    ldi:8   #0x02, r0
+    stb     r0, @r8
+    nop
+    nop
+    ldi:8   #0x01, r0
+    stb     r0, @r8
+    nop
+    nop
+    ldub    @r8, r9                // dchcr_rb (0x01 if bit 0 latches, 0x00 if RAZ/WI)
+    st      r9, @(r14, #-16)
+
+    // warm up 2 KB cache lines once, then time 4 x 2 KB = 8 KB cached reads
+    call    probe_warm_2kb
+    call    probe_bench_8kb
+    st      r0, @(r14, #-12)       // t_on
+
+    // write-through coherence test: write magic while DCHCR=0x01, disable + invalidate (NO clean!), read back
+    ldi:32  #PROBE_SDRAM_BUF, r1
+    ld      @r1, r0                // ensure line is resident
+    ldi:32  #0xA55A5AA5, r2
+    st      r2, @r1
+    nop
+    ldi:8   #0x00, r0              // disable D-cache
+    stb     r0, @r8
+    nop
+    nop
+    ldi:8   #0x02, r0              // invalidate tags (FLSH, no write-back clean)
+    stb     r0, @r8
+    nop
+    nop
+    ldi:8   #0x00, r0              // ensure DCHCR == 0x00
+    stb     r0, @r8
+    nop
+    nop
+    ld      @r1, r0
+    ldi:8   #0, r3
+    cmp     r2, r0 ; bne probe_wt_done
+    ldi:8   #1, r3
+probe_wt_done:
+    st      r3, @(r14, #-20)       // wt_ok (1 = write-through confirmed, 0 = mismatch)
+
+    // restore IRQs using exact stock Firm.bin @ 0x483188 opcode
+    orccr   #0x10
+    nop
+
+    // --- compute ratio_x10 = clamp((t_off * 10 + (t_on >> 1)) / max(t_on, 1), 0..999) ---
+    ld      @(r14, #-8), r0        // t_off
+    ld      @(r14, #-12), r1       // t_on
+    cmp     #0, r1 ; bgt probe_ton_ok
+    ldi:8   #1, r1
+probe_ton_ok:
+    ldi:8   #10, r2 ; mul r2, r0 ; mov MDL, r0
+    mov     r1, r2 ; lsr #1, r2 ; add r2, r0 // num = t_off * 10 + t_on / 2
+    // unsigned division num / r1 -> r2 (clamped <= 999)
+    ldi:8   #0, r2
+    ldi:20  #999, r3
+probe_div_r:
+    cmp     r1, r0 ; blo probe_div_rd
+    sub     r1, r0
+    add     #1, r2
+    cmp     r3, r2 ; blt probe_div_r
+probe_div_rd:
+    // split r2 (0..999) into hundreds (r5), tens (r6), ones (r7)
+    ldi:8   #0, r5
+    ldi:8   #100, r3
+probe_d100:
+    cmp     r3, r2 ; blo probe_d100d ; sub r3, r2 ; add #1, r5 ; bra probe_d100
+probe_d100d:
+    ldi:8   #0, r6
+    ldi:8   #10, r3
+probe_d10:
+    cmp     r3, r2 ; blo probe_d10d ; sub r3, r2 ; add #1, r6 ; bra probe_d10
+probe_d10d:
+    mov     r2, r7                 // frac digit
+
+    // --- format glyph-index message into @(r14, #-48) ---
+    // glyphs: 0..9='0'..'9', 10..15='A'..'F', 16=' ', 17=':', 18='=', 19='.', 20='R', 21='X', 22='O', 23='K', 24='W', 25='N'
+    mov     r14, r8 ; ldi:8 #48, r0 ; sub r0, r8 // dst ptr
+    mov     r8, r9
+    ldi:8   #13, r0 ; stb r0, @r9 ; add #1, r9   // 'D'
+    ldi:8   #12, r0 ; stb r0, @r9 ; add #1, r9   // 'C'
+    ldi:8   #17, r0 ; stb r0, @r9 ; add #1, r9   // ':'
+    ld      @(r14, #-16), r1
+    mov     r1, r0 ; lsr #4, r0 ; ldi:8 #15, r2 ; and r2, r0 ; stb r0, @r9 ; add #1, r9
+    mov     r1, r0 ; and r2, r0 ; stb r0, @r9 ; add #1, r9
+    ldi:8   #16, r0 ; stb r0, @r9 ; add #1, r9   // ' '
+    ldi:8   #20, r0 ; stb r0, @r9 ; add #1, r9   // 'R'
+    ldi:8   #18, r0 ; stb r0, @r9 ; add #1, r9   // '='
+    cmp     #0, r5 ; beq probe_no_tens
+    stb     r5, @r9 ; add #1, r9                 // tens digit if >= 10.0X
+probe_no_tens:
+    stb     r6, @r9 ; add #1, r9                 // ones digit
+    ldi:8   #19, r0 ; stb r0, @r9 ; add #1, r9   // '.'
+    stb     r7, @r9 ; add #1, r9                 // frac digit
+    ldi:8   #21, r0 ; stb r0, @r9 ; add #1, r9   // 'X'
+    ldi:8   #16, r0 ; stb r0, @r9 ; add #1, r9   // ' '
+    ld      @(r14, #-16), r0 ; ldi:8 #1, r1 ; and r1, r0 ; beq probe_st_no
+    ld      @(r14, #-20), r0 ; cmp #0, r0 ; beq probe_st_wb
+    ldi:8   #22, r0 ; stb r0, @r9 ; add #1, r9   // 'O'
+    ldi:8   #23, r0 ; stb r0, @r9 ; add #1, r9   // 'K'
+    bra     probe_st_end
+probe_st_wb:
+    ldi:8   #24, r0 ; stb r0, @r9 ; add #1, r9   // 'W'
+    ldi:8   #11, r0 ; stb r0, @r9 ; add #1, r9   // 'B'
+    bra     probe_st_end
+probe_st_no:
+    ldi:8   #25, r0 ; stb r0, @r9 ; add #1, r9   // 'N'
+    ldi:8   #22, r0 ; stb r0, @r9 ; add #1, r9   // 'O'
+probe_st_end:
+    ldi:8   #0xFF, r0 ; stb r0, @r9
+    sub     r8, r9                 // r9 = nchars (15 or 16)
+    st      r9, @(r14, #-28)
+
+    // --- stamp top-left diagnostic banner onto ctx Y/Cb/Cr ROI ---
+    ld      @(r14, #-4), r12
+    ldi:8   #12, r13 ; ld @(r13, r12), r0 // W
+    ldi:8   #16, r13 ; ld @(r13, r12), r1 // H
+    ldi:20  #160, r2 ; cmp r2, r0 ; blt.far probe_ret
+    ldi:8   #48, r2  ; cmp r2, r1 ; blt.far probe_ret
+
+    // choose scale s = 4 (W >= 1600), 3 (W >= 640), 2 (else)
+    ldi:8   #2, r3
+    ldi:20  #640, r2 ; cmp r2, r0 ; blt probe_sc_ok
+    ldi:8   #3, r3
+    ldi:20  #1600, r2 ; cmp r2, r0 ; blt probe_sc_ok
+    ldi:8   #4, r3
+probe_sc_ok:
+    st      r3, @(r14, #-24)       // scale s
+
+    // box: ox = s*4 (even), oy = s*4, bw = (nchars*6 + 2) * s (even), bh = 11 * s
+    mov     r3, r4 ; lsl #2, r4    // ox
+    mov     r4, r5                 // oy
+    ld      @(r14, #-28), r6 ; ldi:8 #6, r0 ; mul r0, r6 ; mov MDL, r6 ; add #2, r6
+    mul     r3, r6 ; mov MDL, r6   // bw
+    ldi:8   #11, r7 ; mul r3, r7 ; mov MDL, r7 // bh
+    // clamp box inside W, H
+    ld      @(r14, #-4), r12
+    ldi:8   #12, r13 ; ld @(r13, r12), r0 ; sub r4, r0 ; cmp r0, r6 ; ble probe_bw_ok ; mov r0, r6
+probe_bw_ok:
+    ldi:8   #16, r13 ; ld @(r13, r12), r1 ; sub r5, r1 ; cmp r1, r7 ; ble probe_bh_ok ; mov r1, r7
+probe_bh_ok:
+
+    // darken box Y >>= 2 and neutralize Cb/Cr = 128
+    ldi:8   #0, r8                 // dy = 0
+probe_box_y:
+    cmp     r7, r8 ; bge probe_box_done
+    mov     r5, r0 ; add r8, r0    // y = oy + dy
+    ld      @(r14, #-4), r12
+    ldi:8   #20, r13 ; ld @(r13, r12), r1 ; mul r0, r1 ; mov MDL, r1
+    ld      @r12, r2 ; add r2, r1 ; add r4, r1 // Y row ptr
+    ldi:8   #0, r9                 // dx = 0
+probe_box_x:
+    cmp     r6, r9 ; bge probe_box_c
+    mov     r9, r13 ; ldub @(r13, r1), r2 ; lsr #2, r2 ; stb r2, @(r13, r1)
+    add     #1, r9 ; bra probe_box_x
+probe_box_c:
+    // neutral Cb/Cr = 128 for dx/2 in [0..bw/2)
+    ldi:8   #24, r13 ; ld @(r13, r12), r1 ; mul r0, r1 ; mov MDL, r1
+    mov     r4, r2 ; lsr #1, r2 ; add r2, r1
+    ldi:8   #4, r13 ; ld @(r13, r12), r2 ; add r1, r2 // Cb ptr
+    ldi:8   #8, r13 ; ld @(r13, r12), r3 ; add r1, r3 // Cr ptr
+    mov     r6, r10 ; lsr #1, r10
+    ldi:8   #0, r9
+    ldi:8   #128, r11
+probe_box_cx:
+    cmp     r10, r9 ; bge probe_box_ny
+    mov     r9, r13 ; stb r11, @(r13, r2) ; stb r11, @(r13, r3)
+    add     #1, r9 ; bra probe_box_cx
+probe_box_ny:
+    add     #1, r8 ; bra probe_box_y
+
+probe_box_done:
+    // render each 5x7 glyph at scale s in bright white (Y = 244)
+    ld      @(r14, #-24), r3       // s
+    mov     r3, r4 ; lsl #2, r4 ; add r3, r4          // text_x = ox + s
+    mov     r3, r5 ; lsl #2, r5 ; add r3, r5 ; add r3, r5 // text_y = oy + 2*s
+    mov     r14, r8 ; ldi:8 #48, r0 ; sub r0, r8      // msg ptr
+probe_ch_lp:
+    ldub    @r8, r0
+    ldi:8   #0xFF, r1 ; cmp r1, r0 ; beq.far probe_ret
+    lsl     #3, r0
+    ldi:32  #VA_PROBE_FONT, r1 ; add r1, r0 ; st r0, @(r14, #-52) // glyph ptr (7 rows)
+    ldi:8   #0, r6                 // gy = 0..6
+probe_gy_lp:
+    cmp     #7, r6 ; bge probe_ch_next
+    ld      @(r14, #-52), r1 ; mov r6, r13 ; ldub @(r13, r1), r9 // 5-bit row mask
+    ldi:8   #0, r7                 // gx = 0..4
+probe_gx_lp:
+    cmp     #5, r7 ; bge probe_gy_next
+    ldi:8   #16, r0
+    // test bit (4 - gx) in r9
+    mov     r7, r1 ; mov r9, r2
+probe_sh_lp:
+    cmp     #0, r1 ; ble probe_sh_d ; lsl #1, r2 ; add2 #-1, r1 ; bra probe_sh_lp
+probe_sh_d:
+    and     r0, r2 ; beq probe_gx_next
+    // fill s x s block at (text_x + gx*s, text_y + gy*s) with Y = 244
+    ld      @(r14, #-24), r3
+    mov     r6, r0 ; mul r3, r0 ; mov MDL, r0 ; add r5, r0 // py0
+    mov     r7, r1 ; mul r3, r1 ; mov MDL, r1 ; add r4, r1 // px0
+    ld      @(r14, #-4), r12
+    ldi:8   #20, r13 ; ld @(r13, r12), r2                  // y_str
+    mul     r2, r0 ; mov MDL, r10 ; ld @r12, r0 ; add r0, r10 ; add r1, r10 // Y ptr
+    ldi:8   #244, r11
+    mov     r3, r0                 // sy = s
+probe_sy_lp:
+    mov     r3, r13
+probe_sx_lp:
+    add2    #-1, r13
+    stb     r11, @(r13, r10)
+    cmp     #0, r13 ; bgt probe_sx_lp
+    add     r2, r10
+    add2    #-1, r0 ; cmp #0, r0 ; bgt probe_sy_lp
+probe_gx_next:
+    add     #1, r7 ; bra probe_gx_lp
+probe_gy_next:
+    add     #1, r6 ; bra probe_gy_lp
+probe_ch_next:
+    ld      @(r14, #-24), r3 ; ldi:8 #6, r0 ; mul r3, r0 ; mov MDL, r0 ; add r0, r4 // text_x += 6*s
+    add     #1, r8
+    jmp.far probe_ch_lp
+
+probe_ret:
+    leave
+    ld      @r15+, RP
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ret
+
+// warm 2 KB SDRAM buffer (512 words @ PROBE_SDRAM_BUF) into D-cache; preserves r8,r9,r14
+probe_warm_2kb:
+    ldi:32  #PROBE_SDRAM_BUF, r1
+    ldi:20  #512, r2
+pw_lp:
+    ld      @r1, r0 ; add #4, r1
+    add2    #-1, r2 ; cmp #0, r2 ; bgt pw_lp
+    ret
+
+// measure 4 x 2 KB = 8 KB SDRAM reads summing per-chunk TMR0 @ 0x004A deltas (mod 0x9E35) -> r0
+// preserves r8, r9, r14
+probe_bench_8kb:
+    ldi:8   #0, r0                 // total_ticks
+    ldi:8   #4, r7                 // 4 chunks x 2 KB = 8 KB
+    ldi:8   #SFR_TMR0, r6
+    ldi:20  #TMR0_MOD, r5
+pb_chunk:
+    lduh    @r6, r4                // t_start (down-counter)
+    ldi:32  #PROBE_SDRAM_BUF, r1
+    ldi:20  #512, r2               // 512 words = 2 KB
+pb_wlp:
+    ld      @r1, r3 ; add #4, r1
+    add2    #-1, r2 ; cmp #0, r2 ; bgt pb_wlp
+    lduh    @r6, r3                // t_end
+    sub     r3, r4                 // dt = t_start - t_end
+    bge     pb_nowrap
+    add     r5, r4                 // wrap across TMRLR0 -> dt += 0x9E35
+pb_nowrap:
+    add     r4, r0
+    add2    #-1, r7 ; cmp #0, r7 ; bgt pb_chunk
+    ret

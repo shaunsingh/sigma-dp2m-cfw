@@ -129,11 +129,22 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
     let model = CameraModel::from_pkg_bytes(&fw)
         .ok_or_else(|| format!("{}: not a Merrill (DP1M/DP2M/DP3M) firmware package", raw.display()))?;
     let pack = FilmPack::load(&pack_path)?;
-    let firm = m5::build_m5(&fw, &pack, &root.join("firmware/m5"), &cfg)?;
-    if cfg.verify && !a.has("--skip-verify") {
-        m5::verify_m5(&firm)?;
-    }
-    let c78 = m6m::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &out.join("m6m"), &cfg)?;
+    let do_verify = cfg.verify && !a.has("--skip-verify");
+    let m5_src = root.join("firmware/m5");
+    let m6m_src = root.join("firmware/m6m");
+    let m6m_work = out.join("m6m");
+    let (firm, c78) = std::thread::scope(|s| -> Result<(Vec<u8>, Vec<u8>), String> {
+        let m5_job = s.spawn(|| -> Result<Vec<u8>, String> {
+            let firm = m5::build_m5(&fw, &pack, &m5_src, &cfg)?;
+            if do_verify {
+                m5::verify_m5(&firm)?;
+            }
+            Ok(firm)
+        });
+        let c78 = m6m::build_m6m(&fw, &pack, &m6m_src, &m6m_work, &cfg)?;
+        let firm = m5_job.join().unwrap()?;
+        Ok((firm, c78))
+    })?;
     let pkg = package::build(&fw, &firm, &c78, &cfg)?;
 
     let pkg_name = package::file_name(model, &cfg)?;

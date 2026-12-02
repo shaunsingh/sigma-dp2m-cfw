@@ -230,6 +230,15 @@ impl Config {
         if !(0.0..=4.0).contains(&self.m5.grain_scale) || !(0.0..=4.0).contains(&self.m5.halo_scale) {
             return Err("m5 grain/halo scales must be within 0..4".into());
         }
+        if self.m5.sd_lut_defaults.grain > 64 {
+            return Err(format!("m5 sd-lut-defaults.grain must be in 0..=64 (got {})", self.m5.sd_lut_defaults.grain));
+        }
+        if !(142..=255).contains(&self.m6m.zebra_threshold) {
+            return Err(format!("m6m zebra-threshold must be in 142..=255 (got {})", self.m6m.zebra_threshold));
+        }
+        if !(1..=255).contains(&self.m6m.peaking_threshold) {
+            return Err(format!("m6m peaking-threshold must be in 1..=255 (got {})", self.m6m.peaking_threshold));
+        }
         Ok(())
     }
 }
@@ -329,5 +338,15 @@ mod tests {
         assert!(v104.version_pair_for(CameraModel::Dp1m).is_ok());
         assert!(v104.version_pair_for(CameraModel::Dp2m).is_err());
         assert!(v104.version_pair_for(CameraModel::Dp3m).is_ok());
+        assert!(load_str("{:m6m {:zebra-threshold 141}}").is_err());
+        assert!(load_str("{:m6m {:zebra-threshold 256}}").is_err());
+        assert!(load_str("{:m6m {:zebra-threshold 142}}").is_ok());
+        assert!(load_str("{:m6m {:zebra-threshold 255}}").is_ok());
+        assert!(load_str("{:m6m {:peaking-threshold 0}}").is_err());
+        assert!(load_str("{:m6m {:peaking-threshold 256}}").is_err());
+        assert!(load_str("{:m6m {:peaking-threshold 1}}").is_ok());
+        assert!(load_str("{:m6m {:peaking-threshold 255}}").is_ok());
+        assert!(load_str("{:m5 {:sd-lut-defaults {:grain 65}}}").is_err());
+        assert!(load_str("{:m5 {:sd-lut-defaults {:grain 64}}}").is_ok());
     }
 }

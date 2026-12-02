@@ -86,11 +86,16 @@ impl CubeLut {
             }
         }
         let s = size.ok_or("missing LUT_3D_SIZE in .cube")?;
-        if s < 2 || rows.len() != s * s * s {
-            return Err(format!("invalid .cube LUT: size={s}, rows={}", rows.len()));
+        let expected = (2..=MAX_CUBE_SIZE)
+            .contains(&s)
+            .then(|| s.checked_mul(s).and_then(|v| v.checked_mul(s)))
+            .flatten()
+            .ok_or_else(|| format!("invalid LUT_3D_SIZE {s} (expected 2..={MAX_CUBE_SIZE})"))?;
+        if rows.len() != expected {
+            return Err(format!("invalid .cube LUT: size={s}, rows={} (expected {expected})", rows.len()));
         }
-        // Standard .cube order varies R fastest (b, g, r); transpose to (r, g, b)
-        let mut data = vec![[0.0; 3]; s * s * s];
+        // standard .cube order varies R fastest (b, g, r); transpose to (r, g, b)
+        let mut data = vec![[0.0; 3]; expected];
         for b in 0..s {
             for g in 0..s {
                 for r in 0..s {
@@ -347,6 +352,24 @@ pub fn compile_cube_to_d2ml(
     (blob, FitStats { mae, p95, max_err, gray_mae })
 }
 
+const MAX_CUBE_SIZE: usize = 256;
+const MAX_GRAIN_AMP: u8 = 64;
+const MAX_GRAIN_PROFILE: u8 = 2;
+const MAX_HALO_TINT: u8 = 2;
+
+pub fn validate_d2ml_meta(grain_amp: u8, grain_profile: u8, halo_tint: u8) -> Result<(), String> {
+    if grain_amp > MAX_GRAIN_AMP {
+        return Err(format!("--grain must be in 0..={MAX_GRAIN_AMP} (got {grain_amp})"));
+    }
+    if grain_profile > MAX_GRAIN_PROFILE {
+        return Err(format!("--grain-profile must be in 0..={MAX_GRAIN_PROFILE} (0=negative, 1=slide, 2=bw; got {grain_profile})"));
+    }
+    if halo_tint > MAX_HALO_TINT {
+        return Err(format!("--halo-tint must be in 0..={MAX_HALO_TINT} (0=crimson, 1=neutral, 2=amber; got {halo_tint})"));
+    }
+    Ok(())
+}
+
 pub fn compile_file(
     input: &Path,
     output: &Path,
@@ -356,6 +379,7 @@ pub fn compile_file(
     halo_tint: u8,
     tag_override: Option<&str>,
 ) -> Result<(), String> {
+    validate_d2ml_meta(grain_amp, grain_profile, halo_tint)?;
     let text = fs::read_to_string(input).map_err(|e| format!("read {}: {e}", input.display()))?;
     let cube = CubeLut::parse(&text)?;
     let fallback = input.file_stem().and_then(|s| s.to_str()).unwrap_or("CUSTOM");
@@ -462,5 +486,22 @@ mod tests {
         assert_eq!(cube.domain_max, [0.75; 3]);
         let mid = cube.eval([0.5, 0.25, 0.75]);
         assert!((mid[0] - 0.5).abs() < 1e-6 && mid[1].abs() < 1e-6 && (mid[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_invalid_cube_sizes_without_overflow() {
+        for bad in [0usize, 1, MAX_CUBE_SIZE + 1, 10_000_000, usize::MAX] {
+            let s = format!("LUT_3D_SIZE {bad}\n0 0 0\n");
+            assert!(CubeLut::parse(&s).is_err(), "expected error for LUT_3D_SIZE {bad}");
+        }
+    }
+
+    #[test]
+    fn validates_d2ml_metadata_bounds() {
+        assert!(validate_d2ml_meta(0, 0, 0).is_ok());
+        assert!(validate_d2ml_meta(64, 2, 2).is_ok());
+        assert!(validate_d2ml_meta(65, 0, 0).is_err());
+        assert!(validate_d2ml_meta(28, 3, 0).is_err());
+        assert!(validate_d2ml_meta(28, 0, 3).is_err());
     }
 }

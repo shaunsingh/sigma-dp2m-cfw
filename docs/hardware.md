@@ -53,7 +53,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | --- | --- |
 | `0x005D0000..0x005D03C0` | hook stubs (table in 2.4) |
 | `0x005D03C0` | YCC engine (`firmware/m5/ycc_engine.fr80`, `3,966` B) |
-| `0x005D1500` | spatial driver (`firmware/m5/spatial_driver.fr80`, `2,558` B) |
+| `0x005D1500` | spatial driver (`firmware/m5/spatial_driver.fr80`, `2,696` B) |
 | `0x005D2000` / `0x005D2100` | halation LUT / grain envelopes |
 | `0x005D2400` / `0x005D2800` / `0x005D2900` | per-mode meta / mono table / MCAS identity |
 | `0x005D2B00` / `0x005D2C00` | SD LUT path template / clamp LUT |
@@ -193,6 +193,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `MENU` | `0xA07EC9CC..0xA07EDC0C` | 4,672 B | `.menu` | factory service menus 0x18..0x22 |
 | `APPLET` | `0xA002A834..0xA002B5E0` | 3,500 B | `.applet` | zero-xref orphaned S3 code |
 | `LVCODE` | `0xA0140CB0..0xA01415B0` | 2,304 B | `.lv_text` | zero-xref orphaned S3 code |
+| `MCAS` | `0xA010A4B0..0xA010E038` | 15,240 B | `.lv_mcas`, `lv.o(.text)`, `expcomp.o(.text)` | uncalled `fj_gpio_*_ex` HAL fns |
 | `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss`, not cleared at boot | unreferenced SDRAM |
 
 - `REGIONS` in `crates/dp2m/src/m6m/mod.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions. The builder rejects sections outside them & rejects executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS` overlaps `Camera`'s HLE driver stub range)
@@ -209,7 +210,7 @@ Every patch to stock code is a 16-byte record `{kind, site, target, expect}` (BE
 | `HOOK_WORD` (3) | write a 32-bit value | stock word |
 | `HOOK_HALF` (4) | write a 16-bit value | stock halfword |
 
-Thumb BL reaches ±4 MB. Sources: `ui.c` (settings, menus, strings, IPC packing, Film page, JPEG SOF0 EXIF sync), `custom.c` (F1/F2), `expcomp.c` (`±5.0 EV` exposure comp, placed in `LVCODE`), `lv.c` (live-view color), `hud.c` + `hud_arm.S` (overlays & ARMv5TE DSP/SWAR kernels), `labels.c` + `labels_arm.S` (runtime label icons), `applet.c` & `include/dp2m_app.h` (D2AP v1 SD applet loader at `0xA1CC0000..0xA1E00000`), `hooks.S` (register-exact trampolines + Region 2 MPU patches), & `rt.S` (ARM946E-S 32 B burst `memcpy`/`memset`, `clz` `__aeabi_uidivmod`, & `shift_plane_right`). Standalone `DOOM.BIN` sources live in `firmware/doom/` & link outside `C78FRM.bin` via `dp2m build-doom`
+Thumb BL reaches ±4 MB. Sources: `ui.c` (settings, menus, strings, IPC packing, Film page, JPEG SOF0 EXIF sync), `custom.c` (F1/F2), `expcomp.c` (`±5.0 EV` exposure comp, placed in `MCAS`), `lv.c` (live-view color), `hud.c` + `hud_arm.S` (overlays & ARMv5TE DSP/SWAR kernels), `labels.c` + `labels_arm.S` (runtime label icons), `applet.c` & `include/dp2m_app.h` (D2AP v1 SD applet loader at `0xA1CC0000..0xA1E00000`), `hooks.S` (register-exact trampolines + Region 2 MPU patches), & `rt.S` (ARM946E-S 32 B burst `memcpy`/`memset`, `clz` `__aeabi_uidivmod`, & `shift_plane_right`). Standalone `DOOM.BIN` sources live in `firmware/doom/` & link outside `C78FRM.bin` via `dp2m build-doom`
 
 ### 3.4 NVRAM
 
@@ -217,14 +218,14 @@ Block `0xA0939684`: `0x44C` B in RAM, initialised from ROM defaults `0xA07F9E68`
 
 | Address | Offset | Setting | Values (`firmware/m6m/hud.c`, `ui.c`) |
 | --- | --- | --- | --- |
-| `0xA0939688` | `+0x04` | color print paper | 0 = film's Auto paper, 1..8 |
+| `0xA0939688` | `+0x04` | color print paper | 0 = film's Auto paper, 1..8, 9 = Off (disables color print paper MCAS & 3D LUT) |
 | `0xA0939689` | `+0x05` | 3D spectral engine | 0 HW (Fast), 1 3D Spectral (Slow, Quality) (fx bit 0) |
 | `0xA093968A` | `+0x06` | X3 fill | 0 Off, 1 +0.5, 2 +1.0, 3 -0.5 |
 | `0xA093968B` | `+0x07` | ISO-auto min shutter | 0..6 |
 | `0xA093968C` | `+0x08` | peaking color | 0 red, 1 yellow, 2 white, 3 black |
 | `0xA093968D` | `+0x09` | grain | 0/1 (fx bit 1) |
 | `0xA093968E` | `+0x0A` | halation | 0/1 (fx bit 2) |
-| `0xA093968F` | `+0x0B` | B&W paper | 0 = Auto, 1..8 |
+| `0xA093968F` | `+0x0B` | B&W paper | 0 = Auto, 1..8, 9 = Off (neutral B&W) |
 | `0xA0939690` | `+0x0C` | SD LUT slot | 0 = Auto, 1..8 |
 | `0xA0939691` | `+0x0D` | peaking sensitivity | 0 Medium (`PEAKING_THRESH`, default 44), 1 High (24), 2 Low (72), 3 Auto (High when `MF_SPOT_ACTIVE` `0xA0939A53` != 0, else Medium) |
 | `0xA0939692` | `+0x0E` | zebra level | 0 95% IRE (`ZEBRA_THRESH`, default 242), 1 90% IRE (230), 2 100% IRE (252), 3 Dual Hi+Lo (`>= ZEBRA_THRESH` orange + `<= 12` cyan) |
@@ -258,7 +259,7 @@ The 2 KB NOR record uses `0x00..0x3E3`; `0x3E4..0x7FF` has no accessor. F1/F2 li
 
 - **ISO 50**: payload copies of the ISO menus `0xA07EAC8C` / `0xA07EADAC` (pool words `0xA004D3DC` / `0xA004D3E0`) & Auto-ISO Lower-limit menus `0xA07EB04C` / `0xA07EB14C` (`0xD2`, pool words `0xA004D3EC` / `0xA004D3F0`) add an ISO 50 row (id `0x157`, stock icons `0x12B`/`0x070`/`0x175`, value 1, sid 53). The 1-EV clamp at `0xA003F2CC` lets value 1 pass; `0xA003F30A` (next 1-EV step up for bumping `0xD3`) maps 1 → 5 (ISO 200, lowest `0xD3` row). For Auto-ISO, `0xA000D5B6` lowers the initial Sv clamp target from 5.0 to 4.0 (identical to stock for min ≥ ISO 100), `autoiso_sv_step` (`0xA000D844`/`D8BA`/`D9AA`/`D9F0`) jumps `4.0 → 5.0` by 1.0 EV so 1/3-EV mode never lands on unsupported ISO 64/80, `0xA000D5D4` starts `sv_to_iso_idx` at index 1, & `0xA000D7C0` fixes `ae_commit_solved_iso` table entry `[1]` from 2 to 1 so value 1 (speed 50, IPC `0x18`, M5 `LinLUTs50`, EXIF 50) reaches capture
 - **5-shot bracketing**: stock `0xA0168100` already returns 5 shots for bracket orders 4, 6 & 7 (stored at `0xA09396DF`). The hook in `Get_Bkt_EV_Q16` (`0xA0002FE4`) returns Q16 APEX offsets in steps of `((i32 *)0xA0176F14)[*(u16 *)0xA07FBE5A]`: order 4 `[0, +2, +1, -1, -2]`, 6 `[+2, +1, 0, -1, -2]`, 7 `[-2, -1, 0, +1, +2]`
-- **Extended exposure compensation (`±5.0 EV`)**: `firmware/m6m/expcomp.c` (in `LVCODE`) keeps stock NVRAM byte `0xA09396E8` backward-compatible (`0..18` = `-3.0..+3.0 EV`, default `9 = 0.0 EV`; `19..24` = `+3.3..+5.0 EV`; `25..30` = `-5.0..-3.3 EV`). Repoints `ev_q16_tbl` (`0xA0002EB8`), `ev_ae_tbl` (`0xA003ED58`), & `ev_str_tbl` (`0xA016B90C`) to 31-entry tables; replaces all 6 dial inc/dec call sites (`0xA016A3D2`/`402`/`4C4`/`4F4`, `0xA016D25E`/`34C`); hooks EXIF ExposureBias (`0xA003B70A` → `ev_exif_steps`, feeding stock `0xA00025CE` → `0xA0001FCA` which natively supports `-19..+19` third-stops); hooks LV EV OSD (`0xA016BECC` → `ev_osd_str_hook` in `hooks.S`) to display `"-5.0"`..`"+5.0"` in P/A/S modes while keeping stock Manual-mode `±3.0` blinking warnings; & clamps flash metering (`0xA001BC08`/`BCFA`) & USB (`0xA003F914`) back to `0..18`
+- **Extended exposure compensation (`±5.0 EV`)**: `firmware/m6m/expcomp.c` (in `MCAS`) keeps stock NVRAM byte `0xA09396E8` backward-compatible (`0..18` = `-3.0..+3.0 EV`, default `9 = 0.0 EV`; `19..24` = `+3.3..+5.0 EV`; `25..30` = `-5.0..-3.3 EV`). Repoints `ev_q16_tbl` (`0xA0002EB8`), `ev_ae_tbl` (`0xA003ED58`), & `ev_str_tbl` (`0xA016B90C`) to 31-entry tables; replaces all 6 dial inc/dec call sites (`0xA016A3D2`/`402`/`4C4`/`4F4`, `0xA016D25E`/`34C`); hooks EXIF ExposureBias (`0xA003B70A` → `ev_exif_steps`, feeding stock `0xA00025CE` → `0xA0001FCA` which natively supports `-19..+19` third-stops); hooks LV EV OSD (`0xA016BECC` → `ev_osd_str_hook` in `hooks.S`) to display `"-5.0"`..`"+5.0"` in P/A/S modes while keeping stock Manual-mode `±3.0` blinking warnings; & clamps flash metering (`0xA001BC08`/`BCFA`) & USB (`0xA003F914`) back to `0..18`
 - **ISO-auto min shutter**: A mode `0xA000D83E` (stock `0x0005AAAA`, about 1/50.8 s) uses the configured APEX Tv; P mode `0xA000D9A2` / `0xA000D9E8` (stock `0x00090000`) uses that Tv + 3 EV
 - **Accelerometer**: MEMSIC MXC6226XC (I2C `0x15`), signed 8-bit X / Y getters `0xA001A38E` / `0xA001A3A2`
 - **Overlay**: 640×480 BE RGBA4444 (`R:12..15, G:8..11, B:4..7, A:0..3`) at `0xA21D8C00`, fill `0xA00419A6` (uses Milbeaut 2D DMA `0xA00B1870` when `rgba == 0 && (x & 7) == 0 && (w & 15) == 0`), flush `0xA0041C7A`
@@ -275,7 +276,7 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - `23..150`: `23 + neg_idx * 8 + paper_idx` (16 negative films × 8 print papers)
   - `151..190`: `151 + bw_idx * 8 + paper_idx` (5 B&W stocks × 8 darkroom papers/toners)
   - `191..198`: SD-card custom 3D LUTs (`D:\LUT1.BIN..D:\LUT8.BIN`)
-- `cmd[6]`: `(fill << 5) | (fx << 2) | cs` (`cs`: `1=sRGB, 2=AdobeRGB`; `fill`: `0..3`), stored by M5Slave `ipc_unpack` in `slot+0x14C` bits `[7:0]`. `fx` holds three independent toggles, all 8 combinations valid:
+- `cmd[6]`: `(no_paper << 7) | (fill << 5) | (fx << 2) | cs` (`cs`: `1=sRGB, 2=AdobeRGB`; `fill`: `0..3`; `no_paper`: `1` when color print paper is `Off`, forcing identity MCAS and clearing `fx` bit 0), stored by M5Slave `ipc_unpack` in `slot+0x14C` bits `[7:0]`. `fx` holds three independent toggles, all 8 combinations valid:
   - bit 0: 3D LUT engine (`19..150` film LUTs, `191..198` SD LUTs; ignored by other modes)
   - bit 1: film grain
   - bit 2: halation (needs the mode's `halo_gain > 0`)

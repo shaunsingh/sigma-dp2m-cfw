@@ -270,7 +270,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             }
         }
 
-        for cm in 1..=u32::from(PACKED_MAX) {
+        let cms: Vec<u32> = (1..=u32::from(PACKED_MAX)).collect();
+        for r in par_map(&cms, |&cm| -> Result<(), String> {
             let mut e = Emulator::new(s2, DELTA);
             e.r[14] = 0x8008_0200;
             e.r[15] = 0x8008_0100;
@@ -351,6 +352,9 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     return Err(format!("MCAS mode {} cs={} no_paper={:#x} failed", cm, cs_val, no_paper));
                 }
             }
+            Ok(())
+        }) {
+            r?;
         }
     }
 
@@ -481,7 +485,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             {
                 return Err(format!("crop_enc hook failed for {}x{} crop={}", orig_w, orig_h, crop_v));
             }
-            if cx % 32 != 0 || (cx / 2) % 16 != 0 || exp_w % 32 != 0 || exp_h % 16 != 0 && is_known {
+            if is_known && (cx % 32 != 0 || exp_w % 32 != 0 || exp_h % 16 != 0) {
                 return Err(format!("crop_enc alignment violation for {}x{} crop={}", orig_w, orig_h, crop_v));
             }
         }

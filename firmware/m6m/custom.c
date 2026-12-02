@@ -173,7 +173,7 @@ struct mode_cell {
 static struct {
     uint16_t cursor, pad;
     struct mode_cell cell[11];
-} mode_strip __attribute__((section(".menu.mode_strip"))) = { .cell = {
+} mode_strip = { .cell = {
     { 4, 0xAF, 0 }, { 0, 0xB0, 0 }, { 1, 0xB1, 0 }, { 2, 0xB2, 0 }, { 3, 0xB3, 0 },
     { 5, 0xB4, 0 }, { 6, 0xB5, 0 }, { 7, 0xB6, 0 },
     { 9, LABEL(ICON_LABEL_MODE, SID_F1), 0 }, { 10, LABEL(ICON_LABEL_MODE, SID_F2), 0 },

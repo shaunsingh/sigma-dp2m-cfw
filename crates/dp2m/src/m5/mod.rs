@@ -101,7 +101,9 @@ const VA_LUTS_SRGB: u32 = 0x005F_9000;
 const VA_LUTS_ARGB: u32 = 0x006B_7000;
 const VA_BW_TONER_40: u32 = 0x0077_5000;
 const VA_LUT3D_SRGB: u32 = 0x0077_A000;
+const VA_NOR_END: u32 = 0x0080_0000;
 const VA_LUT3D_ARGB: u32 = 0x0038_0000;
+const VA_BANK_B_END: u32 = 0x0041_0000;
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -122,6 +124,60 @@ pub fn m5_checksum(buf: &[u8]) -> u32 {
 
 pub fn stored_checksum(buf: &[u8]) -> u32 {
     u32::from_be_bytes(buf[CHECKSUM_FIELD].try_into().unwrap())
+}
+
+fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
+    // verify all data tables stay ordered, non-overlapping, and inside their free NOR banks
+    let total_modes = (PACKED_SD0 - FILM_MODE0) as usize + 8;
+    let mcas_slots = 10 + pack.color_recipes.len();
+    let lut3d_slots = pack.color_recipes.len();
+    let bw_slots = pack.bw_recipes.len();
+    let bank_a_tables: &[(&str, u32, usize)] = &[
+        ("halo_opt_lut", VA_HALO_OPT_LUT, pack.rom_halo_lut.len()),
+        ("grain_envs", VA_GRAIN_ENVS, pack.rom_grain_envs.len()),
+        ("mode_meta", VA_MODE_META, total_modes * 4),
+        ("mono_table", VA_MONO_TABLE, MONO_FILTER_Q7.len() * 20),
+        ("mcas_ident", VA_MCAS_IDENT, 0x1AE),
+        ("sd_path_tmpl", VA_SD_PATH_TMPL, 12),
+        ("clamp_lut", VA_CLAMP_LUT, 1024),
+        ("cmcm_table", VA_CMCM_TABLE, total_modes * 32),
+        ("crop_sizes", VA_CROP_SIZES, CROP_SIZES.len() * 4),
+        ("crop_table", VA_CROP_TABLE, CROP_SIZES.len() * 5 * 8),
+        ("crop_grid", VA_CROP_GRID, CROP_GRIDS.len() * 2),
+    ];
+    for w in bank_a_tables.windows(2) {
+        let (n0, va0, len0) = w[0];
+        let (n1, va1, _) = w[1];
+        let end0 = va0.checked_add(len0 as u32).ok_or_else(|| format!("M5 table {n0} overflows u32"))?;
+        if end0 > va1 {
+            return Err(format!("M5 table {n0} ({va0:#08x}..{end0:#08x}) overlaps {n1} ({va1:#08x})"));
+        }
+    }
+    let crop_grid_end = VA_CROP_GRID + (CROP_GRIDS.len() * 2) as u32;
+    if crop_grid_end > VA_CROP_LOOKUP {
+        return Err(format!("M5 table crop_grid ({VA_CROP_GRID:#08x}..{crop_grid_end:#08x}) overlaps crop_lookup ({VA_CROP_LOOKUP:#08x})"));
+    }
+    let bank_a_bulk: &[(&str, u32, usize)] = &[
+        ("mcas_srgb", VA_MCAS_SRGB, mcas_slots * MCAS_STRIDE as usize),
+        ("mcas_argb", VA_MCAS_ARGB, mcas_slots * MCAS_STRIDE as usize),
+        ("luts_srgb", VA_LUTS_SRGB, total_modes * 4096),
+        ("luts_argb", VA_LUTS_ARGB, total_modes * 4096),
+        ("bw_toner_40", VA_BW_TONER_40, bw_slots * 512),
+        ("lut3d_srgb", VA_LUT3D_SRGB, lut3d_slots * LUT3D_STRIDE),
+    ];
+    for i in 0..bank_a_bulk.len() {
+        let (name, va, len) = bank_a_bulk[i];
+        let end = va.checked_add(len as u32).ok_or_else(|| format!("M5 table {name} overflows u32"))?;
+        let (next_name, next_va) = bank_a_bulk.get(i + 1).map_or(("NOR_END", VA_NOR_END), |&(n, v, _)| (n, v));
+        if end > next_va {
+            return Err(format!("M5 table {name} ({va:#08x}..{end:#08x}) overlaps {next_name} ({next_va:#08x})"));
+        }
+    }
+    let lut3d_argb_end = VA_LUT3D_ARGB + (lut3d_slots * LUT3D_STRIDE) as u32;
+    if lut3d_argb_end > VA_BANK_B_END {
+        return Err(format!("M5 table lut3d_argb ({VA_LUT3D_ARGB:#08x}..{lut3d_argb_end:#08x}) exceeds Bank B ({VA_BANK_B_END:#08x})"));
+    }
+    Ok(())
 }
 
 fn check_stock_instructions(buf: &[u8]) -> Result<(), String> {
@@ -261,6 +317,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ycc_code.len(),
         drv_code.len()
     );
+
+    check_nor_tables(pack)?;
 
     for (si, &(w, h)) in CROP_SIZES.iter().enumerate() {
         let so = va_off(VA_CROP_SIZES + (si as u32) * 4);

@@ -1,6 +1,6 @@
 # dp2m-fw
 
-Custom Firmare for Merrill mirrorless series Sigma cameras
+Custom Firmware for Merrill mirrorless series Sigma cameras
 
 <p>
   <sub>Built with</sub>&nbsp;&nbsp;<a href="https://factory.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/factory-lockup-white.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/factory-lockup-black.svg" /><img src="docs/assets/factory-lockup-black.svg" alt="Factory" height="14" align="absmiddle" /></picture></a>
@@ -10,15 +10,17 @@ Custom Firmare for Merrill mirrorless series Sigma cameras
 
 ## Features
 
-<img width="4032" height="3024" alt="IMG_2037" src="https://github.com/user-attachments/assets/a5a387a9-3874-4b9b-bfa5-46be07a7cbe6" />
+<p>
+  <img width="4032" height="3024" alt="IMG_2037" src="https://github.com/user-attachments/assets/a5a387a9-3874-4b9b-bfa5-46be07a7cbe6" />
 </p>
-<img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
+<p>
+  <img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
 </p>
 
 - Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
 - Physically accurate film simulation (dedicated `Film` menu tab)
   - HW-accelerated LUTs + 3D spectral processing, print paper sim, grain, halation, & X3 Fill Light
-- Backported Quattro colour modes, features, & monochrome optical filters
+- Backported Quattro colour modes & features, plus layer-direct monochrome optical filters
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
 - min shutter speed for Auto ISO
@@ -44,12 +46,12 @@ Custom Firmare for Merrill mirrorless series Sigma cameras
 </p>
 </details>
 
-See `dp2m.example.fnl` for additional configration
+See `dp2m.example.fnl` for additional configuration
 
 ## Requirements
 
 - Rust 1.85 or newer
- - (optional) `wasm32-unkown-unkown` for wasm sim
+  - (optional) `wasm32-unknown-unknown` for wasm sim
 - LLVM clang & `ld.lld`
 - Host C compiler & `make` for `LuaJIT`
 - V1.05 current firmware (vendored under `data/DP2MV105.bin`)
@@ -187,4 +189,4 @@ cargo run --release -- verify-m5 out/Firm.bin
 
 While it is incredibly unlikely this will brick your camera, while the software is well-verified, & while in near-zero chance a brick does happen it is entirely recoverable
 
-I take no responsibilty for your camera use at your own (slight) risk etc. etc.
+I take no responsibility for your camera use at your own (slight) risk etc. etc.

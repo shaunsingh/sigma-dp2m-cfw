@@ -1,4 +1,4 @@
-//! Big-endian ARM926EJ-S (ARMv5TE + Thumb-1) interpreter for Milbeaut M6M (`C78FRM.bin`).
+//! Big-endian ARM946E-S (ARMv5TE + Thumb-1) interpreter for Milbeaut M6M (`C78FRM.bin`).
 
 pub const SDRAM_BASE: u32 = 0xA000_0000;
 pub const SDRAM_SIZE: usize = 0x0800_0000; // 128 MB: 0xA0000000..0xA8000000

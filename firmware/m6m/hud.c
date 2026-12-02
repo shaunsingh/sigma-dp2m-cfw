@@ -171,7 +171,7 @@ _Static_assert(HIST_WORDS == HIST_BINS + HIST_STR_R + HIST_STR_G + HIST_STR_B,
 _Static_assert(HIST_WORDS % 8u == 0u, "hist_buf must be a multiple of 8 words for stmia zeroing");
 _Static_assert(HIST_PAD_R >= 45u && HIST_PAD_G >= 34u && HIST_PAD_B >= 57u,
                "hist_buf pad constants below BT.601 unclipped chroma bounds");
-static uint32_t hist_buf[HIST_WORDS] __attribute__((aligned(4)));
+static uint32_t hist_buf[HIST_WORDS] __attribute__((aligned(32)));
 
 __attribute__((noinline, target("arm")))
 static uint32_t sum_u32(const uint32_t *p, uint32_t n)

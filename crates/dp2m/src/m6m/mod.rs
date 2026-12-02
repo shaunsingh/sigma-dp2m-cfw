@@ -132,6 +132,28 @@ impl Toolchain<'_> {
     }
 }
 
+fn compile_parallel(tc: &Toolchain, sources: &[std::path::PathBuf]) -> Result<Vec<std::path::PathBuf>, String> {
+    let n = std::thread::available_parallelism().map_or(1, |p| p.get()).min(sources.len().max(1));
+    if n <= 1 {
+        return sources.iter().map(|s| tc.compile(s)).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<Result<std::path::PathBuf, String>>>> =
+        (0..sources.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..n {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= sources.len() {
+                    break;
+                }
+                *results[i].lock().unwrap() = Some(tc.compile(&sources[i]));
+            });
+        }
+    });
+    results.into_iter().map(|slot| slot.into_inner().unwrap().unwrap()).collect()
+}
+
 pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
     let model = CameraModel::from_pkg_bytes(fw_raw)
         .ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
@@ -160,7 +182,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     sources.sort();
     sources.push(work.join("model_stock.S"));
     sources.push(work.join("catalog.c"));
-    let objs = sources.iter().map(|s| tc.compile(s)).collect::<Result<Vec<_>, _>>()?;
+    let objs = compile_parallel(&tc, &sources)?;
     let image = tc.link(spec, &objs)?;
     let elf = Elf::parse(&image)?;
 

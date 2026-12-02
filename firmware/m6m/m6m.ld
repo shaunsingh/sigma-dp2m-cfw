@@ -12,11 +12,11 @@ SECTIONS {
 
   .lv_text : {
     *(.lv_text .lv_text.*)
-    */expcomp.o(.text .text.*)
   } > LVCODE
 
   .lv_mcas : {
     */lv.o(.text .text.*)
+    */expcomp.o(.text .text.*)
     *(.lv_mcas .lv_mcas.*)
   } > MCAS
 

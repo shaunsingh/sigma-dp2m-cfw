@@ -8,9 +8,15 @@ use dp2m_emu::stock::{
     MENU_ZEBRALVL,
 };
 
-use crate::catalog::{self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_MAX};
+use crate::catalog::{
+    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BW0, PACKED_BW_FLAT0, PACKED_MAX,
+    PACKED_NEG0, PACKED_NEG_FLAT0,
+};
 use crate::config::Config;
-use crate::pack::{bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots, pack_lv_mcas_q7, FilmPack};
+use crate::pack::{
+    build_flat_neg_cmcm, build_flat_neg_lut_srgb, bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots, pack_lv_mcas_q7,
+    FilmPack,
+};
 
 use super::model::ModelSpec;
 use super::{read_u32s, S3};
@@ -203,11 +209,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (Some(catalog::BW_PAPERS), "bw_paper"),
         (Some(catalog::LUT_SLOTS), "lut_slot"),
     ];
+    let sid_flat_scan = st.intern("Flat Scan");
+    let sid_raw_neg = st.intern("Raw Negative");
     for (cls, (papers, nv)) in paper_sets.iter().enumerate() {
         let (get, set) = (Fp::Sym(nv_get(nv)), Fp::Sym(nv_set(nv)));
         let mut rows = vec![value_row(if cls == 0 { SID_OFF } else { paper_auto }, 0, get, set)];
         if cls == 1 || cls == 2 {
-            rows.push(value_row(SID_OFF, 9, get, set));
+            rows.push(value_row(sid_flat_scan, 9, get, set));
+            rows.push(value_row(sid_raw_neg, 10, get, set));
         }
         for (k, p) in papers.unwrap_or(&[]).iter().enumerate() {
             rows.push(value_row(st.add(p.label), k as u32 + 1, get, set));
@@ -225,8 +234,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     };
     let engine = [st.add("HW (Fast)"), st.add("3D Spectral (Slow, Quality)")];
     setting(MENU_ENGINE, "engine", &engine);
-    setting(MENU_GRAIN, "grain", &[SID_OFF, SID_ON]);
-    setting(MENU_HALATION, "halation", &[SID_OFF, SID_ON]);
+    let fx_lvls = [SID_OFF, st.intern("Auto"), st.intern("Low"), st.intern("Medium"), st.intern("High")];
+    setting(MENU_GRAIN, "grain", &fx_lvls);
+    setting(MENU_HALATION, "halation", &fx_lvls);
     let fill = [SID_OFF, st.add("Fill +0.5 (Subtle)"), st.add("Fill +1.0 (HDR)"), st.add("Fill -0.5 (Contrast)")];
     setting(MENU_FILL, "fill", &fill);
     let minsh = [spec.autoiso_label, "1/15s (Slow)", "1/30s", "1/60s", "1/125s", "1/250s", "1/500s (Fast)"].map(|s| st.add(s));
@@ -277,7 +287,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             id if id == MENU_PAPER_CLS0 => Some(("Paper Off", "Off")),
             id if (MENU_PAPER_CLS0 + 1..=MENU_PAPER_CLS0 + 3).contains(&id) => match val {
                 0 => return (paper_auto - SID0, st.intern("Auto") - SID0),
-                9 => Some(("Paper Off", "Off")),
+                9 => Some(("Flat Scan", "Flat")),
+                10 => Some(("Raw Neg", "Neg")),
                 _ => None,
             },
             MENU_ENGINE => Some(match val {
@@ -287,12 +298,18 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             }),
             MENU_GRAIN => Some(match val {
                 0 => ("Grain Off", "Off"),
-                1 => ("Grain On", "On"),
+                1 => ("Grain Auto", "Auto"),
+                2 => ("Grain Low", "Low"),
+                3 => ("Grain Med", "Med"),
+                4 => ("Grain High", "High"),
                 other => panic!("unexpected MENU_GRAIN value {other}"),
             }),
             MENU_HALATION => Some(match val {
                 0 => ("Halo Off", "Off"),
-                1 => ("Halo On", "On"),
+                1 => ("Halo Auto", "Auto"),
+                2 => ("Halo Low", "Low"),
+                3 => ("Halo Med", "Med"),
+                4 => ("Halo High", "High"),
                 other => panic!("unexpected MENU_HALATION value {other}"),
             }),
             MENU_FILL => Some(match val {
@@ -458,6 +475,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("ICON_LABEL_MODE", ICON_LABEL_MODE),
         ("ICON_LABEL_WIDGET", ICON_LABEL_WIDGET),
         ("ICON_LABEL_QS", ICON_LABEL_QS),
+        ("PACKED_NEG0", PACKED_NEG0 as u32),
+        ("PACKED_BW0", PACKED_BW0 as u32),
+        ("PACKED_NEG_FLAT0", PACKED_NEG_FLAT0 as u32),
+        ("PACKED_BW_FLAT0", PACKED_BW_FLAT0 as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
         ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
@@ -720,6 +741,17 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
             let extra = if has_tint { LV_TINT } else { 0 };
             out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &r.lut_srgb_raw, extra, if has_tint { p } else { 0 });
         }
+    }
+    // paperless flat viewfinder previews for Flat Scan (9) & Raw Negative (10): modes 199..=219
+    let flat_lut = build_flat_neg_lut_srgb();
+    for (k, (fi, _)) in catalog::films_of(FilmKind::Negative).enumerate() {
+        let recs = &pack.color_recipes[4 + k * 8..4 + (k + 1) * 8];
+        let cmcm = build_flat_neg_cmcm(recs);
+        out[at(catalog::packed_flat_mode(fi).unwrap())] = with(&cmcm, &flat_lut, 0, 0);
+    }
+    for (k, (fi, _)) in catalog::films_of(FilmKind::BwSilver).enumerate() {
+        let r = &pack.bw_recipes[k * 8];
+        out[at(catalog::packed_flat_mode(fi).unwrap())] = with(&r.cmcm_q10, &flat_lut, 0, 0);
     }
     for (i, l) in out.iter().enumerate() {
         if l.2 & LV_KNOTS != 0 && !l.1.windows(2).all(|w| w[0] <= w[1]) {

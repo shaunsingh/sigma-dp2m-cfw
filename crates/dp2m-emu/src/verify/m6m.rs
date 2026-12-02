@@ -56,8 +56,11 @@ fn packed_of(f: &FilmEntry, nv: &HashMap<&str, u32>) -> u32 {
         return f.packed;
     }
     let p = nv.get(paper_nv(f.paper_cls)).copied().unwrap_or(0);
-    if p == 9 && (f.paper_cls == 1 || f.paper_cls == 2) {
-        return f.packed + f.off_paper;
+    if (p == 9 || p == 10) && f.paper_cls == 1 {
+        return 199 + ((f.packed - 23) >> 3);
+    }
+    if (p == 9 || p == 10) && f.paper_cls == 2 {
+        return 215 + ((f.packed - 151) >> 3);
     }
     f.packed + if (1..=8).contains(&p) { p - 1 } else { f.auto_paper }
 }
@@ -821,7 +824,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
     let (cmd, meta) = (SCRATCH + 0x100, SCRATCH + 0x200);
     let mut regs_bad = Vec::new();
 
-    let mut pack = |cm: u32, cs: u32, nv: &HashMap<&str, u32>| -> Result<(u8, u8), String> {
+    let mut pack = |cm: u32, cs: u32, nv: &HashMap<&str, u32>| -> Result<(u8, u8, u32), String> {
         for (&k, &v) in nv {
             if let Some(&a) = addrs.get(k) {
                 m.w8(a, v as u8);
@@ -835,7 +838,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         if (m.cpu.r[0], m.cpu.r[1]) != (0, 0x3F80_0000) {
             regs_bad.push((cm, cs));
         }
-        Ok((m.u8(cmd + 5), m.u8(cmd + 6)))
+        Ok((m.u8(cmd + 5), m.u8(cmd + 6), m.u32(STACK.1 + 0x04)))
     };
 
     let mut zero = HashMap::new();
@@ -853,7 +856,11 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
 
     for cls in 0..4u32 {
         let fs: Vec<&FilmEntry> = b.catalog.films.iter().filter(|f| f.paper_cls == cls).collect();
-        let papers: Vec<u32> = if cls != 0 { (0..10).collect() } else { vec![0, 3] };
+        let papers: Vec<u32> = match cls {
+            1 | 2 => (0..=10).collect(),
+            3 => (0..=8).collect(),
+            _ => vec![0, 3],
+        };
         let mut bad = Vec::new();
         for f in &fs {
             for &p in &papers {
@@ -876,62 +883,86 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
     let f0 = &b.catalog.films[0];
     let mut bad_p1d = Vec::new();
     for e in 0..2u32 {
-        for g in 0..2u32 {
-            for h in 0..2u32 {
-                for fill in 0..4u32 {
-                    for cs in 0..4u32 {
+        for g in 0..5u32 {
+            for h in 0..5u32 {
+                for fill in [0u32, 3] {
+                    for cs in [1u32, 2] {
                         let mut nv = zero.clone();
                         nv.insert("engine", e);
                         nv.insert("grain", g);
                         nv.insert("halation", h);
                         nv.insert("fill", fill);
-                        let got = pack(f0.cm, cs, &nv)?.1 as u32;
-                        let exp = cs | ((e | (g << 1) | (h << 2)) << 2) | (fill << 5);
-                        if got != exp {
-                            bad_p1d.push((e, g, h, fill, cs, got));
+                        let (_, got_b, got_slot) = pack(f0.cm, cs, &nv)?;
+                        let got = got_b as u32;
+                        let exp = cs | ((e | (u32::from(g != 0) << 1) | (u32::from(h != 0) << 2)) << 2) | (fill << 5);
+                        let gl = if g != 0 { (g - 1) & 3 } else { 0 };
+                        let hl = if h != 0 { (h - 1) & 3 } else { 0 };
+                        let exp_slot = u32::from(cs == 2) | (gl << 4) | (hl << 6);
+                        if got != exp || got_slot != exp_slot {
+                            bad_p1d.push((e, g, h, fill, cs, got, got_slot));
                         }
                     }
                 }
             }
         }
     }
-    r.eq(bad_p1d, vec![], "cmd[6] = colorspace | (3d | grain<<1 | halation<<2) << 2 | fill << 5 (128 combos)");
+    r.eq(bad_p1d, vec![], "cmd[6] + cmd[0x0C] pack 5-state grain/halation levels + engine/fill/cs (200 combos)");
     if let Some(nf) = b.catalog.films.iter().find(|f| f.paper_cls == 1) {
-        let mut bad_off = Vec::new();
-        for e in 0..2u32 {
-            for g in 0..2u32 {
-                for h in 0..2u32 {
-                    for fill in 0..4u32 {
-                        let mut nv = zero.clone();
-                        nv.insert("color_paper", 9);
-                        nv.insert("engine", e);
-                        nv.insert("grain", g);
-                        nv.insert("halation", h);
-                        nv.insert("fill", fill);
-                        let (got_cm, got_p1d) = pack(nf.cm, 1, &nv)?;
-                        let exp_cm = (nf.packed + nf.off_paper) as u8;
-                        // paper off sets bit 7 (no MCAS) and clears fx bit 0 (3D LUT) while keeping grain/halation/fill
-                        let exp_p1d = (1u32 | (((g << 1) | (h << 2)) << 2) | (fill << 5) | 0x80) as u8;
-                        if got_cm != exp_cm || got_p1d != exp_p1d {
-                            bad_off.push((e, g, h, fill, got_cm, got_p1d));
+        let mut bad_np = Vec::new();
+        for p in [9u32, 10u32] {
+            for e in 0..2u32 {
+                for g in [0u32, 4] {
+                    for h in [0u32, 3] {
+                        for fill in [0u32, 2] {
+                            let mut nv = zero.clone();
+                            nv.insert("color_paper", p);
+                            nv.insert("engine", e);
+                            nv.insert("grain", g);
+                            nv.insert("halation", h);
+                            nv.insert("fill", fill);
+                            let (got_cm, got_p1d, _) = pack(nf.cm, 1, &nv)?;
+                            let exp_cm = (199 + ((nf.packed - 23) >> 3)) as u8;
+                            let b0 = u32::from(p == 10);
+                            let exp_p1d = (1u32 | ((b0 | (u32::from(g != 0) << 1) | (u32::from(h != 0) << 2)) << 2) | (fill << 5) | 0x80) as u8;
+                            if got_cm != exp_cm || got_p1d != exp_p1d {
+                                bad_np.push((p, e, g, h, fill, got_cm, got_p1d));
+                            }
                         }
                     }
                 }
             }
         }
-        // non-negative film must not set bit 7 even when NV_COLOR_PAPER == 9
+        // non-negative film must not set bit 7 even when NV_COLOR_PAPER == 10
         let mut nv = zero.clone();
-        nv.insert("color_paper", 9);
+        nv.insert("color_paper", 10);
         nv.insert("engine", 1);
         let non_neg_p1d = pack(f0.cm, 1, &nv)?.1;
         r.check(
-            bad_off.is_empty() && non_neg_p1d == (1 | (1 << 2)),
-            "color negative Paper Off (9): cmd[5]=off_base, cmd[6] sets bit 7 and clears 3D LUT (non-negative unaffected)",
+            bad_np.is_empty() && non_neg_p1d == (1 | (1 << 2)),
+            "color negative Flat Scan (9) & Raw Negative (10): cmd[5]=199+k, cmd[6] bit 7=1 & bit 2=raw_neg (non-negative unaffected)",
         );
+    }
+    if let Some(bf) = b.catalog.films.iter().find(|f| f.paper_cls == 2) {
+        let mut bad_bw = Vec::new();
+        for p in [9u32, 10u32] {
+            let mut nv = zero.clone();
+            nv.insert("bw_paper", p);
+            nv.insert("engine", 1);
+            let (got_cm, got_p1d, _) = pack(bf.cm, 1, &nv)?;
+            let exp_cm = (215 + ((bf.packed - 151) >> 3)) as u8;
+            let exp_p1d = (1u32 | (u32::from(p == 10) << 2) | 0x80) as u8;
+            if got_cm != exp_cm || got_p1d != exp_p1d {
+                bad_bw.push((p, got_cm, got_p1d));
+            }
+        }
+        r.eq(bad_bw, vec![], "B&W silver Flat Scan (9) & Raw Negative (10): cmd[5]=215+k, cmd[6] bit 7=1 & bit 2=raw_neg");
     }
     r.eq(regs_bad, vec![], "IPC hook keeps live r1 (1.0f) and returns r0 = 0");
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {
+        // reset grain/halation to 0 before checking crop_mode bits cleanly
+        m.w8(addrs["grain"], 0);
+        m.w8(addrs["halation"], 0);
         let mut bad_crop = Vec::new();
         for sc in [0u8, 1u8] {
             m.w8(sc_addr, sc);
@@ -1689,39 +1720,43 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             ],
             format!("negative cm {} explicit base paper {}: gamma + MCAS on", nf.cm, nf.off_paper),
         );
-        m.w8(nv_cp, 9); // paper off: same packed base curve, disables MCAS without rewriting gamma
+        let l_flat = look_packed(199 + ((nf.packed - 23) >> 3));
+        m.w8(nv_cp, 9); // Flat Scan (9): dedicated flat negative look (199+k), disables MCAS
         r.eq(
             call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
             vec![
                 LvCall::Mono(1, 3),
+                LvCall::Gamma(gbuf, expand_knots(&l_flat.knots)),
                 LvCall::Mcas(1, ident_mcas.clone()),
                 LvCall::Mcas(0, ident_mcas.clone()),
             ],
-            format!("negative cm {} Paper Off (9): keeps base gamma, disables MCAS", nf.cm),
+            format!("negative cm {} Flat Scan (9): loads flat negative gamma, disables MCAS", nf.cm),
         );
-        // steady state with paper off: no redundant gamma/MCAS calls
+        // Raw Negative (10) shares exact same positive flat viewfinder look (no redundant gamma/MCAS calls)
+        m.w8(nv_cp, 10);
         r.eq(
             call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
             vec![LvCall::Mono(1, 3)],
-            format!("negative cm {} Paper Off (9) steady state: MCAS stays idle", nf.cm),
+            format!("negative cm {} Raw Negative (10): shares positive flat viewfinder look, MCAS idle", nf.cm),
         );
-        // lv_gamma_hook with paper off keeps MCAS disabled
+        // lv_gamma_hook under Raw Negative keeps flat positive gamma, no MCAS
         m.w8(s.nv_cm, nf.cm as u8);
         r.eq(
             call_lv(&mut m, "lv_gamma_hook", &[0, lut, 0x400])?,
-            vec![LvCall::Gamma(gbuf, expand_knots(&l_off.knots))],
-            format!("negative cm {} lv_gamma_hook under Paper Off (9): gamma only, no MCAS", nf.cm),
+            vec![LvCall::Gamma(gbuf, expand_knots(&l_flat.knots))],
+            format!("negative cm {} lv_gamma_hook under Raw Negative (10): flat gamma only, no MCAS", nf.cm),
         );
         m.w8(s.nv_cm, 0);
-        // switching back from paper off -> explicit base paper re-enables MCAS without rewriting gamma
+        // switching back from Raw Negative -> explicit paper re-enables paper gamma + MCAS
         m.w8(nv_cp, nf.off_paper as u8 + 1);
         r.eq(
             call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?,
             vec![
                 LvCall::Mono(1, 3),
+                LvCall::Gamma(gbuf, expand_knots(&l_off.knots)),
                 LvCall::Mcas(1, expected_mcas_buf(Some(&b.catalog.lv_mcas[l_off.aux as usize]))),
             ],
-            format!("negative cm {} Paper Off -> base paper {}: MCAS re-enabled", nf.cm, nf.off_paper),
+            format!("negative cm {} Raw Negative -> base paper {}: paper gamma + MCAS re-enabled", nf.cm, nf.off_paper),
         );
         m.w8(nv_cp, 0);
         // return to stock so subsequent checks start clean
@@ -1754,12 +1789,19 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             vec![LvCall::Mono(1, 2), LvCall::MonoTint(1, t7[0], t7[1])],
             "B&W toned paper steady state: re-applies tint without rewriting gamma",
         );
-        // paper Off (9) forces neutral base film (paper 0, untoned)
+        // Flat Scan (9) & Raw Negative (10) load dedicated neutral flat look (215+k, untoned)
+        let l_bw_flat = look_packed(215 + ((bf.packed - 151) >> 3));
         m.w8(nv_bp, 9);
         r.eq(
             call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?,
-            vec![LvCall::Mono(1, 2), LvCall::Gamma(gbuf, expand_knots(&l0.knots))],
-            format!("B&W cm {} paper Off (9): reverts to neutral base with no tint", bf.cm),
+            vec![LvCall::Mono(1, 2), LvCall::Gamma(gbuf, expand_knots(&l_bw_flat.knots))],
+            format!("B&W cm {} Flat Scan (9): loads neutral flat negative gamma with no tint", bf.cm),
+        );
+        m.w8(nv_bp, 10);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?,
+            vec![LvCall::Mono(1, 2)],
+            format!("B&W cm {} Raw Negative (10): shares positive flat B&W viewfinder look", bf.cm),
         );
         m.w8(nv_bp, 0);
         call_lv(&mut m, "lv_mono_hook", &[1, 0])?;

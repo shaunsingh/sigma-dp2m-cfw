@@ -43,7 +43,17 @@ pub enum FilmCfg {
 pub struct M5Cfg {
     pub grain_scale: f64,
     pub halo_scale: f64,
+    pub grain_levels: [u8; 3],
+    pub halo_levels: [u8; 3],
+    pub neg_mask: NegMaskCfg,
     pub sd_lut_defaults: SdLutCfg,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct NegMaskCfg {
+    pub base: [u8; 3],
+    pub dmax: [u8; 3],
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,7 +127,21 @@ impl Default for Config {
 
 impl Default for M5Cfg {
     fn default() -> Self {
-        Self { grain_scale: 1.0, halo_scale: 1.0, sd_lut_defaults: SdLutCfg::default() }
+        Self {
+            grain_scale: 1.0,
+            halo_scale: 1.0,
+            grain_levels: [18, 32, 52],
+            halo_levels: [44, 96, 180],
+            neg_mask: NegMaskCfg::default(),
+            sd_lut_defaults: SdLutCfg::default(),
+        }
+    }
+}
+
+impl Default for NegMaskCfg {
+    fn default() -> Self {
+        // balanced 8-bit scan C-41 orange mask: preserves ~100 blue levels for clean inversion
+        Self { base: [244, 168, 108], dmax: [16, 12, 8] }
     }
 }
 
@@ -239,6 +263,19 @@ impl Config {
         if !(1..=255).contains(&self.m6m.peaking_threshold) {
             return Err(format!("m6m peaking-threshold must be in 1..=255 (got {})", self.m6m.peaking_threshold));
         }
+        if self.m5.grain_levels.iter().any(|&v| !(1..=64).contains(&v)) {
+            return Err("m5 grain-levels must each be within 1..=64".into());
+        }
+        if self.m5.halo_levels.contains(&0) {
+            return Err("m5 halo-levels must each be within 1..=255".into());
+        }
+        for c in 0..3 {
+            if self.m5.neg_mask.base[c] <= self.m5.neg_mask.dmax[c]
+                || self.m5.neg_mask.base[c] - self.m5.neg_mask.dmax[c] < 16
+            {
+                return Err("m5 neg-mask base must exceed dmax by at least 16 per channel".into());
+            }
+        }
         Ok(())
     }
 }
@@ -348,5 +385,14 @@ mod tests {
         assert!(load_str("{:m6m {:peaking-threshold 255}}").is_ok());
         assert!(load_str("{:m5 {:sd-lut-defaults {:grain 65}}}").is_err());
         assert!(load_str("{:m5 {:sd-lut-defaults {:grain 64}}}").is_ok());
+        assert!(load_str("{:m5 {:grain-levels [0 32 52]}}").is_err());
+        assert!(load_str("{:m5 {:grain-levels [18 32 65]}}").is_err());
+        assert!(load_str("{:m5 {:halo-levels [0 96 180]}}").is_err());
+        assert!(load_str("{:m5 {:neg-mask {:base [100 100 100] :dmax [90 90 90]}}}").is_err());
+        let ok = load_str("{:m5 {:grain-levels [16 32 48] :halo-levels [40 90 170] :neg-mask {:base [240 144 72] :dmax [24 18 12]}}}").unwrap();
+        assert_eq!(ok.m5.grain_levels, [16, 32, 48]);
+        assert_eq!(ok.m5.halo_levels, [40, 90, 170]);
+        assert_eq!(ok.m5.neg_mask.base, [240, 144, 72]);
+        assert_eq!(ok.m5.neg_mask.dmax, [24, 18, 12]);
     }
 }

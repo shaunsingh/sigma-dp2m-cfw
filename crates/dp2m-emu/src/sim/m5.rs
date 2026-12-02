@@ -135,6 +135,10 @@ impl Camera {
                 e.r[4] = job_cm;
                 e.rp
             });
+            emu.set_handler(M5_SYM_GET_P1D, move |e| {
+                e.r[4] = job_p1d;
+                e.rp
+            });
             emu.set_handler(M5_SYM_MEMCPY, |e| {
                 let (dst, src, n) = (e.r[4], e.r[5], e.r[6]);
                 for i in 0..n {

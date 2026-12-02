@@ -6,13 +6,19 @@ static uint32_t film_paper(const struct film_info *f) {
     static const uint32_t slot[] = { 0, NV_COLOR_PAPER, NV_BW_PAPER, NV_LUT_SLOT };
     if (f->paper_cls - 1u >= 3u) return 0;
     uint32_t p = REG8(slot[f->paper_cls]);
-    if (p == 9u && (f->paper_cls == 1u || f->paper_cls == 2u)) return f->auto_paper >> 4;
     return (p - 1u < 8u) ? p - 1u : (f->auto_paper & 7u);
 }
 
 uint32_t packed_cm(uint32_t cm) {
     const struct film_info *f = film_of(cm);
-    return f ? f->packed + film_paper(f) : cm;
+    if (!f) return cm;
+    uint32_t p = neg_paper_val(f);
+    if (p == 9u || p == 10u) {
+        return f->paper_cls == 1u
+            ? PACKED_NEG_FLAT0 + ((uint32_t)(f->packed - PACKED_NEG0) >> 3)
+            : PACKED_BW_FLAT0 + ((uint32_t)(f->packed - PACKED_BW0) >> 3);
+    }
+    return f->packed + film_paper(f);
 }
 
 // active aspect mask -> M5 crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3)
@@ -28,13 +34,21 @@ static uint32_t active_crop_mode(void) {
     }
 }
 
-// cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs, cmd[0x0C] = (crop << 1) | adobe_bit
+// cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs (fx b0 = raw_neg when no_paper)
+// cmd[0x0C] = (halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit
 void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
-    uint32_t no_paper = color_paper_off(meta[0x1E]);
-    uint32_t fx = ((REG8(NV_ENGINE) & 1u) & ~no_paper) | (REG8(NV_GRAIN) & 1u) << 1 | (REG8(NV_HALATION) & 1u) << 2;
-    cmd[5] = (uint8_t)packed_cm(meta[0x1E]);
+    uint32_t cm = meta[0x1E];
+    uint32_t no_paper = neg_no_paper(cm);
+    uint32_t raw_neg = neg_raw_mode(cm);
+    uint32_t g = REG8(NV_GRAIN); if (g > 4u) g = 0u;
+    uint32_t h = REG8(NV_HALATION); if (h > 4u) h = 0u;
+    uint32_t b0 = no_paper ? raw_neg : (REG8(NV_ENGINE) & 1u);
+    uint32_t fx = b0 | (uint32_t)(g != 0u) << 1 | (uint32_t)(h != 0u) << 2;
+    uint32_t gl = g ? ((g - 1u) & 3u) : 0u;
+    uint32_t hl = h ? ((h - 1u) & 3u) : 0u;
+    cmd[5] = (uint8_t)packed_cm(cm);
     cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | (REG8(NV_FILL) & 3u) << 5 | no_paper << 7);
-    *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1);
+    *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1) | (gl << 4) | (hl << 6);
 }
 
 // sync exif PixelX/YDimension (job+0x1C/+0x1E) from m5's encoded jpeg sof0 (x3f bypasses these)
@@ -221,12 +235,12 @@ uint32_t pb_film_cm(const char *s) {
     uint32_t nv_get_##name(void) { uint32_t v = REG8(addr); return v <= (max) ? v : 0; } \
     void nv_set_##name(uint32_t v) { REG8(addr) = (uint8_t)v; after; }
 
-NV_SETTING(color_paper, NV_COLOR_PAPER, 9u, stock_lv_refresh())
-NV_SETTING(bw_paper, NV_BW_PAPER, 9u, stock_lv_refresh())
+NV_SETTING(color_paper, NV_COLOR_PAPER, 10u, stock_lv_refresh())
+NV_SETTING(bw_paper, NV_BW_PAPER, 10u, stock_lv_refresh())
 NV_SETTING(lut_slot, NV_LUT_SLOT, 8u, (void)0)
 NV_SETTING(engine, NV_ENGINE, 1u, (void)0)
-NV_SETTING(grain, NV_GRAIN, 1u, (void)0)
-NV_SETTING(halation, NV_HALATION, 1u, (void)0)
+NV_SETTING(grain, NV_GRAIN, 4u, (void)0)
+NV_SETTING(halation, NV_HALATION, 4u, (void)0)
 NV_SETTING(fill, NV_FILL, 3u, (void)0)
 NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
 NV_SETTING(peakcol, NV_PEAKCOL, 3u, (void)0)

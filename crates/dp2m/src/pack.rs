@@ -319,3 +319,100 @@ pub fn build_mcas_struct(mck_q10: &[i16; 108], stock_mcb: &[u8], stock_mcid: &[u
     }
     buf
 }
+
+/// flat paperless negative tone curve on x_lin in [0..2.0] (4096 entries, x_lin = i / 2048.0):
+/// soft H&D toe + wide latitude + gentle highlight shoulder (y(0)~6, y(0.18)~116, y(1.0)~226, y(2.0)~250)
+pub fn build_flat_neg_lut_srgb() -> [u8; 4096] {
+    let mut out = [0u8; 4096];
+    let mut prev = 0u8;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = (i as f64) / 2048.0;
+        // soft Michaelis-Menten shoulder compression: comp(0.18)=0.18 (midgrey parity), comp(2.0)=0.94 (+1 EV rolloff)
+        let comp = (1.614 * x) / (x + 1.434);
+        let y_srgb = if comp <= 0.0031308 {
+            12.92 * comp
+        } else {
+            1.055 * comp.powf(1.0 / 2.4) - 0.055
+        };
+        let v = rint_even(6.0 + 244.0 * y_srgb.clamp(0.0, 1.0)).clamp(0.0, 255.0) as u8;
+        prev = prev.max(v);
+        *slot = prev;
+    }
+    out
+}
+
+/// AdobeRGB counterpart of the flat paperless negative tone curve
+pub fn build_flat_neg_lut_argb() -> [u8; 4096] {
+    let srgb = build_flat_neg_lut_srgb();
+    let inv_gamma = 256.0 / 563.0;
+    let mut out = [0u8; 4096];
+    let mut prev = 0u8;
+    for (i, &s) in srgb.iter().enumerate() {
+        let f = (s as f64) / 255.0;
+        let x = if f <= 0.04045 {
+            f / 12.92
+        } else {
+            ((f + 0.055) / 1.055).powf(2.4)
+        };
+        let v = rint_even(x.clamp(0.0, 1.0).powf(inv_gamma) * 255.0).clamp(0.0, 255.0) as u8;
+        prev = prev.max(v);
+        out[i] = prev;
+    }
+    out
+}
+
+/// paperless negative CMCM: element-wise median of gain-normalized paper CMCMs, re-normalized to row-sum 1024
+pub fn build_flat_neg_cmcm(recipes: &[ColorRecipe]) -> [i16; 9] {
+    let normed: Vec<[i16; 9]> = recipes.iter().map(|r| norm_lv_cmcm(&r.cmcm_q10).0).collect();
+    let mut med = [0i16; 9];
+    for j in 0..9 {
+        let mut col: Vec<i16> = normed.iter().map(|m| m[j]).collect();
+        col.sort_unstable();
+        let n = col.len();
+        med[j] = if n % 2 == 1 {
+            col[n / 2]
+        } else {
+            ((col[n / 2 - 1] as i32 + col[n / 2] as i32) / 2) as i16
+        };
+    }
+    norm_lv_cmcm(&med).0
+}
+
+/// exact BT.601 YCbCr Q8 3x3 affine transform + offset for C-41/ECN-2 orange-masked negative inversion:
+/// RGB_neg[c] = base[c] - ((base[c] - dmax[c]) / 255) * RGB[c]
+pub fn build_neg_affine_q8(base: [u8; 3], dmax: [u8; 3]) -> ([i16; 9], [u8; 3]) {
+    const M_RGB2YCC: [[f64; 3]; 3] = [
+        [0.299, 0.587, 0.114],
+        [-0.168736, -0.331264, 0.5],
+        [0.5, -0.418688, -0.081312],
+    ];
+    const M_YCC2RGB: [[f64; 3]; 3] = [
+        [1.0, 0.0, 1.402],
+        [1.0, -0.344136, -0.714136],
+        [1.0, 1.772, 0.0],
+    ];
+    let slope = [
+        -((base[0] as f64) - (dmax[0] as f64)) / 255.0,
+        -((base[1] as f64) - (dmax[1] as f64)) / 255.0,
+        -((base[2] as f64) - (dmax[2] as f64)) / 255.0,
+    ];
+    let mut a_q8 = [0i16; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            let mut sum = 0.0;
+            for k in 0..3 {
+                sum += M_RGB2YCC[i][k] * slope[k] * M_YCC2RGB[k][j];
+            }
+            a_q8[i * 3 + j] = rint_even(sum * 256.0).clamp(-32768.0, 32767.0) as i16;
+        }
+    }
+    let mut b = [0u8; 3];
+    for i in 0..3 {
+        let mut sum = if i == 0 { 0.0 } else { 128.0 };
+        for k in 0..3 {
+            sum += M_RGB2YCC[i][k] * (base[k] as f64);
+        }
+        b[i] = rint_even(sum).clamp(0.0, 255.0) as u8;
+    }
+    (a_q8, b)
+}

@@ -281,15 +281,19 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 24, "expected Portra 400");
 
-    // open Print Paper (row 1): paper_cls() == 1 exposes 10 choices (Auto, Off, 8 stocks)
+    // open Print Paper (row 1): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
     cam.press(Key::Down);
     cam.press(Key::Right);
-    cam.press(Key::Down); // row 1 = Off (9)
+    cam.press(Key::Down); // row 1 = Flat Scan (9)
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(0xA093_9688), 9, "Print Paper submenu row 1 must select Off (9)");
+    assert_eq!(cam.cpu().r8(0xA093_9688), 9, "Print Paper submenu row 1 must select Flat Scan (9)");
+    cam.press(Key::Right);
+    cam.press(Key::Down); // row 2 = Raw Negative (10)
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(0xA093_9688), 10, "Print Paper submenu row 2 must select Raw Negative (10)");
     cam.press(Key::Right);
     for _ in 0..5 {
-        cam.press(Key::Down); // row 1 -> row 6 = paper 5
+        cam.press(Key::Down); // row 2 -> row 7 = paper 5
     }
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(0xA093_9688), 5, "Print Paper submenu must update NV_COLOR_PAPER to 5");
@@ -795,5 +799,50 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
         lv_sepia[0] > lv_sepia[2] + 8.0,
         "Gold Sepia B&W LV must tint warm (R > B + 8, got {lv_sepia:?})"
     );
+
+    // Raw Negative (10) vs Flat Scan (9): Live View stays positive flat in both, while captured JPEG is inverted
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 9);
+    cam.set_color_mode(34);
+    let lv_flat = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_flat = cam.last_capture().expect("Flat Scan capture failed").clone();
+    cam.press(Key::Play);
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 10);
+    cam.set_color_mode(34);
+    let lv_raw = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_raw = cam.last_capture().expect("Raw Negative capture failed").clone();
+    cam.press(Key::Play);
+    let lv_diff = (lv_flat[0] - lv_raw[0]).abs() + (lv_flat[1] - lv_raw[1]).abs() + (lv_flat[2] - lv_raw[2]).abs();
+    assert!(lv_diff < 0.5, "Raw Negative LV must match Flat Scan positive preview (diff={lv_diff})");
+    assert_eq!(cap_flat.packed_cm, cap_raw.packed_cm, "Flat Scan & Raw Negative share packed flat mode");
+    let mean_cap = |px: &[u8]| -> [f64; 3] {
+        let n = (px.len() / 4) as f64;
+        let (mut r, mut g, mut b) = (0.0, 0.0, 0.0);
+        for c in px.as_chunks::<4>().0 {
+            r += c[0] as f64;
+            g += c[1] as f64;
+            b += c[2] as f64;
+        }
+        [r / n, g / n, b / n]
+    };
+    let mc_raw = mean_cap(&cap_raw.rgba);
+    assert!(
+        mc_raw[0] > mc_raw[1] + 20.0 && mc_raw[1] > mc_raw[2] + 20.0,
+        "Color Raw Negative capture must show warm orange mask (R > G > B, got {mc_raw:?})"
+    );
+
+    // 5-state Grain Low (2) vs High (4) visibly changes capture noise
+    cam.cpu_mut().w8(NV_COLOR_PAPER, 0);
+    cam.cpu_mut().w8(0xA093_968D, 2); // Grain Low
+    cam.press(Key::Shutter);
+    let cap_glow = cam.last_capture().expect("Grain Low capture failed").clone();
+    cam.press(Key::Play);
+    cam.cpu_mut().w8(0xA093_968D, 4); // Grain High
+    cam.press(Key::Shutter);
+    let cap_ghigh = cam.last_capture().expect("Grain High capture failed").clone();
+    cam.press(Key::Play);
+    assert_ne!(cap_glow.rgba, cap_ghigh.rgba, "Grain Low vs High must alter captured frame");
+    cam.cpu_mut().w8(0xA093_968D, 0);
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }

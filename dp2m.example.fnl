@@ -22,8 +22,11 @@
  :films (collect [_ f (ipairs dp2m.films)]
           (values f.slug {:enabled (not (. hidden f.slug)) :paper (. papers f.slug)}))
 
- :m5 {:grain-scale 1.0
-      :halo-scale  1.0
+ :m5 {:grain-scale  1.0
+      :halo-scale   1.0
+      :grain-levels [18 32 52]   ;; low, medium (av1~14), high (1..64)
+      :halo-levels  [44 96 180]  ;; low, medium, high (1..255)
+      :neg-mask {:base [244 168 108] :dmax [16 12 8]} ;; c-41 raw negative mask
       :sd-lut-defaults {:grain 24
                         :grain-profile :negative ;; :negative | :slide | :bw
                         :halo 64

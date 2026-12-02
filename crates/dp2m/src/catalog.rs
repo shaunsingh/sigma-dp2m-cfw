@@ -182,7 +182,20 @@ pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
 pub const PACKED_NEG0: u8 = 23;
 pub const PACKED_BW0: u8 = 151;
 pub const PACKED_SD0: u8 = 191;
-pub const PACKED_MAX: u8 = 198;
+pub const PACKED_NEG_FLAT0: u8 = 199;
+pub const PACKED_BW_FLAT0: u8 = 215;
+pub const PACKED_MAX: u8 = 219;
+
+/// packed mode for paperless negative output (Flat Scan / Raw Negative)
+pub fn packed_flat_mode(film_idx: usize) -> Option<u8> {
+    let f = &FILMS[film_idx];
+    let k = films_of(f.kind).position(|(i, _)| i == film_idx).unwrap() as u8;
+    match f.kind {
+        FilmKind::Negative => Some(PACKED_NEG_FLAT0 + k),
+        FilmKind::BwSilver => Some(PACKED_BW_FLAT0 + k),
+        _ => None,
+    }
+}
 
 /// q7 r/g/b luma weights for optical-filter mono (true, #8, #21, #25, #11)
 pub const MONO_FILTER_Q7: [(i16, i16, i16); 5] = [(26, 51, 51), (46, 58, 24), (60, 52, 16), (72, 46, 10), (22, 82, 24)];
@@ -199,6 +212,11 @@ mod tests {
         assert_eq!(packed_mode(film("fujicolor-c200").unwrap().0, 7), PACKED_BW0 - 1);
         assert_eq!(packed_mode(film("kodak-trix-400").unwrap().0, 0), PACKED_BW0);
         assert_eq!(packed_mode(film("rollei-retro-80s").unwrap().0, 7), PACKED_SD0 - 1);
-        assert_eq!(packed_mode(film("sd-custom-lut").unwrap().0, 7), PACKED_MAX);
+        assert_eq!(packed_mode(film("sd-custom-lut").unwrap().0, 7), PACKED_NEG_FLAT0 - 1);
+        assert_eq!(packed_flat_mode(film("portra-160").unwrap().0), Some(PACKED_NEG_FLAT0));
+        assert_eq!(packed_flat_mode(film("fujicolor-c200").unwrap().0), Some(PACKED_BW_FLAT0 - 1));
+        assert_eq!(packed_flat_mode(film("kodak-trix-400").unwrap().0), Some(PACKED_BW_FLAT0));
+        assert_eq!(packed_flat_mode(film("rollei-retro-80s").unwrap().0), Some(PACKED_MAX));
+        assert_eq!(packed_flat_mode(film("velvia-100").unwrap().0), None);
     }
 }

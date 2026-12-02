@@ -9,9 +9,12 @@ pub use verify::verify_m5;
 use dp2m_emu::fr80::{assemble_file, assemble_sections};
 use dp2m_emu::image::CameraModel;
 
-use crate::catalog::{FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_SD0};
+use crate::catalog::{FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_BW_FLAT0, PACKED_MAX, PACKED_NEG_FLAT0, PACKED_SD0};
 use crate::config::Config;
-use crate::pack::{build_argb_std_lut, build_mcas_struct, calibrate_lut_dp2m, rint_even, FilmPack};
+use crate::pack::{
+    build_argb_std_lut, build_flat_neg_cmcm, build_flat_neg_lut_argb, build_flat_neg_lut_srgb, build_mcas_struct,
+    build_neg_affine_q8, calibrate_lut_dp2m, rint_even, FilmPack,
+};
 
 pub const S2_LEN: usize = 0x0088_4080;
 pub const DELTA: u32 = 0x0003_BF80;
@@ -56,6 +59,7 @@ const VA_MODE_META: u32 = 0x005D_2400;
 const VA_MONO_TABLE: u32 = 0x005D_2800;
 const VA_MCAS_IDENT: u32 = 0x005D_2900;
 const VA_SD_PATH_TMPL: u32 = 0x005D_2B00;
+const VA_FX_LEVELS: u32 = 0x005D_2B10;
 const VA_CLAMP_LUT: u32 = 0x005D_2C00;
 const VA_CMCM_TABLE: u32 = 0x005D_3000;
 const VA_CROP_SIZES: u32 = 0x005D_4900;
@@ -103,7 +107,14 @@ const VA_BW_TONER_40: u32 = 0x0077_5000;
 const VA_LUT3D_SRGB: u32 = 0x0077_A000;
 const VA_NOR_END: u32 = 0x0080_0000;
 const VA_LUT3D_ARGB: u32 = 0x0038_0000;
-const VA_BANK_B_END: u32 = 0x0041_0000;
+const VA_NEG_META_SUB: u32 = 0x0040_5900;
+const VA_NEG_INV_SUB: u32 = 0x0040_5A00;
+const VA_NEG_AFFINE: u32 = 0x0040_5FE0;
+const VA_NEG_CMCM_TABLE: u32 = 0x0040_6000;
+const VA_NEG_LUTS_SRGB: u32 = 0x0040_7000;
+const VA_NEG_LUTS_ARGB: u32 = 0x0041_C000;
+const VA_BANK_B_END: u32 = 0x0048_0000; // verified zero-filled free Bank B in DP2MV105.bin
+const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -129,34 +140,36 @@ pub fn stored_checksum(buf: &[u8]) -> u32 {
 fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
     // verify all data tables stay ordered, non-overlapping, and inside their free NOR banks
     let total_modes = (PACKED_SD0 - FILM_MODE0) as usize + 8;
+    let meta_modes = (PACKED_MAX - FILM_MODE0 + 1) as usize;
     let mcas_slots = 10 + pack.color_recipes.len();
     let lut3d_slots = pack.color_recipes.len();
     let bw_slots = pack.bw_recipes.len();
+    let check_ordered = |tables: &[(&str, u32, usize)], limit_name: &str, limit_va: u32| -> Result<(), String> {
+        for i in 0..tables.len() {
+            let (name, va, len) = tables[i];
+            let end = va.checked_add(len as u32).ok_or_else(|| format!("M5 table {name} overflows u32"))?;
+            let (next_name, next_va) = tables.get(i + 1).map_or((limit_name, limit_va), |&(n, v, _)| (n, v));
+            if end > next_va {
+                return Err(format!("M5 table {name} ({va:#08x}..{end:#08x}) overlaps {next_name} ({next_va:#08x})"));
+            }
+        }
+        Ok(())
+    };
     let bank_a_tables: &[(&str, u32, usize)] = &[
         ("halo_opt_lut", VA_HALO_OPT_LUT, pack.rom_halo_lut.len()),
         ("grain_envs", VA_GRAIN_ENVS, pack.rom_grain_envs.len()),
-        ("mode_meta", VA_MODE_META, total_modes * 4),
+        ("mode_meta", VA_MODE_META, meta_modes * 4),
         ("mono_table", VA_MONO_TABLE, MONO_FILTER_Q7.len() * 20),
         ("mcas_ident", VA_MCAS_IDENT, 0x1AE),
         ("sd_path_tmpl", VA_SD_PATH_TMPL, 12),
+        ("fx_levels", VA_FX_LEVELS, 8),
         ("clamp_lut", VA_CLAMP_LUT, 1024),
         ("cmcm_table", VA_CMCM_TABLE, total_modes * 32),
         ("crop_sizes", VA_CROP_SIZES, CROP_SIZES.len() * 4),
         ("crop_table", VA_CROP_TABLE, CROP_SIZES.len() * 5 * 8),
         ("crop_grid", VA_CROP_GRID, CROP_GRIDS.len() * 2),
     ];
-    for w in bank_a_tables.windows(2) {
-        let (n0, va0, len0) = w[0];
-        let (n1, va1, _) = w[1];
-        let end0 = va0.checked_add(len0 as u32).ok_or_else(|| format!("M5 table {n0} overflows u32"))?;
-        if end0 > va1 {
-            return Err(format!("M5 table {n0} ({va0:#08x}..{end0:#08x}) overlaps {n1} ({va1:#08x})"));
-        }
-    }
-    let crop_grid_end = VA_CROP_GRID + (CROP_GRIDS.len() * 2) as u32;
-    if crop_grid_end > VA_CROP_LOOKUP {
-        return Err(format!("M5 table crop_grid ({VA_CROP_GRID:#08x}..{crop_grid_end:#08x}) overlaps crop_lookup ({VA_CROP_LOOKUP:#08x})"));
-    }
+    check_ordered(bank_a_tables, "crop_lookup", VA_CROP_LOOKUP)?;
     let bank_a_bulk: &[(&str, u32, usize)] = &[
         ("mcas_srgb", VA_MCAS_SRGB, mcas_slots * MCAS_STRIDE as usize),
         ("mcas_argb", VA_MCAS_ARGB, mcas_slots * MCAS_STRIDE as usize),
@@ -165,18 +178,17 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("bw_toner_40", VA_BW_TONER_40, bw_slots * 512),
         ("lut3d_srgb", VA_LUT3D_SRGB, lut3d_slots * LUT3D_STRIDE),
     ];
-    for i in 0..bank_a_bulk.len() {
-        let (name, va, len) = bank_a_bulk[i];
-        let end = va.checked_add(len as u32).ok_or_else(|| format!("M5 table {name} overflows u32"))?;
-        let (next_name, next_va) = bank_a_bulk.get(i + 1).map_or(("NOR_END", VA_NOR_END), |&(n, v, _)| (n, v));
-        if end > next_va {
-            return Err(format!("M5 table {name} ({va:#08x}..{end:#08x}) overlaps {next_name} ({next_va:#08x})"));
-        }
-    }
-    let lut3d_argb_end = VA_LUT3D_ARGB + (lut3d_slots * LUT3D_STRIDE) as u32;
-    if lut3d_argb_end > VA_BANK_B_END {
-        return Err(format!("M5 table lut3d_argb ({VA_LUT3D_ARGB:#08x}..{lut3d_argb_end:#08x}) exceeds Bank B ({VA_BANK_B_END:#08x})"));
-    }
+    check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
+    let bank_b: &[(&str, u32, usize)] = &[
+        ("lut3d_argb", VA_LUT3D_ARGB, lut3d_slots * LUT3D_STRIDE),
+        ("neg_meta_sub", VA_NEG_META_SUB, (VA_NEG_INV_SUB - VA_NEG_META_SUB) as usize),
+        ("neg_inv_sub", VA_NEG_INV_SUB, (VA_NEG_AFFINE - VA_NEG_INV_SUB) as usize),
+        ("neg_affine", VA_NEG_AFFINE, 21),
+        ("neg_cmcm_table", VA_NEG_CMCM_TABLE, NEG_FLAT_COUNT * 32),
+        ("neg_luts_srgb", VA_NEG_LUTS_SRGB, NEG_FLAT_COUNT * 4096),
+        ("neg_luts_argb", VA_NEG_LUTS_ARGB, NEG_FLAT_COUNT * 4096),
+    ];
+    check_ordered(bank_b, "BANK_B_END", VA_BANK_B_END)?;
     Ok(())
 }
 
@@ -218,8 +230,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     if s2[va_off(0x005D_0000)..va_off(0x0080_0000)].iter().any(|&b| b != 0) {
         return Err("M5Slave Bank A free flash (0x5D0000..0x800000) is not zero".into());
     }
-    if s2[va_off(0x0038_0000)..va_off(0x0041_0000)].iter().any(|&b| b != 0) {
-        return Err("M5Slave Bank B free flash (0x380000..0x410000) is not zero".into());
+    if s2[va_off(0x0038_0000)..va_off(VA_BANK_B_END)].iter().any(|&b| b != 0) {
+        return Err(format!("M5Slave Bank B free flash (0x380000..{VA_BANK_B_END:#08x}) is not zero"));
     }
 
     check_stock_instructions(&s2)?;
@@ -285,6 +297,12 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         .map_err(|e| format!("ycc_engine.fr80: {}", e))?;
     let drv_code = assemble_file(&asm_dir.join("spatial_driver.fr80"), VA_SPATIAL_DRV, &empty)
         .map_err(|e| format!("spatial_driver.fr80: {}", e))?;
+    let neg_vas = HashMap::from([
+        ("neg_meta".into(), VA_NEG_META_SUB),
+        ("neg_inv".into(), VA_NEG_INV_SUB),
+    ]);
+    let neg = assemble_sections(&asm_dir.join("neg_helper.fr80"), &neg_vas, &empty)
+        .map_err(|e| format!("neg_helper.fr80: {}", e))?;
 
     let placements: &[(&str, u32, u32, &[u8])] = &[
         ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, &mat_code),
@@ -299,6 +317,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, crop.get("crop_enc").ok_or("hook_crop.fr80: missing crop_enc section")?),
         ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, crop.get("crop_prev").ok_or("hook_crop.fr80: missing crop_prev section")?),
         ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, misc.get("exif_cs").ok_or("hook_ipc_exif.fr80: missing exif_cs section")?),
+        ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, neg.get("neg_meta").ok_or("neg_helper.fr80: missing neg_meta section")?),
+        ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, neg.get("neg_inv").ok_or("neg_helper.fr80: missing neg_inv section")?),
     ];
     for &(name, va, limit, code) in placements {
         if code.len() > (limit - va) as usize {
@@ -308,14 +328,15 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),
         misc.values().map(|v| v.len()).sum::<usize>(),
         crop.values().map(|v| v.len()).sum::<usize>(),
         ycc_code.len(),
-        drv_code.len()
+        drv_code.len(),
+        neg.values().map(|v| v.len()).sum::<usize>()
     );
 
     check_nor_tables(pack)?;
@@ -347,6 +368,23 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     s2[va_off(VA_HALO_OPT_LUT)..va_off(VA_HALO_OPT_LUT) + 256].copy_from_slice(&pack.rom_halo_lut);
     s2[va_off(VA_GRAIN_ENVS)..va_off(VA_GRAIN_ENVS) + 768].copy_from_slice(&pack.rom_grain_envs);
     s2[va_off(VA_SD_PATH_TMPL)..va_off(VA_SD_PATH_TMPL) + 12].copy_from_slice(b"D:\\LUT1.BIN\0");
+    let fx_levels = [
+        0u8,
+        cfg.m5.grain_levels[0].clamp(1, 64),
+        cfg.m5.grain_levels[1].clamp(1, 64),
+        cfg.m5.grain_levels[2].clamp(1, 64),
+        0u8,
+        cfg.m5.halo_levels[0].max(1),
+        cfg.m5.halo_levels[1].max(1),
+        cfg.m5.halo_levels[2].max(1),
+    ];
+    s2[va_off(VA_FX_LEVELS)..va_off(VA_FX_LEVELS) + 8].copy_from_slice(&fx_levels);
+    let (aff_a, aff_b) = build_neg_affine_q8(cfg.m5.neg_mask.base, cfg.m5.neg_mask.dmax);
+    let aff_off = va_off(VA_NEG_AFFINE);
+    for (k, v) in aff_a.iter().enumerate() {
+        s2[aff_off + k * 2..aff_off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+    }
+    s2[aff_off + 18..aff_off + 21].copy_from_slice(&aff_b);
 
     for (i, &(wr, wg, wb)) in MONO_FILTER_Q7.iter().enumerate() {
         let o = va_off(VA_MONO_TABLE + (i as u32) * 20);
@@ -450,6 +488,31 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     let sd = Mode { cmcm: eye_q10, lut_s: stock_std_lut, lut_a: &argb_std_lut, meta: cfg.m5.sd_lut_defaults.meta() };
     for s_i in 0..8 {
         write_mode(&mut s2, (PACKED_SD0 - FILM_MODE0) as usize + s_i, &sd);
+    }
+
+    // paperless negative modes 199..=214 (16 color negs) and 215..=219 (5 B&W silver) in Bank B
+    let flat_lut_s = calibrate_lut_dp2m(&build_flat_neg_lut_srgb(), stock_std_lut);
+    let flat_lut_a = calibrate_lut_dp2m(&build_flat_neg_lut_argb(), stock_std_lut);
+    let mut write_neg_flat = |slot: usize, packed: u8, cmcm: [i16; 9], meta: [u8; 4]| {
+        let co = va_off(VA_NEG_CMCM_TABLE + (slot as u32) * 32);
+        for (k, v) in cmcm.iter().enumerate() {
+            s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+        }
+        let ls = va_off(VA_NEG_LUTS_SRGB + (slot as u32) * 4096);
+        let la = va_off(VA_NEG_LUTS_ARGB + (slot as u32) * 4096);
+        s2[ls..ls + 4096].copy_from_slice(&flat_lut_s);
+        s2[la..la + 4096].copy_from_slice(&flat_lut_a);
+        let mo = va_off(VA_MODE_META + ((packed - FILM_MODE0) as u32) * 4);
+        s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
+    };
+    for k in 0..16usize {
+        let recs = &pack.color_recipes[4 + k * 8..4 + (k + 1) * 8];
+        let cmcm = build_flat_neg_cmcm(recs);
+        write_neg_flat(k, PACKED_NEG_FLAT0 + k as u8, cmcm, recs[0].meta);
+    }
+    for k in 0..5usize {
+        let r = &pack.bw_recipes[k * 8];
+        write_neg_flat(16 + k, PACKED_BW_FLAT0 + k as u8, r.cmcm_q10, r.meta);
     }
 
     if s2[NOR_END_OFF..] != s2_stock[NOR_END_OFF..] {

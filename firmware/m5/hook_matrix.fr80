@@ -1,14 +1,21 @@
-// matrix hook @ 0x4D3782: 1..8/191..198 stock, 14..18 mono q7, else q10 CMCM @ q7 CCMatrix
+// matrix hook @ 0x4D3782: 1..8/191..198 stock, 14..18 mono q7, 199..219 bank B flat neg CMCM, else q10 CMCM @ q7 CCMatrix
 
 .include "m5_addrs.inc"
 
     ld      @(r14, #12), r0
     cmp     #9, r0
-    blt     stock
+    blt.far stock
     ldi:8   #190, r1
     cmp     r1, r0
-    bgt     stock
+    ble     in_range
+    ldi:8   #PACKED_NEG_FLAT0, r1
+    cmp     r1, r0
+    blt.far stock
+    ldi:8   #MAX_PACKED_MODE, r1
+    cmp     r1, r0
+    bgt.far stock
 
+in_range:
     st      r6, @-r15
     st      r7, @-r15
     st      r8, @-r15
@@ -17,6 +24,16 @@
     st      r11, @-r15
     st      RP, @-r15
 
+    ldi:8   #PACKED_NEG_FLAT0, r1
+    cmp     r1, r0
+    blt     chk_mono
+    sub     r1, r0
+    lsl     #5, r0
+    ldi:32  #VA_NEG_CMCM_TABLE, r8
+    add     r0, r8
+    bra     leftmul_r8
+
+chk_mono:
     cmp     #14, r0
     blt     do_leftmul
     ldi:8   #18, r1
@@ -38,6 +55,7 @@ do_leftmul:
     lsl     #5, r0
     ldi:32  #VA_CMCM_TABLE, r8
     add     r0, r8
+leftmul_r8:
     ldi:32  #SYM_CC_MATRIX_Q7, r9
 
     addsp   #-24

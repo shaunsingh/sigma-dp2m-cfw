@@ -118,14 +118,14 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define REG32(a) (*(volatile uint32_t *)(a))
 
 /* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x10..+0x13 unused */
-#define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0 = Auto, 1..8 = papers, 9 = Off (no paper MCAS/3D LUT) */
+#define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
 #define NV_MINSHUTTER  (M_NV_BLOCK + 0x07u) /* 0..6 */
 #define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* 0 red, 1 yellow, 2 white, 3 black */
-#define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0/1 */
-#define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0/1 */
-#define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Off (neutral untoned) */
+#define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
+#define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
+#define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
 #define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* 0 = Med (PEAKING_THRESH, def 44), 1 = High (24), 2 = Low (72), 3 = Auto (MF High / 1x Med) */
 #define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
@@ -221,9 +221,20 @@ static inline const struct film_info *film_of(uint32_t cm) {
     return (cm - FILM_MODE0 < dp2m_film_count) ? &dp2m_films[cm - FILM_MODE0] : 0;
 }
 
-static inline uint32_t color_paper_off(uint32_t cm) {
-    const struct film_info *f = film_of(cm);
-    return f && f->paper_cls == 1u && REG8(NV_COLOR_PAPER) == 9u;
+static inline uint32_t neg_paper_val(const struct film_info *f) {
+    if (!f) return 0u;
+    if (f->paper_cls == 1u) return REG8(NV_COLOR_PAPER);
+    if (f->paper_cls == 2u) return REG8(NV_BW_PAPER);
+    return 0u;
+}
+
+static inline uint32_t neg_no_paper(uint32_t cm) {
+    uint32_t p = neg_paper_val(film_of(cm));
+    return p == 9u || p == 10u;
+}
+
+static inline uint32_t neg_raw_mode(uint32_t cm) {
+    return neg_paper_val(film_of(cm)) == 10u;
 }
 
 const struct icon *label_icon(uint32_t id);

@@ -1,6 +1,8 @@
 // fr80 BE address map (m5slave Firm.bin)
 
-.equ MAX_PACKED_MODE,     198
+.equ MAX_PACKED_MODE,     219
+.equ PACKED_NEG_FLAT0,    199
+.equ PACKED_BW_FLAT0,     215
 .equ LUT3D_STRIDE,        0x1028
 
 .equ SYM_MDF_OPEN,        0x0048AB80
@@ -54,6 +56,7 @@
 .equ VA_MONO_TABLE,       0x005D2800
 .equ VA_MCAS_IDENT,       0x005D2900
 .equ VA_SD_PATH_TMPL,     0x005D2B00
+.equ VA_FX_LEVELS,        0x005D2B10  // 8 B: [0, g_low, g_med, g_high, 0, h_low, h_med, h_high]
 .equ VA_CLAMP_CENTER,     0x005D2D00  // 0x5D2C00 + 256: saturating LUT for [-256..+767] -> [0..255]
 .equ VA_CMCM_TABLE,       0x005D3000
 .equ VA_CROP_SIZES,       0x005D4900  // 4 x (u16 w, u16 h) supported 3:2 capture resolutions
@@ -69,3 +72,9 @@
 .equ VA_BW_TONER_40,      0x00775000
 .equ VA_LUT3D_SRGB,       0x0077A000
 .equ VA_LUT3D_ARGB,       0x00380000
+.equ VA_NEG_META_SUB,     0x00405900
+.equ VA_NEG_INV_SUB,      0x00405A00
+.equ VA_NEG_AFFINE,       0x00405FE0
+.equ VA_NEG_CMCM_TABLE,   0x00406000
+.equ VA_NEG_LUTS_SRGB,    0x00407000
+.equ VA_NEG_LUTS_ARGB,    0x0041C000

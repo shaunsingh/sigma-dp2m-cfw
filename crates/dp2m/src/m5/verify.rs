@@ -165,6 +165,9 @@ fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&
         }));
         ret
     });
+    if !engine {
+        e.set_handler(VA_NEG_INV_SUB, |em| em.rp);
+    }
     let tail = Rc::new(std::cell::Cell::new(None));
     let tc = tail.clone();
     e.set_handler(SYM_HW_JPEG_ENCODE, move |em| {
@@ -285,7 +288,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             e.set_handler(0x0053_BEF0, move |em| { t1.set(1); em.rp });
             e.set_handler(0x004B_1F20, move |em| { t2.set(em.r16(em.r[4]) as u32); em.rp });
             e.run(VA_MATRIX_HOOK, 10_000)?;
-            let exp = if cm <= 8 || cm >= 191 { 1 } else { 0x0200 };
+            let exp = if cm <= 8 || (191..=198).contains(&cm) { 1 } else { 0x0200 };
             if e.r[15] != 0x8008_0100 || tag.get() != exp {
                 return Err(format!("matrix mode {} failed (got {:#x})", cm, tag.get()));
             }
@@ -300,6 +303,12 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             if cm <= 8 {
                 if !hit_stock.get() {
                     return Err(format!("lutsel mode {} did not hit stock", cm));
+                }
+            } else if cm >= u32::from(PACKED_NEG_FLAT0) {
+                let base = if cs_val == 2 { VA_NEG_LUTS_ARGB } else { VA_NEG_LUTS_SRGB };
+                let exp_va = base + (cm - u32::from(PACKED_NEG_FLAT0)) * 4096;
+                if e.r[4] != exp_va {
+                    return Err(format!("lutsel({}, cs={}): {:#x} != {:#x}", cm, cs_val, e.r[4], exp_va));
                 }
             } else {
                 let base = if cs_val == 2 { VA_LUTS_ARGB } else { VA_LUTS_SRGB };
@@ -358,24 +367,26 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    for &(cm_v, fx_v, fill_v, cs_v, crop_v, np_v) in &[
-        (1u32, 0u32, 0u32, 1u32, 0u32, 0u32),
-        (8, 0, 0, 2, 1, 0),
-        (22, 7, 2, 2, 2, 0),
-        (116, 6, 1, 2, 2, 0x80),
-        (124, 0, 0, 1, 0, 0x80),
-        (124, 1, 0, 2, 3, 0),
-        (198, 6, 3, 2, 4, 0),
-        (3, 0, 0, 1, 5, 0),
+    for &(cm_v, fx_v, fill_v, cs_v, crop_v, np_v, gl_v, hl_v) in &[
+        (1u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32, 0u32),
+        (8, 0, 0, 2, 1, 0, 1, 2),
+        (22, 7, 2, 2, 2, 0, 3, 1),
+        (199, 6, 1, 2, 2, 0x80, 2, 3),
+        (199, 1, 0, 1, 0, 0x80, 0, 0),
+        (215, 7, 0, 2, 3, 0x80, 3, 3),
+        (198, 6, 3, 2, 4, 0, 1, 0),
+        (3, 0, 0, 1, 5, 0, 2, 2),
     ] {
         let mut e = Emulator::new(s2, DELTA);
         let cmd_va = 0x8008_1000;
         let slot_va = 0x8008_1200;
         let p1d = np_v | (fill_v << 5) | (fx_v << 2) | cs_v;
-        let exp_p1d = p1d | (crop_v << 8);
+        let hi_bits = (crop_v << 8) | (gl_v << 11) | (hl_v << 13);
+        let exp_p1d = p1d | hi_bits;
+        let cmd0c = ((hl_v << 6) | (gl_v << 4) | (crop_v << 1) | u32::from(cs_v == 2)) as u8;
         e.w8(cmd_va + 5, cm_v as u8);
         e.w8(cmd_va + 6, p1d as u8);
-        e.w8(cmd_va + 0x0C, ((crop_v << 1) | u32::from(cs_v == 2)) as u8);
+        e.w8(cmd_va + 0x0C, cmd0c);
         e.w32(slot_va + 0x150, 3);
         e.w32(slot_va + 0x14C, cs_v);
         e.r[14] = 0x8008_0800;
@@ -387,14 +398,14 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         e.run(VA_IPC_UNPK_HOOK, 500)?;
         let exp_cm = if cm_v < 9 { 3 } else { cm_v };
         if e.r32(slot_va + 0x150) != exp_cm || e.r32(slot_va + 0x14C) != exp_p1d {
-            return Err(format!("IPC unpack failed for cm={} p1d={:#x} crop={}", cm_v, p1d, crop_v));
+            return Err(format!("IPC unpack failed for cm={} p1d={:#x} crop={} gl={} hl={}", cm_v, p1d, crop_v, gl_v, hl_v));
         }
 
-        // cmd[6]==0 keeps stock slot[+0x14C] cs while still carrying crop_mode
+        // cmd[6]==0 keeps stock slot[+0x14C] cs while still carrying crop_mode + fx levels
         let mut e0 = Emulator::new(s2, DELTA);
         e0.w8(cmd_va + 5, 3);
         e0.w8(cmd_va + 6, 0);
-        e0.w8(cmd_va + 0x0C, ((crop_v << 1) | u32::from(cs_v == 2)) as u8);
+        e0.w8(cmd_va + 0x0C, cmd0c);
         e0.w32(slot_va + 0x150, 3);
         e0.w32(slot_va + 0x14C, cs_v);
         e0.r[14] = 0x8008_0800;
@@ -404,8 +415,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         e0.r[5] = slot_va;
         e0.set_handler(0x004D_CC48, |em| em.rp);
         e0.run(VA_IPC_UNPK_HOOK, 500)?;
-        if e0.r32(slot_va + 0x14C) != (cs_v | (crop_v << 8)) {
-            return Err(format!("IPC unpack cmd[6]==0 failed for cs={} crop={}", cs_v, crop_v));
+        if e0.r32(slot_va + 0x14C) != (cs_v | hi_bits) {
+            return Err(format!("IPC unpack cmd[6]==0 failed for cs={} crop={} gl={} hl={}", cs_v, crop_v, gl_v, hl_v));
         }
 
         for &(orig_w, orig_h) in CROP_SIZES.iter().chain(&[(4704u16, 1488u16)]) {
@@ -553,19 +564,22 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     let (big, strip) = (Ycc::synth(FULL_W, FULL_H), Ycc::synth(FULL_W, 8));
     let cm_c = COLOR_TEST_MODE;
 
-    // paper off (bit 7): fast-path bypasses ycc engine when fx=0/fill=0, and suppresses 3d lut even if fx bit 0 is set
-    let no_paper_fast = run_driver(s2, cm_c, 0x80 | 1, &big, None, false)?;
+    // paperless flat scan (bit 7, fx b0=0): bypasses ycc engine and leaves frame positive;
+    // raw negative (bit 7, fx b0=1): skips ycc engine when no grain/halo/fill and runs post-stage Bank B inversion
+    let flat_cm = u32::from(PACKED_NEG_FLAT0);
+    let no_paper_fast = run_driver(s2, flat_cm, 0x80 | 1, &big, None, false)?;
     if no_paper_fast.call.is_some() {
-        return Err("no_paper (0x80) with fx=0/fill=0 did not bypass ycc engine".into());
+        return Err("flat scan (0x80) with fx=0/fill=0 did not bypass ycc engine".into());
     }
-    let no_paper_3d = run_driver(s2, cm_c, 0x80 | (1 << 2) | 1, &big, None, false)?;
-    if no_paper_3d.call.is_some() {
-        return Err("no_paper (0x80) with only 3D LUT bit set did not skip ycc engine".into());
+    let mini = Ycc::synth(64, 32);
+    let raw_neg_only = run_driver(s2, flat_cm, 0x80 | (1 << 2) | 1, &mini, None, true)?;
+    if raw_neg_only.call.is_some() || raw_neg_only.out.as_ref() == Some(&mini) {
+        return Err("raw negative (0x80 | fx_b0) must bypass ycc engine and invert planes".into());
     }
-    let no_paper_grain = run_driver(s2, cm_c, 0x80 | (3 << 2) | 1, &big, None, false)?;
-    let np_ctx = no_paper_grain.call.ok_or("no_paper + grain did not invoke ycc engine")?.ctx;
+    let raw_neg_grain = run_driver(s2, flat_cm, 0x80 | (3 << 2) | 1, &big, None, false)?;
+    let np_ctx = raw_neg_grain.call.ok_or("raw negative + grain did not invoke ycc engine")?.ctx;
     if np_ctx[7] != 2 || np_ctx[9] != 0 {
-        return Err(format!("no_paper + 3D + grain: expected fx=2 and lut3d=0, got fx={} lut3d={:#x}", np_ctx[7], np_ctx[9]));
+        return Err(format!("raw negative + grain: expected fx=2 and lut3d=0, got fx={} lut3d={:#x}", np_ctx[7], np_ctx[9]));
     }
     let tint = s2[va_off(VA_MODE_META + (cm_c - 9) * 4) + 3];
     let fxs: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -670,9 +684,136 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         runs += r?;
     }
 
+    // TASK-2: adjustable grain/halation levels (Auto/Low/Med/High) + Finding 6 grain_amp==0 fast bypass
+    let fx_lvls = &s2[va_off(VA_FX_LEVELS)..va_off(VA_FX_LEVELS) + 8];
+    let cm_meta: [u8; 4] = s2[va_off(VA_MODE_META + (cm_c - 9) * 4)..][..4].try_into().unwrap();
+    for lvl in 0..4u32 {
+        let exp_g = if lvl == 0 { cm_meta[0] } else { fx_lvls[lvl as usize] };
+        let exp_h = if lvl == 0 { cm_meta[2] } else { fx_lvls[4 + lvl as usize] };
+        let p1d = (lvl << 13) | (lvl << 11) | (6 << 2) | 1;
+        let shot = run_driver(s2, cm_c, p1d, &img, None, false)?;
+        let c = shot.call.ok_or("fx level test did not invoke ycc engine")?;
+        let exp_env = VA_GRAIN_ENVS + u32::from(cm_meta[1]) * 256;
+        let exp_cd = u32::from(cm_meta[1] != 2);
+        if c.ctx[11] != exp_env || c.ctx[12] != u32::from(exp_g) || c.ctx[13] != exp_cd
+            || c.ctx[14] != u32::from(exp_h) || c.ctx[15] != u32::from(cm_meta[3])
+        {
+            return Err(format!(
+                "fx level {lvl} mismatch: got ({:#x},{},{},{},{}) != exp ({:#x},{},{},{},{})",
+                c.ctx[11], c.ctx[12], c.ctx[13], c.ctx[14], c.ctx[15], exp_env, exp_g, exp_cd, exp_h, cm_meta[3]
+            ));
+        }
+    }
+    // Finding 6: SD-LUT with grain_amp=0 + Auto skips ycc engine; with fill=1 clears ctx.fx b1; Low overrides to fx_lvls[0]
+    let mut sd_zero = sd.clone();
+    sd_zero[5] = 0;
+    let g0_auto = run_driver(s2, 191, (2 << 2) | 1, &img, Some(&sd_zero), true)?;
+    if g0_auto.call.is_some() || g0_auto.out.as_ref() != Some(&img) {
+        return Err("grain_amp==0 Auto must skip ycc engine and leave output unchanged".into());
+    }
+    let g0_fill = run_driver(s2, 191, (1 << 5) | (2 << 2) | 1, &img, Some(&sd_zero), false)?;
+    let g0_ctx = g0_fill.call.ok_or("grain_amp==0 + fill=1 must invoke ycc engine")?.ctx;
+    if g0_ctx[7] & 2 != 0 {
+        return Err(format!("grain_amp==0 + fill=1 must clear ctx.fx bit 1 (got fx={})", g0_ctx[7]));
+    }
+    let g0_low = run_driver(s2, 191, (1 << 11) | (2 << 2) | 1, &img, Some(&sd_zero), false)?;
+    let g0_low_ctx = g0_low.call.ok_or("grain_amp==0 + Low override must invoke ycc engine")?.ctx;
+    if g0_low_ctx[12] != u32::from(fx_lvls[1]) || g0_low_ctx[7] & 2 == 0 {
+        return Err(format!("grain Low override on zero-amp stock failed: ctx.fx={} amp={}", g0_low_ctx[7], g0_low_ctx[12]));
+    }
+
+    // TASK-1: Color Raw Negative (199) affine round-trip <= 4 LSB, B&W Raw Negative (215) silver ramp,
+    // physical ordering (halation before inversion)
+    let flat_pos = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | 1, &img, None, true)?;
+    if flat_pos.call.is_some() || flat_pos.out.as_ref() != Some(&img) {
+        return Err("Flat Scan (199) must stay positive and bypass ycc engine".into());
+    }
+    // test Color Raw Negative on controlled black, white, mid-grey, red, green, blue patches (32x32 >= min ROI)
+    let mut patch = Ycc { w: 32, h: 32, p: [vec![128; 32 * 32], vec![128; 16 * 32], vec![128; 16 * 32]] };
+    let swatches: [(u8, u8, u8); 8] = [
+        (0, 128, 128), (255, 128, 128), (128, 128, 128), (180, 128, 128),
+        (76, 85, 255), (150, 44, 21), (29, 255, 107), (226, 0, 149),
+    ];
+    for (k, &(y, cb, cr)) in swatches.iter().enumerate() {
+        for r in 0..32 {
+            patch.p[0][r * 32 + k * 2] = y;
+            patch.p[0][r * 32 + k * 2 + 1] = y;
+            patch.p[1][r * 16 + k] = cb;
+            patch.p[2][r * 16 + k] = cr;
+        }
+    }
+    let raw_col = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, &patch, None, true)?;
+    if raw_col.call.is_some() {
+        return Err("Color Raw Negative without grain/halo/fill must skip ycc engine".into());
+    }
+    let raw_col_out = raw_col.out.as_ref().ok_or("Color Raw Negative missing output")?;
+    // black -> warm orange base (high Y, low Cb, high Cr); white -> dark dmax (low Y)
+    let (blk_y, blk_cb, blk_cr) = (raw_col_out.p[0][0], raw_col_out.p[1][0], raw_col_out.p[2][0]);
+    let wht_y = raw_col_out.p[0][2];
+    if blk_y < 160 || blk_cb >= 115 || blk_cr <= 145 || wht_y > 24 {
+        return Err(format!("Color Raw Negative endpoints unexpected: blk=({blk_y},{blk_cb},{blk_cr}) wht_y={wht_y}"));
+    }
+    // invert the stored Q8 affine matrix in f64 and verify round-trip <= 4 LSB across all swatches
+    let af_off = va_off(VA_NEG_AFFINE);
+    let rd16 = |i: usize| i16::from_be_bytes([s2[af_off + i * 2], s2[af_off + i * 2 + 1]]) as f64;
+    let m = [
+        [rd16(0) / 256.0, rd16(1) / 256.0, rd16(2) / 256.0],
+        [rd16(3) / 256.0, rd16(4) / 256.0, rd16(5) / 256.0],
+        [rd16(6) / 256.0, rd16(7) / 256.0, rd16(8) / 256.0],
+    ];
+    let c = [s2[af_off + 18] as f64, s2[af_off + 19] as f64, s2[af_off + 20] as f64];
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let inv = [
+        [(m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det],
+        [(m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det],
+        [(m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det],
+    ];
+    for (k, &(y0, cb0, cr0)) in swatches.iter().enumerate() {
+        let v = [
+            raw_col_out.p[0][k * 2] as f64 - c[0],
+            raw_col_out.p[1][k] as f64 - c[1],
+            raw_col_out.p[2][k] as f64 - c[2],
+        ];
+        let ry = (inv[0][0] * v[0] + inv[0][1] * v[1] + inv[0][2] * v[2]).round();
+        let rcb = (inv[1][0] * v[0] + inv[1][1] * v[1] + inv[1][2] * v[2] + 128.0).round();
+        let rcr = (inv[2][0] * v[0] + inv[2][1] * v[1] + inv[2][2] * v[2] + 128.0).round();
+        let err = (ry - y0 as f64).abs().max((rcb - cb0 as f64).abs()).max((rcr - cr0 as f64).abs());
+        if err > 4.0 {
+            return Err(format!("Color Raw Negative round-trip swatch {k} err={err} > 4 LSB"));
+        }
+    }
+    // B&W Silver Raw Negative (215): luma 240 -> 16, neutral Cb=Cr=128
+    let raw_bw = run_driver(s2, u32::from(PACKED_BW_FLAT0), 0x80 | (1 << 2) | 1, &patch, None, true)?;
+    if raw_bw.call.is_some() {
+        return Err("B&W Raw Negative without grain/halo/fill must skip ycc engine".into());
+    }
+    let raw_bw_out = raw_bw.out.as_ref().ok_or("B&W Raw Negative missing output")?;
+    for (k, &(y0, _, _)) in swatches.iter().enumerate() {
+        let exp_y = (240.0 - (y0 as f64) * 224.0 / 255.0).round() as i32;
+        let (gy, gcb, gcr) = (raw_bw_out.p[0][k * 2] as i32, raw_bw_out.p[1][k], raw_bw_out.p[2][k]);
+        if (gy - exp_y).abs() > 1 || gcb != 128 || gcr != 128 {
+            return Err(format!("B&W Raw Negative swatch {k}: got ({gy},{gcb},{gcr}) != exp ({exp_y},128,128)"));
+        }
+    }
+    // Physical ordering: Raw Negative + Halation blooms highlight BEFORE inversion (darker inverted surround)
+    let raw_base = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, &img, None, true)?;
+    let raw_halo = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (5 << 2) | 1, &img, None, true)?;
+    let halo_ctx = raw_halo.call.ok_or("Raw Negative + Halation did not invoke ycc engine")?.ctx;
+    if halo_ctx[7] != 4 || halo_ctx[9] != 0 {
+        return Err(format!("Raw Negative + Halation ctx unexpected: fx={} lut3d={:#x}", halo_ctx[7], halo_ctx[9]));
+    }
+    let (rb_out, rh_out) = (raw_base.out.as_ref().unwrap(), raw_halo.out.as_ref().unwrap());
+    // around clipped highlights, halation adds +Y/+Cr before inversion -> darker Y (negative delta) after inversion
+    let min_dy = rh_out.p[0].iter().zip(&rb_out.p[0]).map(|(&a, &b)| a as i32 - b as i32).min().unwrap_or(0);
+    if min_dy > -4 {
+        return Err(format!("Raw Negative + Halation did not darken inverted highlight surround (min_dy={min_dy})"));
+    }
+
     println!(
-        "  [VERIFY M5Slave] 198 modes x 2 CS, signed CCMatrix, IPC/EXIF, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, zero-collision 0x80100000: PASS",
-        pyr_steps, full_fx.0, full_fx.1, runs
+        "  [VERIFY M5Slave] {} modes x 2 CS, signed CCMatrix, IPC/EXIF, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, fx levels + raw neg + zero-collision 0x80100000: PASS",
+        PACKED_MAX, pyr_steps, full_fx.0, full_fx.1, runs
     );
     Ok(())
 }

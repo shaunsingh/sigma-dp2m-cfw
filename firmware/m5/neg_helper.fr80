@@ -1,0 +1,166 @@
+// bank B negative helpers: level overrides + grain_amp==0 gate + C-41 / B&W negative inversion
+
+.include "m5_addrs.inc"
+
+// in: r4 = &JobCtx, r5 = packed_1d -> r0 = raw_neg (1 if (packed_1d & 0x84) == 0x84 else 0)
+// leaf: preserves r4..r11, r14, r15, RP
+.section neg_meta
+    // grain_lvl = (packed_1d >> 11) & 3 -> VA_FX_LEVELS[0..3]
+    mov     r5, r0 ; lsr #11, r0 ; ldi:8 #3, r1 ; and r1, r0 ; beq nm_no_gl
+    ldi:32  #VA_FX_LEVELS, r1 ; mov r0, r13 ; ldub @(r13, r1), r0
+    ldi:8   #48, r13 ; st r0, @(r13, r4)
+nm_no_gl:
+    // halo_lvl = (packed_1d >> 13) & 3 -> VA_FX_LEVELS[4..7]
+    mov     r5, r0 ; lsr #13, r0 ; ldi:8 #3, r1 ; and r1, r0 ; beq nm_no_hl
+    ldi:32  #VA_FX_LEVELS + 4, r1 ; mov r0, r13 ; ldub @(r13, r1), r0
+    ldi:8   #56, r13 ; st r0, @(r13, r4)
+nm_no_hl:
+    // gate grain when grain_amp == 0: clear bit 1 of ctx.fx (offset +28)
+    ldi:8   #48, r13 ; ld @(r13, r4), r0 ; cmp #0, r0 ; bne nm_g_ok
+    ldi:8   #28, r13 ; ld @(r13, r4), r0 ; ldi:8 #5, r1 ; and r1, r0 ; st r0, @(r13, r4)
+nm_g_ok:
+    ldi:8   #0x84, r1 ; mov r5, r0 ; and r1, r0 ; cmp r1, r0 ; beq nm_rn_yes
+    ldi:8   #0, r0
+    ret
+nm_rn_yes:
+    ldi:8   #1, r0
+    ret
+
+// post-pass raw negative inversion on active JobCtx ROI (runs after fill, halation & grain)
+// in: r4 = &JobCtx, r5 = packed_cm
+// preserves r8..r11, r14, r15, RP
+.section neg_inv
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    st      RP, @-r15
+    enter   #72
+
+    // cache JobCtx geometry: -4=Y, -8=Cb, -12=Cr, -16=W/2, -20=H, -24=y_str, -28=c_str
+    ld      @r4, r0 ; st r0, @(r14, #-4)
+    ldi:8   #4, r13 ; ld @(r13, r4), r0 ; st r0, @(r14, #-8)
+    ldi:8   #8, r13 ; ld @(r13, r4), r0 ; st r0, @(r14, #-12)
+    ldi:8   #12, r13 ; ld @(r13, r4), r0 ; lsr #1, r0 ; cmp #0, r0 ; ble.far ni_done ; st r0, @(r14, #-16)
+    ldi:8   #16, r13 ; ld @(r13, r4), r0 ; cmp #0, r0 ; ble.far ni_done ; st r0, @(r14, #-20)
+    ldi:8   #20, r13 ; ld @(r13, r4), r0 ; st r0, @(r14, #-24)
+    ldi:8   #24, r13 ; ld @(r13, r4), r0 ; st r0, @(r14, #-28)
+
+    // bw silver negative if cm >= PACKED_BW_FLAT0 (215) or 151 <= cm <= 190
+    ldi:8   #PACKED_BW_FLAT0, r0 ; cmp r0, r5 ; bge ni_bw
+    ldi:8   #151, r0 ; cmp r0, r5 ; blt ni_color
+    ldi:8   #190, r0 ; cmp r0, r5 ; bgt ni_color
+
+ni_bw:
+    // build 256B inverted silver LUT in SCRATCH_BLUR_LINE: lut[y] = 240 - ((y * 225 + 128) >> 8)
+    ldi:32  #SCRATCH_BLUR_LINE, r6
+    ldi:20  #256, r13
+    ldi:8   #225, r1
+    ldi:8   #128, r2
+    ldi:8   #240, r3
+ni_bw_lut:
+    add2    #-1, r13
+    mov     r13, r0 ; mul r1, r0 ; mov MDL, r0 ; add r2, r0 ; lsr #8, r0
+    mov     r3, r4 ; sub r0, r4
+    stb     r4, @(r13, r6)
+    cmp     #0, r13 ; bgt ni_bw_lut
+
+    ld      @(r14, #-4), r8
+    ld      @(r14, #-8), r9
+    ld      @(r14, #-12), r10
+    ld      @(r14, #-20), r11
+    ldi:8   #128, r3
+ni_bw_row:
+    mov     r8, r4
+    mov     r9, r5
+    mov     r10, r7
+    ld      @(r14, #-16), r2
+ni_bw_col:
+    ldub    @r4, r13 ; ldub @(r13, r6), r0 ; stb r0, @r4 ; add #1, r4
+    ldub    @r4, r13 ; ldub @(r13, r6), r0 ; stb r0, @r4 ; add #1, r4
+    stb     r3, @r5 ; add #1, r5
+    stb     r3, @r7 ; add #1, r7
+    add2    #-1, r2 ; cmp #0, r2 ; bgt ni_bw_col
+    ld      @(r14, #-24), r0 ; add r0, r8
+    ld      @(r14, #-28), r0 ; add r0, r9 ; add r0, r10
+    add2    #-1, r11 ; cmp #0, r11 ; bgt ni_bw_row
+    jmp.far ni_done
+
+ni_color:
+    // unpack 9x i16 Q8 affine + 3x u8 bias from VA_NEG_AFFINE into r14 locals (-32..-72)
+    // -32=a00, -36=a01, -40=a02, -44=a10, -48=a11, -52=a12, -56=a20, -60=a21, -64=a22, -68=bY, -72=bCb|(bCr<<8)
+    ldi:32  #VA_NEG_AFFINE, r6
+    lduh    @r6, r0 ; extsh r0 ; st r0, @(r14, #-32)
+    ldi:8   #2, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-36)
+    ldi:8   #4, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-40)
+    ldi:8   #6, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-44)
+    ldi:8   #8, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-48)
+    ldi:8   #10, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-52)
+    ldi:8   #12, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-56)
+    ldi:8   #14, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-60)
+    ldi:8   #16, r13 ; lduh @(r13, r6), r0 ; extsh r0 ; st r0, @(r14, #-64)
+    ldi:8   #18, r13 ; ldub @(r13, r6), r0 ; st r0, @(r14, #-68)
+    ldi:8   #19, r13 ; ldub @(r13, r6), r0
+    ldi:8   #20, r13 ; ldub @(r13, r6), r1 ; lsl #8, r1 ; or r1, r0 ; st r0, @(r14, #-72)
+
+    ldi:32  #VA_CLAMP_CENTER, r11
+    ld      @(r14, #-20), r0 ; st r0, @(r14, #-20)
+ni_c_row:
+    ld      @(r14, #-4), r8
+    ld      @(r14, #-8), r9
+    ld      @(r14, #-12), r10
+    ld      @(r14, #-16), r7
+ni_c_col:
+    ldub    @r8, r4
+    ldi:8   #1, r13 ; ldub @(r13, r8), r5
+    ldub    @r9, r2 ; ldi:8 #128, r0 ; sub r0, r2       // r2 = cb = Cb - 128
+    ldub    @r10, r3 ; sub r0, r3                       // r3 = cr = Cr - 128
+
+    // y_ch = a01 * cb + a02 * cr + 128 -> r6
+    ld      @(r14, #-36), r6 ; mul r2, r6 ; mov MDL, r6
+    ld      @(r14, #-40), r1 ; mul r3, r1 ; mov MDL, r1 ; add r1, r6
+    ldi:8   #128, r0 ; add r0, r6
+
+    // Y0_n = clamp(bY + ((a00 * Y0 + y_ch) >> 8)), Y1_n = clamp(bY + ((a00 * Y1 + y_ch) >> 8))
+    ld      @(r14, #-32), r12
+    mov     r4, r0 ; mul r12, r0 ; mov MDL, r0 ; add r6, r0 ; asr #8, r0
+    ld      @(r14, #-68), r1 ; add r1, r0 ; mov r0, r13 ; ldub @(r13, r11), r0 ; stb r0, @r8
+    mov     r5, r0 ; mul r12, r0 ; mov MDL, r0 ; add r6, r0 ; asr #8, r0
+    add     r1, r0 ; mov r0, r13 ; ldub @(r13, r11), r0
+    ldi:8   #1, r13 ; stb r0, @(r13, r8)
+    add     #2, r8
+
+    // ym = (Y0 + Y1) >> 1 -> r4
+    add     r5, r4 ; lsr #1, r4
+
+    // Cb_n = clamp(bCb + ((a10*ym + a11*cb + a12*cr + 128) >> 8))
+    ld      @(r14, #-44), r6 ; mul r4, r6 ; mov MDL, r6
+    ld      @(r14, #-48), r0 ; mul r2, r0 ; mov MDL, r0 ; add r0, r6
+    ld      @(r14, #-52), r0 ; mul r3, r0 ; mov MDL, r0 ; add r0, r6
+    ldi:8   #128, r0 ; add r0, r6 ; asr #8, r6
+    ld      @(r14, #-72), r12 ; mov r12, r0 ; extub r0 ; add r0, r6
+    mov     r6, r13 ; ldub @(r13, r11), r0 ; stb r0, @r9 ; add #1, r9
+
+    // Cr_n = clamp(bCr + ((a20*ym + a21*cb + a22*cr + 128) >> 8))
+    ld      @(r14, #-56), r6 ; mul r4, r6 ; mov MDL, r6
+    ld      @(r14, #-60), r0 ; mul r2, r0 ; mov MDL, r0 ; add r0, r6
+    ld      @(r14, #-64), r0 ; mul r3, r0 ; mov MDL, r0 ; add r0, r6
+    ldi:8   #128, r0 ; add r0, r6 ; asr #8, r6
+    mov     r12, r0 ; lsr #8, r0 ; add r0, r6
+    mov     r6, r13 ; ldub @(r13, r11), r0 ; stb r0, @r10 ; add #1, r10
+
+    add2    #-1, r7 ; cmp #0, r7 ; bgt ni_c_col
+
+    ld      @(r14, #-4), r0 ; ld @(r14, #-24), r1 ; add r1, r0 ; st r0, @(r14, #-4)
+    ld      @(r14, #-8), r0 ; ld @(r14, #-28), r1 ; add r1, r0 ; st r0, @(r14, #-8)
+    ld      @(r14, #-12), r0 ; add r1, r0 ; st r0, @(r14, #-12)
+    ld      @(r14, #-20), r0 ; add2 #-1, r0 ; st r0, @(r14, #-20) ; cmp #0, r0 ; bgt ni_c_row
+
+ni_done:
+    leave
+    ld      @r15+, RP
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ret

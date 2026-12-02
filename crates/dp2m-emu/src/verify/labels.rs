@@ -29,7 +29,7 @@ const DIMS: &[(&str, usize, usize, &[u32])] = &[
 const NAMES: &[&str] = &[
     "Velvia 100", "FOV Classic Yellow", "Kodak Tri-X 400", "Teal & Orange", "Cinema", "Portra 800 +2",
     "Mono Orange #21", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebras",
-    "Grain On", "Halo Off", "Mask On", "Grid 21:9", "Fill +0.5",
+    "Grain Auto", "Grain High", "Halo Off", "Flat Scan", "Raw Neg", "Mask On", "Grid 21:9", "Fill +0.5",
 ];
 const QS_ITEMS: &[&str] = &["Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
 const TOKENS: &[(&str, &str)] = &[("Red", "F1"), ("Yellow", "F2"), ("White", "M2"), ("Black", "P")];
@@ -677,14 +677,14 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             );
         }
 
-        // dynamic paper (0x320 = MENU_PAPER | MENU_QS_COPY): color & B&W paper (10 rows) scroll, paper off (1 row) stays centered
+        // dynamic paper (0x320 = MENU_PAPER | MENU_QS_COPY): color & B&W paper (11 rows) scroll, paper off (1 row) stays centered
         m.call(slot0_set, &[0x320])?;
         for (label, cm, set_fn) in [
             ("Print Paper", 34u8, b.sym("nv_set_color_paper")),
             ("Darkroom Paper", 39u8, b.sym("nv_set_bw_paper")),
         ] {
             m.w8(s.nv_cm, cm);
-            for (val, exp_scroll, exp_tile) in [(9u32, 0u16, 1usize), (8, 2, 7)] {
+            for (val, exp_scroll, exp_tile) in [(9u32, 0u16, 1usize), (10, 0, 2), (8, 3, 7)] {
                 m.call(set_fn, &[val])?;
                 m.w16(s.qs_state + 6, 0);
                 let scroll = draw_slot0(&mut m)?;
@@ -697,7 +697,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                         && null_calls.get() == 0
                         && hl.len() == 1
                         && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
-                    format!("QS {label} (10 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+                    format!("QS {label} (11 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
                 );
             }
         }

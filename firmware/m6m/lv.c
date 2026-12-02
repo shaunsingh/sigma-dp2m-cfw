@@ -130,13 +130,13 @@ void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
     gamma.lut = lut;
     gamma.sz = sz;
     uint32_t cm = stock_get_cm();
-    gamma_apply(packed_cm(cm), color_paper_off(cm), 1u);
+    gamma_apply(packed_cm(cm), neg_no_paper(cm), 1u);
 }
 HOOK_CALL(M_LV_GAMMA_SITE, lv_gamma_hook, M_B2Y_GAMMA_OLD);
 
 // 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper setters), so tone curve/MCAS/tint follow live
 void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
-    uint32_t packed = packed_cm(cm), no_mcas = color_paper_off(cm);
+    uint32_t packed = packed_cm(cm), no_mcas = neg_no_paper(cm);
     const struct film_info *f = film_of(cm);
     if (f) cm = f->mono ? 2u : 3u;
     stock_lv_mono(lv_mode, cm);

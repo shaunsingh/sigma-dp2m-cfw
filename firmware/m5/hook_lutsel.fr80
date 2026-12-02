@@ -8,12 +8,15 @@
     cmp     r0, r5
     bgt     stock
 
+    ldi:32  #SYM_COLORSPACE_RAM, r1
+    ld      @r1, r0
+    ldi:8   #PACKED_NEG_FLAT0, r1
+    cmp     r1, r5
+    bge     neg_lut
+
     mov     r5, r4
     add2    #-9, r4
     lsl     #12, r4
-
-    ldi:32  #SYM_COLORSPACE_RAM, r1
-    ld      @r1, r0
     cmp     #2, r0
     beq     use_argb
     ldi:32  #VA_LUTS_SRGB, r0
@@ -21,6 +24,19 @@
     ret
 use_argb:
     ldi:32  #VA_LUTS_ARGB, r0
+    add     r0, r4
+    ret
+neg_lut:
+    mov     r5, r4
+    sub     r1, r4
+    lsl     #12, r4
+    cmp     #2, r0
+    beq     neg_argb
+    ldi:32  #VA_NEG_LUTS_SRGB, r0
+    add     r0, r4
+    ret
+neg_argb:
+    ldi:32  #VA_NEG_LUTS_ARGB, r0
     add     r0, r4
     ret
 stock:

@@ -166,7 +166,10 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu) /* stock MF magnification active flag */
 #define DP2M_RLS_STATE M_RLS_STATE
 
+#define OSD0_FB        ((uint8_t *)0xA2130000u)
+#define OSD1_FB        ((uint8_t *)0xA2184600u)
 #define ARGB_FB        ((uint16_t *)0xA21D8C00u)
+#define ARGB1_FB       ((uint16_t *)0xA226EC00u)
 
 #define SCREEN_LV      0x15u
 #define SCREEN_QS      0x1Au
@@ -291,5 +294,11 @@ uint32_t app_get_ms(void);
 void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);
+
+#ifdef DP2M_BOOT_TRACE
+void boot_mark(uint32_t idx);
+#else
+#define boot_mark(idx) ((void)0)
+#endif
 
 #endif

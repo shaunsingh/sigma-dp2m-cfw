@@ -193,9 +193,6 @@ const VA_QUARTZ_LUT: u32 = 0x0074_C800;
 const VA_QUARTZ_GLYPHS: u32 = 0x0074_CC00;
 pub(super) const VA_GRAIN_FAST: u32 = 0x0075_0E00;
 pub(super) const VA_GRAIN_FAST_END: u32 = 0x0075_1600;
-pub(super) const VA_DCACHE_PROBE: u32 = 0x0075_1600;
-const VA_PROBE_FONT: u32 = 0x0075_1D00;
-const VA_DCACHE_PROBE_END: u32 = 0x0075_1E00;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 11; // 3 FP color (220..=222) + 8 DuoTone palettes (223..=230)
@@ -208,44 +205,6 @@ const fn va_off(va: u32) -> usize {
 fn ldi32_r12(dst: u32) -> [u8; 6] {
     let b = dst.to_be_bytes();
     [0x9F, 0x8C, b[0], b[1], b[2], b[3]]
-}
-
-/// 32 x 8 B row-major 5x7 bitmap font for opt-in --dcache-probe JPEG diagnostic banner
-/// indices: 0..9='0'..'9', 10..15='A'..'F', 16=' ', 17=':', 18='=', 19='.', 20='R', 21='X', 22='O', 23='K', 24='W', 25='N'
-fn build_probe_font() -> [u8; 256] {
-    let glyphs: [[u8; 7]; 26] = [
-        [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E], // 0
-        [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E], // 1
-        [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F], // 2
-        [0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E], // 3
-        [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02], // 4
-        [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E], // 5
-        [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E], // 6
-        [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08], // 7
-        [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E], // 8
-        [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C], // 9
-        [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11], // 10 A
-        [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E], // 11 B
-        [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E], // 12 C
-        [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C], // 13 D
-        [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F], // 14 E
-        [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10], // 15 F
-        [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // 16 space
-        [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00], // 17 :
-        [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00], // 18 =
-        [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C], // 19 .
-        [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11], // 20 R
-        [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11], // 21 X
-        [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E], // 22 O
-        [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11], // 23 K
-        [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11], // 24 W
-        [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11], // 25 N
-    ];
-    let mut out = [0u8; 256];
-    for (i, g) in glyphs.iter().enumerate() {
-        out[i * 8..i * 8 + 7].copy_from_slice(g);
-    }
-    out
 }
 
 fn byte_sum(buf: &[u8]) -> u32 {
@@ -446,20 +405,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         .map_err(|e| format!("hook_crop.fr80: {}", e))?;
     let ycc_code = assemble_file(&asm_dir.join("ycc_engine.fr80"), VA_YCC_SUB, &empty)
         .map_err(|e| format!("ycc_engine.fr80: {}", e))?;
-    let drv_consts = HashMap::from([(
-        "ENABLE_DCACHE_PROBE".to_owned(),
-        i64::from(cfg.m5.dcache_probe),
-    )]);
-    let drv_code = assemble_file(&asm_dir.join("spatial_driver.fr80"), VA_SPATIAL_DRV, &drv_consts)
+    let drv_code = assemble_file(&asm_dir.join("spatial_driver.fr80"), VA_SPATIAL_DRV, &empty)
         .map_err(|e| format!("spatial_driver.fr80: {}", e))?;
-    let probe_code = if cfg.m5.dcache_probe {
-        Some(
-            assemble_file(&asm_dir.join("dcache_probe.fr80"), VA_DCACHE_PROBE, &empty)
-                .map_err(|e| format!("dcache_probe.fr80: {}", e))?,
-        )
-    } else {
-        None
-    };
     let neg_vas = HashMap::from([
         ("neg_meta".into(), VA_NEG_META_SUB),
         ("neg_inv".into(), VA_NEG_INV_SUB),
@@ -532,20 +479,6 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         }
         let o = va_off(va);
         s2[o..o + code.len()].copy_from_slice(code);
-    }
-    if let Some(pcode) = &probe_code {
-        if pcode.len() > (VA_PROBE_FONT - VA_DCACHE_PROBE) as usize {
-            return Err(format!(
-                "M5Slave dcache_probe ({} B) overflows slot {VA_DCACHE_PROBE:#08x}..{VA_PROBE_FONT:#08x}",
-                pcode.len()
-            ));
-        }
-        let po = va_off(VA_DCACHE_PROBE);
-        s2[po..po + pcode.len()].copy_from_slice(pcode);
-        let font = build_probe_font();
-        let fo = va_off(VA_PROBE_FONT);
-        s2[fo..fo + font.len()].copy_from_slice(&font);
-        let _ = VA_DCACHE_PROBE_END;
     }
     println!(
         "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",

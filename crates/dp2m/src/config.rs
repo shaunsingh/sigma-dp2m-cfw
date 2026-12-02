@@ -47,9 +47,6 @@ pub struct M5Cfg {
     pub halo_levels: [u8; 3],
     pub neg_mask: NegMaskCfg,
     pub sd_lut_defaults: SdLutCfg,
-    /// opt-in CLI-only (--dcache-probe): never active in default builds
-    #[serde(skip)]
-    pub dcache_probe: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -95,6 +92,9 @@ pub struct M6mCfg {
     /// APEX Tv Q16 for Auto(stock), 1/15 .. 1/500.
     pub min_shutter_q16: [u32; 7],
     pub grids: BTreeMap<String, bool>,
+    /// opt-in CLI-only (--boot-trace): never active in default builds
+    #[serde(skip)]
+    pub boot_trace: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,7 +137,6 @@ impl Default for M5Cfg {
             halo_levels: [44, 96, 180],
             neg_mask: NegMaskCfg::default(),
             sd_lut_defaults: SdLutCfg::default(),
-            dcache_probe: false,
         }
     }
 }
@@ -165,6 +164,7 @@ impl Default for M6mCfg {
             zebra_threshold: 242,
             min_shutter_q16: [0x0005_AAAA, 0x0004_0000, 0x0005_0000, 0x0006_0000, 0x0007_0000, 0x0008_0000, 0x0009_0000],
             grids: BTreeMap::new(),
+            boot_trace: false,
         }
     }
 }

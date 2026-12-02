@@ -182,10 +182,6 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
     if !engine {
         e.set_handler(VA_NEG_INV_SUB, |em| em.rp);
     }
-    if s2[va_off(VA_DCACHE_PROBE)..va_off(VA_DCACHE_PROBE) + 4] != [0; 4] {
-        // verify_dcache_probe_image exercises VA_DCACHE_PROBE directly; keep image-exactness subtests clean
-        e.set_handler(VA_DCACHE_PROBE, |em| em.rp);
-    }
     let tail = Rc::new(std::cell::Cell::new(None));
     let tc = tail.clone();
     e.set_handler(SYM_HW_JPEG_ENCODE, move |em| {
@@ -243,80 +239,6 @@ pub(super) fn run_engine_range(
     Ok((emu_out(&e, planes, img)?, steps, e.mem))
 }
 
-pub(super) fn run_dcache_probe_case(
-    s2: &[u8],
-    img: &Ycc,
-    dcache_present: bool,
-    dcache_write_through: bool,
-) -> Result<(Ycc, u8, bool, u64), String> {
-    let (mut e, planes, _si) = emu_job(s2, img);
-    e.dcache_present = dcache_present;
-    e.dcache_write_through = dcache_write_through;
-    for (i, va) in IMG_VA.into_iter().enumerate() {
-        e.w32(EMU_PLANES + 4 * i as u32, va);
-    }
-    e.w32(EMU_FP + 8, 3);
-    e.w32(EMU_SP, 0);
-    let args = [EMU_PLANES, 0x8050_E000, 1, 1];
-    e.r[4..8].copy_from_slice(&args);
-    let (w, h) = (img.w, img.h);
-    e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
-    e.set_handler(SYM_GET_JOB_CM, |em| { em.r[4] = 3; em.rp });
-    e.set_handler(SYM_GET_IMG_DIM, move |em| { em.r[4] = if em.r[4] == 0 { w } else { h }; em.rp });
-    e.set_handler(SYM_STRIDE_DEFAULT, move |em| { em.r[4] = w; em.rp });
-    let tail = std::rc::Rc::new(std::cell::Cell::new(None));
-    let tc = tail.clone();
-    e.set_handler(SYM_HW_JPEG_ENCODE, move |em| {
-        tc.set(Some(([em.r[4], em.r[5], em.r[6], em.r[7]], em.r[15], em.rp)));
-        em.rp
-    });
-    let steps = e.run(VA_SPATIAL_DRV, EMU_STEPS)?;
-    if tail.get() != Some((args, EMU_SP, fr80::RETURN)) {
-        return Err("dcache_probe: unbalanced tail call into stock HW JPEG".into());
-    }
-    Ok((emu_out(&e, planes, img)?, e.dchcr, e.irq_enabled, steps))
-}
-
-fn verify_dcache_probe_image(s2: &[u8]) -> Result<(), String> {
-    let img = Ycc {
-        w: 256,
-        h: 128,
-        p: [vec![120u8; 256 * 128], vec![140u8; 128 * 128], vec![110u8; 128 * 128]],
-    };
-    for &(present, wt, label) in &[
-        (true, true, "present+WT"),
-        (false, true, "absent"),
-        (true, false, "present+WB"),
-    ] {
-        let (out, dchcr, irq_en, _) = run_dcache_probe_case(s2, &img, present, wt)?;
-        if dchcr != 0 {
-            return Err(format!("dcache_probe ({label}): DCHCR not restored to 0 (got {dchcr:#x})"));
-        }
-        if !irq_en {
-            return Err(format!("dcache_probe ({label}): IRQs left masked after probe"));
-        }
-        // top-left banner must have darkened box + bright white glyphs (Y == 244), while bottom half stays untouched
-        let mut white_dots = 0usize;
-        let mut dark_box = 0usize;
-        for y in 0..48usize {
-            for x in 0..256usize {
-                let v = out.p[0][y * 256 + x];
-                if v == 244 {
-                    white_dots += 1;
-                } else if v == 30 {
-                    dark_box += 1;
-                }
-            }
-        }
-        if white_dots < 200 || dark_box < 1000 {
-            return Err(format!("dcache_probe ({label}): top-left stamp missing (white={white_dots}, dark={dark_box})"));
-        }
-        if out.p[0][64 * 256..].iter().any(|&v| v != 120) {
-            return Err(format!("dcache_probe ({label}): modified pixels outside top-left banner"));
-        }
-    }
-    Ok(())
-}
 pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     if s2.len() < CHECKSUM_END {
         return Err(format!("Firm.bin too short ({} B < {CHECKSUM_END:#x})", s2.len()));
@@ -328,9 +250,6 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         return Err(format!("checksum mismatch: hdr={hdr_sum:#x} full={full_sum:#x} nor8={nor8_sum:#x}"));
     }
     check_stock_instructions(s2)?;
-    if s2[va_off(VA_DCACHE_PROBE)..va_off(VA_DCACHE_PROBE) + 4] != [0; 4] {
-        verify_dcache_probe_image(s2)?;
-    }
 
     let teal_off = va_off(VA_CMCM_TABLE + 4 * 32);
     let teal: [i16; 9] = core::array::from_fn(|k| i16::from_be_bytes(s2[teal_off + k * 2..teal_off + k * 2 + 2].try_into().unwrap()));

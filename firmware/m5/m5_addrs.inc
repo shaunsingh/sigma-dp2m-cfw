@@ -129,5 +129,3 @@
 .equ VA_QUARTZ_LUT,       0x0074C800  // 256 x 4 B [Y, Cb, Cr, alpha] optical phosphor ramp
 .equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
 .equ VA_GRAIN_FAST,       0x00750E00  // 8x2 register-resident SWAR pure-grain fast path (0 NOR reads!)
-.equ VA_DCACHE_PROBE,     0x00751600  // opt-in (--dcache-probe only) FR80 DCHCR @ 0x03E3 write-through probe
-.equ VA_PROBE_FONT,       0x00751D00  // 256 B 5x7 bitmap font for --dcache-probe top-left JPEG stamp

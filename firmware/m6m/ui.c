@@ -288,6 +288,7 @@ static APPLET_TEXT uint32_t is_bw_cm(uint32_t cm) {
 }
 
 APPLET_TEXT uint32_t bw_iso_eff_max(uint32_t color_max_ae, uint32_t min_ae) {
+    boot_mark(5u);
     uint32_t eff = color_max_ae;
     uint32_t bw = REG8(NV_BW_AUTO_ISO_MAX);
     if (bw >= 1u && bw <= 6u && is_bw_cm(stock_get_cm()))
@@ -319,6 +320,7 @@ APPLET_TEXT void ae_set_auto_iso_min_hook(uint32_t min_ae) {
 HOOK_CALL(M_SET_ISO_MIN_AE_SITE, ae_set_auto_iso_min_hook, M_SET_ISO_MIN_AE_OLD);
 
 APPLET_TEXT void cm_lv_refresh_hook(void) {
+    boot_mark(9u);
     bw_iso_sync();
     stock_lv_refresh();
 }
@@ -998,7 +1000,11 @@ static MCAS_TEXT void af_custom_bounds(int32_t *near_out, int32_t *far_out) {
     *far_out = hi;
 }
 
-MCAS_TEXT int32_t af_near_limit_hook(void) {
+#ifndef DP2M_BOOT_TRACE
+MCAS_TEXT
+#endif
+int32_t af_near_limit_hook(void) {
+    boot_mark(1u);
     if (stock_get_focus_mode() != 1u) return M_AF_MFD_PULSE;
     int32_t near, far;
     af_custom_bounds(&near, &far);

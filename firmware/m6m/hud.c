@@ -592,6 +592,7 @@ MCAS_TEXT __attribute__((minsize)) void hud_qs_clear(void) {
 
 __attribute__((minsize))
 void grid_draw_hook(uint32_t arg) {
+    boot_mark(10u);
     uint32_t m = stock_get_grid();
     if (m - GRID_LEVEL > GRID_LAST - GRID_LEVEL) {
         if (m != prev_grid && stock_ui_screen_id() == SCREEN_LV && stock_lv_active() == 1u) {

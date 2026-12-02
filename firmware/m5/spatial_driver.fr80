@@ -24,9 +24,6 @@
     ld      @(r14, #8), r4 ; extsh r4
     ldi:32  #SYM_GET_JOB_CM, r12 ; call @r12 ; mov r4, r3
 
-.rept ENABLE_DCACHE_PROBE
-    bra     do_work
-.endr
     // bypass when fx==0, fill==0, hdf==0, quartz==0, mode<151 (except stock sepia cm==1 with strength!=0)
     mov     r2, r0 ; lsr #2, r0 ; ldi:8 #0x1F, r1 ; and r1, r0
     bne     do_work
@@ -199,9 +196,6 @@ no_halo_work:
     st      r0, @(r14, #-24)
     ld      @(r14, #-20), r1 ; or r1, r0
     ld      @(r14, #-64), r1 ; or r1, r0
-.rept ENABLE_DCACHE_PROBE
-    bra     has_work
-.endr
     cmp     #0, r0 ; bne has_work
 done_exit:
     leave
@@ -481,17 +475,12 @@ chk_raw_neg:
     cmp     #2, r0 ; beq do_sepia_scale
     ld      @(r14, #-8), r5
     ldi:32  #VA_NEG_INV_SUB, r12 ; call @r12
-    jmp.far chk_dcache_probe       // skip quartz date on Raw Negative (post_mode == 1)
+    jmp.far done_exit              // skip quartz date on Raw Negative (post_mode == 1)
 do_sepia_scale:
     ldi:32  #VA_STR_SEPIA_SCALE, r12 ; call @r12
 chk_quartz:
-    ld      @(r14, #-64), r5 ; cmp #0, r5 ; beq.far chk_dcache_probe
+    ld      @(r14, #-64), r5 ; cmp #0, r5 ; beq.far done_exit
     mov     r14, r4 ; ldi:8 #160, r0 ; sub r0, r4
     ldi:32  #VA_QUARTZ_IMPRINT, r12 ; call @r12
-chk_dcache_probe:
-.rept ENABLE_DCACHE_PROBE
-    mov     r14, r4 ; ldi:8 #160, r0 ; sub r0, r4
-    ldi:32  #VA_DCACHE_PROBE, r12 ; call @r12
-.endr
     jmp.far done_exit
 

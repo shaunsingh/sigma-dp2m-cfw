@@ -194,6 +194,7 @@ void expo_switch(uint32_t old, uint32_t mode) {
 }
 
 void expo_boot_reload(void) {
+    boot_mark(8u);
     uint32_t s = cslot(stock_get_expo_mode());
     if (s != NO_SLOT) slot_load(s);
 }
@@ -269,6 +270,7 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
 // boot load reads the whole 2 KB bank into buf and copies buf + 0x20 into NVRAM
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+    boot_mark(0u);
     memcpy(dst, src, n);
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);
     const uint8_t *raw = src - 0x20 + NOR_REC;

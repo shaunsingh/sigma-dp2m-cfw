@@ -232,6 +232,7 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
 // 0xA0039890: stock programs gamma only on LV mode change (ch 0; GMACTL bit 0 stays clear)
 __attribute__((minsize))
 void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
+    boot_mark(2u);
     if (lv_boot_state == 1u || gamma.boot_magic != LV_BOOT_MAGIC) lv_force_reset();
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
@@ -253,6 +254,7 @@ HOOK_CALL(M_LV_GAMMA_SITE, lv_gamma_hook, M_B2Y_GAMMA_OLD);
 // 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper/effect setters), so tone curve/MCAS/tint follow live
 __attribute__((minsize))
 void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
+    boot_mark(3u);
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     uint32_t orig_cm = cm;
@@ -333,6 +335,7 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
 // 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
 __attribute__((minsize))
 void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
+    boot_mark(4u);
     if (lv_boot_state != 3u) {
         const struct film_info *f = film_of(cm);
         if (f) cm = f->mono ? 2u : 3u;

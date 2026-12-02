@@ -76,6 +76,7 @@ fn thumb_call_target(src: u32, w: u32) -> Option<u32> {
 struct Toolchain<'a> {
     src: &'a Path,
     work: &'a Path,
+    boot_trace: bool,
 }
 
 impl Toolchain<'_> {
@@ -90,17 +91,25 @@ impl Toolchain<'_> {
 
     fn compile(&self, file: &Path) -> Result<std::path::PathBuf, String> {
         let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let opt = match name {
-            "hud" => "-O2",
-            "labels" => "-Os",
-            _ => "-Oz",
+        let opt = if self.boot_trace {
+            "-Oz"
+        } else {
+            match name {
+                "hud" => "-O2",
+                "labels" => "-Os",
+                _ => "-Oz",
+            }
         };
         let obj = self.work.join(file.file_name().unwrap()).with_extension("o");
+        let mut cmd = Command::new("clang");
+        cmd.args(["--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mthumb", opt, "-std=c11"])
+            .args(["-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common", "-fomit-frame-pointer"])
+            .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror"]);
+        if self.boot_trace {
+            cmd.arg("-DDP2M_BOOT_TRACE=1");
+        }
         Self::run(
-            Command::new("clang")
-                .args(["--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mthumb", opt, "-std=c11"])
-                .args(["-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common", "-fomit-frame-pointer"])
-                .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror"])
+            cmd
                 .arg("-I")
                 .arg(self.src)
                 .arg("-I")
@@ -177,7 +186,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     fs::write(work.join("catalog.h"), &g.header).map_err(|e| e.to_string())?;
     fs::write(work.join("catalog.c"), &g.source).map_err(|e| e.to_string())?;
 
-    let tc = Toolchain { src, work };
+    let tc = Toolchain { src, work, boot_trace: cfg.m6m.boot_trace };
     let mut sources: Vec<_> = fs::read_dir(src)
         .map_err(|e| format!("{}: {e}", src.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))

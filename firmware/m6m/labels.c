@@ -293,8 +293,53 @@ const struct icon *label_icon(uint32_t id) {
     return ICON_RESULT;
 }
 
+#ifdef DP2M_BOOT_TRACE
+/* NAND-loaded .data bitmask (bit 31 keeps it out of .bss, which CRT0 does not zero) */
+static volatile uint32_t boot_trace_seen = 0x80000000u;
+
+struct boot_color { uint16_t argb; uint8_t osd; };
+static const struct boot_color boot_colors[11] = {
+    { 0xFFFFu, 0x07u }, /* 0: nv_load_copy (white) */
+    { 0xF22Fu, 0xAAu }, /* 1: af_near_limit_hook (red) */
+    { 0xF62Fu, 0x32u }, /* 2: lv_gamma_hook (orange) */
+    { 0xFD0Fu, 0x2Fu }, /* 3: lv_mono_hook (yellow) */
+    { 0x7F0Fu, 0x35u }, /* 4: lv_cmcm_hook (lime) */
+    { 0x0B4Fu, 0x34u }, /* 5: bw_iso_eff_max (emerald) */
+    { 0x0AFFu, 0x27u }, /* 6: labels_boot entry (cyan) */
+    { 0x05FFu, 0x26u }, /* 7: labels_boot exit (blue) */
+    { 0xF68Fu, 0x37u }, /* 8: expo_boot_reload (rose pink) */
+    { 0xF92Fu, 0x33u }, /* 9: cm_lv_refresh_hook (amber gold) */
+    { 0xBDFFu, 0xD4u }, /* 10: grid_draw_hook (lavender) */
+};
+
+__attribute__((noinline, minsize))
+void boot_mark(uint32_t idx) {
+    uint32_t mask = boot_trace_seen, bit = 1u << idx;
+    if (mask & bit) return;
+    boot_trace_seen = mask |= bit;
+    for (uint32_t j = 0; j < 11u; j++, mask >>= 1) {
+        if (!(mask & 1u)) continue;
+        uint32_t off = 8u * 640u + 8u + j * 24u;
+        uint16_t argb = boot_colors[j].argb;
+        uint8_t osd = boot_colors[j].osd;
+        uint8_t *o = OSD0_FB + off;
+        uint16_t *a = ARGB_FB + off;
+        for (uint32_t r = 0; r < 16u; r++, o += 640u, a += 640u) {
+            for (uint32_t c = 0; c < 20u; c++) {
+                o[c] = osd;
+                o[c + 0x54600u] = osd;
+                a[c] = argb;
+                a[c + 0x4B000u] = argb;
+            }
+        }
+    }
+    hw_dcache_clean();
+}
+#endif
+
 // boot init 0xA01689BC: SDRAM may keep decayed .bss across a short power cycle
 void labels_boot(void) {
+    boot_mark(6u);
     reset();
     lv_boot_reset();
     doom_boot_reset();
@@ -304,6 +349,7 @@ void labels_boot(void) {
     stock_disp_init();
     labels_boot_state = 2u;
     lv_mark_ready();
+    boot_mark(7u);
 }
 HOOK_CALL(M_LABELS_BOOT_SITE, labels_boot, M_DISP_INIT_OLD);
 

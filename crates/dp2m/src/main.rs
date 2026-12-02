@@ -27,7 +27,7 @@ use config::Config;
 use pack::FilmPack;
 
 const USAGE: &str = "usage:
-  dp2m build [DP2MV105.bin] [--config dp2m.fnl] [--out <dir>] [--pack <film_pack.bin>] [--skip-verify] [--dcache-probe]
+  dp2m build [DP2MV105.bin] [--config dp2m.fnl] [--out <dir>] [--pack <film_pack.bin>] [--skip-verify] [--boot-trace]
   dp2m build-doom [--doomgeneric <dir>] [--config dp2m.fnl] [--out <dir>] [--warp]
   dp2m verify [out_dir] [--fw <DP2MV105.bin>] [--suite m6m|custom|labels] [--artifacts <dir>] [--quiet]
   dp2m re [--fw <DP2MV105.bin>] [--image <C78FRM.bin>] [--syms <m6m.syms>] <package|dis|xrefs|callers|sid|strings|menus|screens|icons|nvram|liveness|text> ...
@@ -126,11 +126,11 @@ fn write(p: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn build(root: &Path, args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--config", "--out", "--pack"], &["--skip-verify", "--dcache-probe"])?;
+    let a = Args::parse(args, &["--config", "--out", "--pack"], &["--skip-verify", "--boot-trace"])?;
     let mut cfg = load_config(a.path("--config").as_deref(), root)?;
-    if a.has("--dcache-probe") {
-        cfg.m5.dcache_probe = true;
-        println!("  [dcache-probe ENABLED: opt-in FR80 DCHCR @ 0x03E3 write-through probe + top-left JPEG stamp]");
+    if a.has("--boot-trace") {
+        cfg.m6m.boot_trace = true;
+        println!("  [boot-trace ENABLED: opt-in M6M top-left 11-milestone LCD strip (-DDP2M_BOOT_TRACE=1)]");
     }
     let raw = a.positional.first().map(PathBuf::from).or_else(|| cfg.firmware.clone().map(|p| rel(root, p))).ok_or("provide <DP2MV105.bin> or set :firmware")?;
     let out = output_dir(root, a.path("--out"), &cfg);

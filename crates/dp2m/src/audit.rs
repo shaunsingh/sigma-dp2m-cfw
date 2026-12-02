@@ -1,0 +1,535 @@
+//! static ARM946E-S (ARMv5TE + Thumb-1) ELF hardware-constraint auditor
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::elf::{self, Elf};
+use crate::m6m::model::ModelSpec;
+
+/// hot hooks checked for static stack frame depth and 8-byte SP alignment at call sites
+pub const HOT_HOOK_SYMS: &[&str] = &[
+    "lv_gamma_hook",
+    "lv_cmcm_hook",
+    "qs_idle_poll",
+    "app_get_ms",
+    "autoiso_bw_max_hook",
+];
+
+#[derive(Clone, Debug)]
+pub struct CaveStat {
+    pub name: &'static str,
+    pub used: u32,
+    pub limit: u32,
+}
+
+impl CaveStat {
+    pub fn free(&self) -> u32 {
+        self.limit.saturating_sub(self.used)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StackAudit {
+    pub name: String,
+    pub va: u32,
+    pub size: u32,
+    pub is_thumb: bool,
+    pub local_frame: u32,
+    pub max_depth: u32,
+    pub calls: usize,
+    pub aligned_8_at_calls: bool,
+    pub unaligned_call_vas: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct M6mAuditReport {
+    pub model: &'static str,
+    pub caves: Vec<CaveStat>,
+    pub veneers: Vec<String>,
+    pub arm_insns_checked: usize,
+    pub thumb_insns_checked: usize,
+    pub bad_opcodes: Vec<(u32, String)>,
+    pub hot_hooks: Vec<StackAudit>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MapKind {
+    Arm,
+    Thumb,
+    Data,
+}
+
+fn mapping_kind(name: &str) -> Option<MapKind> {
+    if name == "$a" || name.starts_with("$a.") {
+        Some(MapKind::Arm)
+    } else if name == "$t" || name.starts_with("$t.") {
+        Some(MapKind::Thumb)
+    } else if name == "$d" || name.starts_with("$d.") {
+        Some(MapKind::Data)
+    } else {
+        None
+    }
+}
+
+/// check whether a 32-bit ARM opcode uses an ARMv6+ instruction invalid on ARM946E-S (ARMv5TE)
+fn check_armv5te_arm(w: u32) -> Option<&'static str> {
+    let cond = w >> 28;
+    if cond == 0xF {
+        // ARMv5TE unconditional space: BLX(imm) (bit 27..25=5), PLD (0xF55/0xF5D/0xF75/0xF7D),
+        // CDP2/LDC2/STC2/MCR2/MRC2 (bits 27..25 = 6 or 7)
+        let top = (w >> 25) & 7;
+        if top == 5 || top == 6 || top == 7 {
+            return None;
+        }
+        if (w & 0xFD70_F000) == 0xF550_F000 {
+            return None; // PLD
+        }
+        return Some("ARMv6+ unconditional op (CPS/SETEND/SRS/RFE/etc)");
+    }
+
+    let op1 = (w >> 25) & 7;
+    // MOVW / MOVT (ARMv6T2): cond 0011 0000 / 0011 0100
+    if (w & 0x0FB0_0000) == 0x0300_0000 {
+        return Some("ARMv6T2 MOVW/MOVT");
+    }
+    // Media instructions (op1 == 0b011 && bit 4 == 1): PKH/SADD/SSAT/USAT/SXTB/UXTB/REV/USAD/BFI/UBFX/SDIV/UDIV
+    if op1 == 3 && (w & 0x10) != 0 {
+        return Some("ARMv6+ media/extract/rev/sat/div");
+    }
+    // LDREX/STREX (ARMv6): cond 0001 1xxx ... 1001
+    if (w & 0x0F80_0FF0) == 0x0180_0090 {
+        return Some("ARMv6 LDREX/STREX");
+    }
+    // UMAAL (ARMv6): cond 0000 0100 ... 1001
+    if (w & 0x0FF0_00F0) == 0x0040_0090 {
+        return Some("ARMv6 UMAAL");
+    }
+    None
+}
+
+/// check whether a 16-bit Thumb halfword (and optional following halfword) is valid Thumb-1 on ARM946E-S (ARMv5TE)
+/// returns `(bytes_consumed, Option<error_reason>)`
+fn check_armv5te_thumb(hw: u16, next: Option<u16>) -> (usize, Option<&'static str>) {
+    // 32-bit Thumb prefix: 0b11101..0b11111
+    if hw >= 0xE800 {
+        // Thumb-1 only allows BL (11110 + 11111) and BLX(imm) (11110 + 11101)
+        if (hw & 0xF800) == 0xF000 {
+            if let Some(lo) = next {
+                if (lo & 0xF800) == 0xF800 || (lo & 0xF801) == 0xE800 {
+                    return (4, None);
+                }
+                return (4, Some("Thumb-2 32-bit instruction (non-BL/BLX)"));
+            }
+            return (2, Some("truncated Thumb BL/BLX prefix"));
+        }
+        return (2, Some("Thumb-2 32-bit instruction prefix"));
+    }
+    // ARMv6+ 16-bit Thumb extensions in 0xB000..0xBFFF
+    if (hw & 0xF000) == 0xB000 {
+        match hw & 0xFF00 {
+            0xB000 => return (2, None), // ADD/SUB SP, #imm
+            0xB400 | 0xB500 | 0xBC00 | 0xBD00 => return (2, None), // PUSH / POP
+            0xBE00 => return (2, None), // BKPT (ARMv5T)
+            0xB200 => return (2, Some("ARMv6 Thumb SXTH/SXTB/UXTH/UXTB")),
+            0xBA00 => return (2, Some("ARMv6 Thumb REV/REV16/REVSH")),
+            0xB600 => return (2, Some("ARMv6 Thumb SETEND/CPS")),
+            0xB100 | 0xB300 | 0xB900 | 0xBB00 => return (2, Some("Thumb-2 CBZ/CBNZ")),
+            0xBF00 => return (2, Some("Thumb-2 IT/NOP/hints")),
+            _ => return (2, Some("unknown 0xBxxx Thumb op")),
+        }
+    }
+    (2, None)
+}
+
+fn is_veneer_name(name: &str) -> bool {
+    name.contains("Thunk")
+        || name.contains("thunk")
+        || name.contains("veneer")
+        || name.contains("Veneer")
+        || name.starts_with("__ARMToThumb")
+        || name.starts_with("__ThumbToARM")
+}
+
+/// static analysis of a Thumb-1 or ARM function's stack frame, SP 8-byte alignment at calls, and direct callees
+fn analyze_function_stack(
+    va: u32,
+    size: u32,
+    is_thumb: bool,
+    bytes: &[u8],
+    map_marks: &BTreeMap<u32, MapKind>,
+) -> (u32, usize, Vec<u32>, Vec<u32>) {
+    // returns (local_frame_bytes, call_count, unaligned_call_vas, direct_callee_vas)
+    let mut sp_delta: i32 = 0; // bytes pushed/subtracted from entry SP (positive = grown downward)
+    let mut max_frame: u32 = 0;
+    let mut calls = 0usize;
+    let mut unaligned_calls = Vec::new();
+    let mut callees = Vec::new();
+
+    let mut off = 0usize;
+    let mut cur_kind = if is_thumb { MapKind::Thumb } else { MapKind::Arm };
+    while off < bytes.len() && off < size as usize {
+        let pc = va + off as u32;
+        if let Some(&k) = map_marks.get(&pc) {
+            cur_kind = k;
+        }
+        match cur_kind {
+            MapKind::Data => {
+                off += 2;
+            }
+            MapKind::Thumb => {
+                if off + 2 > bytes.len() {
+                    break;
+                }
+                let hw = u16::from_be_bytes([bytes[off], bytes[off + 1]]);
+                // 32-bit BL / BLX(imm)
+                if (hw & 0xF800) == 0xF000 && off + 4 <= bytes.len() {
+                    let lo = u16::from_be_bytes([bytes[off + 2], bytes[off + 3]]);
+                    let is_bl = (lo & 0xF800) == 0xF800;
+                    let is_blx = (lo & 0xF801) == 0xE800;
+                    if is_bl || is_blx {
+                        calls += 1;
+                        if sp_delta & 7 != 0 {
+                            unaligned_calls.push(pc);
+                        }
+                        let imm = (((u32::from(hw & 0x7FF) << 12) | (u32::from(lo & 0x7FF) << 1)) as i32) << 9 >> 9;
+                        let target = (pc + 4).wrapping_add(imm as u32);
+                        callees.push(if is_blx { target & !3 } else { target & !1 });
+                        off += 4;
+                        continue;
+                    }
+                }
+                // PUSH {rlist, lr}
+                if (hw & 0xFE00) == 0xB400 {
+                    let regs = (hw & 0x00FF).count_ones() + u32::from((hw >> 8) & 1);
+                    sp_delta += (regs * 4) as i32;
+                    max_frame = max_frame.max(sp_delta.max(0) as u32);
+                } else if (hw & 0xFF80) == 0xB080 {
+                    // SUB sp, #imm7*4
+                    sp_delta += i32::from(hw & 0x7F) * 4;
+                    max_frame = max_frame.max(sp_delta.max(0) as u32);
+                } else if (hw & 0xFF80) == 0xB000 {
+                    // ADD sp, #imm7*4 (epilogue or tail adjust)
+                    sp_delta = (sp_delta - i32::from(hw & 0x7F) * 4).max(0);
+                } else if (hw & 0xFE00) == 0xBC00 {
+                    // POP {rlist, pc}
+                    let regs = (hw & 0x00FF).count_ones() + u32::from((hw >> 8) & 1);
+                    sp_delta = (sp_delta - (regs * 4) as i32).max(0);
+                } else if (hw & 0xFF80) == 0x4780 {
+                    // BLX Rm
+                    calls += 1;
+                    if sp_delta & 7 != 0 {
+                        unaligned_calls.push(pc);
+                    }
+                }
+                off += 2;
+            }
+            MapKind::Arm => {
+                if off + 4 > bytes.len() {
+                    break;
+                }
+                let w = u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+                // STMFD sp!, {regs} (0xE92D_xxxx)
+                if (w & 0xFFFF_0000) == 0xE92D_0000 {
+                    let regs = (w & 0xFFFF).count_ones();
+                    sp_delta += (regs * 4) as i32;
+                    max_frame = max_frame.max(sp_delta.max(0) as u32);
+                } else if (w & 0xFFFF_0000) == 0xE8BD_0000 {
+                    // LDMFD sp!, {regs}
+                    let regs = (w & 0xFFFF).count_ones();
+                    sp_delta = (sp_delta - (regs * 4) as i32).max(0);
+                } else if (w & 0xFFFF_F000) == 0xE24D_D000 {
+                    // SUB sp, sp, #rot_imm
+                    let imm = (w & 0xFF).rotate_right(((w >> 8) & 0xF) * 2);
+                    sp_delta += imm as i32;
+                    max_frame = max_frame.max(sp_delta.max(0) as u32);
+                } else if (w & 0xFFFF_F000) == 0xE28D_D000 {
+                    // ADD sp, sp, #rot_imm
+                    let imm = (w & 0xFF).rotate_right(((w >> 8) & 0xF) * 2);
+                    sp_delta = (sp_delta - imm as i32).max(0);
+                } else if (w & 0x0F00_0000) == 0x0B00_0000 || (w & 0xFE00_0000) == 0xFA00_0000 {
+                    // BL / BLX(imm)
+                    calls += 1;
+                    if sp_delta & 7 != 0 {
+                        unaligned_calls.push(pc);
+                    }
+                    let imm24 = ((w & 0x00FF_FFFF) as i32) << 8 >> 6;
+                    let h = if (w >> 28) == 0xF { ((w >> 24) & 1) * 2 } else { 0 };
+                    let target = (pc + 8).wrapping_add(imm24 as u32).wrapping_add(h);
+                    callees.push(target & !1);
+                }
+                off += 4;
+            }
+        }
+    }
+    (max_frame, calls, unaligned_calls, callees)
+}
+
+/// audit a linked `m6m.elf` against all ARM946E-S hardware constraints
+pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditReport, String> {
+    let elf = Elf::parse(elf_bytes)?;
+
+    // 1. 7-cave usage
+    let mut used_map: HashMap<&'static str, u32> = HashMap::new();
+    for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0 && s.kind != elf::SHT_NOBITS) {
+        let lo = sec.addr;
+        let hi = lo.checked_add(sec.size).ok_or("section overflow")?;
+        if let Some(reg) = spec.regions.iter().find(|r| lo >= r.1 && hi <= r.2) {
+            *used_map.entry(reg.0).or_insert(0) += sec.size;
+        }
+    }
+    let caves: Vec<CaveStat> = spec
+        .regions
+        .iter()
+        .map(|&(name, lo, hi)| CaveStat {
+            name,
+            used: used_map.get(name).copied().unwrap_or(0),
+            limit: hi - lo,
+        })
+        .collect();
+
+    // 2. Linker veneer/thunk check + ARM mapping symbol table ($a/$t/$d)
+    let mut veneers = Vec::new();
+    let mut map_marks: BTreeMap<u32, MapKind> = BTreeMap::new();
+    let mut data_ranges: Vec<(u32, u32)> = Vec::new();
+    let mut sym_by_va: HashMap<u32, (&str, u32, bool)> = HashMap::new();
+    for s in &elf.symbols {
+        if is_veneer_name(&s.name) {
+            veneers.push(format!("{} @ {:#010x}", s.name, s.value));
+        }
+        if let Some(k) = mapping_kind(&s.name) {
+            map_marks.insert(s.value & !1, k);
+        } else if (s.info & 0x0F) == elf::STT_OBJECT && s.size > 0 && s.value >= 0xA000_0000 {
+            data_ranges.push((s.value, s.value.saturating_add(s.size)));
+        } else if !s.name.is_empty() && s.size > 0 && s.value >= 0xA000_0000 {
+            sym_by_va.insert(s.value & !1, (&s.name, s.size, (s.value & 1) != 0));
+        }
+    }
+
+    // 3. ARMv5TE-only opcode audit across every SHF_EXECINSTR section
+    let mut arm_insns = 0usize;
+    let mut thumb_insns = 0usize;
+    let mut bad_opcodes = Vec::new();
+    for sec in elf.sections.iter().filter(|s| (s.flags & elf::SHF_EXECINSTR) != 0 && s.size > 0) {
+        let mut off = 0usize;
+        // default to Thumb unless a mapping symbol at or before sec.addr says ARM/Data
+        let mut cur_kind = map_marks
+            .range(..=sec.addr)
+            .next_back()
+            .map_or(MapKind::Thumb, |(_, &k)| k);
+        while off < sec.data.len() {
+            let va = sec.addr + off as u32;
+            if let Some(&k) = map_marks.get(&va) {
+                cur_kind = k;
+            }
+            if let Some(&(_, end_va)) = data_ranges.iter().find(|&&(lo, hi)| va >= lo && va < hi) {
+                let target = end_va.min(sec.addr + sec.size);
+                off = ((target - sec.addr) as usize).max(off + 2);
+                continue;
+            }
+            match cur_kind {
+                MapKind::Data => {
+                    // skip until next mapping mark or end of section
+                    let next_mark = map_marks.range((va + 1)..).next().map(|(&a, _)| a);
+                    let end_va = next_mark.map_or(sec.addr + sec.size, |a| a.min(sec.addr + sec.size));
+                    off = (end_va - sec.addr) as usize;
+                }
+                MapKind::Arm => {
+                    if off + 4 > sec.data.len() {
+                        break;
+                    }
+                    let w = u32::from_be_bytes([sec.data[off], sec.data[off + 1], sec.data[off + 2], sec.data[off + 3]]);
+                    arm_insns += 1;
+                    if let Some(reason) = check_armv5te_arm(w) {
+                        bad_opcodes.push((va, format!("ARM {w:#010x}: {reason}")));
+                    }
+                    off += 4;
+                }
+                MapKind::Thumb => {
+                    if off + 2 > sec.data.len() {
+                        break;
+                    }
+                    let hw = u16::from_be_bytes([sec.data[off], sec.data[off + 1]]);
+                    let next = if off + 4 <= sec.data.len() {
+                        Some(u16::from_be_bytes([sec.data[off + 2], sec.data[off + 3]]))
+                    } else {
+                        None
+                    };
+                    let (step, err) = check_armv5te_thumb(hw, next);
+                    thumb_insns += 1;
+                    if let Some(reason) = err {
+                        bad_opcodes.push((va, format!("Thumb {hw:#06x}: {reason}")));
+                    }
+                    off += step;
+                }
+            }
+        }
+    }
+
+    // helper to read bytes for any ELF symbol VA
+    let slice_at = |target_va: u32, len: u32| -> Option<&[u8]> {
+        for sec in &elf.sections {
+            if (sec.flags & elf::SHF_ALLOC) != 0 && sec.kind != elf::SHT_NOBITS && target_va >= sec.addr {
+                let rel = (target_va - sec.addr) as usize;
+                let end = rel + len as usize;
+                if end <= sec.data.len() {
+                    return Some(&sec.data[rel..end]);
+                }
+            }
+        }
+        None
+    };
+
+    // 4. Static stack-depth & 8-byte SP alignment audit on hot hooks (with internal call-graph depth)
+    let mut local_cache: HashMap<u32, (u32, usize, Vec<u32>, Vec<u32>)> = HashMap::new();
+    for (&fva, &(_, fsz, is_t)) in &sym_by_va {
+        if let Some(bytes) = slice_at(fva, fsz) {
+            local_cache.insert(fva, analyze_function_stack(fva, fsz, is_t, bytes, &map_marks));
+        }
+    }
+
+    type FnCache = HashMap<u32, (u32, usize, Vec<u32>, Vec<u32>)>;
+    fn max_call_depth(va: u32, cache: &FnCache, visiting: &mut Vec<u32>) -> u32 {
+        if visiting.contains(&va) {
+            return 0;
+        }
+        let Some((local, _, _, callees)) = cache.get(&va) else {
+            return 0;
+        };
+        visiting.push(va);
+        let child = callees
+            .iter()
+            .map(|&c| max_call_depth(c, cache, visiting))
+            .max()
+            .unwrap_or(0);
+        visiting.pop();
+        local + child
+    }
+
+    let mut hot_hooks = Vec::new();
+    for &hook_name in HOT_HOOK_SYMS {
+        let sym = elf
+            .symbol(hook_name)
+            .ok_or_else(|| format!("hot hook symbol '{hook_name}' missing from m6m.elf"))?;
+        let va = sym.value & !1;
+        let is_thumb = (sym.value & 1) != 0;
+        // assembly functions without .size get bounded by next symbol in same section
+        let size = if sym.size > 0 {
+            sym.size
+        } else {
+            let next_va = elf
+                .symbols
+                .iter()
+                .filter(|s| !s.name.is_empty() && !s.name.starts_with('$') && (s.value & !1) > va)
+                .map(|s| s.value & !1)
+                .min()
+                .unwrap_or(va + 64);
+            (next_va - va).min(256)
+        };
+        let bytes = slice_at(va, size).ok_or_else(|| format!("cannot slice '{hook_name}' @ {va:#010x} ({size} B)"))?;
+        let (local_frame, calls, unaligned_call_vas, callees) = analyze_function_stack(va, size, is_thumb, bytes, &map_marks);
+        local_cache.entry(va).or_insert((local_frame, calls, unaligned_call_vas.clone(), callees));
+        let max_depth = max_call_depth(va, &local_cache, &mut Vec::new());
+        hot_hooks.push(StackAudit {
+            name: hook_name.to_owned(),
+            va,
+            size,
+            is_thumb,
+            local_frame,
+            max_depth,
+            calls,
+            aligned_8_at_calls: unaligned_call_vas.is_empty(),
+            unaligned_call_vas,
+        });
+    }
+
+    Ok(M6mAuditReport {
+        model: spec.model.name(),
+        caves,
+        veneers,
+        arm_insns_checked: arm_insns,
+        thumb_insns_checked: thumb_insns,
+        bad_opcodes,
+        hot_hooks,
+    })
+}
+
+/// enforce every static hardware constraint on `M6mAuditReport`
+pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
+    if !r.veneers.is_empty() {
+        return Err(format!("{}: linker veneers/thunks found: {:?}", r.model, r.veneers));
+    }
+    if !r.bad_opcodes.is_empty() {
+        return Err(format!("{}: non-ARMv5TE opcodes found: {:?}", r.model, &r.bad_opcodes[..r.bad_opcodes.len().min(8)]));
+    }
+    if r.thumb_insns_checked < 1_000 {
+        return Err(format!("{}: ISA audit inspected too few Thumb instructions ({})", r.model, r.thumb_insns_checked));
+    }
+    for c in &r.caves {
+        if c.used >= c.limit {
+            return Err(format!("{}: cave {} has zero headroom ({}/{})", r.model, c.name, c.used, c.limit));
+        }
+    }
+    for h in &r.hot_hooks {
+        if !h.aligned_8_at_calls {
+            return Err(format!(
+                "{}: hot hook '{}' SP not 8-byte aligned at calls {:x?}",
+                r.model, h.name, h.unaligned_call_vas
+            ));
+        }
+        if h.max_depth > 256 {
+            return Err(format!("{}: hot hook '{}' static stack depth {} > 256 B", r.model, h.name, h.max_depth));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::m6m;
+    use crate::pack::FilmPack;
+    use dp2m_emu::image::CameraModel;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn static_m6m_hardware_constraints_all_models() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("load film_pack");
+        let cfg = Config::default();
+
+        let mut models: Vec<(&str, PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
+        for (name, env_key, rel) in [
+            ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
+            ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
+        ] {
+            let p = std::env::var_os(env_key)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join(rel));
+            if p.is_file() {
+                models.push((name, p));
+            }
+        }
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let base_tmp = std::env::temp_dir().join(format!("dp2m-audit-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&base_tmp).expect("mkdir tmp");
+
+        for (name, fw_path) in models {
+            let fw = std::fs::read(&fw_path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+            let model = CameraModel::from_pkg_bytes(&fw).expect("Merrill model");
+            let work = base_tmp.join(name);
+            let _c78 = m6m::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg)
+                .unwrap_or_else(|e| panic!("{name}: build_m6m failed: {e}"));
+            let elf_bytes = std::fs::read(work.join("m6m.elf")).expect("read m6m.elf");
+            let rep = audit_m6m_elf(&elf_bytes, ModelSpec::for_model(model))
+                .unwrap_or_else(|e| panic!("{name}: audit_m6m_elf failed: {e}"));
+            enforce_m6m_audit(&rep).unwrap_or_else(|e| panic!("{name}: hardware-constraint audit failed:\n{e}"));
+            assert!(rep.arm_insns_checked > 100, "{name}: expected ARM instructions checked");
+            assert!(rep.thumb_insns_checked > 500, "{name}: expected Thumb instructions checked");
+            assert_eq!(rep.caves.len(), 7, "{name}: expected 7 M6M caves");
+        }
+
+        let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+}

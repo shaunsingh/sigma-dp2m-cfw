@@ -796,3 +796,123 @@ fn prop_m5_nor_and_bank_b_invariants_all_models() {
         assert_eq!(stored_checksum(&built), m5_checksum(&built), "{name}: M5 checksum mismatch");
     }
 }
+
+#[test]
+fn m5_stock_updater_flash_pass_all_models() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let mut fw_paths: Vec<(&str, std::path::PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
+    for (name, env_key, rel) in [
+        ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
+        ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
+    ] {
+        let p = std::env::var_os(env_key)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.join(rel));
+        if p.is_file() {
+            fw_paths.push((name, p));
+        }
+    }
+
+    for (name, path) in fw_paths {
+        let fw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {name} {}: {e}", path.display()));
+        let model = CameraModel::from_pkg_bytes(&fw).expect("Merrill package");
+        let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
+        let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
+            .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
+        let stats = crate::m5::hillclimb::verify_m5_post_stock_updater(&built, stock_s2)
+            .unwrap_or_else(|e| panic!("{name}: post-stock-updater M5 verify failed: {e}"));
+        assert_eq!(stats.bank_b_diff_bytes, 0, "{name}: Bank B must have 0 modified bytes");
+        assert_eq!(stats.updater_keep_diff_bytes, 0, "{name}: updater-preserved region must be untouched");
+        assert!(stats.bank_a_free > 0, "{name}: Bank A free bytes must be positive");
+    }
+}
+
+#[test]
+fn lut1d_packing_error_and_halation_seams_invariants() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
+    let model = CameraModel::from_pkg_bytes(&fw).expect("DP2M");
+    let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+
+    let lut_err = crate::m5::hillclimb::measure_lut1d_packing_error(stock_s2, &pack);
+    assert!(lut_err.lut_count >= 350, "expected full recipe coverage, got {}", lut_err.lut_count);
+    assert!(
+        lut_err.max_lsb_err <= 3,
+        "512 B packed 1D LUT max LSB error regressed to {} at {}",
+        lut_err.max_lsb_err,
+        lut_err.worst_lut_name
+    );
+    assert!(lut_err.rms_lsb_err < 0.5, "512 B packed 1D LUT RMS error too high: {:.4}", lut_err.rms_lsb_err);
+
+    let seams = crate::m5::hillclimb::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
+    assert_eq!(seams.len(), 2);
+    for s in &seams {
+        assert!(s.y_ratio_8x8.is_finite() && s.y_ratio_16x16.is_finite(), "{}: non-finite Y ratio", s.label);
+        assert!(s.cr_ratio_8x8.is_finite() && s.cr_ratio_16x16.is_finite(), "{}: non-finite Cr ratio", s.label);
+    }
+}
+
+#[test]
+fn pbt_m5_randomized_captures_and_effects() {
+    #[derive(Clone, Debug)]
+    struct CapCase {
+        cm: u32,
+        cs: u32,
+        fx: u32,
+        fill: u32,
+        grain_lvl: u32,
+        halo_lvl: u32,
+        no_paper: u32,
+        strength: u32,
+    }
+
+    let img = Ycc::synth(64, 32);
+    let cm_pool: &[u32] = &[
+        3,
+        COLOR_TEST_MODE,
+        u32::from(PACKED_BW0),
+        u32::from(PACKED_BW0) + 12,
+        u32::from(PACKED_NEG_FLAT0),
+        u32::from(PACKED_FP0),
+        u32::from(PACKED_FP0) + 1,
+        u32::from(PACKED_DUOTONE0),
+        u32::from(PACKED_DUOTONE0) + 4,
+    ];
+
+    crate::pbt::check_prop(
+        "m5_randomized_captures",
+        0x55AA_1234_5678_9ABC,
+        48,
+        |rng| CapCase {
+            cm: cm_pool[rng.usize(cm_pool.len())],
+            cs: rng.range(1, 3),
+            fx: rng.range(0, 8),
+            fill: rng.range(0, 4),
+            grain_lvl: rng.range(0, 4),
+            halo_lvl: rng.range(0, 4),
+            no_paper: rng.range(0, 2),
+            strength: rng.range(0, 11),
+        },
+        |_c| Vec::new(),
+        |c| {
+            let mut sc = vec![0u8; SCRATCH_LEN];
+            let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
+            sc[off..off + 4].copy_from_slice(&c.strength.to_be_bytes());
+            let p1d = (c.halo_lvl << 13)
+                | (c.grain_lvl << 11)
+                | (c.no_paper << 7)
+                | (c.fill << 5)
+                | (c.fx << 2)
+                | c.cs;
+            let shot = run_driver_with_scratch(&FIRM, c.cm, p1d, &img, None, true, Some(&sc))?;
+            if let Some(out) = &shot.out
+                && out.p[0].len() != (img.w * img.h) as usize
+            {
+                return Err("output plane length mismatch".into());
+            }
+            Ok(())
+        },
+    );
+}

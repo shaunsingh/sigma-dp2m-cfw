@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+pub mod hillclimb;
 mod verify;
 pub use verify::verify_m5;
 

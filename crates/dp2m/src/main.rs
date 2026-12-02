@@ -1,9 +1,13 @@
 //! dp2m dual-chip fw toolkit (m6m arm946e-s BE + m5slave fr80 BE)
 
+mod audit;
+mod bench_cmd;
 mod catalog;
 mod config;
 mod doom;
 mod elf;
+#[cfg(test)]
+mod pbt;
 mod fp_profiles;
 mod fp_profiles_data;
 mod lut;
@@ -34,6 +38,7 @@ const USAGE: &str = "usage:
   dp2m sim [--config dp2m.fnl] [--from <out_dir>] [--wad <DOOM1.WAD>] [--port <port>]
   dp2m sim-trace [DP2MVxxx.bin] [--config dp2m.fnl] [--sd NAME=PATH] [--keys k1,k2,...] [--ppm <out.ppm>] [--watch-text]
   dp2m verify-m5 <Firm.bin|out_dir>
+  dp2m bench [--md <out.md>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
   dp2m disasm-fr80 <Firm.bin> <va_start_hex> <va_end_hex>
   dp2m inspect <file.bin>";
 
@@ -139,11 +144,17 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
         let m5_job = s.spawn(|| -> Result<Vec<u8>, String> {
             let firm = m5::build_m5(&fw, &pack, &m5_src, &cfg)?;
             if do_verify {
-                m5::verify_m5(&firm)?;
+                let stock_s2 = &fw[model.s2_off()..model.s2_off() + m5::S2_LEN];
+                m5::hillclimb::verify_m5_post_stock_updater(&firm, stock_s2)?;
             }
             Ok(firm)
         });
         let c78 = m6m::build_m6m(&fw, &pack, &m6m_src, &m6m_work, &cfg)?;
+        if do_verify {
+            let elf_bytes = read(&m6m_work.join("m6m.elf"))?;
+            let rep = audit::audit_m6m_elf(&elf_bytes, m6m::model::ModelSpec::for_model(model))?;
+            audit::enforce_m6m_audit(&rep)?;
+        }
         let firm = m5_job.join().unwrap()?;
         Ok((firm, c78))
     })?;
@@ -741,6 +752,7 @@ fn run() -> Result<(), String> {
             let firm = if path.is_dir() { path.join("Firm.bin") } else { path.to_path_buf() };
             m5::verify_m5(&read(&firm)?)
         }
+        Some("bench") => bench_cmd::bench_cmd(&root, &args[1..]),
         Some("disasm-fr80") if args.len() == 4 => {
             let buf = read(Path::new(&args[1]))?;
             for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&args[2])?, parse_hex(&args[3])?, m5::DELTA) {

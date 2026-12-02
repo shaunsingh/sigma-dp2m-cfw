@@ -255,6 +255,16 @@ impl Camera {
         dirty_bss: bool,
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
+        Self::from_package_cold_boot_fill(pkg, nor, dirty_bss.then_some(0xA5), early_lv_gamma)
+    }
+
+    /// Cold-boots from a package with an arbitrary dirty `.bss` fill byte (`0x00..=0xFF`).
+    pub fn from_package_cold_boot_fill(
+        pkg: &[u8],
+        nor: Option<&[u8; 0x800]>,
+        dirty_bss_fill: Option<u8>,
+        early_lv_gamma: bool,
+    ) -> Result<Self, &'static str> {
         let model = CameraModel::from_pkg_bytes(pkg)
             .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
         if pkg.len() < model.s3_off() + PKG_C78_LEN {
@@ -262,18 +272,18 @@ impl Camera {
         }
         let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
         let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
-        Self::new_with_boot(c78, firm, nor, dirty_bss, early_lv_gamma)
+        Self::new_with_boot(c78, firm, nor, dirty_bss_fill, early_lv_gamma)
     }
 
     pub fn new(c78: &[u8], firm: &[u8]) -> Result<Self, &'static str> {
-        Self::new_with_boot(c78, firm, None, false, false)
+        Self::new_with_boot(c78, firm, None, None, false)
     }
 
     fn new_with_boot(
         c78: &[u8],
         firm: &[u8],
         nor: Option<&[u8; 0x800]>,
-        dirty_bss: bool,
+        dirty_bss_fill: Option<u8>,
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
         if c78.len() < IPL_LEN + S3_LEN {
@@ -305,11 +315,11 @@ impl Camera {
         let bss_start = (model.bss() - SDRAM_BASE) as usize;
         let bss_end = (model.bss_end() - SDRAM_BASE) as usize;
         cpu.sdram_mut()[bss_start..bss_end].fill(0);
-        if dirty_bss {
+        if let Some(fill) = dirty_bss_fill {
             // payload .bss sits at 0xA1C0_0000..0xA1E0_0000 (not zeroed by stock IPL)
             let p_start = (0xA1C0_0000u32 - SDRAM_BASE) as usize;
             let p_end = (0xA1E0_0000u32 - SDRAM_BASE) as usize;
-            cpu.sdram_mut()[p_start..p_end].fill(0xA5);
+            cpu.sdram_mut()[p_start..p_end].fill(fill);
         }
         cpu.w32(s.font_scale, 1);
         cpu.w32(s.font_scale + 4, 1);

@@ -13,11 +13,13 @@ pub struct Symbol {
     pub name: String,
     pub value: u32,
     pub size: u32,
+    pub info: u8,
 }
 
 pub const SHT_NOBITS: u32 = 8;
 pub const SHF_ALLOC: u32 = 2;
 pub const SHF_EXECINSTR: u32 = 4;
+pub const STT_OBJECT: u8 = 1;
 
 pub struct Elf<'a> {
     pub sections: Vec<Section<'a>>,
@@ -103,6 +105,7 @@ impl<'a> Elf<'a> {
                     name: cstr(b, strtab.checked_add(be32(b, s)? as usize).ok_or("ELF sym name overflow")?)?,
                     value: be32(b, s + 4)?,
                     size: be32(b, s + 8)?,
+                    info: b[s + 12],
                 });
             }
         }

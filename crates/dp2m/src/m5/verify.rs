@@ -5,8 +5,8 @@ use dp2m_emu::fr80::{self, Emulator};
 #[cfg(test)]
 mod tests;
 
-const SCRATCH_BASE: u32 = 0x8010_0000;
-const COLOR_TEST_MODE: u32 = PACKED_NEG0 as u32 + 12 * 8 + 5;
+pub(super) const SCRATCH_BASE: u32 = 0x8010_0000;
+pub(super) const COLOR_TEST_MODE: u32 = PACKED_NEG0 as u32 + 12 * 8 + 5;
 const BW_TEST_MODE: u32 = PACKED_BW0 as u32 + 13;
 const FULL_W: u32 = 4704;
 const FULL_H: u32 = 3136;
@@ -24,7 +24,7 @@ const SYM_GET_JOB_CM: u32 = 0x004D_D702;
 const SYM_GET_JOB_1D: u32 = 0x004D_D72A;
 const SCRATCH_SD_LUT: u32 = 0x8010_3500;
 const SCRATCH_CROP_MODE: u32 = 0x8010_4544;
-const SCRATCH_STRENGTH: u32 = 0x8010_4548;
+pub(super) const SCRATCH_STRENGTH: u32 = 0x8010_4548;
 const SCRATCH_SAK_STR: u32 = 0x8010_47F4;
 const SCRATCH_LUT1D_BUF: u32 = 0x8011_0000;
 const SCRATCH_TONER_BUF: u32 = 0x8011_1000;
@@ -35,22 +35,22 @@ const EMU_SP: u32 = 0x8008_0100;
 const EMU_PLANES: u32 = 0x8009_0000;
 const EMU_CTX: u32 = 0x8008_5000;
 const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
-const SCRATCH_LEN: usize = 0x11220;
+pub(super) const SCRATCH_LEN: usize = 0x11220;
 // PREVIEW_Y, THUMB_Y/CB/CR & RAW buffers that must stay untouched
 const GUARDS: [(u32, usize, u8); 3] = [(0x80FB_0580, 0x1000, 0x5A), (0x8104_6580, 0x5010, 0x6B), (0x8104_B590, 0x4000, 0xA5)];
 const EMU_STEPS: u64 = 200_000_000;
 
 /// 4:2:2 planar YCbCr (luma stride `w`, chroma stride `w / 2`)
 #[derive(Clone, PartialEq)]
-struct Ycc {
-    w: u32,
-    h: u32,
-    p: [Vec<u8>; 3],
+pub(super) struct Ycc {
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) p: [Vec<u8>; 3],
 }
 
 impl Ycc {
     /// smooth ramps, hard-edged blocks, clipped highlights & a noisy right quarter
-    fn synth(w: u32, h: u32) -> Self {
+    pub(super) fn synth(w: u32, h: u32) -> Self {
         let mut s = 0x2545_F491u32;
         let mut p = [vec![0u8; (w * h) as usize], vec![0u8; (w / 2 * h) as usize], vec![0u8; (w / 2 * h) as usize]];
         for r in 0..h {
@@ -73,15 +73,15 @@ impl Ycc {
     }
 }
 
-struct EngineCall {
-    ctx: [u32; 22],
-    scratch: Vec<u8>,
+pub(super) struct EngineCall {
+    pub(super) ctx: [u32; 22],
+    pub(super) scratch: Vec<u8>,
 }
 
-struct Shot {
-    out: Option<Ycc>,
-    call: Option<EngineCall>,
-    steps: u64,
+pub(super) struct Shot {
+    pub(super) out: Option<Ycc>,
+    pub(super) call: Option<EngineCall>,
+    pub(super) steps: u64,
 }
 
 fn emu_job<'a>(s2: &'a [u8], img: &Ycc) -> (Emulator<'a>, [usize; 3], usize) {
@@ -114,11 +114,11 @@ fn emu_out(e: &Emulator, planes: [usize; 3], img: &Ycc) -> Result<Ycc, String> {
 }
 
 /// runs the 0x4D738E hook as the stock caller does; `sd` serves `D:\LUTn.BIN`, `engine = false` skips the ycc pass
-fn run_driver(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool) -> Result<Shot, String> {
+pub(super) fn run_driver(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool) -> Result<Shot, String> {
     run_driver_with_scratch(s2, cm, p1d, img, sd, engine, None)
 }
 
-fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool, scratch: Option<&[u8]>) -> Result<Shot, String> {
+pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool, scratch: Option<&[u8]>) -> Result<Shot, String> {
     use std::{cell::RefCell, rc::Rc};
     let (mut e, planes, si) = emu_job(s2, img);
     if let Some(bytes) = scratch {
@@ -194,7 +194,7 @@ fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&
 
 /// runs the ycc engine on `img` with a captured driver ctx & scratch (planes, dims & strides rebound to `img`);
 /// `prof` receives per-halfword hits over `VA_YCC_SUB..VA_SPATIAL_DRV`
-fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&mut Vec<u64>>) -> Result<(Ycc, u64, [u64; 2]), String> {
+pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&mut Vec<u64>>) -> Result<(Ycc, u64, [u64; 2]), String> {
     let (mut e, planes, si) = emu_job(s2, img);
     if prof.is_some() {
         e.prof = Some((VA_YCC_SUB, vec![0; ((VA_SPATIAL_DRV - VA_YCC_SUB) / 2) as usize]));

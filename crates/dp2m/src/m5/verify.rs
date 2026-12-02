@@ -24,6 +24,10 @@ const SYM_GET_JOB_CM: u32 = 0x004D_D702;
 const SYM_GET_JOB_1D: u32 = 0x004D_D72A;
 const SCRATCH_SD_LUT: u32 = 0x8010_3500;
 const SCRATCH_CROP_MODE: u32 = 0x8010_4544;
+const SCRATCH_STRENGTH: u32 = 0x8010_4548;
+const SCRATCH_SAK_STR: u32 = 0x8010_47F4;
+const SCRATCH_LUT1D_BUF: u32 = 0x8011_0000;
+const SCRATCH_TONER_BUF: u32 = 0x8011_1000;
 
 // emulated capture job: caller frame (job id @ +8), stack, {Y, Cb, Cr} table, planes, ctx for direct engine runs
 const EMU_FP: u32 = 0x8008_0200;
@@ -31,7 +35,7 @@ const EMU_SP: u32 = 0x8008_0100;
 const EMU_PLANES: u32 = 0x8009_0000;
 const EMU_CTX: u32 = 0x8008_5000;
 const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
-const SCRATCH_LEN: usize = 0xC800 + 17 * 9 * 9 * 8;
+const SCRATCH_LEN: usize = 0x11220;
 // PREVIEW_Y, THUMB_Y/CB/CR & RAW buffers that must stay untouched
 const GUARDS: [(u32, usize, u8); 3] = [(0x80FB_0580, 0x1000, 0x5A), (0x8104_6580, 0x5010, 0x6B), (0x8104_B590, 0x4000, 0xA5)];
 const EMU_STEPS: u64 = 200_000_000;
@@ -304,6 +308,12 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 if !hit_stock.get() {
                     return Err(format!("lutsel mode {} did not hit stock", cm));
                 }
+            } else if cm >= u32::from(PACKED_FP0) {
+                let base = if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB };
+                let exp_va = base + (cm - u32::from(PACKED_FP0)) * 4096;
+                if e.r[4] != exp_va {
+                    return Err(format!("lutsel({}, cs={}): {:#x} != {:#x}", cm, cs_val, e.r[4], exp_va));
+                }
             } else if cm >= u32::from(PACKED_NEG_FLAT0) {
                 let base = if cs_val == 2 { VA_NEG_LUTS_ARGB } else { VA_NEG_LUTS_SRGB };
                 let exp_va = base + (cm - u32::from(PACKED_NEG_FLAT0)) * 4096;
@@ -352,7 +362,10 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     em.rp
                 });
                 e.run(VA_MCAS_HOOK, 20_000)?;
-                let exp_m = if cm <= 8 || cm >= 151 || no_paper != 0 {
+                let exp_m = if cm == u32::from(PACKED_FP0) || cm == u32::from(PACKED_FP0) + 1 {
+                    (if cs_val == 2 { VA_FP_MCAS_ARGB } else { VA_FP_MCAS_SRGB })
+                        + (cm - u32::from(PACKED_FP0)) * MCAS_STRIDE
+                } else if cm <= 8 || cm >= 151 || no_paper != 0 {
                     VA_MCAS_IDENT
                 } else {
                     (if cs_val == 2 { VA_MCAS_ARGB } else { VA_MCAS_SRGB }) + (cm - u32::from(FILM_MODE0)) * MCAS_STRIDE
@@ -811,9 +824,486 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         return Err(format!("Raw Negative + Halation did not darken inverted highlight surround (min_dy={min_dy})"));
     }
 
+    verify_color_effect_m5(s2, &img, &sd)?;
+
     println!(
-        "  [VERIFY M5Slave] {} modes x 2 CS, signed CCMatrix, IPC/EXIF, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, fx levels + raw neg + zero-collision 0x80100000: PASS",
+        "  [VERIFY M5Slave] {} modes x 2 CS, signed CCMatrix, IPC/EXIF, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, fx levels + raw neg + color effect (-5..+5) + zero-collision 0x80100000: PASS",
         PACKED_MAX, pyr_steps, full_fx.0, full_fx.1, runs
     );
+    Ok(())
+}
+
+fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String> {
+    use std::{cell::{Cell, RefCell}, rc::Rc};
+
+    // 1. ipc_unpack + str_cs_set round-trip for strength 0..=15 x bool_bit 0..=1 x cs 1..=2
+    for s in 0u32..=15 {
+        let exp_s = if s <= 10 { s } else { 0 };
+        for b_bit in 0u32..=1 {
+            for cs_val in [1u32, 2u32] {
+                let mut e = Emulator::new(s2, DELTA);
+                e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+                let cmd = 0x8008_1000u32;
+                let job = 0x8008_1200u32;
+                let slot = 0x8008_2000u32;
+                e.r[5] = slot;
+                e.r[14] = 0x8008_0200;
+                e.r[15] = 0x8008_0100;
+                e.w32(0x8008_0200 + 8, cmd);
+                e.w32(0x8008_0200 - 16, job);
+                e.w8(cmd + 5, 23);
+                e.w8(cmd + 6, cs_val as u8);
+                e.w8(cmd + 0x0C, 0x05); // crop_mode=2, adobe=1
+                e.w8(cmd + 0x23, ((s << 4) | b_bit) as u8);
+                e.w8(job + 0x15, ((s << 4) | b_bit) as u8);
+                let committed = Rc::new(Cell::new(0u32));
+                let cc = committed.clone();
+                e.set_handler(0x004D_CC48, move |em| {
+                    cc.set(1);
+                    em.rp
+                });
+                e.run(VA_IPC_UNPK_HOOK, 500)?;
+                let masked_b = e.r8(job + 0x15) as u32;
+                let packed_slot = e.r32(slot + 0x14C);
+                if committed.get() != 1 || masked_b != b_bit || ((packed_slot >> 15) & 0xF) != exp_s {
+                    return Err(format!(
+                        "ipc_unpack strength s={s} b={b_bit}: job[+0x15]={masked_b} slot={packed_slot:#x}"
+                    ));
+                }
+                // also pass un-clamped raw s in bits [18:15] into str_cs_set to verify its defensive clamp
+                let mut e2 = Emulator::new(s2, DELTA);
+                e2.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+                e2.r[4] = (packed_slot & !(0xF << 15)) | (s << 15);
+                let got_cs = Rc::new(Cell::new(0u32));
+                let gc = got_cs.clone();
+                e2.set_handler(0x0049_7674, move |em| {
+                    gc.set(em.r[4]);
+                    em.rp
+                });
+                e2.run(VA_CS_SET_HOOK, 500)?;
+                let got_str = e2.r32(SCRATCH_STRENGTH);
+                if got_cs.get() != cs_val || got_str != exp_s {
+                    return Err(format!(
+                        "str_cs_set s={s} cs={cs_val}: got cs={} str={} (exp {cs_val}/{exp_s})",
+                        got_cs.get(), got_str
+                    ));
+                }
+            }
+        }
+    }
+
+    // Rust reference helpers matching strength_helper.fr80 exactly
+    let ref_blend_cmcm = |src: &[i16; 9], s: usize, bw_silver: bool| -> [i16; 9] {
+        let a = EFFECT_ALPHA_Q8[s] as i32;
+        if bw_silver {
+            let w0 = (306 + ((a * (src[0] as i32 - 306) + 128) >> 8)).clamp(0, 1024);
+            let w2 = (117 + ((a * (src[2] as i32 - 117) + 128) >> 8)).clamp(0, 1024 - w0);
+            let w1 = 1024 - w0 - w2;
+            [w0 as i16, w1 as i16, w2 as i16, w0 as i16, w1 as i16, w2 as i16, w0 as i16, w1 as i16, w2 as i16]
+        } else {
+            let mut d = [0i16; 9];
+            for i in 0..3 {
+                let sum = src[i * 3] as i32 + src[i * 3 + 1] as i32 + src[i * 3 + 2] as i32;
+                for j in 0..3 {
+                    let id = if i == j { 1024 } else { 0 };
+                    d[i * 3 + j] = (id + ((a * (src[i * 3 + j] as i32 - id) + 128) >> 8)).clamp(-4095, 4095) as i16;
+                }
+                if sum == 1024 {
+                    let mut diag = 1024i32;
+                    for j in 0..3 {
+                        if j != i {
+                            diag -= d[i * 3 + j] as i32;
+                        }
+                    }
+                    d[i * 3 + i] = diag.clamp(-4095, 4095) as i16;
+                }
+            }
+            d
+        }
+    };
+    let cc_real: [i16; 9] = [320, -154, -38, -64, 243, -51, -26, -102, 256];
+    let leftmul_cc = |cmcm: &[i16; 9]| -> [i32; 9] {
+        let mut out = [0i32; 9];
+        for i in 0..3 {
+            for j in 0..3 {
+                let s = (cmcm[i * 3] as i32 * cc_real[j] as i32
+                    + cmcm[i * 3 + 1] as i32 * cc_real[3 + j] as i32
+                    + cmcm[i * 3 + 2] as i32 * cc_real[6 + j] as i32
+                    + 512)
+                    >> 10;
+                out[i * 3 + j] = s.clamp(-2047, 2047);
+            }
+        }
+        out
+    };
+    let run_matrix = |cm: u32, strength: u32| -> Result<Option<[i32; 9]>, String> {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0100;
+        e.w32(0x8008_0200 + 12, cm);
+        e.w32(SCRATCH_STRENGTH, strength);
+        for (k, &v) in cc_real.iter().enumerate() {
+            e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
+        }
+        let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
+        let hit_stock = Rc::new(Cell::new(false));
+        let (gc, hs) = (got.clone(), hit_stock.clone());
+        e.set_handler(0x0053_BEF0, move |em| {
+            hs.set(true);
+            em.rp
+        });
+        e.set_handler(0x004B_1F20, move |em| {
+            let mut row = [0i32; 9];
+            for (k, dst) in row.iter_mut().enumerate() {
+                let raw = em.r16(em.r[4] + 2 + (k as u32) * 2) as i32;
+                *dst = if raw & 0x800 != 0 { raw - 4096 } else { raw };
+            }
+            *gc.borrow_mut() = Some(row);
+            em.rp
+        });
+        e.run(VA_MATRIX_HOOK, 20_000)?;
+        if e.r[15] != 0x8008_0100 {
+            return Err(format!("hook_matrix SP unbalanced for cm={cm} str={strength}"));
+        }
+        let res = *got.borrow();
+        if hit_stock.get() && res.is_some() {
+            return Err(format!("hook_matrix hit both stock and commit for cm={cm} str={strength}"));
+        }
+        Ok(res)
+    };
+
+    // 2a. Stock 1..3 stay stock no-op at all strengths; stock 4..8 blend STOCK_CMCM_Q10 at str != 0
+    for cm in 1u32..=3 {
+        for s in [0u32, 5, 10] {
+            if run_matrix(cm, s)?.is_some() {
+                return Err(format!("stock cm={cm} str={s} should delegate to stock matrix"));
+            }
+        }
+    }
+    for cm in 4u32..=8 {
+        if run_matrix(cm, 0)?.is_some() {
+            return Err(format!("stock cm={cm} str=0 should delegate to stock matrix"));
+        }
+        for s in [1u32, 5, 6, 10] {
+            let exp = leftmul_cc(&ref_blend_cmcm(&STOCK_CMCM_Q10[(cm - 4) as usize], s as usize, false));
+            let got = run_matrix(cm, s)?.ok_or_else(|| format!("stock cm={cm} str={s} did not commit"))?;
+            if got != exp {
+                return Err(format!("stock cm={cm} str={s} matrix mismatch: {got:?} != {exp:?}"));
+            }
+        }
+    }
+
+    // 2b. Optical mono 14..18 blend Q7 weights toward BT.601 [38, 75, 15]
+    for cm in 14u32..=18 {
+        let off = va_off(VA_MONO_TABLE + (cm - 14) * 20);
+        let w0_src = i16::from_be_bytes([s2[off + 2], s2[off + 3]]) as i32;
+        let w2_src = i16::from_be_bytes([s2[off + 6], s2[off + 7]]) as i32;
+        for s in [5u32, 10] {
+            let a = EFFECT_ALPHA_Q8[s as usize] as i32;
+            let w0 = (38 + ((a * (w0_src - 38) + 128) >> 8)).clamp(0, 128);
+            let w2 = (15 + ((a * (w2_src - 15) + 128) >> 8)).clamp(0, 128 - w0);
+            let w1 = 128 - w0 - w2;
+            let exp = [w0, w1, w2, w0, w1, w2, w0, w1, w2];
+            let got = run_matrix(cm, s)?.ok_or_else(|| format!("mono cm={cm} str={s} did not commit"))?;
+            if got != exp || got[0] + got[1] + got[2] != 128 {
+                return Err(format!("mono cm={cm} str={s} mismatch: {got:?} != {exp:?}"));
+            }
+        }
+    }
+
+    // 2c. Color film (19, 23), B&W silver (151), Flat Neg color (199) & B&W (215)
+    for &(cm, bw_silver, base_va, idx) in &[
+        (19u32, false, VA_CMCM_TABLE, 19 - 9),
+        (23u32, false, VA_CMCM_TABLE, 23 - 9),
+        (151u32, true, VA_CMCM_TABLE, 151 - 9),
+        (u32::from(PACKED_NEG_FLAT0), false, VA_NEG_CMCM_TABLE, 0),
+        (u32::from(PACKED_BW_FLAT0), true, VA_NEG_CMCM_TABLE, u32::from(PACKED_BW_FLAT0 - PACKED_NEG_FLAT0)),
+        (u32::from(PACKED_FP0), false, VA_FP_CMCM_TABLE, 0),
+        (u32::from(PACKED_FP0) + 1, false, VA_FP_CMCM_TABLE, 1),
+        (u32::from(PACKED_FP0) + 2, false, VA_FP_CMCM_TABLE, 2),
+        (u32::from(PACKED_DUOTONE0), true, VA_FP_CMCM_TABLE, 3),
+        (u32::from(PACKED_MAX), true, VA_FP_CMCM_TABLE, 10),
+    ] {
+        let off = va_off(base_va + idx * 32);
+        let src: [i16; 9] = core::array::from_fn(|k| i16::from_be_bytes([s2[off + k * 2], s2[off + k * 2 + 1]]));
+        for s in [1u32, 5, 6, 10] {
+            let bcm = ref_blend_cmcm(&src, s as usize, bw_silver);
+            if bw_silver && (bcm[0] != bcm[3] || bcm[1] != bcm[4] || bcm[2] != bcm[5] || bcm[0] + bcm[1] + bcm[2] != 1024) {
+                return Err(format!("B&W silver cm={cm} str={s} broke monochrome purity: {bcm:?}"));
+            }
+            let exp = leftmul_cc(&bcm);
+            let got = run_matrix(cm, s)?.ok_or_else(|| format!("cm={cm} str={s} did not commit"))?;
+            if got != exp {
+                return Err(format!("cm={cm} str={s} matrix mismatch: {got:?} != {exp:?}"));
+            }
+        }
+    }
+
+    // 3. hook_lutsel: color film sRGB + AdobeRGB, B&W silver, FP/BF modes (220, 223), and Flat Scan (199, 215) bypass
+    for &(cm, cs_val, base_lut_va) in &[
+        (23u32, 1u32, 0x0054_CC94u32),
+        (23u32, 2u32, VA_ARGB_STD_LUT),
+        (151u32, 1u32, 0x0055_2C94u32),
+        (u32::from(PACKED_FP0), 1u32, 0x0054_CC94u32),
+        (u32::from(PACKED_FP0), 2u32, VA_ARGB_STD_LUT),
+        (u32::from(PACKED_DUOTONE0), 1u32, 0x0055_2C94u32),
+    ] {
+        let src_va = if cm >= u32::from(PACKED_FP0) {
+            (if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB }) + (cm - u32::from(PACKED_FP0)) * 4096
+        } else {
+            (if cs_val == 2 { VA_LUTS_ARGB } else { VA_LUTS_SRGB }) + (cm - 9) * 4096
+        };
+        for s in [5usize, 10] {
+            let mut e = Emulator::new(s2, DELTA);
+            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e.r[15] = 0x8008_0100;
+            e.w32(0x8000_1B88, cs_val);
+            e.w32(SCRATCH_STRENGTH, s as u32);
+            e.r[5] = cm;
+            e.run(VA_LUTSEL_HOOK, 200_000)?;
+            if cm >= u32::from(PACKED_DUOTONE0) && s <= 5 {
+                if e.r[4] != src_va {
+                    return Err(format!("DuoTone lutsel(cm={cm}, s={s}) must keep palette luma curve {src_va:#x}, got {:#x}", e.r[4]));
+                }
+                continue;
+            }
+            if e.r[4] != SCRATCH_LUT1D_BUF {
+                return Err(format!("lutsel(cm={cm}, cs={cs_val}, s={s}): r4={:#x} != {SCRATCH_LUT1D_BUF:#x}", e.r[4]));
+            }
+            let a = EFFECT_ALPHA_Q8[s] as i32;
+            let mut prev = 0i32;
+            for i in 0..4096u32 {
+                let sv = s2[va_off(src_va + i)] as i32;
+                let bv = s2[va_off(base_lut_va + i)] as i32;
+                let exp = (bv + ((a * (sv - bv) + 128) >> 8)).clamp(prev, 255);
+                prev = exp;
+                let got = e.r8(SCRATCH_LUT1D_BUF + i) as i32;
+                if got != exp {
+                    return Err(format!("lutsel(cm={cm}, cs={cs_val}, s={s}) idx={i}: got {got} != {exp}"));
+                }
+            }
+        }
+    }
+    for cm in [u32::from(PACKED_NEG_FLAT0), u32::from(PACKED_BW_FLAT0)] {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0100;
+        e.w32(0x8000_1B88, 1);
+        e.w32(SCRATCH_STRENGTH, 10);
+        e.r[5] = cm;
+        e.run(VA_LUTSEL_HOOK, 5_000)?;
+        let exp_va = VA_NEG_LUTS_SRGB + (cm - u32::from(PACKED_NEG_FLAT0)) * 4096;
+        if e.r[4] != exp_va {
+            return Err(format!("Flat Scan cm={cm} str=10 must bypass 1D LUT blend: {:#x} != {exp_va:#x}", e.r[4]));
+        }
+    }
+
+    // 4. hook_mcas: 12-sector off-diagonal scaling & exact diagonal = 1024 - o0 - o1
+    for s in [5usize, 10] {
+        let cm = 23u32;
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0180;
+        e.w32(0x8008_0200 + 16, 1);
+        e.w32(0x8000_1B88, 1);
+        e.w32(SCRATCH_STRENGTH, s as u32);
+        let captured = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let cap_c = captured.clone();
+        e.set_handler(0x004B_3546, |em| em.rp);
+        e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
+        e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
+        e.set_handler(0x004A_201C, |em| {
+            let (dst, src, n) = (em.r[4], em.r[5], em.r[6]);
+            for i in 0..n {
+                let b = em.r8(src + i);
+                em.w8(dst + i, b);
+            }
+            em.rp
+        });
+        e.set_handler(0x004B_2088, move |em| {
+            let mut buf = vec![0u8; 0x1AE];
+            for (i, dst) in buf.iter_mut().enumerate() {
+                *dst = em.r8(em.r[5] + i as u32);
+            }
+            *cap_c.borrow_mut() = buf;
+            em.rp
+        });
+        e.run(VA_MCAS_HOOK, 50_000)?;
+        let got_buf = captured.borrow();
+        let src_off = va_off(VA_MCAS_SRGB + (cm - u32::from(FILM_MODE0)) * MCAS_STRIDE);
+        let a = EFFECT_ALPHA_Q8[s] as i32;
+        for sec in 0..12usize {
+            let base = 0x46 + sec * 0x1E;
+            let rd = |buf: &[u8], o: usize| i16::from_be_bytes([buf[o], buf[o + 1]]) as i32;
+            let sc = |v: i32| ((v * a + 128) >> 8).clamp(-1024, 1024);
+            let src_s = &s2[src_off + base..src_off + base + 18];
+            let got_s = &got_buf[base..base + 18];
+            let (r0a, r0b) = (sc(rd(src_s, 2)), sc(rd(src_s, 4)));
+            let (r1a, r1b) = (sc(rd(src_s, 6)), sc(rd(src_s, 10)));
+            let (r2a, r2b) = (sc(rd(src_s, 12)), sc(rd(src_s, 14)));
+            let exp = [1024 - r0a - r0b, r0a, r0b, r1a, 1024 - r1a - r1b, r1b, r2a, r2b, 1024 - r2a - r2b];
+            let got: [i32; 9] = core::array::from_fn(|k| rd(got_s, k * 2));
+            if got != exp {
+                return Err(format!("hook_mcas str={s} sec={sec}: got {got:?} != {exp:?}"));
+            }
+        }
+    }
+
+    // 5. spatial_driver pixel-pipeline tests with SCRATCH_STRENGTH seeded
+    let scratch_with_str = |s: u32| -> Vec<u8> {
+        let mut buf = vec![0u8; SCRATCH_LEN];
+        let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
+        buf[off..off + 4].copy_from_slice(&s.to_be_bytes());
+        buf
+    };
+
+    // 5a. Stock Sepia (cm=1): str=0 no-op, str=5 (+5) & str=10 (-5) scale Cb/Cr around 128 bit-exact, Y untouched
+    let sep0 = run_driver_with_scratch(s2, 1, 1, img, None, true, Some(&scratch_with_str(0)))?;
+    if sep0.call.is_some() || sep0.out.as_ref() != Some(img) {
+        return Err("Stock Sepia str=0 must be a clean no-op".into());
+    }
+    for s in [5usize, 10] {
+        let sep = run_driver_with_scratch(s2, 1, 1, img, None, true, Some(&scratch_with_str(s as u32)))?;
+        let out = sep.out.as_ref().ok_or("Sepia scaled missing output")?;
+        if out.p[0] != img.p[0] {
+            return Err(format!("Stock Sepia str={s} modified Y plane"));
+        }
+        let a = EFFECT_ALPHA_Q8[s] as i32;
+        for pl in 1..=2 {
+            for (i, (&got, &src)) in out.p[pl].iter().zip(&img.p[pl]).enumerate() {
+                let exp = (128 + ((a * (src as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
+                if got != exp {
+                    return Err(format!("Stock Sepia str={s} plane {pl}[{i}]: got {got} != {exp} (src={src})"));
+                }
+            }
+        }
+    }
+    // 5b. Stock B&W (2) & Standard (3) stay no-op even at str=5
+    for cm in [2u32, 3u32] {
+        let shot = run_driver_with_scratch(s2, cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
+        if shot.call.is_some() || shot.out.as_ref() != Some(img) {
+            return Err(format!("Stock cm={cm} str=5 must be a clean no-op"));
+        }
+    }
+
+    // 5c. Color film 3D LUT (cm=23, fx=1): -5 < 0 < +5 mean delta from input, SCRATCH_SAK_STR tracks strength
+    let mean_diff = |a: &Ycc, b: &Ycc| -> f64 {
+        let mut sum = 0u64;
+        let mut n = 0u64;
+        for pl in 0..3 {
+            for (&x, &y) in a.p[pl].iter().zip(&b.p[pl]) {
+                sum += (x as i32 - y as i32).unsigned_abs() as u64;
+                n += 1;
+            }
+        }
+        sum as f64 / n as f64
+    };
+    let lut_m5 = run_driver_with_scratch(s2, 23, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(10)))?;
+    let lut_0 = run_driver_with_scratch(s2, 23, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(0)))?;
+    let lut_p5 = run_driver_with_scratch(s2, 23, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(5)))?;
+    let (d_m5, d_0, d_p5) = (
+        mean_diff(img, lut_m5.out.as_ref().unwrap()),
+        mean_diff(img, lut_0.out.as_ref().unwrap()),
+        mean_diff(img, lut_p5.out.as_ref().unwrap()),
+    );
+    if !(d_m5 < d_0 && d_0 < d_p5) {
+        return Err(format!("3D LUT strength not monotonic: d(-5)={d_m5:.3} d(0)={d_0:.3} d(+5)={d_p5:.3}"));
+    }
+    let sak_str_off = (SCRATCH_SAK_STR - SCRATCH_BASE) as usize;
+    let sc_p5 = &lut_p5.call.as_ref().unwrap().scratch;
+    let cached_str = u32::from_be_bytes(sc_p5[sak_str_off..sak_str_off + 4].try_into().unwrap());
+    if cached_str != 5 {
+        return Err(format!("SCRATCH_SAK_STR after +5 run = {cached_str} != 5"));
+    }
+
+    // 5d. SD Custom LUT (cm=191, fx=1): scales with strength too
+    let sd_m5 = run_driver_with_scratch(s2, 191, (1 << 2) | 1, img, Some(sd), true, Some(&scratch_with_str(10)))?;
+    let sd_0 = run_driver_with_scratch(s2, 191, (1 << 2) | 1, img, Some(sd), true, Some(&scratch_with_str(0)))?;
+    let sd_p5 = run_driver_with_scratch(s2, 191, (1 << 2) | 1, img, Some(sd), true, Some(&scratch_with_str(5)))?;
+    let (sd_dm5, sd_d0, sd_dp5) = (
+        mean_diff(img, sd_m5.out.as_ref().unwrap()),
+        mean_diff(img, sd_0.out.as_ref().unwrap()),
+        mean_diff(img, sd_p5.out.as_ref().unwrap()),
+    );
+    if !(sd_dm5 < sd_d0 && sd_d0 < sd_dp5) {
+        return Err(format!("SD LUT strength not monotonic: d(-5)={sd_dm5:.3} d(0)={sd_d0:.3} d(+5)={sd_dp5:.3}"));
+    }
+
+    // 5e. B&W Silver Toner (cm=158, Gold Sepia): scaled toner in SCRATCH_TONER_BUF bit-exact, Y untouched
+    let bw_cm = 158u32;
+    let bw0 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
+    let bw_m5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(10)))?;
+    let bw_p5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
+    if bw0.call.as_ref().unwrap().ctx[10] != VA_BW_TONER_40 + (bw_cm - 151) * 512 {
+        return Err("B&W toner str=0 must pass direct ROM toner pointer".into());
+    }
+    for (s, shot) in [(10usize, &bw_m5), (5usize, &bw_p5)] {
+        let c = shot.call.as_ref().unwrap();
+        if c.ctx[10] != SCRATCH_TONER_BUF {
+            return Err(format!("B&W toner str={s} ctx[10]={:#x} != {SCRATCH_TONER_BUF:#x}", c.ctx[10]));
+        }
+        let rom_off = va_off(VA_BW_TONER_40 + (bw_cm - 151) * 512);
+        let buf_off = (SCRATCH_TONER_BUF - SCRATCH_BASE) as usize;
+        let a = EFFECT_ALPHA_Q8[s] as i32;
+        for i in 0..512usize {
+            let src = s2[rom_off + i] as i8 as i32;
+            let exp = ((a * src + 128) >> 8).clamp(-127, 127) as i8 as u8;
+            let got = c.scratch[buf_off + i];
+            if got != exp {
+                return Err(format!("B&W toner str={s} byte[{i}]: got {got} != {exp}"));
+            }
+        }
+        if shot.out.as_ref().unwrap().p[0] != img.p[0] {
+            return Err(format!("B&W toner str={s} modified Y plane"));
+        }
+    }
+
+    // 5f. Raw Negative (cm=199, p1d=0x80|4|1): neg_inv stays untouched by strength
+    let rn0 = run_driver_with_scratch(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, img, None, true, Some(&scratch_with_str(0)))?;
+    let rn_p5 = run_driver_with_scratch(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, img, None, true, Some(&scratch_with_str(5)))?;
+    let rn_m5 = run_driver_with_scratch(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, img, None, true, Some(&scratch_with_str(10)))?;
+    if rn0.out != rn_p5.out || rn0.out != rn_m5.out {
+        return Err("Raw Negative neg_inv must stay invariant across color effect strength".into());
+    }
+
+    // 5g. Sigma fp/BF modes: Powder Blue (220) & Warm Gold (221) 3D LUT + monotonic strength;
+    //     709 Look (222) HW fast bypass; DuoTone (223..=230) Bank B toner + bit-exact strength scaling
+    for fp_cm in [u32::from(PACKED_FP0), u32::from(PACKED_FP0) + 1] {
+        let fm5 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(10)))?;
+        let f0 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(0)))?;
+        let fp5 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(5)))?;
+        let exp_lut = VA_FP_LUT3D_SRGB + (fp_cm - u32::from(PACKED_FP0)) * LUT3D_STRIDE as u32;
+        if f0.call.as_ref().unwrap().ctx[9] != exp_lut {
+            return Err(format!("FP cm={fp_cm} ctx.lut={:#x} != {exp_lut:#x}", f0.call.as_ref().unwrap().ctx[9]));
+        }
+        let (dm5, d0, dp5) = (
+            mean_diff(img, fm5.out.as_ref().unwrap()),
+            mean_diff(img, f0.out.as_ref().unwrap()),
+            mean_diff(img, fp5.out.as_ref().unwrap()),
+        );
+        if !(dm5 < d0 && d0 < dp5) {
+            return Err(format!("FP cm={fp_cm} 3D LUT strength not monotonic: {dm5:.3} < {d0:.3} < {dp5:.3}"));
+        }
+    }
+    let l709_fast = run_driver_with_scratch(s2, u32::from(PACKED_FP0) + 2, 1, img, None, true, Some(&scratch_with_str(0)))?;
+    if l709_fast.call.is_some() || l709_fast.out.as_ref() != Some(img) {
+        return Err("709 Look (222) with fx=0/fill=0 must bypass ycc engine cleanly".into());
+    }
+    for pal in 0..8u32 {
+        let d_cm = u32::from(PACKED_DUOTONE0) + pal;
+        let d0 = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
+        let dp5 = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
+        let exp_toner = VA_FP_TONER + pal * 512;
+        if d0.call.as_ref().unwrap().ctx[10] != exp_toner {
+            return Err(format!("DuoTone pal={pal} str=0 ctx.toner={:#x} != {exp_toner:#x}", d0.call.as_ref().unwrap().ctx[10]));
+        }
+        let c5 = dp5.call.as_ref().unwrap();
+        if c5.ctx[10] != SCRATCH_TONER_BUF || dp5.out.as_ref().unwrap().p[0] != img.p[0] {
+            return Err(format!("DuoTone pal={pal} str=+5 must use SCRATCH_TONER_BUF and preserve Y"));
+        }
+    }
+
     Ok(())
 }

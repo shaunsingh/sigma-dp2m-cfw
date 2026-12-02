@@ -8,6 +8,8 @@ pub enum FilmKind {
     Negative,
     BwSilver,
     SdLut,
+    FpColor,
+    Duotone,
 }
 
 impl FilmKind {
@@ -19,19 +21,22 @@ impl FilmKind {
             Self::Negative => "negative",
             Self::BwSilver => "bw",
             Self::SdLut => "sd-lut",
+            Self::FpColor => "fp",
+            Self::Duotone => "duotone",
         }
     }
 
     pub const fn is_mono(self) -> bool {
-        matches!(self, Self::OpticalMono | Self::BwSilver)
+        matches!(self, Self::OpticalMono | Self::BwSilver | Self::Duotone)
     }
 
-    /// paper menu for this kind (color/bw papers or sd lut slots)
+    /// paper menu for this kind (color/bw papers, sd lut slots, or duotone palettes)
     pub const fn papers(self) -> Option<&'static [Paper]> {
         match self {
             Self::Negative => Some(COLOR_PAPERS),
             Self::BwSilver => Some(BW_PAPERS),
             Self::SdLut => Some(LUT_SLOTS),
+            Self::Duotone => Some(DUOTONE_PALETTES),
             _ => None,
         }
     }
@@ -97,6 +102,10 @@ pub const FILMS: &[Film] = films! {
     BwSilver "kodak-tmax-100" "Kodak T-Max 100";
     BwSilver "rollei-retro-80s" "Rollei Retro 80S";
     SdLut "sd-custom-lut" "SD Custom LUT";
+    FpColor "powder-blue" "Powder Blue";
+    FpColor "warm-gold" "Warm Gold";
+    FpColor "709-look" "709 Look";
+    Duotone "duotone" "DuoTone";
 };
 
 macro_rules! papers {
@@ -130,6 +139,18 @@ pub const BW_PAPERS: &[Paper] = papers! {
 pub const LUT_SLOTS: &[Paper] = papers! {
     "lut1" "LUT1.BIN"; "lut2" "LUT2.BIN"; "lut3" "LUT3.BIN"; "lut4" "LUT4.BIN";
     "lut5" "LUT5.BIN"; "lut6" "LUT6.BIN"; "lut7" "LUT7.BIN"; "lut8" "LUT8.BIN";
+};
+
+/// curated Sigma fp DuoTone palettes (#1..#6, #8, #9)
+pub const DUOTONE_PALETTES: &[Paper] = papers! {
+    "navy-orange" "#1 Navy/Orange";
+    "forest-amber" "#2 Forest/Amber";
+    "violet-yellow" "#3 Violet/Yellow";
+    "teal-yellow" "#4 Teal/Yellow";
+    "teal-mint" "#5 Teal/Mint";
+    "crimson-aqua" "#6 Crimson/Aqua";
+    "cyanotype" "#8 Cyanotype";
+    "midnight-pink" "#9 Midnight/Pink";
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -175,6 +196,8 @@ pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
         FilmKind::Negative => PACKED_NEG0 + k * 8 + paper,
         FilmKind::BwSilver => PACKED_BW0 + k * 8 + paper,
         FilmKind::SdLut => PACKED_SD0 + paper,
+        FilmKind::FpColor => PACKED_FP0 + k,
+        FilmKind::Duotone => PACKED_DUOTONE0 + paper,
         _ => mode,
     }
 }
@@ -184,7 +207,9 @@ pub const PACKED_BW0: u8 = 151;
 pub const PACKED_SD0: u8 = 191;
 pub const PACKED_NEG_FLAT0: u8 = 199;
 pub const PACKED_BW_FLAT0: u8 = 215;
-pub const PACKED_MAX: u8 = 219;
+pub const PACKED_FP0: u8 = 220;
+pub const PACKED_DUOTONE0: u8 = 223;
+pub const PACKED_MAX: u8 = 230;
 
 /// packed mode for paperless negative output (Flat Scan / Raw Negative)
 pub fn packed_flat_mode(film_idx: usize) -> Option<u8> {
@@ -206,7 +231,7 @@ mod tests {
 
     #[test]
     fn packed_layout_is_dense() {
-        assert_eq!(FILMS.len(), 36);
+        assert_eq!(FILMS.len(), 40);
         assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), 19);
         assert_eq!(packed_mode(film("portra-160").unwrap().0, 0), PACKED_NEG0);
         assert_eq!(packed_mode(film("fujicolor-c200").unwrap().0, 7), PACKED_BW0 - 1);
@@ -216,7 +241,13 @@ mod tests {
         assert_eq!(packed_flat_mode(film("portra-160").unwrap().0), Some(PACKED_NEG_FLAT0));
         assert_eq!(packed_flat_mode(film("fujicolor-c200").unwrap().0), Some(PACKED_BW_FLAT0 - 1));
         assert_eq!(packed_flat_mode(film("kodak-trix-400").unwrap().0), Some(PACKED_BW_FLAT0));
-        assert_eq!(packed_flat_mode(film("rollei-retro-80s").unwrap().0), Some(PACKED_MAX));
+        assert_eq!(packed_flat_mode(film("rollei-retro-80s").unwrap().0), Some(PACKED_FP0 - 1));
         assert_eq!(packed_flat_mode(film("velvia-100").unwrap().0), None);
+        assert_eq!(packed_mode(film("powder-blue").unwrap().0, 0), PACKED_FP0);
+        assert_eq!(packed_mode(film("warm-gold").unwrap().0, 0), PACKED_FP0 + 1);
+        assert_eq!(packed_mode(film("709-look").unwrap().0, 0), PACKED_FP0 + 2);
+        assert_eq!(packed_mode(film("duotone").unwrap().0, 0), PACKED_DUOTONE0);
+        assert_eq!(packed_mode(film("duotone").unwrap().0, 7), PACKED_MAX);
+        assert_eq!(packed_flat_mode(film("duotone").unwrap().0), None);
     }
 }

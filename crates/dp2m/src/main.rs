@@ -4,6 +4,8 @@ mod catalog;
 mod config;
 mod doom;
 mod elf;
+mod fp_profiles;
+mod fp_profiles_data;
 mod lut;
 mod m5;
 mod m6m;

@@ -1,0 +1,574 @@
+// bank B color mode effect strength helpers (-5..+5 via Q8 alpha table)
+
+.include "m5_addrs.inc"
+
+// extract & clamp slot[+0x14C][18:15] -> SCRATCH_STRENGTH, mask cs to [1:0], jump SYM_CS_SET_ORIG
+.section str_cs_set
+    mov     r4, r0
+    lsr     #15, r0
+    ldi:8   #0x0F, r1
+    and     r1, r0
+    cmp     #10, r0
+    bls     scs_ok
+    ldi:8   #0, r0
+scs_ok:
+    ldi:32  #SCRATCH_STRENGTH, r1
+    st      r0, @r1
+    ldi:8   #0x03, r0
+    and     r0, r4
+    ldi:32  #SYM_CS_SET_ORIG, r12
+    jmp     @r12
+
+// blend Q10 CMCM into SCRATCH_MAT_TMP (color -> identity I, B&W silver 151..190 / 215..219 -> BT.601 [306,601,117])
+// in: r8 = src cmcm ptr, r5 = packed_cm -> out: r8 = SCRATCH_MAT_TMP (or unchanged if strength==0)
+// preserves r9..r11, r14, r15, RP
+.section str_blend_cmcm
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r0
+    cmp     #0, r0 ; beq sbc_noop
+    cmp     #10, r0 ; bls sbc_go
+sbc_noop:
+    ret
+sbc_go:
+    mov     r8, r4
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+
+    lsl     #1, r0
+    ldi:32  #VA_STR_ALPHA_Q8, r1
+    mov     r0, r13
+    lduh    @(r13, r1), r6              // r6 = alpha_q8 (64..384)
+    ldi:32  #SCRATCH_MAT_TMP, r8
+
+    // detect B&W / DuoTone: 151..=190, 215..=219, or >= PACKED_DUOTONE0 (223)
+    ldi:8   #PACKED_DUOTONE0, r0
+    cmp     r0, r5 ; bge sbc_bw
+    ldi:8   #PACKED_FP0, r0
+    cmp     r0, r5 ; bge sbc_color
+    ldi:8   #PACKED_BW_FLAT0, r0
+    cmp     r0, r5 ; bge sbc_bw
+    ldi:8   #151, r0
+    cmp     r0, r5 ; blt sbc_color
+    ldi:8   #190, r0
+    cmp     r0, r5 ; bgt sbc_color
+
+sbc_bw:
+    // w0' = clamp(306 + ((alpha * (w0 - 306) + 128) >> 8), 0, 1024)
+    // w2' = clamp(117 + ((alpha * (w2 - 117) + 128) >> 8), 0, 1024 - w0')
+    // w1' = 1024 - w0' - w2', repeated across all 3 rows
+    ldi:20  #1024, r7
+    ldi:8   #128, r9
+    lduh    @r4, r0 ; extsh r0
+    ldi:20  #306, r1 ; sub r1, r0
+    mul     r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0 ; add r1, r0
+    cmp     #0, r0 ; bge sbc_w0_lo ; ldi:8 #0, r0
+sbc_w0_lo:
+    cmp     r7, r0 ; ble sbc_w0_hi ; mov r7, r0
+sbc_w0_hi:
+    mov     r0, r10                     // r10 = w0'
+
+    ldi:8   #4, r13 ; lduh @(r13, r4), r0 ; extsh r0
+    ldi:8   #117, r1 ; sub r1, r0
+    mul     r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0 ; add r1, r0
+    cmp     #0, r0 ; bge sbc_w2_lo ; ldi:8 #0, r0
+sbc_w2_lo:
+    mov     r7, r2 ; sub r10, r2        // r2 = 1024 - w0'
+    cmp     r2, r0 ; ble sbc_w2_hi ; mov r2, r0
+sbc_w2_hi:
+    mov     r0, r11                     // r11 = w2'
+    mov     r2, r3 ; sub r11, r3        // r3 = w1' = 1024 - w0' - w2'
+
+    mov     r8, r5
+    ldi:8   #3, r1
+sbc_bw_lp:
+    sth     r10, @r5
+    ldi:8   #2, r13 ; sth r3, @(r13, r5)
+    ldi:8   #4, r13 ; sth r11, @(r13, r5)
+    add     #6, r5
+    add2    #-1, r1 ; cmp #0, r1 ; bgt sbc_bw_lp
+    bra     sbc_ret
+
+sbc_color:
+    // r4 = src row ptr, r5 = dst row ptr, r6 = alpha_q8, r7 = row idx (0..2)
+    mov     r8, r5
+    ldi:8   #0, r7
+    ldi:20  #1024, r9
+    ldi:20  #4095, r10
+    ldi:32  #-4095, r11
+sbc_row:
+    // compute source row sum in r12
+    lduh    @r4, r12 ; extsh r12
+    ldi:8   #2, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; add r0, r12
+    ldi:8   #4, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; add r0, r12
+
+    ldi:8   #0, r1                      // r1 = col idx (0..2)
+sbc_col:
+    mov     r1, r13 ; lsl #1, r13
+    lduh    @(r13, r4), r0 ; extsh r0
+    ldi:8   #0, r2
+    cmp     r7, r1 ; bne sbc_id0
+    mov     r9, r2                      // diagonal id = 1024
+sbc_id0:
+    sub     r2, r0
+    mul     r6, r0 ; mov MDL, r0
+    ldi:8   #128, r3 ; add r3, r0 ; asr #8, r0
+    add     r2, r0
+    cmp     r10, r0 ; ble sbc_hi_ok ; mov r10, r0
+sbc_hi_ok:
+    cmp     r11, r0 ; bge sbc_lo_ok ; mov r11, r0
+sbc_lo_ok:
+    sth     r0, @(r13, r5)
+    add     #1, r1 ; cmp #3, r1 ; blt sbc_col
+
+    // if source row sum == 1024, recompute diagonal = clamp(1024 - off0 - off1) for exact neutral axis
+    cmp     r9, r12 ; bne sbc_row_next
+    lduh    @r5, r0 ; extsh r0
+    ldi:8   #2, r13 ; lduh @(r13, r5), r1 ; extsh r1
+    ldi:8   #4, r13 ; lduh @(r13, r5), r2 ; extsh r2
+    mov     r9, r3
+    cmp     #0, r7 ; beq sbc_d0
+    cmp     #1, r7 ; beq sbc_d1
+    sub     r0, r3 ; sub r1, r3 ; ldi:8 #4, r13 ; bra sbc_dclamp
+sbc_d0:
+    sub     r1, r3 ; sub r2, r3 ; ldi:8 #0, r13 ; bra sbc_dclamp
+sbc_d1:
+    sub     r0, r3 ; sub r2, r3 ; ldi:8 #2, r13
+sbc_dclamp:
+    cmp     r10, r3 ; ble sbc_dh_ok ; mov r10, r3
+sbc_dh_ok:
+    cmp     r11, r3 ; bge sbc_dl_ok ; mov r11, r3
+sbc_dl_ok:
+    sth     r3, @(r13, r5)
+
+sbc_row_next:
+    add     #6, r4
+    add     #6, r5
+    add     #1, r7 ; cmp #3, r7 ; blt sbc_row
+
+sbc_ret:
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ret
+
+// blend Q7 optical mono weights (14..18) toward BT.601 [38, 75, 15] (sum 128) into SCRATCH_MAT_TMP
+// in: r4 = VA_MONO_TABLE entry (2B header 0x0200 + 9x i16) -> out: r4 = SCRATCH_MAT_TMP (or unchanged if strength==0)
+.section str_blend_mono
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r0
+    cmp     #0, r0 ; beq sbm_noop
+    cmp     #10, r0 ; bls sbm_go
+sbm_noop:
+    ret
+sbm_go:
+    st      r6, @-r15
+    st      r7, @-r15
+    lsl     #1, r0
+    ldi:32  #VA_STR_ALPHA_Q8, r1
+    mov     r0, r13
+    lduh    @(r13, r1), r6              // r6 = alpha_q8
+    ldi:8   #128, r7                    // r7 = 128 (rounding + row sum)
+
+    ldi:8   #2, r13 ; lduh @(r13, r4), r0 ; extsh r0
+    ldi:8   #38, r1 ; sub r1, r0
+    mul     r6, r0 ; mov MDL, r0 ; add r7, r0 ; asr #8, r0 ; add r1, r0
+    cmp     #0, r0 ; bge sbm_w0_lo ; ldi:8 #0, r0
+sbm_w0_lo:
+    cmp     r7, r0 ; ble sbm_w0_hi ; mov r7, r0
+sbm_w0_hi:
+    mov     r0, r2                      // r2 = w0'
+
+    ldi:8   #6, r13 ; lduh @(r13, r4), r0 ; extsh r0
+    ldi:8   #15, r1 ; sub r1, r0
+    mul     r6, r0 ; mov MDL, r0 ; add r7, r0 ; asr #8, r0 ; add r1, r0
+    cmp     #0, r0 ; bge sbm_w2_lo ; ldi:8 #0, r0
+sbm_w2_lo:
+    mov     r7, r3 ; sub r2, r3         // r3 = 128 - w0'
+    cmp     r3, r0 ; ble sbm_w2_hi ; mov r3, r0
+sbm_w2_hi:
+    mov     r0, r5                      // r5 = w2'
+    sub     r5, r3                      // r3 = w1' = 128 - w0' - w2'
+
+    ldi:32  #SCRATCH_MAT_TMP, r4
+    ldi:20  #0x00200, r0 ; sth r0, @r4
+    mov     r4, r1 ; add #2, r1
+    ldi:8   #3, r0
+sbm_lp:
+    sth     r2, @r1
+    ldi:8   #2, r13 ; sth r3, @(r13, r1)
+    ldi:8   #4, r13 ; sth r5, @(r13, r1)
+    add     #6, r1
+    add2    #-1, r0 ; cmp #0, r0 ; bgt sbm_lp
+
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ret
+
+// blend 4096 B 1D tone LUT against stock baseline into SCRATCH_LUT1D_BUF when strength != 0
+// in: r4 = mode LUT ptr, r5 = packed_cm (9..198) -> out: r4 = blended or original LUT ptr
+.section str_blend_lut1d
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r0
+    cmp     #0, r0 ; beq sbl_ret
+    cmp     #10, r0 ; bhi sbl_ret
+    ldi:8   #19, r1 ; cmp r1, r5 ; blt sbl_ret
+    ldi:8   #190, r1 ; cmp r1, r5 ; ble sbl_ok
+    ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; blt sbl_ret
+    // DuoTone (+1..+5, r0<=5): keep palette luma curve at 1.0x (only boost chroma) so dark/bright palettes stay in-gamut
+    ldi:8   #PACKED_DUOTONE0, r1 ; cmp r1, r5 ; blt sbl_ok
+    cmp     #5, r0 ; ble sbl_ret
+sbl_ok:
+
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+
+    lsl     #1, r0
+    ldi:32  #VA_STR_ALPHA_Q8, r1
+    mov     r0, r13
+    lduh    @(r13, r1), r6              // r6 = alpha_q8
+
+    // pick baseline LUT: B&W 151..190 or DuoTone 223..230 -> 0x552C94, AdobeRGB -> VA_ARGB_STD_LUT, sRGB -> 0x54CC94
+    ldi:8   #PACKED_DUOTONE0, r1 ; cmp r1, r5 ; bge sbl_bw
+    ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; bge sbl_col
+    ldi:8   #151, r1 ; cmp r1, r5 ; bge sbl_bw
+sbl_col:
+    ldi:32  #SYM_COLORSPACE_RAM, r1 ; ld @r1, r1
+    cmp     #2, r1 ; beq sbl_argb
+    ldi:32  #0x0054CC94, r7 ; bra sbl_go
+sbl_argb:
+    ldi:32  #VA_ARGB_STD_LUT, r7 ; bra sbl_go
+sbl_bw:
+    ldi:32  #0x00552C94, r7
+
+sbl_go:
+    st      r11, @-r15
+    ldi:32  #SCRATCH_LUT1D_BUF, r8
+    ldi:32  #VA_CLAMP_CENTER, r9
+    ldi:8   #128, r10
+    ldi:8   #0, r11                     // prev output (enforces non-decreasing monotonicity)
+    ldi:8   #0, r12
+    ldi:20  #4096, r5
+sbl_lp:
+    mov     r12, r13
+    ldub    @(r13, r4), r0              // mode[i]
+    ldub    @(r13, r7), r1              // base[i]
+    sub     r1, r0
+    mul     r6, r0 ; mov MDL, r0
+    add     r10, r0 ; asr #8, r0
+    add     r1, r0
+    mov     r0, r13 ; ldub @(r13, r9), r0
+    cmp     r11, r0 ; bge sbl_mono
+    mov     r11, r0
+sbl_mono:
+    mov     r0, r11
+    mov     r12, r13 ; stb r0, @(r13, r8)
+    add     #1, r12
+    cmp     r5, r12 ; blt sbl_lp
+
+    mov     r8, r4
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+sbl_ret:
+    ret
+
+// scale 12-sector MCAS off-diagonals in-place (stack buf + 0x46, stride 0x1E) and recompute diags = 1024 - o0 - o1
+// in: r4 = 430 B MCAS stack buffer -> preserves r8..r11, r14, r15, RP
+.section str_blend_mcas
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r0
+    cmp     #0, r0 ; beq sbmcas_early
+    cmp     #10, r0 ; bls sbmcas_go
+sbmcas_early:
+    ret
+sbmcas_go:
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+
+    lsl     #1, r0
+    ldi:32  #VA_STR_ALPHA_Q8, r1
+    mov     r0, r13
+    lduh    @(r13, r1), r6              // r6 = alpha_q8
+    ldi:20  #1024, r7
+    ldi:32  #-1024, r8
+    ldi:8   #128, r9
+    ldi:8   #0x46, r0 ; add r0, r4      // r4 -> sector 0 MCK[0]
+    ldi:8   #12, r5                     // 12 sectors
+
+sbmcas_sec:
+    // row 0: off @ +2, +4 -> diag @ +0
+    ldi:8   #2, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble m0a_hi ; mov r7, r0
+m0a_hi:
+    cmp     r8, r0 ; bge m0a_lo ; mov r8, r0
+m0a_lo:
+    sth     r0, @(r13, r4) ; mov r0, r2
+
+    ldi:8   #4, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble m0b_hi ; mov r7, r0
+m0b_hi:
+    cmp     r8, r0 ; bge m0b_lo ; mov r8, r0
+m0b_lo:
+    sth     r0, @(r13, r4)
+    mov     r7, r1 ; sub r2, r1 ; sub r0, r1 ; sth r1, @r4
+
+    // row 1: off @ +6, +10 -> diag @ +8
+    ldi:8   #6, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble m1a_hi ; mov r7, r0
+m1a_hi:
+    cmp     r8, r0 ; bge m1a_lo ; mov r8, r0
+m1a_lo:
+    sth     r0, @(r13, r4) ; mov r0, r2
+
+    ldi:8   #10, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble m1b_hi ; mov r7, r0
+m1b_hi:
+    cmp     r8, r0 ; bge m1b_lo ; mov r8, r0
+m1b_lo:
+    sth     r0, @(r13, r4)
+    mov     r7, r1 ; sub r2, r1 ; sub r0, r1 ; ldi:8 #8, r13 ; sth r1, @(r13, r4)
+
+    // row 2: off @ +12, +14 -> diag @ +16
+    ldi:8   #12, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble m2a_hi ; mov r7, r0
+m2a_hi:
+    cmp     r8, r0 ; bge m2a_lo ; mov r8, r0
+m2a_lo:
+    sth     r0, @(r13, r4) ; mov r0, r2
+
+    ldi:8   #14, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble m2b_hi ; mov r7, r0
+m2b_hi:
+    cmp     r8, r0 ; bge m2b_lo ; mov r8, r0
+m2b_lo:
+    sth     r0, @(r13, r4)
+    mov     r7, r1 ; sub r2, r1 ; sub r0, r1 ; ldi:8 #16, r13 ; sth r1, @(r13, r4)
+
+    ldi:8   #0x1E, r0 ; add r0, r4
+    add2    #-1, r5 ; cmp #0, r5 ; bgt sbmcas_sec
+
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+sbmcas_ret:
+    ret
+
+// expand 17x9x9 3D LUT into SCRATCH_SAK_VERTS (scaling deltas around 128 when strength != 0)
+// in: r4 = lut3d_va -> updates SCRATCH_SAK_CACHE, SCRATCH_SAK_VERTS, SCRATCH_SAK_MAGIC, SCRATCH_SAK_STR
+// preserves r8..r11, r14, r15, RP
+.section str_sak_expand
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r7
+    cmp     #10, r7 ; bls sse_str_ok
+    ldi:8   #0, r7
+sse_str_ok:
+    ldi:32  #SCRATCH_SAK_MAGIC, r8
+    ldi:32  #0x53414B32, r1
+    ld      @r8, r2 ; cmp r1, r2 ; bne sse_clear
+    // SDRAM lut3d ptr (>= 0x80000000, signed < 0) is mutable SD LUT and always invalidates cache
+    cmp     #0, r4 ; blt sse_clear
+    ldi:8   #4, r13 ; ld @(r13, r8), r2 ; cmp r4, r2 ; bne sse_clear
+    ldi:32  #SCRATCH_SAK_STR, r0 ; ld @r0, r2 ; cmp r7, r2 ; beq sse_done
+
+sse_clear:
+    ldi:8   #0, r2
+    ldi:32  #SCRATCH_SAK_CACHE, r9
+    ldi:20  #1024, r10
+    ldi:8   #8, r13
+    ldi:8   #16, r3
+sse_clr_lp:
+    st      r2, @r9 ; st r2, @(r13, r9) ; add r3, r9
+    st      r2, @r9 ; st r2, @(r13, r9) ; add r3, r9
+    add2    #-1, r10 ; cmp #0, r10 ; bgt sse_clr_lp
+
+    mov     r4, r11                     // save original lut3d_va
+    ldi:32  #SCRATCH_SAK_VERTS, r9
+    ldi:20  #1377, r10
+    cmp     #0, r7 ; bne sse_scaled
+
+    ldi:8   #4, r13
+sse_raw_lp:
+    ldub    @r4, r5 ; add #1, r4 ; lsl2 #16, r5
+    ldub    @r4, r6 ; add #1, r4 ; or r6, r5 ; st r5, @r9
+    ldub    @r4, r6 ; add #1, r4 ; st r6, @(r13, r9)
+    add     #8, r9 ; add2 #-1, r10 ; bne sse_raw_lp
+    bra     sse_commit
+
+sse_scaled:
+    mov     r7, r0 ; lsl #1, r0
+    ldi:32  #VA_STR_ALPHA_Q8, r2 ; mov r0, r13 ; lduh @(r13, r2), r6
+    ldi:32  #VA_CLAMP_CENTER, r3
+    ldi:8   #128, r2
+sse_sc_lp:
+    // Y delta byte
+    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mul r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
+    mov     r0, r13 ; ldub @(r13, r3), r5 ; lsl2 #16, r5
+    // Cb delta byte
+    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mul r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
+    mov     r0, r13 ; ldub @(r13, r3), r0 ; or r0, r5 ; st r5, @r9
+    // Cr delta byte
+    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mul r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
+    mov     r0, r13 ; ldub @(r13, r3), r0
+    ldi:8   #4, r13 ; st r0, @(r13, r9)
+    add     #8, r9 ; add2 #-1, r10 ; bne sse_sc_lp
+
+sse_commit:
+    st      r1, @r8
+    ldi:8   #4, r13 ; st r11, @(r13, r8)
+    ldi:32  #SCRATCH_SAK_STR, r0 ; st r7, @r0
+
+sse_done:
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ret
+
+// scale 256 x (i8 dCb, i8 dCr) B&W toner pairs into SCRATCH_TONER_BUF when strength != 0
+// in: r4 = src toner VA -> out: r0 = SCRATCH_TONER_BUF (or original r4 if strength == 0)
+.section str_blend_toner
+    mov     r4, r0
+    ldi:32  #SCRATCH_STRENGTH, r1
+    ld      @r1, r1
+    cmp     #0, r1 ; beq sbt_ret
+    cmp     #10, r1 ; bhi sbt_ret
+
+    st      r6, @-r15
+    st      r7, @-r15
+    lsl     #1, r1
+    ldi:32  #VA_STR_ALPHA_Q8, r2 ; mov r1, r13 ; lduh @(r13, r2), r6
+    ldi:32  #SCRATCH_TONER_BUF, r7
+    ldi:8   #128, r3
+    ldi:8   #127, r5
+    ldi:32  #-127, r12
+    ldi:20  #512, r13
+sbt_lp:
+    add2    #-1, r13
+    ldub    @(r13, r4), r0 ; extsb r0
+    mul     r6, r0 ; mov MDL, r0 ; add r3, r0 ; asr #8, r0
+    cmp     r5, r0 ; ble sbt_hi ; mov r5, r0
+sbt_hi:
+    cmp     r12, r0 ; bge sbt_lo ; mov r12, r0
+sbt_lo:
+    stb     r0, @(r13, r7)
+    cmp     #0, r13 ; bgt sbt_lp
+
+    mov     r7, r0
+    ld      @r15+, r7
+    ld      @r15+, r6
+sbt_ret:
+    ret
+
+// scale stock Sepia (cm==1) chroma offset around 128 across active JobCtx ROI when strength != 0
+// in: r4 = &JobCtx -> preserves r8..r11, r14, r15, RP
+.section str_sepia_scale
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r0
+    cmp     #0, r0 ; beq sss_ret
+    cmp     #10, r0 ; bhi sss_ret
+
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+
+    lsl     #1, r0
+    ldi:32  #VA_STR_ALPHA_Q8, r1 ; mov r0, r13 ; lduh @(r13, r1), r6
+
+    // build 256 B chroma scale LUT in SCRATCH_BLUR_LINE: lut[c] = clamp(128 + ((alpha*(c-128)+128)>>8))
+    ldi:32  #SCRATCH_BLUR_LINE, r7
+    ldi:32  #VA_CLAMP_CENTER, r8
+    ldi:8   #128, r3
+    ldi:20  #256, r12
+sss_lut:
+    add2    #-1, r12
+    mov     r12, r0 ; sub r3, r0
+    mul     r6, r0 ; mov MDL, r0 ; add r3, r0 ; asr #8, r0 ; add r3, r0
+    mov     r0, r13 ; ldub @(r13, r8), r0
+    mov     r12, r13 ; stb r0, @(r13, r7)
+    cmp     #0, r12 ; bgt sss_lut
+
+    // r8 = Cb row, r9 = Cr row, r10 = c_str, r11 = H, r6 = W/2
+    ldi:8   #4, r13  ; ld @(r13, r4), r8
+    ldi:8   #8, r13  ; ld @(r13, r4), r9
+    ldi:8   #12, r13 ; ld @(r13, r4), r6 ; lsr #1, r6
+    cmp     #0, r6 ; ble sss_done
+    ldi:8   #16, r13 ; ld @(r13, r4), r11
+    cmp     #0, r11 ; ble sss_done
+    ldi:8   #24, r13 ; ld @(r13, r4), r10
+
+sss_row:
+    mov     r8, r2
+    mov     r9, r3
+    mov     r6, r5
+sss_col:
+    ldub    @r2, r13 ; ldub @(r13, r7), r0 ; stb r0, @r2 ; add #1, r2
+    ldub    @r3, r13 ; ldub @(r13, r7), r0 ; stb r0, @r3 ; add #1, r3
+    add2    #-1, r5 ; cmp #0, r5 ; bgt sss_col
+    add     r10, r8 ; add r10, r9
+    add2    #-1, r11 ; cmp #0, r11 ; bgt sss_row
+
+sss_done:
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+sss_ret:
+    ret
+
+// configure JobCtx lut (+36) or toner (+40) for FP/BF modes 220..=230
+// in: r4 = packed_cm (220..=230), r5 = &JobCtx, r6 = fx, r7 = cs -> preserves r5..r11, r14, r15, RP
+.section str_fp_spatial
+    st      r5, @-r15
+    st      RP, @-r15
+    ldi:8   #PACKED_DUOTONE0, r0 ; cmp r0, r4 ; bge sfps_duo
+    ldi:8   #221, r0 ; cmp r0, r4 ; bgt sfps_ret
+    ldi:8   #1, r0 ; and r6, r0 ; beq sfps_ret
+    mov     r4, r0 ; ldi:8 #PACKED_FP0, r1 ; sub r1, r0
+    ldi:20  #LUT3D_STRIDE, r1 ; mul r1, r0 ; mov MDL, r0
+    cmp     #2, r7 ; beq sfps_argb
+    ldi:32  #VA_FP_LUT3D_SRGB, r1 ; bra sfps_l3
+sfps_argb:
+    ldi:32  #VA_FP_LUT3D_ARGB, r1
+sfps_l3:
+    add     r1, r0
+    ldi:8   #36, r13 ; st r0, @(r13, r5)
+    bra     sfps_ret
+sfps_duo:
+    mov     r4, r0 ; ldi:8 #PACKED_DUOTONE0, r1 ; sub r1, r0
+    lsl     #9, r0 ; ldi:32 #VA_FP_TONER, r1 ; add r1, r0
+    mov     r0, r4
+    ldi:32  #VA_STR_BLEND_TONER, r12 ; call @r12
+    ld      @(r15, #4), r5
+    ldi:8   #40, r13 ; st r0, @(r13, r5)
+sfps_ret:
+    ld      @r15+, RP
+    ld      @r15+, r5
+    ret

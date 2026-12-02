@@ -3,8 +3,8 @@
 #include "catalog.h"
 
 static uint32_t film_paper(const struct film_info *f) {
-    static const uint32_t slot[] = { 0, NV_COLOR_PAPER, NV_BW_PAPER, NV_LUT_SLOT };
-    if (f->paper_cls - 1u >= 3u) return 0;
+    static const uint32_t slot[] = { 0, NV_COLOR_PAPER, NV_BW_PAPER, NV_LUT_SLOT, NV_DUOTONE_PAL };
+    if (f->paper_cls - 1u >= 4u) return 0;
     uint32_t p = REG8(slot[f->paper_cls]);
     return (p - 1u < 8u) ? p - 1u : (f->auto_paper & 7u);
 }
@@ -238,6 +238,7 @@ uint32_t pb_film_cm(const char *s) {
 NV_SETTING(color_paper, NV_COLOR_PAPER, 10u, stock_lv_refresh())
 NV_SETTING(bw_paper, NV_BW_PAPER, 10u, stock_lv_refresh())
 NV_SETTING(lut_slot, NV_LUT_SLOT, 8u, (void)0)
+NV_SETTING(duotone_pal, NV_DUOTONE_PAL, 8u, stock_lv_refresh())
 NV_SETTING(engine, NV_ENGINE, 1u, (void)0)
 NV_SETTING(grain, NV_GRAIN, 4u, (void)0)
 NV_SETTING(halation, NV_HALATION, 4u, (void)0)
@@ -247,6 +248,7 @@ NV_SETTING(peakcol, NV_PEAKCOL, 3u, (void)0)
 NV_SETTING(peaksens, NV_PEAKSENS, 3u, (void)0)
 NV_SETTING(zebralvl, NV_ZEBRALVL, 3u, (void)0)
 NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
+NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
 
 uint32_t nv_get_none(void) { return 0; }
 void nv_set_none(uint32_t v) { (void)v; }
@@ -258,7 +260,7 @@ static uint32_t paper_cls(void) {
 
 uint32_t paper_auto_off(void) {
     const struct film_info *f = film_of(stock_get_cm());
-    if (!f || f->paper_cls - 1u >= 3u) return 0u;
+    if (!f || f->paper_cls - 1u >= 4u) return 0u;
     return 1u + ((uint32_t)(f->paper_cls - 1u) << 3) + (f->auto_paper & 7u);
 }
 
@@ -417,7 +419,7 @@ static MCAS_TEXT uint32_t qs_slot_menu_id(uint32_t page, uint32_t slot) {
 
 static uint32_t qs_is_preview_item(uint32_t id) {
     return id == 0x06u || id == 0x09u || id == 0x0Au || id == 0x0Bu ||
-           id == 0x0Cu || id == M_MENU_GRID || id == MENU_PAPER;
+           id == 0x0Cu || id == M_MENU_GRID || id == MENU_PAPER || id == MENU_CM_EFFECT;
 }
 
 static MCAS_TEXT const struct icon *qs_slot_icon(uint32_t page, uint32_t slot) {

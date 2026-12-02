@@ -4,15 +4,16 @@ use std::fmt::Write;
 
 use dp2m_emu::stock::{
     MENU_ENGINE, MENU_FILL, MENU_FILM_PAGE, MENU_GRAIN, MENU_HALATION, MENU_MINSHUTTER,
-    MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_QS_COPY, MENU_SAVED_CROP,
-    MENU_ZEBRALVL,
+    MENU_CM_EFFECT, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_QS_COPY,
+    MENU_SAVED_CROP, MENU_ZEBRALVL,
 };
 
 use crate::catalog::{
-    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BW0, PACKED_BW_FLAT0, PACKED_MAX,
-    PACKED_NEG0, PACKED_NEG_FLAT0,
+    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0,
+    PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
 };
 use crate::config::Config;
+use crate::fp_profiles::fp_profiles;
 use crate::pack::{
     build_flat_neg_cmcm, build_flat_neg_lut_srgb, bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots, pack_lv_mcas_q7,
     FilmPack,
@@ -181,8 +182,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         min50[3] = SID_ISO50 << 16;
         min50[4] = 1;
         for (name, sec, stock, va, pool) in [
-            ("iso_min_1ev", ".menu.iso_min_1ev", &min_1ev, sm.iso_min_1ev, sm.iso_min_pool),
-            ("iso_min_3ev", ".menu.iso_min_3ev", &min_3ev, sm.iso_min_3ev, sm.iso_min_pool + 4),
+            ("iso_min_1ev", ".lv_text.menu.iso_min_1ev", &min_1ev, sm.iso_min_1ev, sm.iso_min_pool),
+            ("iso_min_3ev", ".applet.menu.iso_min_3ev", &min_3ev, sm.iso_min_3ev, sm.iso_min_pool + 4),
         ] {
             let mut rows: Vec<Row> = stock.iter().copied().map(Row::stock).collect();
             rows.insert(0, Row::stock(min50));
@@ -191,23 +192,24 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         }
     }
 
-    // paper menus by class: none / color / bw / lut; titles are contiguous so the UI picks `title0 + class`
+    // paper menus by class: none / color / bw / lut / duotone; titles are contiguous so the UI picks `title0 + class`
     let paper_title = st.add("Print Paper");
-    for t in ["Print Paper", "Darkroom Paper", "LUT Slot"] {
+    for t in ["Print Paper", "Darkroom Paper", "LUT Slot", "DuoTone Palette"] {
         st.add(t);
     }
-    // paper auto labels: fallback at paper_auto, then contiguous 8 color + 8 bw + 8 lut ("Auto: <Paper>")
+    // paper auto labels: fallback at paper_auto, then contiguous 8 color + 8 bw + 8 lut + 8 duotone ("Auto: <Paper>")
     let paper_auto = st.add("Paper Auto");
-    for papers in [catalog::COLOR_PAPERS, catalog::BW_PAPERS, catalog::LUT_SLOTS] {
+    for papers in [catalog::COLOR_PAPERS, catalog::BW_PAPERS, catalog::LUT_SLOTS, catalog::DUOTONE_PALETTES] {
         for p in papers {
             st.add(&format!("Auto: {}", p.label));
         }
     }
-    let paper_sets: [(Option<&[Paper]>, &str); 4] = [
+    let paper_sets: [(Option<&[Paper]>, &str); 5] = [
         (None, "none"),
         (Some(catalog::COLOR_PAPERS), "color_paper"),
         (Some(catalog::BW_PAPERS), "bw_paper"),
         (Some(catalog::LUT_SLOTS), "lut_slot"),
+        (Some(catalog::DUOTONE_PALETTES), "duotone_pal"),
     ];
     let sid_flat_scan = st.intern("Flat Scan");
     let sid_raw_neg = st.intern("Raw Negative");
@@ -221,7 +223,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         for (k, p) in papers.unwrap_or(&[]).iter().enumerate() {
             rows.push(value_row(st.add(p.label), k as u32 + 1, get, set));
         }
-        menus.push((MENU_PAPER_CLS0 + cls as u32, ".data.menu", rows));
+        let sec = if cls == 4 { ".applet.menu" } else { ".data.menu" };
+        menus.push((MENU_PAPER_CLS0 + cls as u32, sec, rows));
     }
 
     let mut setting = |id: u32, nv: &'static str, labels: &[u32]| {
@@ -257,6 +260,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_peaksens = st.add("Peaking Level");
     let t_zebralvl = st.add("Zebra Level");
     setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
+    let t_cm_effect = st.add("Color Effect");
+    let eff_rows: Vec<Row> = [
+        ("-5", 10u32), ("-4", 9), ("-3", 8), ("-2", 7), ("-1", 6), ("0", 0),
+        ("+1", 1), ("+2", 2), ("+3", 3), ("+4", 4), ("+5", 5),
+    ]
+    .into_iter()
+    .map(|(lbl, val)| value_row(st.intern(lbl), val, Fp::Sym(nv_get("cm_effect")), Fp::Sym(nv_set("cm_effect"))))
+    .collect();
+    menus.push((MENU_CM_EFFECT, ".lv_mcas.menu", eff_rows));
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
@@ -265,8 +277,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ".data.menu",
         vec![
             Row::page(0x09, SID_COLOR_MODE),
+            Row::page(MENU_CM_EFFECT, t_cm_effect),
             Row::page(MENU_PAPER, paper_title),
-            Row::page(MENU_ENGINE, t_engine),
             Row::page(MENU_GRAIN, t_grain),
             Row::page(MENU_HALATION, t_halation),
             Row::page(MENU_FILL, t_fill),
@@ -274,6 +286,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     ));
 
     let qs_items = [
+        (MENU_CM_EFFECT, t_cm_effect, t_cm_effect),
         (MENU_PAPER, paper_title, paper_title),
         (MENU_ENGINE, t_engine, t_engine),
         (MENU_GRAIN, t_grain, t_grain),
@@ -285,7 +298,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
         let pair: Option<(&str, &str)> = match menu_id {
             id if id == MENU_PAPER_CLS0 => Some(("Paper Off", "Off")),
-            id if (MENU_PAPER_CLS0 + 1..=MENU_PAPER_CLS0 + 3).contains(&id) => match val {
+            id if (MENU_PAPER_CLS0 + 1..=MENU_PAPER_CLS0 + 4).contains(&id) => match val {
                 0 => return (paper_auto - SID0, st.intern("Auto") - SID0),
                 9 => Some(("Flat Scan", "Flat")),
                 10 => Some(("Raw Neg", "Neg")),
@@ -318,6 +331,20 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 2 => ("Fill +1.0", "+1.0"),
                 3 => ("Fill -0.5", "-0.5"),
                 other => panic!("unexpected MENU_FILL value {other}"),
+            }),
+            MENU_CM_EFFECT => Some(match val {
+                10 => ("Eff -5", "-5"),
+                9 => ("Eff -4", "-4"),
+                8 => ("Eff -3", "-3"),
+                7 => ("Eff -2", "-2"),
+                6 => ("Eff -1", "-1"),
+                0 => ("Eff 0", "0"),
+                1 => ("Eff +1", "+1"),
+                2 => ("Eff +2", "+2"),
+                3 => ("Eff +3", "+3"),
+                4 => ("Eff +4", "+4"),
+                5 => ("Eff +5", "+5"),
+                other => panic!("unexpected MENU_CM_EFFECT value {other}"),
             }),
             MENU_SAVED_CROP => Some(match val {
                 0 => ("Mask Off", "Off"),
@@ -356,7 +383,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     };
     let qs_copies: Vec<_> = menus
         .iter()
-        .filter(|(id, ..)| qs_items.iter().any(|q| q.0 == *id) || (MENU_PAPER_CLS0..MENU_PAPER_CLS0 + 4).contains(id))
+        .filter(|(id, ..)| qs_items.iter().any(|q| q.0 == *id) || (MENU_PAPER_CLS0..MENU_PAPER_CLS0 + 5).contains(id))
         .map(|(id, _, rows)| {
             let rows = rows
                 .iter()
@@ -365,7 +392,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                     Row { w: [r.w[0], 0x0100_0000 | (ICON_LABEL_L + tile_si), ICON_LABEL_S + strip_si, r.w[3], r.w[4]], ..*r }
                 })
                 .collect();
-            (id | MENU_QS_COPY, ".data.menu", rows)
+            let sec = if *id == MENU_CM_EFFECT {
+                ".lv_mcas.menu"
+            } else if *id == MENU_PAPER_CLS0 + 4 || *id == MENU_SAVED_CROP {
+                ".applet.menu"
+            } else {
+                ".data.menu"
+            };
+            (id | MENU_QS_COPY, sec, rows)
         })
         .collect();
     menus.extend(qs_copies);
@@ -406,6 +440,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ".data.menu",
         page(sm.setup_p1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
     ));
+    menus.push((0x15, ".menu.setup_p2", page(sm.setup_p2, u32::MAX, &[Row::page(MENU_ENGINE, t_engine)])?));
     let doom_entry = cfg.m6m.doom;
     let mut setup_p4_add = vec![
         Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
@@ -464,6 +499,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_PAPER", MENU_PAPER),
         ("MENU_PAPER_CLS0", MENU_PAPER_CLS0),
         ("MENU_FILM_PAGE", MENU_FILM_PAGE),
+        ("MENU_CM_EFFECT", MENU_CM_EFFECT),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
@@ -479,6 +515,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PACKED_BW0", PACKED_BW0 as u32),
         ("PACKED_NEG_FLAT0", PACKED_NEG_FLAT0 as u32),
         ("PACKED_BW_FLAT0", PACKED_BW_FLAT0 as u32),
+        ("PACKED_FP0", PACKED_FP0 as u32),
+        ("PACKED_DUOTONE0", PACKED_DUOTONE0 as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
         ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
@@ -494,7 +532,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    for nv in ["color_paper", "bw_paper", "lut_slot", "engine", "grain", "halation", "fill", "minshutter", "peakcol", "peaksens", "zebralvl", "saved_crop", "none"] {
+    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -533,11 +571,18 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     writeln!(c, "}};").unwrap();
 
-    writeln!(c, "\nconst int8_t dp2m_bw_tint[8][2] __attribute__((section(\".lv\"))) = {{").unwrap();
+    writeln!(c, "\nconst int8_t dp2m_bw_tint[16][2] __attribute__((section(\".lv\"))) = {{").unwrap();
     for (p, t) in bw_tints.iter().enumerate() {
-        writeln!(c, "    {{ {}, {} }}, /* bw paper {} */", t[0], t[1], p).unwrap();
+        writeln!(c, "    {{ {}, {} }}, /* tint {} */", t[0], t[1], p).unwrap();
     }
     writeln!(c, "}};").unwrap();
+
+    const STD_KNOT_XS: [usize; 18] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 320, 384, 512, 640, 768, 896, 1023];
+    let stock_lv_g = super::read(s3, sm.lv_gamma, 1024);
+    let std_knots: [u8; 18] = STD_KNOT_XS.map(|x| stock_lv_g[x]);
+    c.push_str("\nconst uint8_t dp2m_lv_std_knots[18] __attribute__((section(\".lv_mcas.stdk\"))) = { ");
+    write_csv(&mut c, &std_knots);
+    writeln!(c, " }};").unwrap();
 
     writeln!(c, "\nconst int8_t dp2m_lv_mcas[{}][72] __attribute__((section(\".lv_mcas\"))) = {{", mcas.len()).unwrap();
     for (i, q) in mcas.iter().enumerate() {
@@ -563,7 +608,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let mut map = String::from("\nconst struct menu_map dp2m_menus[] = {\n");
     for (id, section, rows) in &menus {
         let name = if *id == 0 {
-            section.trim_start_matches(".menu.").trim_start_matches(".data.").to_owned()
+            section
+                .trim_start_matches(".lv_text.menu.")
+                .trim_start_matches(".applet.menu.")
+                .trim_start_matches(".menu.")
+                .trim_start_matches(".data.")
+                .to_owned()
         } else {
             format!("{id:x}")
         };
@@ -610,6 +660,7 @@ fn nv_get(nv: &str) -> &'static str {
         "color_paper" => "nv_get_color_paper",
         "bw_paper" => "nv_get_bw_paper",
         "lut_slot" => "nv_get_lut_slot",
+        "duotone_pal" => "nv_get_duotone_pal",
         "engine" => "nv_get_engine",
         "grain" => "nv_get_grain",
         "halation" => "nv_get_halation",
@@ -619,6 +670,7 @@ fn nv_get(nv: &str) -> &'static str {
         "peaksens" => "nv_get_peaksens",
         "zebralvl" => "nv_get_zebralvl",
         "saved_crop" => "nv_get_saved_crop",
+        "cm_effect" => "nv_get_cm_effect",
         "none" => "nv_get_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -629,6 +681,7 @@ fn nv_set(nv: &str) -> &'static str {
         "color_paper" => "nv_set_color_paper",
         "bw_paper" => "nv_set_bw_paper",
         "lut_slot" => "nv_set_lut_slot",
+        "duotone_pal" => "nv_set_duotone_pal",
         "engine" => "nv_set_engine",
         "grain" => "nv_set_grain",
         "halation" => "nv_set_halation",
@@ -638,6 +691,7 @@ fn nv_set(nv: &str) -> &'static str {
         "peaksens" => "nv_set_peaksens",
         "zebralvl" => "nv_set_zebralvl",
         "saved_crop" => "nv_set_saved_crop",
+        "cm_effect" => "nv_set_cm_effect",
         "none" => "nv_set_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -654,6 +708,7 @@ fn film_infos(pack: &FilmPack, cfg: &Config) -> Vec<[u8; 4]> {
                 FilmKind::Negative => 1,
                 FilmKind::BwSilver => 2,
                 FilmKind::SdLut => 3,
+                FilmKind::Duotone => 4,
                 _ => 0,
             };
             let (off_base, default) = if f.kind == FilmKind::Negative {
@@ -673,7 +728,7 @@ type Look = ([i16; 9], [u8; 18], u8, u8);
 struct LvLooks {
     looks: Vec<Look>,
     mcas: Vec<[i8; 72]>,
-    bw_tints: [[i8; 2]; 8],
+    bw_tints: [[i8; 2]; 16],
 }
 
 const LV_CMCM: u8 = 1;
@@ -682,9 +737,10 @@ const LV_KNOTS: u8 = 4;
 const LV_MCAS: u8 = 8;
 const LV_TINT: u8 = 16;
 
-/// One look per packed mode 9..=198, plus quantized 12-sector MCAS and B&W paper tints.
+/// One look per packed mode 9..=230, plus quantized 12-sector MCAS and B&W/DuoTone tints.
 fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, String> {
     let stock_lv = super::read(s3, lv_gamma_va, 1024);
+    let fp = fp_profiles();
     let with = |cmcm: &[i16; 9], curve: &[u8; 4096], extra_flags: u8, aux: u8| -> Look {
         let (m, g) = norm_lv_cmcm(cmcm);
         (m, pack_lv_18_knots(curve, stock_lv, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
@@ -692,14 +748,18 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
     let mut out: Vec<Look> = vec![([0; 9], [0; 18], 0, 0); (PACKED_MAX - FILM_MODE0 + 1) as usize];
     let at = |p: u8| (p - FILM_MODE0) as usize;
 
-    let mut mcas: Vec<[i8; 72]> = Vec::with_capacity(1 + pack.color_recipes.len());
+    let mut mcas: Vec<[i8; 72]> = Vec::with_capacity(1 + pack.color_recipes.len() + 2);
     mcas.push(pack_lv_mcas_q7(&pack.dp2q_to_mcas));
     for r in &pack.color_recipes {
         mcas.push(pack_lv_mcas_q7(&r.mck_srgb_q10));
     }
+    let fp_mcas_base = mcas.len() as u8;
+    for c in &fp.color[..2] {
+        mcas.push(pack_lv_mcas_q7(c.mck_srgb_q10.as_ref().unwrap()));
+    }
 
-    let mut bw_tints = [[0i8; 2]; 8];
-    for (p, slot) in bw_tints.iter_mut().enumerate() {
+    let mut bw_tints = [[0i8; 2]; 16];
+    for (p, slot) in bw_tints[..8].iter_mut().enumerate() {
         let base = &pack.bw_recipes[p].toner_cb_cr;
         for k in 1..5usize {
             if pack.bw_recipes[k * 8 + p].toner_cb_cr != *base {
@@ -707,6 +767,9 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
             }
         }
         *slot = bw_paper_tint(base);
+    }
+    for (k, d) in fp.duotone.iter().enumerate() {
+        bw_tints[8 + k] = bw_paper_tint(&d.toner_cb_cr);
     }
 
     for (i, m) in pack.dp2q_cmcm_4.iter().enumerate() {
@@ -753,6 +816,21 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
         let r = &pack.bw_recipes[k * 8];
         out[at(catalog::packed_flat_mode(fi).unwrap())] = with(&r.cmcm_q10, &flat_lut, 0, 0);
     }
+    // Sigma fp & BF color looks (220..=222) and DuoTone palettes (223..=230)
+    for (k, c) in fp.color.iter().enumerate() {
+        let (extra, aux) = if c.mck_srgb_q10.is_some() {
+            (LV_MCAS, fp_mcas_base + k as u8)
+        } else {
+            (0, 0)
+        };
+        out[at(PACKED_FP0 + k as u8)] = with(&c.cmcm_q10, &c.lut_srgb_raw, extra, aux);
+    }
+    for (k, d) in fp.duotone.iter().enumerate() {
+        let ti = 8 + k;
+        let has_tint = bw_tints[ti][0] != 0 || bw_tints[ti][1] != 0;
+        let extra = if has_tint { LV_TINT } else { 0 };
+        out[at(PACKED_DUOTONE0 + k as u8)] = with(&d.cmcm_q10, &d.lut_srgb_raw, extra, if has_tint { ti as u8 } else { 0 });
+    }
     for (i, l) in out.iter().enumerate() {
         if l.2 & LV_KNOTS != 0 && !l.1.windows(2).all(|w| w[0] <= w[1]) {
             return Err(format!("non-monotonic LV knots for packed mode {}", i + FILM_MODE0 as usize));
@@ -791,16 +869,16 @@ mod tests {
         let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
-        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 36 films");
-        assert!(gen_all.stats.contains("films=36/36 grids=11/11"), "stats={}", gen_all.stats);
+        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 40 films");
+        assert!(gen_all.stats.contains("films=40/40 grids=11/11"), "stats={}", gen_all.stats);
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
         let gen_rust_default = generate(s3, spec, &pack, &Config::default()).expect("codegen Rust fallback");
         assert_eq!(menu_values(&gen_rust_default.source, "m_9"), all_values);
-        let work = std::env::temp_dir().join(format!("dp2m-m6m36-{}", std::process::id()));
+        let work = std::env::temp_dir().join(format!("dp2m-m6m40-{}", std::process::id()));
         let c78 = super::super::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg_all)
-            .expect("link all 36 films + 11 grids within M6M payload regions");
+            .expect("link all 40 films + 11 grids within M6M payload regions");
         assert_eq!(c78.len(), super::super::C78_LEN);
         let _ = std::fs::remove_dir_all(&work);
 
@@ -810,7 +888,7 @@ mod tests {
               :m6m {:grids {:peaking false :zebras false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=34/36 grids=9/11"), "stats={}", gen_sub.stats);
+        assert!(gen_sub.stats.contains("films=38/40 grids=9/11"), "stats={}", gen_sub.stats);
         all_values.retain(|v| !matches!(v, 17 | 43));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");

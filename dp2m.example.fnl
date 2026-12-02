@@ -1,7 +1,7 @@
 ;; copy to `dp2m.fnl` to override (falls back to this file if absent)
 ;; evaluated by embedded LuaJIT + Fennel; the `dp2m` global exposes the catalog:
-;;   dp2m.films  [{:slug :label :kind}]  kinds: quattro mono reversal negative bw sd-lut
-;;   dp2m.papers {:negative [...] :bw [...] :sd-lut [...]}  each [{:slug :label}]
+;;   dp2m.films  [{:slug :label :kind}]  kinds: quattro mono reversal negative bw sd-lut fp duotone
+;;   dp2m.papers {:negative [...] :bw [...] :sd-lut [...] :duotone [...]}  each [{:slug :label}]
 ;;   dp2m.grids  [{:slug :label}]
 
 ;; Set a film slug to true to hide it in the menus

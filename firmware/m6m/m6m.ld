@@ -8,10 +8,12 @@ SECTIONS {
   .applet : {
     */applet.o(.text .text.*)
     */applet.o(.rodata .rodata.* .data .data.*)
+    *(.applet.menu .applet.menu.*)
   } > APPLET
 
   .lv_text : {
     *(.lv_text .lv_text.*)
+    *(.lv_text.menu .lv_text.menu.*)
   } > LVCODE
 
   .lv_mcas : {

@@ -15,7 +15,7 @@ fn tetrahedral_vertices_follow_the_active_lut() {
     };
     let check_vertices = |shot: &EngineCall, bytes: &[u8], bias: u8| {
         const N: usize = 17 * 9 * 9;
-        let verts = &shot.scratch[0xC800..];
+        let verts = &shot.scratch[0xC800..0xC800 + N * 8];
         assert_eq!(verts.len(), N * 8);
         for (p, v) in bytes[..N * 3].as_chunks::<3>().0.iter().zip(verts.as_chunks::<8>().0) {
             assert_eq!(*v, [0, p[0] ^ bias, 0, p[1] ^ bias, 0, 0, 0, p[2] ^ bias]);
@@ -38,6 +38,36 @@ fn tetrahedral_vertices_follow_the_active_lut() {
     let replaced = capture(191, 1, Some(&sd), Some(&first.scratch));
     assert_eq!(first.ctx[9], replaced.ctx[9]);
     check_vertices(&replaced, &sd[16..], 0x80);
+}
+
+#[test]
+fn effect_alpha_and_sak_strength_cache_invariants() {
+    // UI order -5..0..+5 must be strictly increasing from 0.25x (64) -> 1.00x (256) -> 1.50x (384)
+    let ui_order = [10usize, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5];
+    let alphas: Vec<u16> = ui_order.iter().map(|&i| EFFECT_ALPHA_Q8[i]).collect();
+    assert_eq!(alphas[0], 64);
+    assert_eq!(alphas[5], 256);
+    assert_eq!(alphas[10], 384);
+    for w in alphas.windows(2) {
+        assert!(w[0] < w[1], "alpha not strictly increasing: {alphas:?}");
+    }
+
+    // verify warm 3D LUT vertex cache invalidates when SCRATCH_STRENGTH changes on the same lut3d VA
+    let img = Ycc::synth(64, 32);
+    let mut sc0 = vec![0u8; SCRATCH_LEN];
+    let str_off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
+    sc0[str_off..str_off + 4].copy_from_slice(&0u32.to_be_bytes());
+    let mut c0 = run_driver_with_scratch(&FIRM, COLOR_TEST_MODE, 4 | 1, &img, None, false, Some(&sc0)).unwrap().call.unwrap();
+    c0.scratch[0x4800..0x4804].fill(0xA5);
+    // same strength -> cache stays hot (0xA5 sentinel untouched)
+    let warm = run_driver_with_scratch(&FIRM, COLOR_TEST_MODE, 4 | 1, &img, None, false, Some(&c0.scratch)).unwrap().call.unwrap();
+    assert_eq!(&warm.scratch[0x4800..0x4804], &[0xA5; 4]);
+    // change strength 0 -> 5 (+5) on identical lut3d VA -> cache cleared and vertices re-scaled
+    let mut sc5 = warm.scratch.clone();
+    sc5[str_off..str_off + 4].copy_from_slice(&5u32.to_be_bytes());
+    let scaled = run_driver_with_scratch(&FIRM, COLOR_TEST_MODE, 4 | 1, &img, None, false, Some(&sc5)).unwrap().call.unwrap();
+    assert_eq!(&scaled.scratch[0x4800..0x4804], &[0; 4]);
+    assert_ne!(&scaled.scratch[0xC800..0xC800 + 17 * 9 * 9 * 8], &warm.scratch[0xC800..0xC800 + 17 * 9 * 9 * 8]);
 }
 
 #[test]

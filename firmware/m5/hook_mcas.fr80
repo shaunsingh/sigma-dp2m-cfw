@@ -18,7 +18,29 @@
     blt     use_ident
     ldi:8   #150, r0
     cmp     r0, r4
+    ble     mcas_std
+    ldi:8   #PACKED_FP0, r0
+    cmp     r0, r4
+    blt     use_ident
+    ldi:8   #221, r0
+    cmp     r0, r4
     bgt     use_ident
+    ldi:8   #PACKED_FP0, r0
+    sub     r0, r4
+    lsl     #9, r4
+    ldi:32  #SYM_COLORSPACE_RAM, r1
+    ld      @r1, r0
+    cmp     #2, r0
+    beq     fp_argb
+    ldi:32  #VA_FP_MCAS_SRGB, r8
+    add     r4, r8
+    bra     do_commit
+fp_argb:
+    ldi:32  #VA_FP_MCAS_ARGB, r8
+    add     r4, r8
+    bra     do_commit
+
+mcas_std:
     mov     r4, r8
 
     // bit 7 of packed_1d (paper off) bypasses 12-sector mcas -> identity
@@ -57,6 +79,10 @@ do_commit:
     mov     r8, r5
     ldi:20  #0x001AE, r6
     ldi:32  #SYM_MEMCPY, r12
+    call    @r12
+
+    mov     r9, r4
+    ldi:32  #VA_STR_BLEND_MCAS, r12
     call    @r12
 
     ldi:8   #0x14, r4

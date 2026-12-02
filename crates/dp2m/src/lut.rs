@@ -270,6 +270,49 @@ pub struct FitStats {
     pub gray_mae: f64,
 }
 
+/// Fit a 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) for an RGB->RGB transform.
+pub(crate) fn fit_ycc_3dlut_q1(eval_rgb: impl Fn([f64; 3]) -> [f64; 3]) -> [u8; N_VERT * 3] {
+    const N_GRID: usize = 17;
+    const N_GRAY: usize = 65;
+    let mut ycc_in = Vec::with_capacity(N_GRID * N_GRID * N_GRID + N_GRAY);
+    let mut ycc_out = Vec::with_capacity(N_GRID * N_GRID * N_GRID + N_GRAY);
+    for ir in 0..N_GRID {
+        for ig in 0..N_GRID {
+            for ib in 0..N_GRID {
+                let rgb = [
+                    ir as f64 / (N_GRID - 1) as f64,
+                    ig as f64 / (N_GRID - 1) as f64,
+                    ib as f64 / (N_GRID - 1) as f64,
+                ];
+                ycc_in.push((rgb_to_ycbcr(rgb), 1.0));
+                ycc_out.push(rgb_to_ycbcr(eval_rgb(rgb)));
+            }
+        }
+    }
+    for k in 0..N_GRAY {
+        let g = k as f64 / (N_GRAY - 1) as f64;
+        let rgb = [g, g, g];
+        ycc_in.push((rgb_to_ycbcr(rgb), 2.5));
+        ycc_out.push(rgb_to_ycbcr(eval_rgb(rgb)));
+    }
+    let sys = System::new(&ycc_in);
+    let mut out = [0u8; N_VERT * 3];
+    for ch in 0..3 {
+        let mut rhs = vec![0.0f64; N_VERT];
+        for (row_i, &(idx, w, sw)) in sys.rows.iter().enumerate() {
+            let d = sw * (ycc_out[row_i][ch] - ycc_in[row_i].0[ch]);
+            for k in 0..4 {
+                rhs[idx[k]] += w[k] * d;
+            }
+        }
+        let sol = sys.solve_pcg(&rhs);
+        for (u, &v) in sol.iter().enumerate() {
+            out[u * 3 + ch] = ((v * 2.0).round_ties_even().clamp(-126.0, 126.0) as i8) as u8;
+        }
+    }
+    out
+}
+
 pub fn compile_cube_to_d2ml(
     cube: &CubeLut,
     grain_amp: u8,

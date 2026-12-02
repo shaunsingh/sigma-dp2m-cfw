@@ -14,8 +14,8 @@
 #define SLOT_SZ  0x8Cu
 #define NOR_REC  0x400u                /* bank 0 offset; the stock record ends at 0x3E4 */
 #define CS_MAGIC 0x43344335u           /* "C4C5" */
-#define FX_MAGIC 0x46583031u           /* "FX01" */
-#define FX_N     9u
+#define FX_MAGIC 0x46583033u           /* "FX03" */
+#define FX_N     11u
 
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
@@ -24,8 +24,9 @@ static const uint8_t fx_off[FX_N] = {
     NV_COLOR_PAPER - NV_COLOR_PAPER, NV_ENGINE - NV_COLOR_PAPER,   NV_FILL - NV_COLOR_PAPER,
     NV_MINSHUTTER - NV_COLOR_PAPER,  NV_GRAIN - NV_COLOR_PAPER,    NV_HALATION - NV_COLOR_PAPER,
     NV_BW_PAPER - NV_COLOR_PAPER,    NV_LUT_SLOT - NV_COLOR_PAPER, NV_SAVED_CROP - NV_COLOR_PAPER,
+    NV_CM_EFFECT - NV_COLOR_PAPER,   NV_DUOTONE_PAL - NV_COLOR_PAPER,
 };
-_Static_assert(NV_SAVED_CROP - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
+_Static_assert(NV_DUOTONE_PAL - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 
 // RAM image of the NOR record
 static struct {
@@ -34,7 +35,6 @@ static struct {
     volatile uint32_t fx_magic;
     uint8_t fx[5][FX_N];               /* C1..C3, F1, F2 */
     uint8_t fx_bak[FX_N];              /* pre-custom backup */
-    uint8_t pad[2];
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
@@ -46,15 +46,14 @@ static void fx_reset(void) {
     cs.fx_magic = FX_MAGIC;
     memset(cs.fx, 0, sizeof cs.fx);
     memset(cs.fx_bak, 0, sizeof cs.fx_bak);
-    cs.pad[0] = 0;
-    cs.pad[1] = 0;
 }
 
 static void cs_reset(void) {
+    memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
     memcpy(cs.slot[0], (const void *)ROM_CUR, SLOT_SZ);
     memcpy(cs.slot[1], (const void *)ROM_CUR, SLOT_SZ);
-    fx_reset();
+    cs.fx_magic = FX_MAGIC;
 }
 
 // payload RAM is not cleared at boot and the boot load skips the copy if its buffer allocation fails

@@ -9,8 +9,12 @@ pub use verify::verify_m5;
 use dp2m_emu::fr80::{assemble_file, assemble_sections};
 use dp2m_emu::image::CameraModel;
 
-use crate::catalog::{FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_BW_FLAT0, PACKED_MAX, PACKED_NEG_FLAT0, PACKED_SD0};
+use crate::catalog::{
+    FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
+    PACKED_NEG_FLAT0, PACKED_SD0,
+};
 use crate::config::Config;
+use crate::fp_profiles::fp_profiles;
 use crate::pack::{
     build_argb_std_lut, build_flat_neg_cmcm, build_flat_neg_lut_argb, build_flat_neg_lut_srgb, build_mcas_struct,
     build_neg_affine_q8, calibrate_lut_dp2m, rint_even, FilmPack,
@@ -28,6 +32,18 @@ const LUT3D_STRIDE: usize = 0x1028;
 
 // DP2 Quattro 2.03 in-camera CMCM entry 10 (DP2QV203.BIN file offset 0x4796B0), Q16 rounded to Q10.
 pub(crate) const DP2Q_TEAL_ORANGE_CMCM_Q10: [i16; 9] = [1092, 59, -127, 257, 392, 375, -17, -43, 1084];
+
+// Q8 color mode effect alpha indexed by raw NVRAM enum: 0=0 (1.0x), 1..5=+1..+5 (1.1x..1.5x), 6..10=-1..-5 (0.85x..0.25x)
+pub(crate) const EFFECT_ALPHA_Q8: [u16; 11] = [256, 282, 307, 333, 358, 384, 218, 179, 141, 102, 64];
+
+// stock DP2M color mode CMCMs (cm=4..8: Vivid, Neutral, Portrait, Landscape, FOV Classic Blue) from ROM 0xA07AF6B0..0xA07AF740
+pub(crate) const STOCK_CMCM_Q10: [[i16; 9]; 5] = [
+    [1331, -246, -61, -41, 1147, -82, -20, -82, 1126], // Vivid
+    [911, 112, 20, 26, 974, 24, 31, 11, 983],          // Neutral
+    [971, 86, -33, 6, 1015, 3, 7, 62, 983],            // Portrait
+    [1267, -124, -119, -2, 1156, -130, 4, 4, 1016],    // Landscape
+    [1591, 366, -933, 376, 1529, -881, 126, 181, 717], // FOV Classic Blue
+];
 
 // flash map (< 0x00800000 = 8 MB NOR limit)
 const VA_MATRIX_HOOK: u32 = 0x005D_0000;
@@ -113,8 +129,30 @@ const VA_NEG_AFFINE: u32 = 0x0040_5FE0;
 const VA_NEG_CMCM_TABLE: u32 = 0x0040_6000;
 const VA_NEG_LUTS_SRGB: u32 = 0x0040_7000;
 const VA_NEG_LUTS_ARGB: u32 = 0x0041_C000;
+const VA_STR_ALPHA_Q8: u32 = 0x0043_1000;
+const VA_STOCK_CMCM_Q10: u32 = 0x0043_1020;
+const VA_ARGB_STD_LUT: u32 = 0x0043_1100;
+const VA_STR_CS_SET: u32 = 0x0043_2100;
+const VA_STR_BLEND_CMCM: u32 = 0x0043_2140;
+const VA_STR_BLEND_MONO: u32 = 0x0043_2340;
+const VA_STR_BLEND_LUT1D: u32 = 0x0043_2440;
+const VA_STR_BLEND_MCAS: u32 = 0x0043_2580;
+const VA_STR_SAK_EXPAND: u32 = 0x0043_2700;
+const VA_STR_BLEND_TONER: u32 = 0x0043_28C0;
+const VA_STR_SEPIA_SCALE: u32 = 0x0043_29C0;
+const VA_STR_FP_SPATIAL: u32 = 0x0043_2B40;
+const VA_STR_CODE_END: u32 = 0x0043_2C40;
+const VA_FP_CMCM_TABLE: u32 = 0x0043_3000;
+const VA_FP_MCAS_SRGB: u32 = 0x0043_3200;
+const VA_FP_MCAS_ARGB: u32 = 0x0043_3600;
+const VA_FP_TONER: u32 = 0x0043_3A00;
+const VA_FP_LUT3D_SRGB: u32 = 0x0043_4A00;
+const VA_FP_LUT3D_ARGB: u32 = 0x0043_6A50;
+const VA_FP_LUTS_SRGB: u32 = 0x0043_9000;
+const VA_FP_LUTS_ARGB: u32 = 0x0044_4000;
 const VA_BANK_B_END: u32 = 0x0048_0000; // verified zero-filled free Bank B in DP2MV105.bin
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
+const FP_MODE_COUNT: usize = 11; // 3 FP color (220..=222) + 8 DuoTone palettes (223..=230)
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -187,6 +225,18 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("neg_cmcm_table", VA_NEG_CMCM_TABLE, NEG_FLAT_COUNT * 32),
         ("neg_luts_srgb", VA_NEG_LUTS_SRGB, NEG_FLAT_COUNT * 4096),
         ("neg_luts_argb", VA_NEG_LUTS_ARGB, NEG_FLAT_COUNT * 4096),
+        ("str_alpha_q8", VA_STR_ALPHA_Q8, EFFECT_ALPHA_Q8.len() * 2),
+        ("stock_cmcm_q10", VA_STOCK_CMCM_Q10, STOCK_CMCM_Q10.len() * 32),
+        ("argb_std_lut", VA_ARGB_STD_LUT, 4096),
+        ("str_helper", VA_STR_CS_SET, (VA_STR_CODE_END - VA_STR_CS_SET) as usize),
+        ("fp_cmcm_table", VA_FP_CMCM_TABLE, FP_MODE_COUNT * 32),
+        ("fp_mcas_srgb", VA_FP_MCAS_SRGB, 2 * MCAS_STRIDE as usize),
+        ("fp_mcas_argb", VA_FP_MCAS_ARGB, 2 * MCAS_STRIDE as usize),
+        ("fp_toner", VA_FP_TONER, 8 * 512),
+        ("fp_lut3d_srgb", VA_FP_LUT3D_SRGB, 2 * LUT3D_STRIDE),
+        ("fp_lut3d_argb", VA_FP_LUT3D_ARGB, 2 * LUT3D_STRIDE),
+        ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * 4096),
+        ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * 4096),
     ];
     check_ordered(bank_b, "BANK_B_END", VA_BANK_B_END)?;
     Ok(())
@@ -303,6 +353,19 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     ]);
     let neg = assemble_sections(&asm_dir.join("neg_helper.fr80"), &neg_vas, &empty)
         .map_err(|e| format!("neg_helper.fr80: {}", e))?;
+    let str_vas = HashMap::from([
+        ("str_cs_set".into(), VA_STR_CS_SET),
+        ("str_blend_cmcm".into(), VA_STR_BLEND_CMCM),
+        ("str_blend_mono".into(), VA_STR_BLEND_MONO),
+        ("str_blend_lut1d".into(), VA_STR_BLEND_LUT1D),
+        ("str_blend_mcas".into(), VA_STR_BLEND_MCAS),
+        ("str_sak_expand".into(), VA_STR_SAK_EXPAND),
+        ("str_blend_toner".into(), VA_STR_BLEND_TONER),
+        ("str_sepia_scale".into(), VA_STR_SEPIA_SCALE),
+        ("str_fp_spatial".into(), VA_STR_FP_SPATIAL),
+    ]);
+    let str_code = assemble_sections(&asm_dir.join("strength_helper.fr80"), &str_vas, &empty)
+        .map_err(|e| format!("strength_helper.fr80: {}", e))?;
 
     let placements: &[(&str, u32, u32, &[u8])] = &[
         ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, &mat_code),
@@ -319,6 +382,15 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, misc.get("exif_cs").ok_or("hook_ipc_exif.fr80: missing exif_cs section")?),
         ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, neg.get("neg_meta").ok_or("neg_helper.fr80: missing neg_meta section")?),
         ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, neg.get("neg_inv").ok_or("neg_helper.fr80: missing neg_inv section")?),
+        ("str_cs_set", VA_STR_CS_SET, VA_STR_BLEND_CMCM, str_code.get("str_cs_set").ok_or("strength_helper.fr80: missing str_cs_set")?),
+        ("str_blend_cmcm", VA_STR_BLEND_CMCM, VA_STR_BLEND_MONO, str_code.get("str_blend_cmcm").ok_or("strength_helper.fr80: missing str_blend_cmcm")?),
+        ("str_blend_mono", VA_STR_BLEND_MONO, VA_STR_BLEND_LUT1D, str_code.get("str_blend_mono").ok_or("strength_helper.fr80: missing str_blend_mono")?),
+        ("str_blend_lut1d", VA_STR_BLEND_LUT1D, VA_STR_BLEND_MCAS, str_code.get("str_blend_lut1d").ok_or("strength_helper.fr80: missing str_blend_lut1d")?),
+        ("str_blend_mcas", VA_STR_BLEND_MCAS, VA_STR_SAK_EXPAND, str_code.get("str_blend_mcas").ok_or("strength_helper.fr80: missing str_blend_mcas")?),
+        ("str_sak_expand", VA_STR_SAK_EXPAND, VA_STR_BLEND_TONER, str_code.get("str_sak_expand").ok_or("strength_helper.fr80: missing str_sak_expand")?),
+        ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, str_code.get("str_blend_toner").ok_or("strength_helper.fr80: missing str_blend_toner")?),
+        ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, str_code.get("str_sepia_scale").ok_or("strength_helper.fr80: missing str_sepia_scale")?),
+        ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, str_code.get("str_fp_spatial").ok_or("strength_helper.fr80: missing str_fp_spatial")?),
     ];
     for &(name, va, limit, code) in placements {
         if code.len() > (limit - va) as usize {
@@ -328,7 +400,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),
@@ -336,7 +408,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         crop.values().map(|v| v.len()).sum::<usize>(),
         ycc_code.len(),
         drv_code.len(),
-        neg.values().map(|v| v.len()).sum::<usize>()
+        neg.values().map(|v| v.len()).sum::<usize>(),
+        str_code.values().map(|v| v.len()).sum::<usize>()
     );
 
     check_nor_tables(pack)?;
@@ -401,6 +474,17 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     let stock_mcb = &s2_stock[va_off(0x0057_1368)..va_off(0x0057_1368) + 32];
     let stock_mcid = &s2_stock[va_off(0x0057_139C)..va_off(0x0057_139C) + 20];
     let argb_std_lut = build_argb_std_lut(stock_std_lut);
+    for (k, &a) in EFFECT_ALPHA_Q8.iter().enumerate() {
+        let ao = va_off(VA_STR_ALPHA_Q8 + (k as u32) * 2);
+        s2[ao..ao + 2].copy_from_slice(&a.to_be_bytes());
+    }
+    for (k, mat) in STOCK_CMCM_Q10.iter().enumerate() {
+        let co = va_off(VA_STOCK_CMCM_Q10 + (k as u32) * 32);
+        for (j, v) in mat.iter().enumerate() {
+            s2[co + j * 2..co + j * 2 + 2].copy_from_slice(&v.to_be_bytes());
+        }
+    }
+    s2[va_off(VA_ARGB_STD_LUT)..va_off(VA_ARGB_STD_LUT) + 4096].copy_from_slice(&argb_std_lut);
 
     let eye_q10: [i16; 9] = [1024, 0, 0, 0, 1024, 0, 0, 0, 1024];
     let mut ident_mck = [0i16; 108];
@@ -513,6 +597,46 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     for k in 0..5usize {
         let r = &pack.bw_recipes[k * 8];
         write_neg_flat(16 + k, PACKED_BW_FLAT0 + k as u8, r.cmcm_q10, r.meta);
+    }
+
+    // Sigma fp & BF color looks (220..=222) and DuoTone palettes (223..=230) in Bank B
+    let fp = fp_profiles();
+    let write_fp_mode = |s2: &mut [u8], slot: usize, packed: u8, cmcm: [i16; 9], lut_s: &[u8; 4096], lut_a: &[u8; 4096], meta: [u8; 4]| {
+        let co = va_off(VA_FP_CMCM_TABLE + (slot as u32) * 32);
+        for (k, v) in cmcm.iter().enumerate() {
+            s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+        }
+        let ls = va_off(VA_FP_LUTS_SRGB + (slot as u32) * 4096);
+        let la = va_off(VA_FP_LUTS_ARGB + (slot as u32) * 4096);
+        s2[ls..ls + 4096].copy_from_slice(lut_s);
+        s2[la..la + 4096].copy_from_slice(lut_a);
+        let mo = va_off(VA_MODE_META + ((packed - FILM_MODE0) as u32) * 4);
+        s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
+    };
+    for (k, c) in fp.color.iter().enumerate() {
+        let ls = calibrate_lut_dp2m(&c.lut_srgb_raw, stock_std_lut);
+        let la = calibrate_lut_dp2m(&c.lut_argb_raw, stock_std_lut);
+        write_fp_mode(&mut s2, k, PACKED_FP0 + k as u8, c.cmcm_q10, &ls, &la, c.meta);
+        if let (Some(ms_q10), Some(ma_q10)) = (&c.mck_srgb_q10, &c.mck_argb_q10) {
+            let ms = build_mcas_struct(ms_q10, stock_mcb, stock_mcid);
+            let ma = build_mcas_struct(ma_q10, stock_mcb, stock_mcid);
+            s2[va_off(VA_FP_MCAS_SRGB + (k as u32) * MCAS_STRIDE)..][..ms.len()].copy_from_slice(&ms);
+            s2[va_off(VA_FP_MCAS_ARGB + (k as u32) * MCAS_STRIDE)..][..ma.len()].copy_from_slice(&ma);
+        }
+        if let (Some(l3s), Some(l3a)) = (&c.lut3d_srgb_q1, &c.lut3d_argb_q1) {
+            let so = va_off(VA_FP_LUT3D_SRGB + (k * LUT3D_STRIDE) as u32);
+            let ao = va_off(VA_FP_LUT3D_ARGB + (k * LUT3D_STRIDE) as u32);
+            for (o, lut) in [(so, l3s), (ao, l3a)] {
+                s2[o..o + lut.len()].iter_mut().zip(lut).for_each(|(d, &s)| *d = s ^ 0x80);
+            }
+        }
+    }
+    for (k, d) in fp.duotone.iter().enumerate() {
+        let ls = calibrate_lut_dp2m(&d.lut_srgb_raw, stock_std_lut);
+        let la = calibrate_lut_dp2m(&d.lut_argb_raw, stock_std_lut);
+        write_fp_mode(&mut s2, 3 + k, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &ls, &la, d.meta);
+        let to = va_off(VA_FP_TONER + (k as u32) * 512);
+        s2[to..to + 512].copy_from_slice(&d.toner_cb_cr);
     }
 
     if s2[NOR_END_OFF..] != s2_stock[NOR_END_OFF..] {

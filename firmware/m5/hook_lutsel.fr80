@@ -1,4 +1,4 @@
-// 4096-entry hw lut selector @ 0x4E6414 (sRGB / AdobeRGB via 0x80001B88)
+// 4096-entry hw lut selector @ 0x4E6414 (sRGB / AdobeRGB via 0x80001B88, blended in Bank B when strength!=0)
 
 .include "m5_addrs.inc"
 
@@ -10,6 +10,9 @@
 
     ldi:32  #SYM_COLORSPACE_RAM, r1
     ld      @r1, r0
+    ldi:8   #PACKED_FP0, r1
+    cmp     r1, r5
+    bge     fp_lut
     ldi:8   #PACKED_NEG_FLAT0, r1
     cmp     r1, r5
     bge     neg_lut
@@ -17,27 +20,33 @@
     mov     r5, r4
     add2    #-9, r4
     lsl     #12, r4
+    ldi:32  #VA_LUTS_SRGB, r1
     cmp     #2, r0
-    beq     use_argb
-    ldi:32  #VA_LUTS_SRGB, r0
-    add     r0, r4
-    ret
-use_argb:
-    ldi:32  #VA_LUTS_ARGB, r0
-    add     r0, r4
-    ret
+    bne     add_blend
+    ldi:32  #VA_LUTS_ARGB, r1
+    bra     add_blend
+fp_lut:
+    mov     r5, r4
+    sub     r1, r4
+    lsl     #12, r4
+    ldi:32  #VA_FP_LUTS_SRGB, r1
+    cmp     #2, r0
+    bne     add_blend
+    ldi:32  #VA_FP_LUTS_ARGB, r1
+add_blend:
+    add     r1, r4
+    ldi:32  #VA_STR_BLEND_LUT1D, r12
+    jmp     @r12
 neg_lut:
     mov     r5, r4
     sub     r1, r4
     lsl     #12, r4
+    ldi:32  #VA_NEG_LUTS_SRGB, r1
     cmp     #2, r0
-    beq     neg_argb
-    ldi:32  #VA_NEG_LUTS_SRGB, r0
-    add     r0, r4
-    ret
-neg_argb:
-    ldi:32  #VA_NEG_LUTS_ARGB, r0
-    add     r0, r4
+    bne     neg_ret
+    ldi:32  #VA_NEG_LUTS_ARGB, r1
+neg_ret:
+    add     r1, r4
     ret
 stock:
     ldi:32  #SYM_STOCK_LUTSEL, r12

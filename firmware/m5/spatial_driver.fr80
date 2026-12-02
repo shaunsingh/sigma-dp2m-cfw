@@ -24,10 +24,12 @@
     ld      @(r14, #8), r4 ; extsh r4
     ldi:32  #SYM_GET_JOB_CM, r12 ; call @r12 ; mov r4, r3
 
-    // bypass when fx==0, fill==0, mode<151
+    // bypass when fx==0, fill==0, mode<151 (except stock sepia cm==1 with strength!=0)
     mov     r2, r0 ; lsr #2, r0 ; ldi:8 #0x1F, r1 ; and r1, r0
     bne     do_work
     ldi:8   #151, r1 ; cmp r1, r3 ; bge do_work
+    cmp     #1, r3 ; bne fast_stock
+    ldi:32  #SCRATCH_STRENGTH, r1 ; ld @r1, r0 ; cmp #0, r0 ; bne do_work
 
 fast_stock:
     ld      @r15+, RP
@@ -104,11 +106,20 @@ chk_bw:
     ldi:8   #190, r0 ; cmp r0, r4 ; bgt load_sd_lut
     mov     r4, r0 ; ldi:8 #151, r1 ; sub r1, r0
     lsl     #9, r0 ; ldi:32 #VA_BW_TONER_40, r1 ; add r1, r0
+    mov     r0, r4
+    ldi:32  #VA_STR_BLEND_TONER, r12 ; call @r12
     st_ctx  40, r0
     jmp.far meta_done
 
-// 191..198 -> D:\LUT1.BIN..D:\LUT8.BIN (199..219 paperless neg skips SD load)
+// 191..198 -> D:\LUT1.BIN..D:\LUT8.BIN; 199..219 paperless neg -> meta_done; 220..230 -> Bank B str_fp_spatial
 load_sd_lut:
+    ldi:8   #PACKED_FP0, r0 ; cmp r0, r4 ; blt sd_chk_neg
+    mov     r14, r5 ; ldi:8 #144, r0 ; sub r0, r5
+    ld      @(r14, #-24), r6
+    ld      @(r14, #-20), r7
+    ldi:32  #VA_STR_FP_SPATIAL, r12 ; call @r12
+    jmp.far meta_done
+sd_chk_neg:
     ldi:8   #PACKED_NEG_FLAT0, r0 ; cmp r0, r4 ; bge.far meta_done
     ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq.far meta_done
     ldi:32  #VA_SD_PATH_TMPL, r8
@@ -159,6 +170,11 @@ meta_done:
     mov     r14, r4 ; ldi:8 #144, r0 ; sub r0, r4
     ld      @(r14, #-4), r5
     ldi:32  #VA_NEG_META_SUB, r12 ; call @r12
+    cmp     #0, r0 ; bne post_mode_set
+    ld      @(r14, #-8), r1 ; cmp #1, r1 ; bne post_mode_set
+    ldi:32  #SCRATCH_STRENGTH, r1 ; ld @r1, r1 ; cmp #0, r1 ; beq post_mode_set
+    ldi:8   #2, r0
+post_mode_set:
     st      r0, @(r14, #-20)
     // ycc_work = lut | toner | fill | (ctx.fx & 2) | (halation & gain)
     ld_ctx  36, r0 ; ld_ctx 40, r1 ; or r1, r0
@@ -416,43 +432,20 @@ chk_fill_blur:
 
 run_passes:
     ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq chk_raw_neg
-    ld_ctx  36, r0 ; cmp #0, r0 ; beq rp_call
-    ldi:32  #SCRATCH_SAK_MAGIC, r8
-    ldi:32  #0x53414B32, r1
-    ld      @r8, r2 ; cmp r1, r2 ; bne sak_cache_clear
-    // SDRAM lut3d ptr (>= 0x80000000, signed < 0) is mutable SD LUT and always invalidates cache
-    cmp     #0, r0 ; blt sak_cache_clear
-    ldi:8   #4, r13 ; ld @(r13, r8), r2 ; cmp r0, r2 ; beq rp_call
-sak_cache_clear:
-    ldi:8   #0, r2
-    ldi:32  #SCRATCH_SAK_CACHE, r9
-    ldi:20  #1024, r10
-    ldi:8   #8, r13
-    ldi:8   #16, r3
-sak_clr_lp:
-    st      r2, @r9 ; st r2, @(r13, r9) ; add r3, r9
-    st      r2, @r9 ; st r2, @(r13, r9) ; add r3, r9
-    add2    #-1, r10 ; cmp #0, r10 ; bgt sak_clr_lp
-    // expand only on lut change (always for mutable sd luts)
-    mov     r0, r4
-    ldi:32  #SCRATCH_SAK_VERTS, r9
-    ldi:20  #1377, r10
-    ldi:8   #4, r13
-sak_expand:
-    ldub    @r4, r5 ; add #1, r4 ; lsl2 #16, r5
-    ldub    @r4, r6 ; add #1, r4 ; or r6, r5 ; st r5, @r9
-    ldub    @r4, r6 ; add #1, r4 ; st r6, @(r13, r9)
-    add     #8, r9 ; add2 #-1, r10 ; bne sak_expand
-    st      r1, @r8
-    ldi:8   #4, r13 ; st r0, @(r13, r8)
+    ld_ctx  36, r4 ; cmp #0, r4 ; beq rp_call
+    ldi:32  #VA_STR_SAK_EXPAND, r12 ; call @r12
 rp_call:
     mov     r14, r4 ; ldi:8 #144, r0 ; sub r0, r4
     ldi:32  #VA_YCC_SUB, r12 ; call @r12
 chk_raw_neg:
     ld      @(r14, #-20), r0 ; cmp #0, r0 ; beq.far done_exit
-    mov     r14, r4 ; ldi:8 #144, r0 ; sub r0, r4
+    mov     r14, r4 ; ldi:8 #144, r1 ; sub r1, r4
+    cmp     #2, r0 ; beq do_sepia_scale
     ld      @(r14, #-8), r5
     ldi:32  #VA_NEG_INV_SUB, r12 ; call @r12
+    jmp.far done_exit
+do_sepia_scale:
+    ldi:32  #VA_STR_SEPIA_SCALE, r12 ; call @r12
     jmp.far done_exit
 
 // 2-row SWAR horizontal preload & step (max sum*51 = 1275*51 = 65025 < 65536 -> 0 carry across 16-bit lanes)

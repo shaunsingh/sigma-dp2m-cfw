@@ -1,4 +1,4 @@
-// live view: film CMCM @ live CCMatrix, film tone curve, mono routing & YCC plane capture
+// live view: film CMCM @ live CCMatrix, film tone curve, mono routing, -5..+5 effect strength & YCC plane capture
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -7,13 +7,33 @@ volatile struct lv_planes lv_planes; /* written by lv_ycap_hook */
 #define GAMMA_MAGIC 0x474D4131u
 #define MCAS_MAGIC  0x4D434153u
 
+// Q8 effect alpha indexed by raw NVRAM enum: 0=0 (1.0x), 1..5=+1..+5 (1.1x..1.5x), 6..10=-1..-5 (0.85x..0.25x)
+static const uint16_t effect_alpha_q8[11] __attribute__((section(".lv_mcas.alpha"))) = {
+    256u, 282u, 307u, 333u, 358u, 384u, 218u, 179u, 141u, 102u, 64u,
+};
+
+// stock DP2M color mode CMCMs (cm=4..8: Vivid, Neutral, Portrait, Landscape, FOV Classic Blue)
+static const int16_t stock_cmcm_q10[5][9] __attribute__((section(".lv_mcas.stock_cm"))) = {
+    { 1331, -246,  -61,  -41, 1147,  -82,  -20,  -82, 1126 },
+    {  911,  112,   20,   26,  974,   24,   31,   11,  983 },
+    {  971,   86,  -33,    6, 1015,    3,    7,   62,  983 },
+    { 1267, -124, -119,   -2, 1156, -130,    4,    4, 1016 },
+    { 1591,  366, -933,  376, 1529, -881,  126,  181,  717 },
+};
+
+static inline uint32_t lv_effect_str(void) {
+    uint32_t s = REG8(NV_CM_EFFECT);
+    return s <= 10u ? s : 0u;
+}
+
 static struct {
     volatile uint32_t magic;      /* volatile defeats GlobalOpt 1-byte narrowing on dirty boot .bss */
     const void *lut;              /* stock gamma for the current LV mode */
     uint32_t sz;
-    uint32_t applied;             /* packed mode the B2Y gamma/MCAS currently holds */
+    uint32_t applied;             /* packed | (no_mcas << 8) | (str << 12) currently programmed */
     volatile uint32_t mcas_magic; /* MCAS_MAGIC when mcas_buf header is valid & MCAS is programmed */
     uint8_t mcas_idx;             /* programmed dp2m_lv_mcas index when mcas_magic == MCAS_MAGIC */
+    uint8_t mcas_str;             /* programmed effect strength when mcas_magic == MCAS_MAGIC */
 } gamma;
 static uint8_t gamma_buf[1024] __attribute__((aligned(4)));
 
@@ -34,6 +54,7 @@ void lv_boot_reset(void) {
     gamma.applied = 0;
     gamma.mcas_magic = 0;
     gamma.mcas_idx = 0xFFu;
+    gamma.mcas_str = 0xFFu;
 }
 
 static const struct lv_look *look_of(uint32_t packed) {
@@ -49,30 +70,47 @@ static void mcas_fill_hdr(void) {
     for (uint32_t i = 0; i < 16; i++) mcas_buf.mcb[i] = mcb4[i & 3u];
 }
 
+static inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
 __attribute__((noinline, target("arm")))
-static void mcas_unpack_arm(const int8_t * restrict q, int16_t * restrict d) {
+static void mcas_unpack_arm(const int8_t * restrict q, int16_t * restrict d, uint32_t alpha) {
     for (uint32_t s = 12u; s; s--, q += 6, d += 15) {
         int32_t o0 = (int32_t)q[0] * 8, o1 = (int32_t)q[1] * 8;
+        if (alpha != 256u) {
+            o0 = clamp_i32((o0 * (int32_t)alpha + 128) >> 8, -1024, 1024);
+            o1 = clamp_i32((o1 * (int32_t)alpha + 128) >> 8, -1024, 1024);
+        }
         d[0] = (int16_t)(1024 - o0 - o1); d[1] = (int16_t)o0; d[2] = (int16_t)o1;
         o0 = (int32_t)q[2] * 8; o1 = (int32_t)q[3] * 8;
+        if (alpha != 256u) {
+            o0 = clamp_i32((o0 * (int32_t)alpha + 128) >> 8, -1024, 1024);
+            o1 = clamp_i32((o1 * (int32_t)alpha + 128) >> 8, -1024, 1024);
+        }
         d[3] = (int16_t)o0; d[4] = (int16_t)(1024 - o0 - o1); d[5] = (int16_t)o1;
         o0 = (int32_t)q[4] * 8; o1 = (int32_t)q[5] * 8;
+        if (alpha != 256u) {
+            o0 = clamp_i32((o0 * (int32_t)alpha + 128) >> 8, -1024, 1024);
+            o1 = clamp_i32((o1 * (int32_t)alpha + 128) >> 8, -1024, 1024);
+        }
         d[6] = (int16_t)o0; d[7] = (int16_t)o1; d[8] = (int16_t)(1024 - o0 - o1);
         d[9] = 0; d[10] = 0; d[11] = 0; d[12] = 0; d[13] = 0; d[14] = 0;
     }
 }
 
-static void mcas_apply(const struct lv_look *l, uint32_t force, uint32_t no_mcas) {
+static void mcas_apply(const struct lv_look *l, uint32_t force, uint32_t no_mcas, uint32_t str) {
     if (l && (l->flags & LV_MCAS) && !no_mcas) {
         uint8_t idx = l->aux;
         if (gamma.mcas_magic == MCAS_MAGIC) {
-            if (!force && gamma.mcas_idx == idx) return;
+            if (!force && gamma.mcas_idx == idx && gamma.mcas_str == str) return;
         } else {
             mcas_fill_hdr();
         }
-        mcas_unpack_arm(dp2m_lv_mcas[idx], mcas_buf.sec[0]);
+        mcas_unpack_arm(dp2m_lv_mcas[idx], mcas_buf.sec[0], effect_alpha_q8[str]);
         stock_b2y_set_mcas(1, &mcas_buf);
         gamma.mcas_idx = idx;
+        gamma.mcas_str = (uint8_t)str;
         gamma.mcas_magic = MCAS_MAGIC;
     } else if (gamma.mcas_magic == MCAS_MAGIC) {
         memset(mcas_buf.sec, 0, sizeof mcas_buf.sec);
@@ -86,6 +124,7 @@ static void mcas_apply(const struct lv_look *l, uint32_t force, uint32_t no_mcas
         stock_b2y_set_mcas(0, &mcas_buf);
         gamma.mcas_magic = 0;
         gamma.mcas_idx = 0xFFu;
+        gamma.mcas_str = 0xFFu;
     }
 }
 
@@ -109,18 +148,43 @@ static void expand_knots(const uint8_t *k, uint32_t *out) {
     }
 }
 
-static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t force) {
+static inline uint32_t gamma_str(const struct lv_look *l, uint32_t packed, uint32_t no_mcas, uint32_t str) {
+    if (!l || !(l->flags & LV_KNOTS) || no_mcas) return 0u;
+    return (packed >= PACKED_DUOTONE0 && str <= 5u) ? 0u : str;
+}
+
+static inline uint32_t gamma_key(const struct lv_look *l, uint32_t packed, uint32_t no_mcas, uint32_t str) {
+    return packed | (no_mcas << 8) | (gamma_str(l, packed, no_mcas, str) << 12);
+}
+
+static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_t force) {
     const struct lv_look *l = look_of(packed);
-    if (force || gamma.magic != GAMMA_MAGIC || (gamma.applied & 0xFFu) != packed) {
+    uint32_t gstr = gamma_str(l, packed, no_mcas, str);
+    uint32_t key = gamma_key(l, packed, no_mcas, str);
+    if (force || gamma.magic != GAMMA_MAGIC || gamma.applied != key) {
         if (l && (l->flags & LV_KNOTS)) {
-            expand_knots(l->knots, (uint32_t *)(void *)gamma_buf);
+            if (gstr) {
+                uint8_t bk[18];
+                int32_t alpha = (int32_t)effect_alpha_q8[gstr];
+                int32_t prev = 0;
+                for (uint32_t j = 0; j < 18u; j++) {
+                    int32_t b = dp2m_lv_std_knots[j];
+                    int32_t v = b + ((alpha * ((int32_t)l->knots[j] - b) + 128) >> 8);
+                    v = clamp_i32(v, prev, 255);
+                    bk[j] = (uint8_t)v;
+                    prev = v;
+                }
+                expand_knots(bk, (uint32_t *)(void *)gamma_buf);
+            } else {
+                expand_knots(l->knots, (uint32_t *)(void *)gamma_buf);
+            }
             stock_b2y_set_gamma(0, gamma_buf, sizeof gamma_buf);
         } else if (gamma.magic == GAMMA_MAGIC && gamma.lut) {
             stock_b2y_set_gamma(0, gamma.lut, gamma.sz);
         }
+        gamma.applied = key;
     }
-    mcas_apply(l, force, no_mcas);
-    gamma.applied = packed | (no_mcas << 8);
+    mcas_apply(l, force, no_mcas, str);
 }
 
 // 0xA0039890: stock programs gamma only on LV mode change (ch 0; GMACTL bit 0 stays clear)
@@ -130,23 +194,36 @@ void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
     gamma.lut = lut;
     gamma.sz = sz;
     uint32_t cm = stock_get_cm();
-    gamma_apply(packed_cm(cm), neg_no_paper(cm), 1u);
+    gamma_apply(packed_cm(cm), neg_no_paper(cm), lv_effect_str(), 1u);
 }
 HOOK_CALL(M_LV_GAMMA_SITE, lv_gamma_hook, M_B2Y_GAMMA_OLD);
 
-// 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper setters), so tone curve/MCAS/tint follow live
+// 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper/effect setters), so tone curve/MCAS/tint follow live
 void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
-    uint32_t packed = packed_cm(cm), no_mcas = neg_no_paper(cm);
+    uint32_t orig_cm = cm;
+    uint32_t packed = packed_cm(cm), no_mcas = neg_no_paper(cm), str = lv_effect_str();
     const struct film_info *f = film_of(cm);
     if (f) cm = f->mono ? 2u : 3u;
     stock_lv_mono(lv_mode, cm);
     const struct lv_look *l = look_of(packed);
-    if (l && (l->flags & LV_TINT)) {
+    if (orig_cm == 1u && str) {
+        int32_t alpha = (int32_t)effect_alpha_q8[str];
+        int32_t cb = clamp_i32((-20 * alpha + 128) >> 8, -127, 127);
+        int32_t cr = clamp_i32((20 * alpha + 128) >> 8, -127, 127);
+        uint8_t cfg[8] = { 0, 1, 0, 0, 0, 0, (uint8_t)(int8_t)cb, (uint8_t)(int8_t)cr };
+        stock_b2y_set_mono(cfg);
+    } else if (l && (l->flags & LV_TINT)) {
         const int8_t *t = dp2m_bw_tint[l->aux];
-        uint8_t cfg[8] = { 0, 1, 0, 0, 0, 0, (uint8_t)t[0], (uint8_t)t[1] };
+        int32_t cb = t[0], cr = t[1];
+        if (str) {
+            int32_t alpha = (int32_t)effect_alpha_q8[str];
+            cb = clamp_i32((cb * alpha + 128) >> 8, -127, 127);
+            cr = clamp_i32((cr * alpha + 128) >> 8, -127, 127);
+        }
+        uint8_t cfg[8] = { 0, 1, 0, 0, 0, 0, (uint8_t)(int8_t)cb, (uint8_t)(int8_t)cr };
         stock_b2y_set_mono(cfg);
     }
-    if (gamma.magic != GAMMA_MAGIC || (packed | (no_mcas << 8)) != gamma.applied) gamma_apply(packed, no_mcas, 0u);
+    gamma_apply(packed, no_mcas, str, 0u);
 }
 HOOK_CALL(M_LV_MONO_SITE, lv_mono_hook, M_LV_MONO_OLD);
 
@@ -166,22 +243,81 @@ static void lv_cmcm_mul_arm(const int16_t * restrict cm, const uint16_t * restri
     }
 }
 
-// 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
-void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
-    const struct lv_look *l = look_of(packed_cm(cm));
-    if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
-        stock_lv_cmcm(lv_mode, cm);
+static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint32_t mono) {
+    int32_t alpha = (int32_t)effect_alpha_q8[str];
+    if (mono) {
+        int32_t w0 = clamp_i32(306 + ((alpha * ((int32_t)src[0] - 306) + 128) >> 8), 0, 1024);
+        int32_t w2 = clamp_i32(117 + ((alpha * ((int32_t)src[2] - 117) + 128) >> 8), 0, 1024 - w0);
+        int32_t w1 = 1024 - w0 - w2;
+        for (uint32_t i = 0; i < 3u; i++) {
+            dst[i * 3u + 0u] = (int16_t)w0;
+            dst[i * 3u + 1u] = (int16_t)w1;
+            dst[i * 3u + 2u] = (int16_t)w2;
+        }
         return;
     }
+    for (uint32_t i = 0; i < 3u; i++) {
+        const int16_t *sr = src + i * 3u;
+        int16_t *dr = dst + i * 3u;
+        int32_t sum = (int32_t)sr[0] + sr[1] + sr[2];
+        for (uint32_t j = 0; j < 3u; j++) {
+            int32_t id = (i == j) ? 1024 : 0;
+            dr[j] = (int16_t)clamp_i32(id + ((alpha * ((int32_t)sr[j] - id) + 128) >> 8), -4095, 4095);
+        }
+        if (sum == 1024) {
+            int32_t d = 1024;
+            for (uint32_t j = 0; j < 3u; j++)
+                if (j != i) d -= dr[j];
+            dr[i] = (int16_t)clamp_i32(d, -4095, 4095);
+        }
+    }
+}
+
+// 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
+void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
+    uint32_t str = lv_effect_str();
+    const struct lv_look *l = look_of(packed_cm(cm));
+    const int16_t *cmcm_src = 0;
+    uint32_t is_mono_cmcm = 0u;
+    if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
+        if (str && cm >= 4u && cm <= 8u) {
+            cmcm_src = stock_cmcm_q10[cm - 4u];
+        } else {
+            stock_lv_cmcm(lv_mode, cm);
+            return;
+        }
+    } else if (l->flags & LV_CMCM) {
+        cmcm_src = l->cmcm;
+        const struct film_info *f = film_of(cm);
+        is_mono_cmcm = (f && f->mono) ? 1u : 0u;
+    }
+
     uint16_t m[14];
     m[9] = 0x004D; m[10] = 0x0096; m[11] = 0x001D; m[12] = 2u << 8; m[13] = 0;
-    if (l->flags & LV_MONO_Q7) {
-        for (int k = 0; k < 9; k++) m[k] = (uint16_t)l->cmcm[k] & 0x0FFFu;
+    if (!cmcm_src) {
+        if (str) {
+            int32_t alpha = (int32_t)effect_alpha_q8[str];
+            int32_t w0 = clamp_i32(38 + ((alpha * ((int32_t)l->cmcm[0] - 38) + 128) >> 8), 0, 128);
+            int32_t w2 = clamp_i32(15 + ((alpha * ((int32_t)l->cmcm[2] - 15) + 128) >> 8), 0, 128 - w0);
+            int32_t w1 = 128 - w0 - w2;
+            for (uint32_t i = 0; i < 3u; i++) {
+                m[i * 3u + 0u] = (uint16_t)w0 & 0x0FFFu;
+                m[i * 3u + 1u] = (uint16_t)w1 & 0x0FFFu;
+                m[i * 3u + 2u] = (uint16_t)w2 & 0x0FFFu;
+            }
+        } else {
+            for (int k = 0; k < 9; k++) m[k] = (uint16_t)l->cmcm[k] & 0x0FFFu;
+        }
     } else {
+        int16_t bcm[9];
+        if (str) {
+            blend_cmcm_q10(cmcm_src, bcm, str, is_mono_cmcm);
+            cmcm_src = bcm;
+        }
         uint8_t raw[36] __attribute__((aligned(2)));
         if (lv_mode == 7u) stock_get_lv_cc7(raw);
         else stock_get_lv_ccn(raw);
-        lv_cmcm_mul_arm(l->cmcm, (const uint16_t *)(const void *)(raw + 10), m);
+        lv_cmcm_mul_arm(cmcm_src, (const uint16_t *)(const void *)(raw + 10), m);
     }
     stock_b2y_set_mat(m);
 }

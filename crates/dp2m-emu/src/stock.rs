@@ -33,6 +33,7 @@ pub const MENU_FILM_PAGE: u32 = 0x127;
 pub const MENU_PEAKSENS: u32 = 0x128;
 pub const MENU_ZEBRALVL: u32 = 0x129;
 pub const MENU_SAVED_CROP: u32 = 0x12A;
+pub const MENU_CM_EFFECT: u32 = 0x12B;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -382,6 +383,7 @@ pub struct StockMap {
     pub qs_close_hook: u32,
     pub qs_draw_open: u32,
     pub qs_draw_hook: u32,
+    pub ipc_fx23_site: u32,
     pub af_limit: Option<AfLimitMap>,
     pub hdr_words: (u32, u32),
     pub custom_hooks: [(u32, &'static str); 13],
@@ -979,6 +981,7 @@ pub static DP1M: StockMap = StockMap {
     qs_close_hook: 0xA004_45D0,
     qs_draw_open: 0xA004_467C,
     qs_draw_hook: 0xA004_44CC,
+    ipc_fx23_site: 0xA003_6388,
     af_limit: Some(AfLimitMap {
         menu_on_extra: 0xA07E_F8B8,
         screen_1c_poster: 0xA004_2E0D,
@@ -1378,6 +1381,7 @@ pub static DP2M: StockMap = StockMap {
     qs_close_hook: 0xA004_43BC,
     qs_draw_open: 0xA004_4468,
     qs_draw_hook: 0xA004_42B8,
+    ipc_fx23_site: 0xA003_6154,
     af_limit: Some(AfLimitMap {
         menu_on_extra: 0xA07E_F168,
         screen_1c_poster: 0xA004_2BF9,
@@ -1777,6 +1781,7 @@ pub static DP3M: StockMap = StockMap {
     qs_close_hook: 0xA004_48CC,
     qs_draw_open: 0xA004_4978,
     qs_draw_hook: 0xA004_47C8,
+    ipc_fx23_site: 0xA003_666C,
     af_limit: None,
     hdr_words: (0xA07D_E250, 0xA07D_E258),
     custom_hooks: [

@@ -795,6 +795,16 @@ impl Camera {
         // mirror stock cmd[0x0C] = (u8)caller_sp[1]
         let cs_crop = self.cpu.r32(CALL_SP + 0x04) as u8;
         self.cpu.w8(cmd_va + 0x0C, cs_crop);
+        // mirror stock 0xA0036154..0xA003615C (hooked by ipc_fx23_hook): packs NV_CM_EFFECT into cmd[0x23][7:4]
+        self.cpu.w8(cmd_va + 0x23, 0);
+        self.cpu.r[0] = 0;
+        self.cpu.r[6] = cmd_va + 0x20;
+        self.cpu.r[13] = CALL_SP;
+        let fx23 = self.stock().ipc_fx23_site;
+        self.cpu.branch_exchange(fx23 | 1);
+        if let Ok(n) = self.cpu.run(fx23 + 8, 50_000) {
+            total_insns += n;
+        }
         let raw_packed_cm = self.cpu.r8(cmd_va + 5);
         let packed_cm = if raw_packed_cm != 0 { raw_packed_cm } else { cm };
         let raw_p1d = self.cpu.r8(cmd_va + 6);

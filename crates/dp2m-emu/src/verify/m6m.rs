@@ -24,6 +24,7 @@ fn paper_nv(cls: u32) -> &'static str {
         1 => "color_paper",
         2 => "bw_paper",
         3 => "lut_slot",
+        4 => "duotone_pal",
         _ => "",
     }
 }
@@ -290,7 +291,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(pin_got, vec![5, 5, 5, 6, 5, 5, 0, 2, 0, 0, 10], "playback pins menu to pages 5..6; shooting resets 5..6 -> 0");
     m.load_nv_defaults();
 
-    for cls in 0..4u32 {
+    for cls in 0..5u32 {
         let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls).map_or(0, |f| f.cm);
         m.w8(s.nv_cm, cm as u8);
         r.eq(m.menu_table(paper)?, gmap[&(paper0 + cls)], format!("Get_Menu_Table({paper:#x}) for cm {cm} -> paper class {cls}"));
@@ -360,6 +361,17 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         page_ids(&mut m, 0x14)?.contains(&0x129) && page_ids(&mut m, 0x14)?.contains(&0x128),
         "Setup P1 (0x14) has Zebra Level (0x129) and Peaking Level (0x128)",
     );
+    r.check(
+        page_ids(&mut m, 0x15)?.contains(&stock::MENU_ENGINE),
+        "Setup P2 (0x15) has Film Engine (0x121)",
+    );
+    let eff_tbl = m.menu_table(stock::MENU_CM_EFFECT)?;
+    let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(|row| row.value()).collect();
+    r.eq(
+        eff_vals,
+        vec![10, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5],
+        "Color Effect (0x12B) rows map -5..0..+5 to NVRAM [10..6, 0, 1..5]",
+    );
     let p4_ids = page_ids(&mut m, 0x17)?;
     r.check(
         p4_ids.contains(&s.menu_imager_temp) && p4_ids.contains(&s.menu_shutter_count) && p4_ids.contains(&s.menu_screenshot_ael),
@@ -374,7 +386,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 7;
+        let mut ok = items.len() == 8;
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
@@ -447,7 +459,7 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     r.eq(bad, vec![], format!("UI string lookup of all {} dp2m strings (languages 0, 1, 16)", strs.len()));
 
-    let exp_titles = ["Print Paper", "Print Paper", "Darkroom Paper", "LUT Slot"];
+    let exp_titles = ["Print Paper", "Print Paper", "Darkroom Paper", "LUT Slot", "DuoTone Palette"];
     for (cls, exp) in exp_titles.iter().enumerate() {
         let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls as u32).map_or(0, |f| f.cm);
         m.w8(s.nv_cm, cm as u8);
@@ -458,7 +470,7 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut bad_auto = Vec::new();
     for f in &b.catalog.films {
         m.w8(s.nv_cm, f.cm as u8);
-        let exp_idx = if (1..=3).contains(&f.paper_cls) {
+        let exp_idx = if (1..=4).contains(&f.paper_cls) {
             auto_base + 1 + ((f.paper_cls - 1) * 8 + f.auto_paper) as usize
         } else {
             auto_base
@@ -873,11 +885,11 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
     }
     r.eq(bad_stock, vec![], "cmd[5] = stock color modes 0..8 unchanged");
 
-    for cls in 0..4u32 {
+    for cls in 0..5u32 {
         let fs: Vec<&FilmEntry> = b.catalog.films.iter().filter(|f| f.paper_cls == cls).collect();
         let papers: Vec<u32> = match cls {
             1 | 2 => (0..=10).collect(),
-            3 => (0..=8).collect(),
+            3 | 4 => (0..=8).collect(),
             _ => vec![0, 3],
         };
         let mut bad = Vec::new();
@@ -977,6 +989,29 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         r.eq(bad_bw, vec![], "B&W silver Flat Scan (9) & Raw Negative (10): cmd[5]=215+k, cmd[6] bit 7=1 & bit 2=raw_neg");
     }
     r.eq(regs_bad, vec![], "IPC hook keeps live r1 (1.0f) and returns r0 = 0");
+
+    // TASK-7: ipc_fx23_hook packs NV_CM_EFFECT (0..10, >10 -> 0) into cmd[0x23][7:4] | bool[0]
+    if let Some(&ce_addr) = addrs.get("cm_effect") {
+        let fx23 = s.ipc_fx23_site;
+        r.eq(b.img.bl_target(fx23), Some(b.sym("ipc_fx23_hook")), format!("BL @ {fx23:#X} -> ipc_fx23_hook"));
+        let mut bad_fx23 = Vec::new();
+        for eff in [0u8, 1, 2, 5, 6, 10, 11, 255] {
+            m.w8(ce_addr, eff);
+            let exp_s = if eff <= 10 { eff } else { 0 };
+            for raw_b in [0u32, 1, 7, 0xFF] {
+                let b_bit = u8::from(raw_b != 0);
+                m.w8(cmd + 3, 0xAA);
+                m.run_slice(fx23, fx23 + 8, 1_000_000, STACK.1, &[(0, raw_b), (6, cmd)])?;
+                let got = m.u8(cmd + 3);
+                let exp = (exp_s << 4) | b_bit;
+                if got != exp {
+                    bad_fx23.push((eff, raw_b, got, exp));
+                }
+            }
+        }
+        m.w8(ce_addr, 0);
+        r.eq(bad_fx23, vec![], "ipc_fx23_hook packs (NV_CM_EFFECT << 4) | bool into cmd[0x23] across 0..10 + corrupt");
+    }
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {
         // reset grain/halation to 0 before checking crop_mode bits cleanly
@@ -1553,7 +1588,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     let tint_va = b.sym("dp2m_bw_tint");
     let tint_rom = b.img.rd(tint_va, b.catalog.bw_tints.len() * 2);
     let tint_exp: Vec<u8> = b.catalog.bw_tints.iter().flat_map(|t| [t[0] as u8, t[1] as u8]).collect();
-    r.eq(tint_rom, tint_exp.as_slice(), "dp2m_bw_tint (8 x 2 B) matches catalog.c");
+    r.eq(tint_rom, tint_exp.as_slice(), "dp2m_bw_tint (16 x 2 B) matches catalog.c");
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
@@ -1890,6 +1925,183 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             r.eq(hw.cpu.r16(0x6002_0C00), 0x4000, "stock ARM Im_B2Y_Ctrl_Tone sets mono enable bit in 0x60020C00");
             r.eq(hw.cpu.r16(0x6002_0C02), exp_cbcr, "stock ARM Im_B2Y_Ctrl_Tone writes signed (cb, cr) to 0x60020C02");
         }
+    }
+
+    // TASK-7: Live View B2Y -5..+5 color mode effect strength interpolation
+    {
+        const ALPHA_Q8: [i32; 11] = [256, 282, 307, 333, 358, 384, 218, 179, 141, 102, 64];
+        const STOCK_CMCM: [[i32; 9]; 5] = [
+            [1331, -246, -61, -41, 1147, -82, -20, -82, 1126],
+            [911, 112, 20, 26, 974, 24, 31, 11, 983],
+            [971, 86, -33, 6, 1015, 3, 7, 62, 983],
+            [1267, -124, -119, -2, 1156, -130, 4, 4, 1016],
+            [1591, 366, -933, 376, 1529, -881, 126, 181, 717],
+        ];
+        let nv_ce = s.nv_block + 0x10; // NV_CM_EFFECT
+        let std_knots_va = b.sym("dp2m_lv_std_knots");
+        let std_knots: [u8; 18] = b.img.rd(std_knots_va, 18).try_into().unwrap();
+
+        let blend_cmcm = |src: &[i32; 9], s: usize, mono: bool| -> [i32; 9] {
+            let a = ALPHA_Q8[s];
+            if mono {
+                let w0 = (306 + ((a * (src[0] - 306) + 128) >> 8)).clamp(0, 1024);
+                let w2 = (117 + ((a * (src[2] - 117) + 128) >> 8)).clamp(0, 1024 - w0);
+                let w1 = 1024 - w0 - w2;
+                [w0, w1, w2, w0, w1, w2, w0, w1, w2]
+            } else {
+                let mut d = [0i32; 9];
+                for i in 0..3 {
+                    let sum = src[i * 3] + src[i * 3 + 1] + src[i * 3 + 2];
+                    for j in 0..3 {
+                        let id = if i == j { 1024 } else { 0 };
+                        d[i * 3 + j] = (id + ((a * (src[i * 3 + j] - id) + 128) >> 8)).clamp(-4095, 4095);
+                    }
+                    if sum == 1024 {
+                        let mut diag = 1024;
+                        for j in 0..3 {
+                            if j != i {
+                                diag -= d[i * 3 + j];
+                            }
+                        }
+                        d[i * 3 + i] = diag.clamp(-4095, 4095);
+                    }
+                }
+                d
+            }
+        };
+
+        // 1. Stock cm=4..8: strength 0 uses stock path, strength +5/-5 blends STOCK_CMCM_Q10 x live CCMatrix
+        let mut bad_stock_ce = Vec::new();
+        for cm in 4u32..=8 {
+            m.w8(nv_ce, 0);
+            if call_lv(&mut m, "lv_cmcm_hook", &[1, cm])? != vec![LvCall::Cmcm(1, cm)] {
+                bad_stock_ce.push((cm, 0));
+            }
+            for s in [5usize, 10] {
+                m.w8(nv_ce, s as u8);
+                let bcm = blend_cmcm(&STOCK_CMCM[(cm - 4) as usize], s, false);
+                let exp = lv_matrix(&bcm, LV_CMCM, &ccn);
+                if call_lv(&mut m, "lv_cmcm_hook", &[1, cm])? != vec![LvCall::Mat(exp)] {
+                    bad_stock_ce.push((cm, s));
+                }
+            }
+        }
+        r.eq(bad_stock_ce, vec![], "LV stock cm=4..8: strength 0 -> stock, +5/-5 -> blended CMCM x live CCMatrix");
+
+        // 2. Stock cm=2 (B&W) & cm=3 (Standard): clean no-op at +5/-5
+        m.w8(nv_ce, 5);
+        r.eq(
+            (call_lv(&mut m, "lv_cmcm_hook", &[1, 2])?, call_lv(&mut m, "lv_cmcm_hook", &[1, 3])?),
+            (vec![LvCall::Cmcm(1, 2)], vec![LvCall::Cmcm(1, 3)]),
+            "LV stock B&W (2) & Standard (3) stay stock no-op at strength +5",
+        );
+
+        // 3. Stock cm=1 (Sepia): scales hardware tint (-20, +20) at +5 -> (-30, +30), -5 -> (-5, +5) with zero gamma DMA
+        let nv_cp = s.nv_color_paper;
+        let nv_bp = s.nv_bw_paper;
+        m.w8(nv_ce, 0);
+        call_lv(&mut m, "lv_mono_hook", &[1, 1])?;
+        m.w8(nv_ce, 5);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, 1])?,
+            vec![LvCall::Mono(1, 1), LvCall::MonoTint(1, -30, 30)],
+            "LV stock Sepia (1) at +5 scales hardware tint (-20,+20) -> (-30,+30)",
+        );
+        m.w8(nv_ce, 10);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, 1])?,
+            vec![LvCall::Mono(1, 1), LvCall::MonoTint(1, -5, 5)],
+            "LV stock Sepia (1) at -5 scales hardware tint (-20,+20) -> (-5,+5)",
+        );
+
+        // 4. Optical mono (14..18): Q7 weights blend toward BT.601 [38, 75, 15] with exact row sum 128
+        if let Some(mf) = b.catalog.films.iter().find(|f| look(f).flags & LV_MONO_Q7 != 0) {
+            m.w8(nv_ce, 10);
+            let a = ALPHA_Q8[10];
+            let w0 = (38 + ((a * (look(mf).cmcm[0] - 38) + 128) >> 8)).clamp(0, 128);
+            let w2 = (15 + ((a * (look(mf).cmcm[2] - 15) + 128) >> 8)).clamp(0, 128 - w0);
+            let w1 = 128 - w0 - w2;
+            let bq7 = [w0, w1, w2, w0, w1, w2, w0, w1, w2];
+            r.eq(
+                call_lv(&mut m, "lv_cmcm_hook", &[1, mf.cm])?,
+                vec![LvCall::Mat(lv_matrix(&bq7, LV_MONO_Q7, &ccn))],
+                "LV optical mono blends Q7 weights toward BT.601 [38,75,15] at -5",
+            );
+        }
+
+        // 5. Color negative film: live gamma blend + MCAS scaling + CMCM blend on strength change, Flat Scan keeps gamma
+        if let Some(nf) = b.catalog.films.iter().find(|f| f.paper_cls == 1) {
+            m.w8(nv_cp, 0);
+            m.w8(nv_ce, 0);
+            call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?;
+            let lk = look(nf);
+            m.w8(nv_ce, 10); // -5 (alpha=64/256 = 0.25x)
+            let calls_m5 = call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?;
+            let mut bk = [0u8; 18];
+            let mut prev = 0i32;
+            for j in 0..18 {
+                let bv = std_knots[j] as i32;
+                let v = (bv + ((ALPHA_Q8[10] * (lk.knots[j] as i32 - bv) + 128) >> 8)).clamp(prev, 255);
+                bk[j] = v as u8;
+                prev = v;
+            }
+            let q = &b.catalog.lv_mcas[lk.aux as usize];
+            let mut exp_mcas = expected_mcas_buf(None);
+            for s_idx in 0..12 {
+                let base = 0x40 + s_idx * 30;
+                let sc = |v: i8| ((v as i32 * 8 * ALPHA_Q8[10] + 128) >> 8).clamp(-1024, 1024) as i16;
+                let (o0, o1, o2, o3, o4, o5) = (sc(q[s_idx*6]), sc(q[s_idx*6+1]), sc(q[s_idx*6+2]), sc(q[s_idx*6+3]), sc(q[s_idx*6+4]), sc(q[s_idx*6+5]));
+                let mat = [1024 - o0 - o1, o0, o1, o2, 1024 - o2 - o3, o3, o4, o5, 1024 - o4 - o5];
+                for (k, &v) in mat.iter().enumerate() {
+                    exp_mcas[base + k * 2..base + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                }
+            }
+            r.eq(
+                calls_m5,
+                vec![LvCall::Mono(1, 3), LvCall::Gamma(gbuf, expand_knots(&bk)), LvCall::Mcas(1, exp_mcas)],
+                "LV color neg cm strength 0 -> -5 live-reprograms blended gamma knots & scaled 12-sector MCAS",
+            );
+            // Flat Scan (paper 9): gamma stays unblended flat scan, while CMCM still blends
+            m.w8(nv_cp, 9);
+            let l_flat = &b.catalog.looks[(199 + ((nf.packed - 23) >> 3) - FILM_MODE0) as usize];
+            let calls_flat = call_lv(&mut m, "lv_mono_hook", &[1, nf.cm])?;
+            r.eq(
+                &calls_flat[1],
+                &LvCall::Gamma(gbuf, expand_knots(&l_flat.knots)),
+                "LV Flat Scan (paper=9) keeps unblended flat scan gamma at strength -5",
+            );
+            let bcm_flat = blend_cmcm(&l_flat.cmcm, 10, false);
+            r.eq(
+                call_lv(&mut m, "lv_cmcm_hook", &[1, nf.cm])?,
+                vec![LvCall::Mat(lv_matrix(&bcm_flat, LV_CMCM, &ccn))],
+                "LV Flat Scan (paper=9) blends emulsion CMCM toward I at strength -5",
+            );
+            m.w8(nv_cp, 0);
+        }
+
+        // 6. B&W silver film: monochrome-pure CMCM blend toward BT.601 [306,601,117] + scaled LV_TINT
+        if let Some(bf) = b.catalog.films.iter().find(|f| f.paper_cls == 2) {
+            m.w8(nv_bp, 8); // Gold Sepia tint
+            m.w8(nv_ce, 5); // +5 (1.5x)
+            let t7 = b.catalog.bw_tints[7];
+            let exp_cb = (((t7[0] as i32) * ALPHA_Q8[5] + 128) >> 8).clamp(-127, 127) as i8;
+            let exp_cr = (((t7[1] as i32) * ALPHA_Q8[5] + 128) >> 8).clamp(-127, 127) as i8;
+            let calls_bw = call_lv(&mut m, "lv_mono_hook", &[1, bf.cm])?;
+            r.check(
+                calls_bw.contains(&LvCall::MonoTint(1, exp_cb, exp_cr)),
+                "LV B&W silver Gold Sepia scales toner tint by 1.5x at +5",
+            );
+            let l_bw = &b.catalog.looks[(bf.packed + 7 - FILM_MODE0) as usize];
+            let bcm_bw = blend_cmcm(&l_bw.cmcm, 5, true);
+            r.eq(
+                call_lv(&mut m, "lv_cmcm_hook", &[1, bf.cm])?,
+                vec![LvCall::Mat(lv_matrix(&bcm_bw, LV_CMCM, &ccn))],
+                "LV B&W silver CMCM blends toward BT.601 [306,601,117] preserving monochrome purity",
+            );
+            m.w8(nv_bp, 0);
+        }
+
+        m.w8(nv_ce, 0);
     }
     Ok(())
 }
@@ -3618,7 +3830,7 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // 2. D-pad / dial clears overview: every preview item auto-hides, non-preview restores full draw
     let mut preview_ok = true;
-    for id in [0x06u32, 0x09, 0x0A, 0x0B, 0x0C, grid_qs, 0x320] {
+    for id in [0x06u32, 0x09, 0x0A, 0x0B, 0x0C, grid_qs, 0x320, 0x32B] {
         m.w32(qs1_up, id);
         *st.borrow_mut() = (0, 0, 0, 0, 0, 0);
         m.call(qkey, &[0x40])?; // DialRight -> clears overview
@@ -3626,7 +3838,7 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
         let c = *st.borrow();
         preview_ok &= c.0 == 1 && c.1 == 0 && c.2 == 1 && c.3 >= 4 && c.4 >= 7;
     }
-    r.check(preview_ok, "qs_draw_hook auto-hides all 7 live-preview items (WB, CM, Contrast/Sharp/Sat, Grid, Paper)");
+    r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items (WB, CM, Effect, Contrast/Sharp/Sat, Grid, Paper)");
 
     let mut non_preview_ok = true;
     for id in [0x01u32, 0x03, 0x04, 0x07, 0x08, 0x321, 0x325, 0x32A] {

@@ -117,6 +117,24 @@ fn ipc_hook
     hook HOOK_BL, M_IPC_HOOK_SITE, ipc_hook, 0x20007160
     hook HOOK_HALF, M_IPC_HOOK_HALF, 0x46C0, 0x71A0
 
+// capture IPC cmd[0x23]: pack NV_CM_EFFECT (0..10) into [7:4] alongside stock boolean in [0]
+// stock: cmp r0,#0; beq +0; movs r0,#1; strb r0,[r6,#3]; r1 is dead after this site
+fn ipc_fx23_hook
+    cmp  r0, #0
+    beq  1f
+    movs r0, #1
+1:  ldr  r1, =M_NV_BLOCK + 0x10
+    ldrb r1, [r1]
+    cmp  r1, #10
+    bls  2f
+    movs r1, #0
+2:  lsls r1, r1, #4
+    orrs r0, r1
+    bx   lr
+    .ltorg
+    hook HOOK_BL, M_IPC_FX23_SITE, ipc_fx23_hook, 0x2800D000
+    hook HOOK_HALF, M_IPC_FX23_SITE + 4, 0x46C0, 0x2001
+
 // maker note color mode switch (`blx __ARM_common_switch8`, r3 = cm, table at lr): films skip the
 // stock switch, whose default writes "Standard", and rejoin after its common tail memcpy
 fn mn_cm_hook

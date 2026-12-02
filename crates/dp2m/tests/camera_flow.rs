@@ -167,7 +167,7 @@ fn film_menu_osd_golden() {
         fnv = fnv.wrapping_mul(0x0000_0100_0000_01b3);
     }
     println!("arm9 OSD FNV1a64 = {fnv:#018x}");
-    assert_eq!(fnv, 0xfa14_df65_f8ff_322d, "Film menu OSD plane differs from the golden hash");
+    assert_eq!(fnv, 0xfd3c_c08b_7ef9_7bac, "Film menu OSD plane differs from the golden hash");
 
     // Closing Menu via 2D DMA rect fill must clear the menu backdrop back to Live View OSD
     let menu_nz = osd.iter().filter(|&&b| b != 0).count();
@@ -213,12 +213,12 @@ fn quick_set_wraps_to_end_of_full_catalog() {
     }
     assert_eq!(cam.screen_id(), 0x1A);
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 44, "QS must wrap from Standard to SD Custom LUT");
+    assert_eq!(cam.color_mode(), 48, "QS must wrap from Standard to DuoTone");
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 43, "QS must reach Rollei Retro 80S");
+    assert_eq!(cam.color_mode(), 47, "QS must reach 709 Look");
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
-    assert_eq!(cam.color_mode(), 43);
+    assert_eq!(cam.color_mode(), 47);
     assert!(cam.cpu().last_error.is_none(), "QS selection failed: {:?}", cam.cpu().last_error);
 }
 
@@ -281,7 +281,18 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 24, "expected Portra 400");
 
-    // open Print Paper (row 1): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
+    // row 1 is Color Effect (-5..0..+5): default 0 (row 5), stepping down reaches +1 (raw 1), then reset to 0
+    cam.press(Key::Down);
+    cam.press(Key::Right);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(0xA093_9694), 1, "Color Effect row +1 must set NV_CM_EFFECT to 1");
+    cam.press(Key::Right);
+    cam.press(Key::Up);
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(0xA093_9694), 0, "Color Effect back to 0 must reset NV_CM_EFFECT to 0");
+
+    // open Print Paper (row 2): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
     cam.press(Key::Down);
     cam.press(Key::Right);
     cam.press(Key::Down); // row 1 = Flat Scan (9)
@@ -1052,5 +1063,218 @@ fn af_limit_screen_and_clamp_flow() {
     // return cleanly to Live View
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn color_effect_slider_live_view_and_capture_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_CM_EFFECT: u32 = 0xA093_9694;
+
+    let lv_main_nz = |c: &Camera| -> usize {
+        let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424];
+        let left: usize = (0..424usize)
+            .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
+            .sum();
+        let lower_right: usize = (186..424usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum();
+        left + lower_right
+    };
+
+    // Bind Color Effect (0x32B) to QS1 UP and select Vision3 200T (cm 34)
+    cam.cpu_mut().w32(0xA093_978C, 0x32B);
+    cam.set_color_mode(34);
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
+
+    // 1. Capture baseline at strength 0 (exact bypass)
+    let lv_0 = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_0 = cam.last_capture().expect("strength 0 capture").clone();
+    cam.press(Key::Play);
+
+    // 2. Open QS1, select Color Effect (UP): selects+steps 0 -> +1 (raw 1) and auto-hides main LV; DialRight x4 -> +5 (raw 5)
+    cam.press(Key::Qs);
+    cam.press(Key::Up);
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 1, "QS Color Effect Up must step 0 -> +1");
+    assert_eq!(lv_main_nz(&cam), 0, "QS Color Effect must auto-hide x=0..555 and lower-right");
+    for expected in [2u8, 3, 4, 5] {
+        cam.press(Key::DialRight);
+        assert_eq!(cam.cpu().r8(NV_CM_EFFECT), expected, "QS Color Effect DialRight -> +{expected}");
+    }
+    cam.press(Key::Ok);
+    let lv_p5 = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_p5 = cam.last_capture().expect("strength +5 capture").clone();
+    cam.press(Key::Play);
+
+    // 3. Re-open QS1 and press UP from +5 (raw 5): wraps directly to -5 (raw 10)
+    cam.press(Key::Qs);
+    cam.press(Key::Up);
+    assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 10, "QS Color Effect Up from +5 must wrap to -5 (raw 10)");
+    cam.press(Key::Ok);
+    let lv_m5 = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_m5 = cam.last_capture().expect("strength -5 capture").clone();
+    cam.press(Key::Play);
+
+    // Both Live View and M5 FR80 captures must visibly change between -5, 0, and +5
+    let lv_d0p5 = (lv_0[0] - lv_p5[0]).abs() + (lv_0[1] - lv_p5[1]).abs() + (lv_0[2] - lv_p5[2]).abs();
+    let lv_d0m5 = (lv_0[0] - lv_m5[0]).abs() + (lv_0[1] - lv_m5[1]).abs() + (lv_0[2] - lv_m5[2]).abs();
+    assert!(lv_d0p5 > 0.5 && lv_d0m5 > 0.5, "LV must respond to +5 ({lv_d0p5:.2}) and -5 ({lv_d0m5:.2})");
+    assert_ne!(cap_0.rgba, cap_p5.rgba, "M5 capture at +5 must differ from strength 0");
+    assert_ne!(cap_0.rgba, cap_m5.rgba, "M5 capture at -5 must differ from strength 0");
+    assert_ne!(cap_p5.rgba, cap_m5.rgba, "M5 capture at +5 must differ from -5");
+
+    // 4. Stock Sepia (cm 1) also scales visibly in both Live View and M5 capture
+    cam.set_color_mode(1);
+    cam.cpu_mut().w8(NV_CM_EFFECT, 10); // -5 (0.25x sepia tint)
+    cam.set_color_mode(1);
+    let sep_lv_m5 = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let sep_cap_m5 = cam.last_capture().expect("Sepia -5 capture").clone();
+    cam.press(Key::Play);
+    cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5 (1.50x sepia tint)
+    cam.set_color_mode(1);
+    let sep_lv_p5 = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let sep_cap_p5 = cam.last_capture().expect("Sepia +5 capture").clone();
+    cam.press(Key::Play);
+    assert!(
+        (sep_lv_p5[0] - sep_lv_p5[2]) > (sep_lv_m5[0] - sep_lv_m5[2]) + 15.0,
+        "Stock Sepia +5 LV must be noticeably warmer than -5: p5={sep_lv_p5:?}, m5={sep_lv_m5:?}"
+    );
+    assert_ne!(sep_cap_m5.rgba, sep_cap_p5.rgba, "Stock Sepia M5 capture must scale with strength");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn fp_bf_color_looks_and_duotone_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    const NV_ENGINE: u32 = 0xA093_9689;
+    const NV_CM_EFFECT: u32 = 0xA093_9694;
+    const NV_DUOTONE_PAL: u32 = 0xA093_9695;
+
+    let mean_cap = |px: &[u8]| -> [f64; 3] {
+        let n = (px.len() / 4) as f64;
+        let (mut r, mut g, mut b) = (0.0, 0.0, 0.0);
+        for c in px.as_chunks::<4>().0 {
+            r += c[0] as f64;
+            g += c[1] as f64;
+            b += c[2] as f64;
+        }
+        [r / n, g / n, b / n]
+    };
+
+    // 1. Powder Blue (cm = 45, packed = 220): HW Fast + 3D Spectral + Color Effect -5..+5
+    cam.cpu_mut().w8(NV_ENGINE, 1);
+    cam.cpu_mut().w8(NV_CM_EFFECT, 0);
+    cam.set_color_mode(45);
+    let lv_pb = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_pb = cam.last_capture().expect("Powder Blue 3D capture").clone();
+    assert_eq!(cap_pb.packed_cm, 220);
+    assert_eq!(cap_pb.tag59, "Powder Blue");
+    assert_eq!(cap_pb.decoded_cm, 45);
+    cam.press(Key::Play);
+
+    cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
+    cam.set_color_mode(45);
+    cam.press(Key::Shutter);
+    let cap_pb_p5 = cam.last_capture().expect("Powder Blue +5 capture").clone();
+    assert_ne!(cap_pb.rgba, cap_pb_p5.rgba, "Powder Blue +5 must differ from strength 0");
+    cam.press(Key::Play);
+    cam.cpu_mut().w8(NV_CM_EFFECT, 0);
+
+    // 2. Warm Gold (cm = 46, packed = 221): visibly warmer than Powder Blue in both LV and capture
+    cam.set_color_mode(46);
+    let lv_wg = mean_lv_rgb(cam.render_lcd());
+    cam.press(Key::Shutter);
+    let cap_wg = cam.last_capture().expect("Warm Gold 3D capture").clone();
+    assert_eq!(cap_wg.packed_cm, 221);
+    assert_eq!(cap_wg.tag59, "Warm Gold");
+    assert_eq!(cap_wg.decoded_cm, 46);
+    cam.press(Key::Play);
+    let (m_pb, m_wg) = (mean_cap(&cap_pb.rgba), mean_cap(&cap_wg.rgba));
+    assert!(
+        (lv_wg[0] - lv_wg[2]) > (lv_pb[0] - lv_pb[2]) + 6.0,
+        "Warm Gold LV must be warmer than Powder Blue: wg={lv_wg:?}, pb={lv_pb:?}"
+    );
+    assert!(
+        (m_wg[0] - m_wg[2]) > (m_pb[0] - m_pb[2]) + 10.0,
+        "Warm Gold capture must be warmer than Powder Blue: wg={m_wg:?}, pb={m_pb:?}"
+    );
+
+    // 3. 709 Look (cm = 47, packed = 222): preserves neutral gray balance on a neutral scene
+    let gray_scene = vec![128u8; LCD_W * 424 * 4];
+    cam.set_scene_rgba(&gray_scene, LCD_W, 424);
+    cam.cpu_mut().w8(NV_ENGINE, 0);
+    cam.set_color_mode(47);
+    cam.press(Key::Shutter);
+    let cap_709 = cam.last_capture().expect("709 Look capture").clone();
+    assert_eq!(cap_709.packed_cm, 222);
+    assert_eq!(cap_709.tag59, "709 Look");
+    assert_eq!(cap_709.decoded_cm, 47);
+    let m_709 = mean_cap(&cap_709.rgba);
+    assert!(
+        (m_709[0] - m_709[1]).abs() <= 2.0 && (m_709[1] - m_709[2]).abs() <= 2.0,
+        "709 Look must preserve neutral gray balance: {m_709:?}"
+    );
+    cam.press(Key::Play);
+
+    // 4. DuoTone (cm = 48, packed = 223..=230): QS Live-Preview Auto-Hide + palette stepping + distinct palettes + strength
+    cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Paper / DuoTone Palette
+    cam.set_color_mode(48);
+    assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0); // Auto (#1 Navy/Orange)
+    cam.press(Key::Shutter);
+    let cap_d1 = cam.last_capture().expect("DuoTone #1 capture").clone();
+    assert_eq!(cap_d1.packed_cm, 223);
+    assert_eq!(cap_d1.tag59, "DuoTone");
+    assert_eq!(cap_d1.decoded_cm, 48);
+    cam.press(Key::Play);
+
+    // Open QS1 -> press RIGHT (DuoTone Palette): focuses slot & auto-hides main LV; DialRight x7 -> pal 7 (#8 Cyanotype)
+    cam.press(Key::Qs);
+    cam.press(Key::Right);
+    let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424];
+    let lv_main_nz: usize = (0..424usize)
+        .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
+        .sum::<usize>()
+        + (186..424usize)
+            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum::<usize>();
+    assert_eq!(lv_main_nz, 0, "QS DuoTone Palette must auto-hide x=0..555 and lower-right");
+    assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0);
+    for _ in 0..7 {
+        cam.press(Key::DialRight);
+    }
+    assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 7, "DialRight x7 must select palette 7 (#8 Cyanotype)");
+    let lv_cyan = mean_lv_rgb(cam.render_lcd());
+    assert!(lv_cyan[2] > lv_cyan[0] + 10.0, "DuoTone #8 Cyanotype LV must tint cool cyan/blue: {lv_cyan:?}");
+    cam.press(Key::Ok);
+
+    cam.press(Key::Shutter);
+    let cap_d8 = cam.last_capture().expect("DuoTone #8 Cyanotype capture").clone();
+    assert_eq!(cap_d8.packed_cm, 229);
+    let m_d8 = mean_cap(&cap_d8.rgba);
+    assert!(m_d8[2] > m_d8[0] + 15.0, "DuoTone #8 Cyanotype capture must have strong blue/cyan cast: {m_d8:?}");
+    cam.press(Key::Play);
+
+    // Color Effect -5 reduces DuoTone chroma toward neutral compared to +5
+    cam.cpu_mut().w8(NV_CM_EFFECT, 10); // -5
+    cam.set_color_mode(48);
+    cam.press(Key::Shutter);
+    let cap_d8_m5 = cam.last_capture().expect("DuoTone #8 -5 capture").clone();
+    cam.press(Key::Play);
+    cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
+    cam.set_color_mode(48);
+    cam.press(Key::Shutter);
+    let cap_d8_p5 = cam.last_capture().expect("DuoTone #8 +5 capture").clone();
+    cam.press(Key::Play);
+    let (m_m5, m_p5) = (mean_cap(&cap_d8_m5.rgba), mean_cap(&cap_d8_p5.rgba));
+    assert!(
+        (m_p5[2] - m_p5[0]) > (m_m5[2] - m_m5[0]) + 15.0,
+        "DuoTone +5 chroma must exceed -5 chroma: p5={m_p5:?}, m5={m_m5:?}"
+    );
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }

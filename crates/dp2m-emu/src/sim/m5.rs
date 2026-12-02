@@ -14,6 +14,7 @@ const M5_MONO_LUT_VA: u32 = 0x0055_2C94;
 const M5_MATRIX_HOOK: u32 = 0x005D_0000;
 const M5_LUTSEL_HOOK: u32 = 0x005D_0180;
 const M5_MCAS_HOOK: u32 = 0x005D_0200;
+const M5_CS_SET_HOOK: u32 = 0x005D_0300;
 const M5_IPC_UNPK_HOOK: u32 = 0x005D_0340;
 const M5_SPATIAL_DRV_SITE: u32 = 0x004D_738E;
 const M5_SPATIAL_DRV_DEFAULT: u32 = 0x005D_1500;
@@ -21,6 +22,7 @@ const M5_SPATIAL_DRV_DEFAULT: u32 = 0x005D_1500;
 const M5_SYM_GET_CM: u32 = 0x004D_D702;
 const M5_SYM_GET_P1D: u32 = 0x004D_D72A;
 const M5_SYM_ORIG_IPC: u32 = 0x004D_CC48;
+const M5_SYM_ORIG_CS: u32 = 0x0049_7674;
 const M5_SYM_ORIG_CC: u32 = 0x0053_BEF0;
 const M5_SYM_ORIG_LUT: u32 = 0x0049_50E0;
 const M5_SYM_COMMIT_CC: u32 = 0x004B_1F20;
@@ -36,7 +38,8 @@ const M5_SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
 const M5_RAM_CC_ACTIVE: u32 = 0x8000_CC44;
 const M5_RAM_CS_FLAG: u32 = 0x8000_1B88;
 const M5_SCRATCH_BASE: u32 = 0x8010_0000;
-const M5_SCRATCH_LEN: usize = 0xC800 + 17 * 9 * 9 * 8;
+const M5_SCRATCH_STRENGTH: u32 = 0x8010_4548;
+const M5_SCRATCH_LEN: usize = 0x11220;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
 impl Camera {
@@ -56,10 +59,12 @@ impl Camera {
         let mut m5_insns = 0u64;
         let has_m5_hooks = emu.r16(M5_MATRIX_HOOK) != 0;
 
+        emu.map_sdram(M5_SCRATCH_BASE, M5_SCRATCH_LEN);
+
         // M5 job slot: +0x150 is color mode, +0x14C is p1d.
         let ipc_va: u32 = 0x8008_1000;
         let slot_va: u32 = 0x8008_1200;
-        for i in 0..32u32 {
+        for i in 0..40u32 {
             emu.w8(ipc_va + i, self.cpu.r8(cmd_va_m6m + i));
         }
         let stock_m5_cm = match packed_cm {
@@ -73,6 +78,7 @@ impl Camera {
             emu.r[14] = 0x8008_0800;
             emu.r[15] = 0x8008_0400;
             emu.w32(0x8008_0800 + 8, ipc_va);
+            emu.w32(0x8008_0800 - 16, 0);
             emu.r[4] = 5;
             emu.r[5] = slot_va;
             emu.set_handler(M5_SYM_ORIG_IPC, |e| e.rp);
@@ -83,6 +89,14 @@ impl Camera {
         let job_cm = emu.r32(slot_va + 0x150);
         let job_p1d = emu.r32(slot_va + 0x14C);
         let cs_val = (job_p1d & 3).max(1);
+        if has_m5_hooks {
+            emu.r[4] = job_p1d;
+            emu.set_handler(M5_SYM_ORIG_CS, |e| e.rp);
+            if let Ok(n) = emu.run(M5_CS_SET_HOOK, 1_000) {
+                m5_insns += n;
+            }
+        }
+        let active_strength = emu.r32(M5_SCRATCH_STRENGTH);
 
         emu.w32(M5_RAM_CS_FLAG, cs_val);
         for (k, &v) in wb_mat.iter().enumerate() {
@@ -118,7 +132,7 @@ impl Camera {
             });
             emu.r[5] = job_cm;
             emu.r[15] = 0x8008_0100;
-            if let Ok(n) = emu.run(M5_LUTSEL_HOOK, 2_000) {
+            if let Ok(n) = emu.run(M5_LUTSEL_HOOK, 200_000) {
                 m5_insns += n;
             }
             emu.r[4]
@@ -157,7 +171,7 @@ impl Camera {
             emu.r[14] = 0x8008_0200;
             emu.r[15] = 0x8008_0180;
             emu.w32(0x8008_0200 + 16, 1);
-            if let Ok(n) = emu.run(M5_MCAS_HOOK, 20_000) {
+            if let Ok(n) = emu.run(M5_MCAS_HOOK, 50_000) {
                 m5_insns += n;
             }
         }
@@ -284,6 +298,7 @@ impl Camera {
         drv.sdram[p_cb].data.copy_from_slice(&cb_plane);
         drv.sdram[p_cr].data.copy_from_slice(&cr_plane);
         drv.map_sdram(M5_SCRATCH_BASE, M5_SCRATCH_LEN);
+        drv.w32(M5_SCRATCH_STRENGTH, active_strength);
 
         let emu_fp: u32 = 0x8008_0200;
         let emu_sp: u32 = 0x8008_0100;

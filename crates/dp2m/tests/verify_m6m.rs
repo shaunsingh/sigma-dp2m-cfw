@@ -208,6 +208,36 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             );
             cam.press(Key::Menu);
             assert_eq!(cam.screen_id(), 0x15);
+
+            // TASK-7 + TASK-9 on DP1M & DP3M: Powder Blue (45) at strength 0 vs +5 + DuoTone #8 Cyanotype (48, pal 7)
+            cam.cpu_mut().w8(nv_engine, 1);
+            cam.cpu_mut().w8(nv_grain, 0);
+            cam.cpu_mut().w8(nv_halation, 0);
+            cam.cpu_mut().w8(nv_fill, 0);
+            cam.cpu_mut().w8(s.nv_block + 0x10, 0); // NV_CM_EFFECT = 0
+            cam.set_color_mode(45); // Powder Blue
+            cam.press(Key::Shutter);
+            let cap_pb0 = cam.last_capture().expect("Powder Blue 0 capture").clone();
+            assert_eq!(cap_pb0.packed_cm, 220);
+            assert_eq!(cap_pb0.tag59, "Powder Blue");
+            cam.press(Key::Play);
+
+            cam.cpu_mut().w8(s.nv_block + 0x10, 5); // NV_CM_EFFECT = +5
+            cam.set_color_mode(45);
+            cam.press(Key::Shutter);
+            let cap_pb5 = cam.last_capture().expect("Powder Blue +5 capture").clone();
+            assert_ne!(cap_pb0.rgba, cap_pb5.rgba, "{} Powder Blue +5 must differ from 0", model.name());
+            cam.press(Key::Play);
+
+            cam.cpu_mut().w8(s.nv_block + 0x10, 0);
+            cam.cpu_mut().w8(s.nv_block + 0x11, 7); // NV_DUOTONE_PAL = 7 (#8 Cyanotype)
+            cam.set_color_mode(48); // DuoTone
+            cam.press(Key::Shutter);
+            let cap_dt = cam.last_capture().expect("DuoTone #8 capture").clone();
+            assert_eq!(cap_dt.packed_cm, 229);
+            assert_eq!(cap_dt.tag59, "DuoTone");
+            cam.press(Key::Play);
+
             assert!(cam.cpu().last_error.is_none(), "{} {:?}", model.name(), cam.cpu().last_error);
         });
     }

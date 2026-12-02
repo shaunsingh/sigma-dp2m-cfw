@@ -1,8 +1,10 @@
 // fr80 BE address map (m5slave Firm.bin)
 
-.equ MAX_PACKED_MODE,     219
+.equ MAX_PACKED_MODE,     230
 .equ PACKED_NEG_FLAT0,    199
 .equ PACKED_BW_FLAT0,     215
+.equ PACKED_FP0,          220
+.equ PACKED_DUOTONE0,     223
 .equ LUT3D_STRIDE,        0x1028
 
 .equ SYM_MDF_OPEN,        0x0048AB80
@@ -34,7 +36,7 @@
 .equ SYM_STRIDE_4,        0x00490B06
 .equ SYM_STRIDE_5,        0x00490CA4
 
-// scratch 0x80100000..0x8010F308 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
+// scratch 0x80100000..0x80111220 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
 .equ SCRATCH_HALO_GRID,   0x80100000
 .equ SCRATCH_HALO_CORE,   0x80101100
 .equ SCRATCH_FILL_GRID,   0x80102200
@@ -43,10 +45,15 @@
 .equ SCRATCH_SD_LUT,      0x80103500
 .equ SCRATCH_SD_NREAD,    0x80104540
 .equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..5) passed from spatial_driver -> crop_enc
+.equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_SD_PATH,     0x80104550
+.equ SCRATCH_SAK_STR,     0x801047F4  // cached strength for SCRATCH_SAK_VERTS
 .equ SCRATCH_SAK_MAGIC,   0x801047F8  // +0 magic 'SAK2', +4 cached lut3d VA
 .equ SCRATCH_SAK_CACHE,   0x80104800  // 4096 x 8 B = 32 KB (ends 0x8010C800)
 .equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 vertices, two words each: Y:Cb in 16-bit lanes, then Cr
+.equ SCRATCH_LUT1D_BUF,   0x80110000  // 4096 B blended 1D tone LUT
+.equ SCRATCH_TONER_BUF,   0x80111000  // 512 B scaled B&W toner LUT
+.equ SCRATCH_MAT_TMP,     0x80111200  // 32 B blended Q10 CMCM or Q7 mono commit block
 
 // rom map (must stay < 0x00800000, 8 MB NOR limit)
 .equ VA_YCC_SUB,          0x005D03C0
@@ -78,3 +85,23 @@
 .equ VA_NEG_CMCM_TABLE,   0x00406000
 .equ VA_NEG_LUTS_SRGB,    0x00407000
 .equ VA_NEG_LUTS_ARGB,    0x0041C000
+.equ VA_STR_ALPHA_Q8,     0x00431000  // 11 x u16 Q8 alpha table (22 B)
+.equ VA_STOCK_CMCM_Q10,   0x00431020  // 5 x 32 B stock Q10 CMCM (cm=4..8)
+.equ VA_ARGB_STD_LUT,     0x00431100  // 4096 B AdobeRGB standard baseline 1D LUT
+.equ VA_STR_CS_SET,       0x00432100
+.equ VA_STR_BLEND_CMCM,   0x00432140
+.equ VA_STR_BLEND_MONO,   0x00432340
+.equ VA_STR_BLEND_LUT1D,  0x00432440
+.equ VA_STR_BLEND_MCAS,   0x00432580
+.equ VA_STR_SAK_EXPAND,   0x00432700
+.equ VA_STR_BLEND_TONER,  0x004328C0
+.equ VA_STR_SEPIA_SCALE,  0x004329C0
+.equ VA_STR_FP_SPATIAL,   0x00432B40
+.equ VA_FP_CMCM_TABLE,    0x00433000  // 11 x 32 B Q10 CMCM (220..=230)
+.equ VA_FP_MCAS_SRGB,     0x00433200  // 2 x 0x200 B MCAS sRGB (220..=221)
+.equ VA_FP_MCAS_ARGB,     0x00433600  // 2 x 0x200 B MCAS AdobeRGB (220..=221)
+.equ VA_FP_TONER,         0x00433A00  // 8 x 512 B DuoTone (dCb, dCr) toner (223..=230)
+.equ VA_FP_LUT3D_SRGB,    0x00434A00  // 2 x 0x1028 B Q1 3D LUT sRGB (220..=221)
+.equ VA_FP_LUT3D_ARGB,    0x00436A50  // 2 x 0x1028 B Q1 3D LUT AdobeRGB (220..=221)
+.equ VA_FP_LUTS_SRGB,     0x00439000  // 11 x 4096 B 1D LUT sRGB (220..=230)
+.equ VA_FP_LUTS_ARGB,     0x00444000  // 11 x 4096 B 1D LUT AdobeRGB (220..=230)

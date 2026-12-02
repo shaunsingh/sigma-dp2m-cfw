@@ -31,7 +31,7 @@ const NAMES: &[&str] = &[
     "Mono Orange #21", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebras",
     "Grain Auto", "Grain High", "Halo Off", "Flat Scan", "Raw Neg", "Mask On", "Grid 21:9", "Fill +0.5",
 ];
-const QS_ITEMS: &[&str] = &["Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
+const QS_ITEMS: &[&str] = &["Color Effect", "Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
 const TOKENS: &[(&str, &str)] = &[("Red", "F1"), ("Yellow", "F2"), ("White", "M2"), ("Black", "P")];
 
 struct RenderedIcon {
@@ -709,6 +709,26 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             tiles_off == 1 && null_calls.get() == 0,
             format!("QS Paper Off (1 row) stays on centered strip ({tiles_off} tile)"),
         );
+
+        // Color Effect (0x32B, 11 rows, -5..0..+5 -> raw [10..6, 0, 1..5]) scrolls cleanly on 8-tile QS strip
+        m.call(slot0_set, &[stock::MENU_CM_EFFECT | stock::MENU_QS_COPY])?;
+        for (val, exp_scroll, exp_tile) in [(10u32, 0u16, 0usize), (0, 0, 5), (5, 3, 7)] {
+            m.call(b.sym("nv_set_cm_effect"), &[val])?;
+            m.w16(s.qs_state + 6, 0);
+            let scroll = draw_slot0(&mut m)?;
+            let bl = blits.borrow();
+            let tiles: Vec<[u32; 7]> = bl.iter().copied().filter(|x| x[3] == 54).collect();
+            let hl = fills.borrow();
+            r.check(
+                scroll == exp_scroll
+                    && tiles.len() == 8
+                    && null_calls.get() == 0
+                    && hl.len() == 1
+                    && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
+                format!("QS Color Effect (0x32B, 11 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+            );
+        }
+        m.call(b.sym("nv_set_cm_effect"), &[0])?;
 
         // stock bar slider (Contrast 0x0A, 11 rows, strip_icon == 0) stays on bar slider path
         m.call(slot0_set, &[0x0A])?;

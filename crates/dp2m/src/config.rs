@@ -292,7 +292,7 @@ fn catalog_table(lua: &Lua) -> mlua::Result<Table> {
         catalog::GRIDS.iter().map(|g| lua.create_table_from([("slug", g.slug), ("label", g.label)]).unwrap()),
     )?;
     let paper_sets = lua.create_table()?;
-    for kind in [FilmKind::Negative, FilmKind::BwSilver, FilmKind::SdLut] {
+    for kind in [FilmKind::Negative, FilmKind::BwSilver, FilmKind::SdLut, FilmKind::Duotone] {
         paper_sets.set(kind.key(), papers(kind.papers().unwrap())?)?;
     }
     let t = lua.create_table()?;

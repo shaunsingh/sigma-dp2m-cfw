@@ -1,5 +1,5 @@
 // matrix hook @ 0x4D3782: 1..3/191..198 stock, 4..8 stock (or blended when strength!=0),
-// 14..18 mono q7, 199..219 bank B flat neg CMCM, else q10 CMCM @ q7 CCMatrix
+// 14..18 mono q7, 199..219 flat neg CMCM, else q10 CMCM @ q7 CCMatrix
 
 .include "m5_addrs.inc"
 

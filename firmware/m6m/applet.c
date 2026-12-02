@@ -21,10 +21,12 @@ static void app_present_argb(void) {
     stock_argb_commit();
 }
 
-static uint32_t app_get_ms(void) {
-    uint64_t t __attribute__((aligned(8))) = 0u;
-    stock_get_tim(&t);
-    return t ? (uint32_t)t : REG32(M_TICK_FALLBACK);
+uint32_t app_get_ms(void) {
+    uint32_t buf[3];
+    uint64_t *tp = (uint64_t *)(((uintptr_t)buf + 7u) & ~7u);
+    *tp = 0u;
+    stock_get_tim(tp);
+    return *tp ? (uint32_t)*tp : REG32(M_TICK_FALLBACK);
 }
 
 static void app_sleep_ms(uint32_t ms) {

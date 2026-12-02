@@ -298,33 +298,38 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             }
 
             let mut e = Emulator::new(s2, DELTA);
+            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e.r[15] = 0x8008_0100;
             e.w32(0x8000_1B88, cs_val);
             e.r[5] = cm;
             let hit_stock = std::rc::Rc::new(std::cell::Cell::new(false));
             let hs = hit_stock.clone();
             e.set_handler(0x0049_50E0, move |em| { hs.set(true); em.rp });
-            e.run(VA_LUTSEL_HOOK, 500)?;
+            e.run(VA_LUTSEL_HOOK, 200_000)?;
             if cm <= 8 {
                 if !hit_stock.get() {
                     return Err(format!("lutsel mode {} did not hit stock", cm));
                 }
-            } else if cm >= u32::from(PACKED_FP0) {
-                let base = if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB };
-                let exp_va = base + (cm - u32::from(PACKED_FP0)) * 4096;
-                if e.r[4] != exp_va {
-                    return Err(format!("lutsel({}, cs={}): {:#x} != {:#x}", cm, cs_val, e.r[4], exp_va));
-                }
-            } else if cm >= u32::from(PACKED_NEG_FLAT0) {
-                let base = if cs_val == 2 { VA_NEG_LUTS_ARGB } else { VA_NEG_LUTS_SRGB };
-                let exp_va = base + (cm - u32::from(PACKED_NEG_FLAT0)) * 4096;
-                if e.r[4] != exp_va {
-                    return Err(format!("lutsel({}, cs={}): {:#x} != {:#x}", cm, cs_val, e.r[4], exp_va));
-                }
             } else {
-                let base = if cs_val == 2 { VA_LUTS_ARGB } else { VA_LUTS_SRGB };
-                let exp_va = base + (cm - 9) * 4096;
-                if e.r[4] != exp_va {
-                    return Err(format!("lutsel({}, cs={}): {:#x} != {:#x}", cm, cs_val, e.r[4], exp_va));
+                let packed_va = if cm >= u32::from(PACKED_FP0) {
+                    (if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB })
+                        + (cm - u32::from(PACKED_FP0)) * LUT1D_PACKED_STRIDE as u32
+                } else if cm >= u32::from(PACKED_NEG_FLAT0) {
+                    (if cs_val == 2 { VA_NEG_LUTS_ARGB } else { VA_NEG_LUTS_SRGB })
+                        + (cm - u32::from(PACKED_NEG_FLAT0)) * LUT1D_PACKED_STRIDE as u32
+                } else {
+                    (if cs_val == 2 { VA_LUTS_ARGB } else { VA_LUTS_SRGB })
+                        + (cm - 9) * LUT1D_PACKED_STRIDE as u32
+                };
+                if e.r[15] != 0x8008_0100 || e.r[4] != SCRATCH_LUT1D_BUF {
+                    return Err(format!("lutsel({}, cs={}): r4={:#x} sp={:#x}", cm, cs_val, e.r[4], e.r[15]));
+                }
+                let exp = unpack_lut1d_512(&s2[va_off(packed_va)..va_off(packed_va) + LUT1D_PACKED_STRIDE]);
+                for (i, &ev) in exp.iter().enumerate() {
+                    let gv = e.r8(SCRATCH_LUT1D_BUF + i as u32);
+                    if gv != ev {
+                        return Err(format!("lutsel({}, cs={})[{}]: {gv} != {ev}", cm, cs_val, i));
+                    }
                 }
             }
 
@@ -1050,10 +1055,12 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         (u32::from(PACKED_DUOTONE0), 1u32, 0x0055_2C94u32),
     ] {
         let src_va = if cm >= u32::from(PACKED_FP0) {
-            (if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB }) + (cm - u32::from(PACKED_FP0)) * 4096
+            (if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB })
+                + (cm - u32::from(PACKED_FP0)) * LUT1D_PACKED_STRIDE as u32
         } else {
-            (if cs_val == 2 { VA_LUTS_ARGB } else { VA_LUTS_SRGB }) + (cm - 9) * 4096
+            (if cs_val == 2 { VA_LUTS_ARGB } else { VA_LUTS_SRGB }) + (cm - 9) * LUT1D_PACKED_STRIDE as u32
         };
+        let src_lut = unpack_lut1d_512(&s2[va_off(src_va)..va_off(src_va) + LUT1D_PACKED_STRIDE]);
         for s in [5usize, 10] {
             let mut e = Emulator::new(s2, DELTA);
             e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -1061,20 +1068,23 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             e.w32(0x8000_1B88, cs_val);
             e.w32(SCRATCH_STRENGTH, s as u32);
             e.r[5] = cm;
-            e.run(VA_LUTSEL_HOOK, 200_000)?;
-            if cm >= u32::from(PACKED_DUOTONE0) && s <= 5 {
-                if e.r[4] != src_va {
-                    return Err(format!("DuoTone lutsel(cm={cm}, s={s}) must keep palette luma curve {src_va:#x}, got {:#x}", e.r[4]));
-                }
-                continue;
-            }
+            e.run(VA_LUTSEL_HOOK, 250_000)?;
             if e.r[4] != SCRATCH_LUT1D_BUF {
                 return Err(format!("lutsel(cm={cm}, cs={cs_val}, s={s}): r4={:#x} != {SCRATCH_LUT1D_BUF:#x}", e.r[4]));
+            }
+            if cm >= u32::from(PACKED_DUOTONE0) && s <= 5 {
+                for (i, &ev) in src_lut.iter().enumerate() {
+                    let got = e.r8(SCRATCH_LUT1D_BUF + i as u32);
+                    if got != ev {
+                        return Err(format!("DuoTone lutsel(cm={cm}, s={s}) idx={i}: {got} != {ev}"));
+                    }
+                }
+                continue;
             }
             let a = EFFECT_ALPHA_Q8[s] as i32;
             let mut prev = 0i32;
             for i in 0..4096u32 {
-                let sv = s2[va_off(src_va + i)] as i32;
+                let sv = src_lut[i as usize] as i32;
                 let bv = s2[va_off(base_lut_va + i)] as i32;
                 let exp = (bv + ((a * (sv - bv) + 128) >> 8)).clamp(prev, 255);
                 prev = exp;
@@ -1092,10 +1102,17 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         e.w32(0x8000_1B88, 1);
         e.w32(SCRATCH_STRENGTH, 10);
         e.r[5] = cm;
-        e.run(VA_LUTSEL_HOOK, 5_000)?;
-        let exp_va = VA_NEG_LUTS_SRGB + (cm - u32::from(PACKED_NEG_FLAT0)) * 4096;
-        if e.r[4] != exp_va {
-            return Err(format!("Flat Scan cm={cm} str=10 must bypass 1D LUT blend: {:#x} != {exp_va:#x}", e.r[4]));
+        e.run(VA_LUTSEL_HOOK, 250_000)?;
+        let src_va = VA_NEG_LUTS_SRGB + (cm - u32::from(PACKED_NEG_FLAT0)) * LUT1D_PACKED_STRIDE as u32;
+        let exp = unpack_lut1d_512(&s2[va_off(src_va)..va_off(src_va) + LUT1D_PACKED_STRIDE]);
+        if e.r[4] != SCRATCH_LUT1D_BUF {
+            return Err(format!("Flat Scan cm={cm} str=10 r4={:#x} != {SCRATCH_LUT1D_BUF:#x}", e.r[4]));
+        }
+        for (i, &ev) in exp.iter().enumerate() {
+            let gv = e.r8(SCRATCH_LUT1D_BUF + i as u32);
+            if gv != ev {
+                return Err(format!("Flat Scan cm={cm} str=10 must bypass 1D LUT blend at {i}: {gv} != {ev}"));
+            }
         }
     }
 

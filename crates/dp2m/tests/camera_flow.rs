@@ -64,12 +64,12 @@ fn full_dual_cpu_camera_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
-    // 5. Select a reversal film (cm = 19 -> Velvia 100) + fx=7 + fill=1 and test LV + HUD overlays
+    // 5. Select a reversal film (cm = 23 -> Velvia 100) + fx=7 + fill=1 and test LV + HUD overlays
     cam.cpu_mut().w8(0xA093_9689, 1);  // 3D spectral engine ON
     cam.cpu_mut().w8(0xA093_968D, 1);  // grain ON
     cam.cpu_mut().w8(0xA093_968E, 1);  // halation ON
     cam.cpu_mut().w8(0xA093_968A, 1);  // X3 Fill level 1
-    cam.set_color_mode(19);
+    cam.set_color_mode(23);
 
     // Exercise custom HUD overlays (7=Level, 8=XPan+Level, 11=Peaking, 13=Zebras, 14=RGB Histogram, 17=False Color)
     for grid in [7u32, 8, 11, 13, 14, 17] {
@@ -116,7 +116,7 @@ fn full_dual_cpu_camera_flow() {
     assert!(off_argb[LCD_W * 244 * 2..].iter().all(|&b| b == 0), "lower rows 244..424 must be wiped clean on Level -> Off");
     assert_eq!((px(212, 211), px(410, 211)), (0, 0), "Electronic Level horizon bars must be wiped clean on Level -> Off");
     assert_ne!(px(292, 193), 0, "stock center AF bracket at (292, 193) must remain intact");
-    cam.set_color_mode(19);
+    cam.set_color_mode(23);
 
     // 6. Full Dual-CPU Shutter Capture (M6M ipc_pack + mn_film -> M5Slave FR80 spatial_driver + ycc_engine)
     let insns = cam.press(Key::Shutter);
@@ -125,7 +125,7 @@ fn full_dual_cpu_camera_flow() {
     let cap = cam.last_capture().expect("capture recorded").clone();
     assert!(cap.packed_cm >= 9, "expected packed film mode, got {}", cap.packed_cm);
     assert_eq!(cap.p1d, (1 << 5) | (7 << 2) | 1); // fill=1, fx=7, cs=1 (sRGB)
-    assert_eq!(cap.tag3d, "Film 10");
+    assert_eq!(cap.tag3d, "Film 14");
     assert_eq!(cap.tag59, "Velvia 100");
     assert!(cap.m5_insns > 500_000);
 
@@ -189,19 +189,19 @@ fn film_menu_selects_end_of_full_catalog() {
     cam.press(Key::Down); // Color Mode
     cam.press(Key::Right);
 
-    // Standard starts the menu, followed by seven stock modes & 36 films
-    for _ in 0..43 {
+    // Standard starts the menu, followed by seven stock modes & 40 custom looks/films
+    for _ in 0..47 {
         cam.press(Key::Down);
         assert!(cam.cpu().last_error.is_none(), "Color Mode scroll failed: {:?}", cam.cpu().last_error);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 44, "SD Custom LUT must be selectable from the full menu");
+    assert_eq!(cam.color_mode(), 48, "SD Custom LUT must be selectable at the end of the full menu");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 
     cam.press(Key::Right); // reopen at SD Custom LUT
     cam.press(Key::Up);
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 43, "Rollei Retro 80S must be selectable");
+    assert_eq!(cam.color_mode(), 47, "Rollei Retro 80S must be selectable");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 }
 
@@ -213,9 +213,9 @@ fn quick_set_wraps_to_end_of_full_catalog() {
     }
     assert_eq!(cam.screen_id(), 0x1A);
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 48, "QS must wrap from Standard to DuoTone");
+    assert_eq!(cam.color_mode(), 48, "QS must wrap from Standard to SD Custom LUT");
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 47, "QS must reach 709 Look");
+    assert_eq!(cam.color_mode(), 47, "QS must reach Rollei Retro 80S");
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
     assert_eq!(cam.color_mode(), 47);
@@ -269,17 +269,17 @@ fn menus_exposure_wb_and_native_playback_views() {
     let footer_nz = osd_tab0[444 * LCD_W..476 * LCD_W].iter().filter(|&&b| b != 0).count();
     assert!(footer_nz > 1_500, "Tab 0 bottom Cancel/Select bar missing: {footer_nz}");
 
-    // Portra 400 is row 23 from Standard (cm 24)
+    // Portra 400 is row 27 from Standard (cm 28)
     cam.press(Key::DialRight);
     cam.press(Key::DialRight);
     cam.press(Key::Down); // focus row 0 (Color Mode)
     cam.press(Key::Right); // open Color Mode submenu
     assert!(cam.cpu().last_error.is_none(), "Color Mode popup hit step limit: {:?}", cam.cpu().last_error);
-    for _ in 0..23 {
+    for _ in 0..27 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 24, "expected Portra 400");
+    assert_eq!(cam.color_mode(), 28, "expected Portra 400");
 
     // open Print Paper (row 1): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
     cam.press(Key::Down);
@@ -389,8 +389,8 @@ fn menus_exposure_wb_and_native_playback_views() {
         "WB Shade vs Incandescent must shift Live View R-B balance: shade={shade_lv:?}, incand={incand_lv:?}"
     );
 
-    // Switch to B&W film (Kodak Tri-X 400 = cm 39) & Contrast +5, take Capture #2
-    cam.set_color_mode(39);
+    // Switch to B&W film (Kodak Tri-X 400 = cm 43) & Contrast +5, take Capture #2
+    cam.set_color_mode(43);
     cam.write_u8(0xA093_96D5, 9); // high contrast
     let bw_lv = mean_lv_rgb(cam.render_lcd());
     assert!(
@@ -847,12 +847,12 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
     assert_eq!(cam.screen_id(), 0x15);
     let lv_std0 = mean_lv_rgb(cam.render_lcd());
 
-    // Vision3 200T (cm 34): switching color negative paper updates 12-sector MCAS + gamma in Live View
+    // Vision3 200T (cm 38): switching color negative paper updates 12-sector MCAS + gamma in Live View
     cam.cpu_mut().w8(NV_COLOR_PAPER, 1); // paper 0: Endura Premier
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     let lv_p0 = mean_lv_rgb(cam.render_lcd());
     cam.cpu_mut().w8(NV_COLOR_PAPER, 6); // paper 5 (Kodak 2383 with MCAS)
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     let lv_p5 = mean_lv_rgb(cam.render_lcd());
     let delta_paper = (lv_p0[0] - lv_p5[0]).abs() + (lv_p0[1] - lv_p5[1]).abs() + (lv_p0[2] - lv_p5[2]).abs();
     assert!(
@@ -860,7 +860,7 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
         "switching negative paper must change live LV preview (p0={lv_p0:?}, p5={lv_p5:?})"
     );
     cam.cpu_mut().w8(NV_COLOR_PAPER, 9); // paper off: same base curve/CMCM, MCAS disabled
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     let lv_off = mean_lv_rgb(cam.render_lcd());
     let delta_off = (lv_p5[0] - lv_off[0]).abs() + (lv_p5[1] - lv_off[1]).abs() + (lv_p5[2] - lv_off[2]).abs();
     assert!(
@@ -878,16 +878,16 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
         "returning from MCAS film to Standard must restore exact stock LV (before={lv_std0:?}, after={lv_std1:?})"
     );
 
-    // Kodak Tri-X 400 (cm 39): Neutral Glossy stays neutral grey, Gold Sepia warms LV via B2Y_SET_MONO
+    // Kodak Tri-X 400 (cm 43): Neutral Glossy stays neutral grey, Gold Sepia warms LV via B2Y_SET_MONO
     cam.cpu_mut().w8(NV_BW_PAPER, 1); // Neutral Glossy (0, 0)
-    cam.set_color_mode(39);
+    cam.set_color_mode(43);
     let lv_neutral = mean_lv_rgb(cam.render_lcd());
     assert!(
         (lv_neutral[0] - lv_neutral[2]).abs() < 2.0,
         "Neutral Glossy B&W LV must stay neutral grey (got {lv_neutral:?})"
     );
     cam.cpu_mut().w8(NV_BW_PAPER, 8); // Gold Sepia (-6, +6)
-    cam.set_color_mode(39);
+    cam.set_color_mode(43);
     let lv_sepia = mean_lv_rgb(cam.render_lcd());
     assert!(
         lv_sepia[0] > lv_sepia[2] + 8.0,
@@ -896,13 +896,13 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
 
     // Raw Negative (10) vs Flat Scan (9): Live View stays positive flat in both, while captured JPEG is inverted
     cam.cpu_mut().w8(NV_COLOR_PAPER, 9);
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     let lv_flat = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
     let cap_flat = cam.last_capture().expect("Flat Scan capture failed").clone();
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_COLOR_PAPER, 10);
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     let lv_raw = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
     let cap_raw = cam.last_capture().expect("Raw Negative capture failed").clone();
@@ -955,28 +955,27 @@ fn qs_live_preview_autohide_flow() {
     let lv_main_osd_nz = |c: &Camera| -> usize {
         let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES];
         let left_clean: usize = (0..424usize)
-            .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
+            .map(|y| osd[y * LCD_W..y * LCD_W + 550].iter().filter(|&&b| b != 0).count())
             .sum();
-        let upper_right_clean: usize = (0..146usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+        let upper_right_clean: usize = (0..92usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
-        let lower_right_clean: usize = (318..424usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+        let lower_right_clean: usize = (332..424usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
         left_clean + upper_right_clean + lower_right_clean
     };
     let right_dpad_slots_ok = |c: &Camera| -> bool {
         let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES];
-        let total: usize = (146..318usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+        let total: usize = (92..332usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
         let all_four = (0..4usize).all(|i| {
-            let y0 = 148 + i * 44;
-            (y0..y0 + 34).any(|y| osd[y * LCD_W + 566..y * LCD_W + 639].iter().any(|&b| b != 0))
+            let y0 = 92 + i * 62;
+            (y0..y0 + 54).any(|y| osd[y * LCD_W + 550..y * LCD_W + 639].iter().any(|&b| b != 0))
         });
-        let left_edge_clean = (146..318usize).all(|y| osd[y * LCD_W + 562..y * LCD_W + 566].iter().all(|&b| b == 0));
-        let right_accent_bar = (148..314usize).any(|y| osd[y * LCD_W + 636] == 0x27 || osd[y * LCD_W + 636] == 0x33);
-        (1_500..=6_500).contains(&total) && all_four && left_edge_clean && right_accent_bar
+        let right_accent_bar = (92..332usize).any(|y| osd[y * LCD_W + 636] == 0x27 || osd[y * LCD_W + 636] == 0x33);
+        (12_000..=22_000).contains(&total) && all_four && right_accent_bar
     };
     let bar_osd_nz = |c: &Camera| -> usize {
         c.cpu().sdram()[0x0213_0000 + LV_OSD_BYTES..0x0213_0000 + LCD_W * LCD_H]
@@ -998,49 +997,59 @@ fn qs_live_preview_autohide_flow() {
     assert_eq!(cam.screen_id(), 0x1A);
     assert!(lv_osd_nz(&cam) > 50_000, "QS2 flip must show full 4-slot overview");
 
-    // 2. Selecting & adjusting Color Mode (Down on QS2) clears x=0..555 and lower-right, keeping vertical upper-right D-pad guide & bottom bar
+    // 2. Pressing D-pad (Down = Color Mode) keeps full QS overview visible; turning DialRight hides to larger right-edge guide
     cam.press(Key::Down);
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Color Mode selection must clear x=0..555 and lower-right");
-    assert!(right_dpad_slots_ok(&cam), "upper-right transparent D-pad guide must render all 4 QS2 slots");
-    assert_eq!(bar_osd_nz(&cam), LCD_W * 56, "bottom selector bar must remain drawn");
+    assert!(lv_osd_nz(&cam) > 50_000, "D-pad selection on Color Mode must NOT hide QS overview");
     cam.press(Key::DialRight);
     assert_eq!(cam.color_mode(), 4, "DialRight must step to Vivid");
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Color Mode dial step must keep x=0..555 and lower-right clear");
-    assert!(right_dpad_slots_ok(&cam), "upper-right transparent D-pad guide must remain on dial step");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Color Mode dial step must clear x=0..549 and upper/lower right");
+    assert!(right_dpad_slots_ok(&cam), "right-edge translucent D-pad guide must render all 4 QS2 cards");
+    assert_eq!(bar_osd_nz(&cam), LCD_W * 56, "bottom selector bar must remain drawn");
 
-    // 3. Switching to non-preview slot (Left = Quality) restores full 4-slot QS grid
+    // 2b. Idle auto-restore: stays hidden at 1.0s, automatically restores full QS overview after 1.8s idle
+    cam.advance_ms(1_000);
+    assert_eq!(lv_main_osd_nz(&cam), 0, "QS must stay hidden before 1.8s idle timeout");
+    cam.advance_ms(900);
+    assert!(lv_osd_nz(&cam) > 50_000, "QS must auto-restore full overview after 1.8s idle");
+
+    // 3. Re-hide via DialRight, then D-pad Left (Quality) or Up (WB) restores full 4-slot QS grid
+    cam.press(Key::DialRight);
+    assert_eq!(lv_main_osd_nz(&cam), 0, "DialRight on Color Mode hides again");
     cam.press(Key::Left);
-    assert!(lv_osd_nz(&cam) > 50_000, "non-preview slot (Quality) must restore full QS grid");
+    assert!(lv_osd_nz(&cam) > 50_000, "D-pad switch to Quality must restore full QS grid");
 
-    // 4. Selecting White Balance (Up on QS2) clears x=0..555 and lower-right again
+    // 4. Selecting White Balance (Up on QS2) keeps overview; DialRight hides to guide
     cam.press(Key::Up);
-    assert_eq!(lv_main_osd_nz(&cam), 0, "White Balance must clear x=0..555 and lower-right");
-    assert!(right_dpad_slots_ok(&cam), "White Balance must show all 4 QS2 D-pad slots");
+    assert!(lv_osd_nz(&cam) > 50_000, "D-pad Up on White Balance must keep full overview");
+    cam.press(Key::DialRight);
+    assert_eq!(lv_main_osd_nz(&cam), 0, "White Balance DialRight must clear x=0..549 and upper/lower right");
+    assert!(right_dpad_slots_ok(&cam), "White Balance must show all 4 QS2 D-pad cards");
 
-    // 5. Flipping back to QS1 restores overview
-    cam.press(Key::Qs);
-    assert!(lv_osd_nz(&cam) > 50_000, "QS page toggle must restore full overview");
+    // 5. Closing QS while hidden + advancing 2.5s must never trigger stale QS redraw
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
+    cam.advance_ms(2_500);
+    assert_eq!(cam.screen_id(), 0x15, "closing QS must cancel idle auto-restore cleanly");
 
     // 6. Configure QS1 UP = Grid (0x237), LEFT = Film Grain (0x325), RIGHT = Print Paper (0x320)
     // QS1 slots live at 0xA0939784 + 0x08 (UP=+0x08, LEFT=+0x0C, RIGHT=+0x10, DOWN=+0x14)
     cam.cpu_mut().w32(0xA093_978C, 0x237); // QS1 UP = Grid
     cam.cpu_mut().w32(0xA093_9790, 0x325); // QS1 LEFT = Film Grain (capture-only, non-preview)
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Print Paper
-    cam.set_color_mode(24); // Portra 400 (paper_cls = 1)
+    cam.set_color_mode(28); // Portra 400 (paper_cls = 1)
 
-    // Enter QS (QS1 overview), press Up -> Grid auto-hides + live ARGB preview
+    // Enter QS (reopens last page QS2 -> flip back to QS1 overview), press Up (keeps overview), DialRight x7 -> Grid 8 (21:9)
     cam.press(Key::Qs);
-    assert!(lv_osd_nz(&cam) > 50_000, "QS1 overview visible on open");
-    cam.press(Key::Up); // selects/steps Grid -> 1 (W4)
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Grid must clear x=0..555 and lower-right");
-    assert!(right_dpad_slots_ok(&cam), "Grid must show all 4 custom QS1 D-pad slots");
+    cam.press(Key::Qs); // flip QS2 -> QS1
+    assert!(lv_osd_nz(&cam) > 50_000, "QS1 overview visible on flip");
+    cam.press(Key::Up); // selects/steps Grid -> 1 (W4), keeps full overview
+    assert!(lv_osd_nz(&cam) > 50_000, "D-pad Up on Grid must keep full overview");
     for _ in 0..7 {
         cam.press(Key::DialRight); // step to grid 8 (21:9 aspect mask)
     }
     assert_eq!(cam.grid_mode(), 8, "DialRight must reach 21:9 aspect mask (grid 8)");
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Grid 21:9 must keep x=0..555 and lower-right clear");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Grid 21:9 DialRight must clear x=0..549 and upper/lower right");
+    assert!(right_dpad_slots_ok(&cam), "Grid must show all 4 custom QS1 D-pad cards");
     assert_eq!(
         argb_px(&cam, 10, 10),
         10,
@@ -1059,28 +1068,28 @@ fn qs_live_preview_autohide_flow() {
         &fb_grid[p_line..p_line + 3]
     );
 
-    // 7. Switching to Print Paper (Right on QS1) clears Grid ARGB overlay & stays auto-hidden through Flat Scan (9) & Raw Negative (10)
+    // 7. Switching to Print Paper (Right on QS1) clears Grid ARGB overlay & restores overview; DialRight hides through Flat/Raw/Paper1
     cam.press(Key::Right);
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper must clear x=0..555 and lower-right");
-    assert!(right_dpad_slots_ok(&cam), "Print Paper must show all 4 custom QS1 D-pad slots");
+    assert!(lv_osd_nz(&cam) > 50_000, "D-pad Right to Print Paper must restore full overview");
     assert_eq!(argb_px(&cam, 10, 10), 0, "switching from Grid to Paper must clear ARGB_FB");
     let before_paper = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::DialRight); // Auto (0) -> Flat Scan (9)
     assert_eq!(cam.cpu().r8(0xA093_9688), 9, "Print Paper DialRight #1 must select Flat Scan (9)");
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper Flat Scan must keep x=0..555 and lower-right clear");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper Flat Scan must clear x=0..549 and upper/lower right");
+    assert!(right_dpad_slots_ok(&cam), "Print Paper must show all 4 custom QS1 D-pad cards");
     cam.press(Key::DialRight); // Flat Scan (9) -> Raw Negative (10)
     assert_eq!(cam.cpu().r8(0xA093_9688), 10, "Print Paper DialRight #2 must select Raw Negative (10)");
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper Raw Negative must keep x=0..555 and lower-right clear");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper Raw Negative must keep main LV clear");
     cam.press(Key::DialRight); // Raw Negative (10) -> Paper 1
     assert_eq!(cam.cpu().r8(0xA093_9688), 1, "Print Paper DialRight #3 must select Paper 1");
-    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper dial step must keep x=0..555 and lower-right clear");
+    assert_eq!(lv_main_osd_nz(&cam), 0, "Print Paper dial step must keep main LV clear");
     let after_paper = mean_lv_rgb(cam.render_lcd());
     let paper_delta = (before_paper[0] - after_paper[0]).abs()
         + (before_paper[1] - after_paper[1]).abs()
         + (before_paper[2] - after_paper[2]).abs();
     assert!(paper_delta > 0.5, "Print Paper dial step must visibly change live preview: {before_paper:?} -> {after_paper:?}");
 
-    // 8. Switching to Film Grain (Left on QS1, capture-only) restores full QS grid and steps 5 states (0..4)
+    // 8. Switching to Film Grain (Left on QS1, capture-only) keeps full QS grid even on DialRight
     cam.press(Key::Left);
     assert!(lv_osd_nz(&cam) > 50_000, "Film Grain (capture-only) must restore full QS grid");
     for expected in [1u8, 2, 3, 4] {
@@ -1091,12 +1100,16 @@ fn qs_live_preview_autohide_flow() {
     cam.press(Key::Down);
     assert!(lv_osd_nz(&cam) > 50_000, "Drive (non-preview) must keep full QS grid");
 
-    // 9. Select Grid (21:9) again and exit via Menu: ARGB must be cleared on QS close
+    // 9. Select Grid (21:9) again, dial to activate ARGB preview, and exit via Menu: ARGB must be cleared on QS close
     cam.press(Key::Up);
-    assert_eq!(argb_px(&cam, 10, 10), 10, "re-selecting Grid restores 21:9 ARGB preview");
+    cam.press(Key::DialRight);
+    cam.press(Key::DialLeft);
+    assert_eq!(argb_px(&cam, 10, 10), 10, "dialing Grid restores 21:9 ARGB preview");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
     assert_eq!(argb_px(&cam, 10, 10), 0, "exiting QS to Menu must clear ARGB_FB");
+    cam.advance_ms(2_500);
+    assert_eq!(cam.screen_id(), 0x1B, "closing QS to Menu must cancel idle auto-restore cleanly");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
 
@@ -1162,20 +1175,20 @@ fn color_effect_slider_live_view_and_capture_flow() {
     let lv_main_nz = |c: &Camera| -> usize {
         let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424];
         let left: usize = (0..424usize)
-            .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
+            .map(|y| osd[y * LCD_W..y * LCD_W + 550].iter().filter(|&&b| b != 0).count())
             .sum();
-        let upper_right: usize = (0..146usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+        let upper_right: usize = (0..92usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
-        let lower_right: usize = (318..424usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+        let lower_right: usize = (332..424usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
             .sum();
         left + upper_right + lower_right
     };
 
-    // Bind Color Effect (0x32B) to QS1 UP and select Vision3 200T (cm 34)
+    // Bind Color Effect (0x32B) to QS1 UP and select Vision3 200T (cm 38)
     cam.cpu_mut().w32(0xA093_978C, 0x32B);
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
 
     // 1. Capture baseline at strength 0 (exact bypass)
@@ -1184,15 +1197,15 @@ fn color_effect_slider_live_view_and_capture_flow() {
     let cap_0 = cam.last_capture().expect("strength 0 capture").clone();
     cam.press(Key::Play);
 
-    // 2. Open QS1, select Color Effect (UP): selects+steps 0 -> +1 (raw 1) and auto-hides main LV; DialRight x4 -> +5 (raw 5)
+    // 2. Open QS1, select Color Effect (UP): steps 0 -> +1 (keeps full QS overview); DialRight x4 -> +5 (hides main LV to right-edge guide)
     cam.press(Key::Qs);
     cam.press(Key::Up);
     assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 1, "QS Color Effect Up must step 0 -> +1");
-    assert_eq!(lv_main_nz(&cam), 0, "QS Color Effect must auto-hide x=0..555 and lower-right");
     for expected in [2u8, 3, 4, 5] {
         cam.press(Key::DialRight);
         assert_eq!(cam.cpu().r8(NV_CM_EFFECT), expected, "QS Color Effect DialRight -> +{expected}");
     }
+    assert_eq!(lv_main_nz(&cam), 0, "QS Color Effect DialRight must auto-hide x=0..549 and upper/lower right");
     cam.press(Key::Ok);
     let lv_p5 = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
@@ -1257,34 +1270,34 @@ fn fp_bf_color_looks_and_duotone_flow() {
         [r / n, g / n, b / n]
     };
 
-    // 1. Powder Blue (cm = 45, packed = 220): HW Fast + 3D Spectral + Color Effect -5..+5
+    // 1. Powder Blue (cm = 14, packed = 220): HW Fast + 3D Spectral + Color Effect -5..+5
     cam.cpu_mut().w8(NV_ENGINE, 1);
     cam.cpu_mut().w8(NV_CM_EFFECT, 0);
-    cam.set_color_mode(45);
+    cam.set_color_mode(14);
     let lv_pb = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
     let cap_pb = cam.last_capture().expect("Powder Blue 3D capture").clone();
     assert_eq!(cap_pb.packed_cm, 220);
     assert_eq!(cap_pb.tag59, "Powder Blue");
-    assert_eq!(cap_pb.decoded_cm, 45);
+    assert_eq!(cap_pb.decoded_cm, 14);
     cam.press(Key::Play);
 
     cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
-    cam.set_color_mode(45);
+    cam.set_color_mode(14);
     cam.press(Key::Shutter);
     let cap_pb_p5 = cam.last_capture().expect("Powder Blue +5 capture").clone();
     assert_ne!(cap_pb.rgba, cap_pb_p5.rgba, "Powder Blue +5 must differ from strength 0");
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_CM_EFFECT, 0);
 
-    // 2. Warm Gold (cm = 46, packed = 221): visibly warmer than Powder Blue in both LV and capture
-    cam.set_color_mode(46);
+    // 2. Warm Gold (cm = 15, packed = 221): visibly warmer than Powder Blue in both LV and capture
+    cam.set_color_mode(15);
     let lv_wg = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
     let cap_wg = cam.last_capture().expect("Warm Gold 3D capture").clone();
     assert_eq!(cap_wg.packed_cm, 221);
     assert_eq!(cap_wg.tag59, "Warm Gold");
-    assert_eq!(cap_wg.decoded_cm, 46);
+    assert_eq!(cap_wg.decoded_cm, 15);
     cam.press(Key::Play);
     let (m_pb, m_wg) = (mean_cap(&cap_pb.rgba), mean_cap(&cap_wg.rgba));
     assert!(
@@ -1296,16 +1309,16 @@ fn fp_bf_color_looks_and_duotone_flow() {
         "Warm Gold capture must be warmer than Powder Blue: wg={m_wg:?}, pb={m_pb:?}"
     );
 
-    // 3. 709 Look (cm = 47, packed = 222): preserves neutral gray balance on a neutral scene
+    // 3. 709 Look (cm = 16, packed = 222): preserves neutral gray balance on a neutral scene
     let gray_scene = vec![128u8; LCD_W * 424 * 4];
     cam.set_scene_rgba(&gray_scene, LCD_W, 424);
     cam.cpu_mut().w8(NV_ENGINE, 0);
-    cam.set_color_mode(47);
+    cam.set_color_mode(16);
     cam.press(Key::Shutter);
     let cap_709 = cam.last_capture().expect("709 Look capture").clone();
     assert_eq!(cap_709.packed_cm, 222);
     assert_eq!(cap_709.tag59, "709 Look");
-    assert_eq!(cap_709.decoded_cm, 47);
+    assert_eq!(cap_709.decoded_cm, 16);
     let m_709 = mean_cap(&cap_709.rgba);
     assert!(
         (m_709[0] - m_709[1]).abs() <= 2.0 && (m_709[1] - m_709[2]).abs() <= 2.0,
@@ -1313,35 +1326,35 @@ fn fp_bf_color_looks_and_duotone_flow() {
     );
     cam.press(Key::Play);
 
-    // 4. DuoTone (cm = 48, packed = 223..=230): QS Live-Preview Auto-Hide + palette stepping + distinct palettes + strength
+    // 4. DuoTone (cm = 17, packed = 223..=230): QS dial-only auto-hide + palette stepping + distinct palettes + strength
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Paper / DuoTone Palette
-    cam.set_color_mode(48);
+    cam.set_color_mode(17);
     assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0); // Auto (#1 Navy/Orange)
     cam.press(Key::Shutter);
     let cap_d1 = cam.last_capture().expect("DuoTone #1 capture").clone();
     assert_eq!(cap_d1.packed_cm, 223);
     assert_eq!(cap_d1.tag59, "DuoTone");
-    assert_eq!(cap_d1.decoded_cm, 48);
+    assert_eq!(cap_d1.decoded_cm, 17);
     cam.press(Key::Play);
 
-    // Open QS1 -> press RIGHT (DuoTone Palette): focuses slot & auto-hides main LV; DialRight x7 -> pal 7 (#8 Cyanotype)
+    // Open QS1 -> press RIGHT (DuoTone Palette): focuses slot (overview stays visible); DialRight x7 -> pal 7 (#8 Cyanotype) & hides
     cam.press(Key::Qs);
     cam.press(Key::Right);
-    let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424];
-    let lv_main_nz: usize = (0..424usize)
-        .map(|y| osd[y * LCD_W..y * LCD_W + 556].iter().filter(|&&b| b != 0).count())
-        .sum::<usize>()
-        + (0..146usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
-            .sum::<usize>()
-        + (318..424usize)
-            .map(|y| osd[y * LCD_W + 556..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
-            .sum::<usize>();
-    assert_eq!(lv_main_nz, 0, "QS DuoTone Palette must auto-hide x=0..555 and lower-right");
     assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0);
     for _ in 0..7 {
         cam.press(Key::DialRight);
     }
+    let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424];
+    let lv_main_nz: usize = (0..424usize)
+        .map(|y| osd[y * LCD_W..y * LCD_W + 550].iter().filter(|&&b| b != 0).count())
+        .sum::<usize>()
+        + (0..92usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum::<usize>()
+        + (332..424usize)
+            .map(|y| osd[y * LCD_W + 550..y * LCD_W + LCD_W].iter().filter(|&&b| b != 0).count())
+            .sum::<usize>();
+    assert_eq!(lv_main_nz, 0, "QS DuoTone Palette DialRight must auto-hide x=0..549 and upper/lower right");
     assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 7, "DialRight x7 must select palette 7 (#8 Cyanotype)");
     let lv_cyan = mean_lv_rgb(cam.render_lcd());
     assert!(lv_cyan[2] > lv_cyan[0] + 10.0, "DuoTone #8 Cyanotype LV must tint cool cyan/blue: {lv_cyan:?}");
@@ -1356,12 +1369,12 @@ fn fp_bf_color_looks_and_duotone_flow() {
 
     // Color Effect -5 reduces DuoTone chroma toward neutral compared to +5
     cam.cpu_mut().w8(NV_CM_EFFECT, 10); // -5
-    cam.set_color_mode(48);
+    cam.set_color_mode(17);
     cam.press(Key::Shutter);
     let cap_d8_m5 = cam.last_capture().expect("DuoTone #8 -5 capture").clone();
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
-    cam.set_color_mode(48);
+    cam.set_color_mode(17);
     cam.press(Key::Shutter);
     let cap_d8_p5 = cam.last_capture().expect("DuoTone #8 +5 capture").clone();
     cam.press(Key::Play);
@@ -1435,9 +1448,9 @@ fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_ENGINE), 0);
 
-    // 2. Switch to Vision3 200T (cm 34) and open Shoot P2 -> Picture Settings (Screen 0x43)
+    // 2. Switch to Vision3 200T (cm 38) and open Shoot P2 -> Picture Settings (Screen 0x43)
     cam.press(Key::Menu);
-    cam.set_color_mode(34);
+    cam.set_color_mode(38);
     assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
 
     cam.press(Key::Menu); // re-opens at last tab (Tab 2 = Film)
@@ -1587,12 +1600,12 @@ fn bw_auto_iso_max_ui_switch_and_custom_slot_flow() {
     };
 
     assert_eq!(cap_iso(&mut cam, 0), 400, "C1 Standard (Color) must cap Auto ISO at 400");
-    assert_eq!(cap_iso(&mut cam, 9), 400, "C1 Color negative film must cap Auto ISO at 400");
-    assert_eq!(cap_iso(&mut cam, 46), 400, "C1 Warm Gold (Color) must cap Auto ISO at 400");
+    assert_eq!(cap_iso(&mut cam, 9), 400, "C1 Color look must cap Auto ISO at 400");
+    assert_eq!(cap_iso(&mut cam, 15), 400, "C1 Warm Gold (Color) must cap Auto ISO at 400");
     assert_eq!(cap_iso(&mut cam, 7), 3200, "C1 Monochrome must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 14), 3200, "C1 True Mono (OpticalMono) must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 39), 3200, "C1 B&W Silver film (Tri-X 400) must raise Auto ISO cap to 3200");
-    assert_eq!(cap_iso(&mut cam, 48), 3200, "C1 DuoTone must raise Auto ISO cap to 3200");
+    assert_eq!(cap_iso(&mut cam, 18), 3200, "C1 True Mono (OpticalMono) must raise Auto ISO cap to 3200");
+    assert_eq!(cap_iso(&mut cam, 43), 3200, "C1 B&W Silver film (Tri-X 400) must raise Auto ISO cap to 3200");
+    assert_eq!(cap_iso(&mut cam, 17), 3200, "C1 DuoTone must raise Auto ISO cap to 3200");
     assert_eq!(cap_iso(&mut cam, 9), 400, "C1 returning to Color film must drop Auto ISO cap back to 400");
     assert_eq!(cam.cpu().r8(NV_ISO_MAX), 8, "Color NV_AUTO_ISO_MAX must never be overwritten");
 
@@ -1616,4 +1629,55 @@ fn bw_auto_iso_max_ui_switch_and_custom_slot_flow() {
     cam.write_u8(NV_BW_ISO_MAX, 0xFF);
     assert_eq!(cap_iso(&mut cam, 7), 400, "Corrupt 0xFF NV_BW_AUTO_ISO_MAX must sanitize to Color Max 400");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn cold_boot_warm_gold_nvram_safety() {
+    let pkg = pkg_bytes();
+    const NV_GRAIN: u32 = 0xA093_968D;
+    const NV_HALATION: u32 = 0xA093_968E;
+
+    // 1. Seed Warm Gold (cm 15), Grain=3, Halation=2, save into custom slot F1 (FX04), and flush NOR
+    let mut cam = Camera::from_package(pkg).expect("initial boot");
+    let lv_std_ref = mean_lv_rgb(cam.render_lcd());
+    cam.set_color_mode(15); // Warm Gold
+    cam.write_u8(NV_GRAIN, 3);
+    cam.write_u8(NV_HALATION, 2);
+    cam.flush_nvram();
+    let saved_nor = cam.nor_bytes();
+
+    // 2. Cold boot from persisted NOR with dirty payload .bss (0xA5) AND early lv_gamma_hook before labels_boot
+    let mut cold = Camera::from_package_cold_boot(pkg, Some(&saved_nor), true, true)
+        .expect("cold boot with Warm Gold in NVRAM");
+    assert_eq!(cold.screen_id(), 0x15, "cold boot must land cleanly on SCREEN_LV");
+    assert_eq!(cold.color_mode(), 15, "cold boot must preserve Warm Gold (cm=15)");
+    assert_eq!(cold.cpu().r8(NV_GRAIN), 3, "cold boot must preserve Grain=3");
+    assert_eq!(cold.cpu().r8(NV_HALATION), 2, "cold boot must preserve Halation=2");
+    assert!(cold.cpu().last_error.is_none(), "cold boot must have zero CPU faults: {:?}", cold.cpu().last_error);
+
+    let lv_wg = mean_lv_rgb(cold.render_lcd());
+    assert!(
+        (lv_wg[0] - lv_wg[2]) > (lv_std_ref[0] - lv_std_ref[2]) + 4.0,
+        "cold-booted Warm Gold LV must render warm: wg={lv_wg:?}, std={lv_std_ref:?}"
+    );
+
+    // 3. Capture on cold-booted Warm Gold + Grain=3 + Halation=2
+    cold.press(Key::Shutter);
+    let cap = cold.last_capture().expect("cold-boot Warm Gold capture").clone();
+    assert_eq!(cap.packed_cm, 221);
+    assert_eq!(cap.tag59, "Warm Gold");
+    assert!(cap.m5_insns > 500_000);
+    cold.press(Key::Play);
+
+    // 4. Switching back to Standard (0) must restore exact stock LV (proving labels_boot did not clobber gamma.lut)
+    cold.set_color_mode(0);
+    let lv_std_after = mean_lv_rgb(cold.render_lcd());
+    let delta = (lv_std_ref[0] - lv_std_after[0]).abs()
+        + (lv_std_ref[1] - lv_std_after[1]).abs()
+        + (lv_std_ref[2] - lv_std_after[2]).abs();
+    assert!(
+        delta < 0.05,
+        "switching from cold-booted Warm Gold back to Standard must restore exact stock LV: ref={lv_std_ref:?}, after={lv_std_after:?}"
+    );
+    assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }

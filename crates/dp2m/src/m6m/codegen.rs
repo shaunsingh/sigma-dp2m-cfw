@@ -262,13 +262,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_halation = st.add("Halation");
     let t_fill = st.add("X3 Fill Light");
     let t_bw_iso_max = st.add("B&W Upper Limit");
-    let bw_iso_off = st.add("Off (Same)");
     let t_minsh = st.add("Min Shutter");
     let t_peak = st.add("Peaking Color");
     let t_peaksens = st.add("Peaking Level");
     let t_zebralvl = st.add("Zebra Level");
     setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
-    let bw_iso_rows: Vec<Row> = [bw_iso_off, SID_ISO200, SID_ISO400, SID_ISO800, SID_ISO1600, SID_ISO3200, SID_ISO6400]
+    let bw_iso_rows: Vec<Row> = [SID_OFF, SID_ISO200, SID_ISO400, SID_ISO800, SID_ISO1600, SID_ISO3200, SID_ISO6400]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("bw_iso_max")), Fp::Sym(nv_set("bw_iso_max"))))
@@ -276,8 +275,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     menus.push((MENU_BW_ISO_MAX, ".menu.bw_iso", bw_iso_rows));
     let t_cm_effect = st.add("Color Effect");
     let eff_rows: Vec<Row> = [
-        ("-5", 10u32), ("-4", 9), ("-3", 8), ("-2", 7), ("-1", 6), ("0", 0),
-        ("+1", 1), ("+2", 2), ("+3", 3), ("+4", 4), ("+5", 5),
+        ("-1.0", 10u32), ("-0.8", 9), ("-0.6", 8), ("-0.4", 7), ("-0.2", 6), ("$0.0", 0),
+        ("+0.2", 1), ("+0.4", 2), ("+0.6", 3), ("+0.8", 4), ("+1.0", 5),
     ]
     .into_iter()
     .map(|(lbl, val)| value_row(st.intern(lbl), val, Fp::Sym(nv_get("cm_effect")), Fp::Sym(nv_set("cm_effect"))))
@@ -347,17 +346,17 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 other => panic!("unexpected MENU_FILL value {other}"),
             }),
             MENU_CM_EFFECT => Some(match val {
-                10 => ("Eff -5", "-5"),
-                9 => ("Eff -4", "-4"),
-                8 => ("Eff -3", "-3"),
-                7 => ("Eff -2", "-2"),
-                6 => ("Eff -1", "-1"),
-                0 => ("Eff 0", "0"),
-                1 => ("Eff +1", "+1"),
-                2 => ("Eff +2", "+2"),
-                3 => ("Eff +3", "+3"),
-                4 => ("Eff +4", "+4"),
-                5 => ("Eff +5", "+5"),
+                10 => ("Eff -1.0", "-1.0"),
+                9 => ("Eff -0.8", "-0.8"),
+                8 => ("Eff -0.6", "-0.6"),
+                7 => ("Eff -0.4", "-0.4"),
+                6 => ("Eff -0.2", "-0.2"),
+                0 => ("Eff $0.0", "$0.0"),
+                1 => ("Eff +0.2", "+0.2"),
+                2 => ("Eff +0.4", "+0.4"),
+                3 => ("Eff +0.6", "+0.6"),
+                4 => ("Eff +0.8", "+0.8"),
+                5 => ("Eff +1.0", "+1.0"),
                 other => panic!("unexpected MENU_CM_EFFECT value {other}"),
             }),
             MENU_SAVED_CROP => Some(match val {
@@ -908,7 +907,7 @@ mod tests {
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
         assert!(gen_sub.stats.contains("films=38/40 grids=9/11"), "stats={}", gen_sub.stats);
-        all_values.retain(|v| !matches!(v, 17 | 43));
+        all_values.retain(|v| !matches!(v, 21 | 47));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");
         assert!(!grids.contains(&11) && !grids.contains(&13));

@@ -4,8 +4,9 @@
 
 volatile struct lv_planes lv_planes; /* written by lv_ycap_hook */
 
-#define GAMMA_MAGIC 0x474D4131u
-#define MCAS_MAGIC  0x4D434153u
+#define GAMMA_MAGIC   0x474D4131u
+#define MCAS_MAGIC    0x4D434153u
+#define LV_BOOT_MAGIC 0x4C564231u
 
 // Q8 effect alpha indexed by raw NVRAM enum: 0=0 (1.0x), 1..5=+1..+5 (1.1x..1.5x), 6..10=-1..-5 (0.85x..0.25x)
 static const uint16_t effect_alpha_q8[11] __attribute__((section(".lv_mcas.alpha"))) = {
@@ -27,13 +28,14 @@ static inline uint32_t lv_effect_str(void) {
 }
 
 static struct {
-    volatile uint32_t magic;      /* volatile defeats GlobalOpt 1-byte narrowing on dirty boot .bss */
-    const void *lut;              /* stock gamma for the current LV mode */
-    uint32_t sz;
-    uint32_t applied;             /* packed | (no_mcas << 8) | (str << 12) currently programmed */
-    volatile uint32_t mcas_magic; /* MCAS_MAGIC when mcas_buf header is valid & MCAS is programmed */
-    uint8_t mcas_idx;             /* programmed dp2m_lv_mcas index when mcas_magic == MCAS_MAGIC */
-    uint8_t mcas_str;             /* programmed effect strength when mcas_magic == MCAS_MAGIC */
+    volatile uint32_t magic;      /* +0x00: volatile defeats GlobalOpt 1-byte narrowing on dirty boot .bss */
+    const void *lut;              /* +0x04: stock gamma for the current LV mode */
+    uint32_t sz;                  /* +0x08 */
+    uint32_t applied;             /* +0x0C: packed | (no_mcas << 8) | (str << 12) currently programmed */
+    volatile uint32_t mcas_magic; /* +0x10: MCAS_MAGIC when mcas_buf header is valid & MCAS is programmed */
+    uint8_t mcas_idx;             /* +0x14: programmed dp2m_lv_mcas index when mcas_magic == MCAS_MAGIC */
+    uint8_t mcas_str;             /* +0x15: programmed effect strength when mcas_magic == MCAS_MAGIC */
+    volatile uint32_t boot_magic; /* +0x18: LV_BOOT_MAGIC once initialized on this boot */
 } gamma;
 static uint8_t gamma_buf[1024] __attribute__((aligned(4)));
 
@@ -48,6 +50,9 @@ _Static_assert(sizeof(struct b2y_mcas) == 0x1A8, "b2y_mcas size");
 static struct b2y_mcas mcas_buf __attribute__((aligned(4)));
 
 void lv_boot_reset(void) {
+    /* M_LV_CFG_MODE (stock .bss, zeroed by CRT0 on every boot) is non-zero only if lv_config
+     * already ran lv_gamma_hook on this boot; preserve live gamma/MCAS in that race */
+    if (REG8(M_LV_CFG_MODE) != 0u && gamma.boot_magic == LV_BOOT_MAGIC) return;
     gamma.magic = 0;
     gamma.lut = 0;
     gamma.sz = 0;
@@ -55,6 +60,7 @@ void lv_boot_reset(void) {
     gamma.mcas_magic = 0;
     gamma.mcas_idx = 0xFFu;
     gamma.mcas_str = 0xFFu;
+    gamma.boot_magic = LV_BOOT_MAGIC;
 }
 
 static const struct lv_look *look_of(uint32_t packed) {
@@ -100,9 +106,10 @@ static void mcas_unpack_arm(const int8_t * restrict q, int16_t * restrict d, uin
 }
 
 static void mcas_apply(const struct lv_look *l, uint32_t force, uint32_t no_mcas, uint32_t str) {
+    uint32_t mcas_valid = gamma.boot_magic == LV_BOOT_MAGIC && gamma.mcas_magic == MCAS_MAGIC;
     if (l && (l->flags & LV_MCAS) && !no_mcas) {
         uint8_t idx = l->aux;
-        if (gamma.mcas_magic == MCAS_MAGIC) {
+        if (mcas_valid) {
             if (!force && gamma.mcas_idx == idx && gamma.mcas_str == str) return;
         } else {
             mcas_fill_hdr();
@@ -112,7 +119,7 @@ static void mcas_apply(const struct lv_look *l, uint32_t force, uint32_t no_mcas
         gamma.mcas_idx = idx;
         gamma.mcas_str = (uint8_t)str;
         gamma.mcas_magic = MCAS_MAGIC;
-    } else if (gamma.mcas_magic == MCAS_MAGIC) {
+    } else if (mcas_valid) {
         memset(mcas_buf.sec, 0, sizeof mcas_buf.sec);
         for (uint32_t s = 0; s < 12; s++) {
             mcas_buf.sec[s][0] = 1024;
@@ -161,7 +168,8 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
     const struct lv_look *l = look_of(packed);
     uint32_t gstr = gamma_str(l, packed, no_mcas, str);
     uint32_t key = gamma_key(l, packed, no_mcas, str);
-    if (force || gamma.magic != GAMMA_MAGIC || gamma.applied != key) {
+    uint32_t gamma_valid = gamma.boot_magic == LV_BOOT_MAGIC && gamma.magic == GAMMA_MAGIC;
+    if (force || !gamma_valid || gamma.applied != key) {
         if (l && (l->flags & LV_KNOTS)) {
             if (gstr) {
                 uint8_t bk[18];
@@ -179,7 +187,7 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
                 expand_knots(l->knots, (uint32_t *)(void *)gamma_buf);
             }
             stock_b2y_set_gamma(0, gamma_buf, sizeof gamma_buf);
-        } else if (gamma.magic == GAMMA_MAGIC && gamma.lut) {
+        } else if (gamma_valid && gamma.lut) {
             stock_b2y_set_gamma(0, gamma.lut, gamma.sz);
         }
         gamma.applied = key;
@@ -190,6 +198,7 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
 // 0xA0039890: stock programs gamma only on LV mode change (ch 0; GMACTL bit 0 stays clear)
 void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
     (void)ch;
+    if (gamma.boot_magic != LV_BOOT_MAGIC) lv_boot_reset();
     gamma.magic = GAMMA_MAGIC;
     gamma.lut = lut;
     gamma.sz = sz;

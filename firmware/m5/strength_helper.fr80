@@ -1,4 +1,4 @@
-// bank B color mode effect strength helpers (-5..+5 via Q8 alpha table)
+// bank A color mode effect strength & 1D LUT expansion helpers (-5..+5 via Q8 alpha table)
 
 .include "m5_addrs.inc"
 
@@ -209,27 +209,58 @@ sbm_lp:
     ld      @r15+, r6
     ret
 
-// blend 4096 B 1D tone LUT against stock baseline into SCRATCH_LUT1D_BUF when strength != 0
-// in: r4 = mode LUT ptr, r5 = packed_cm (9..198) -> out: r4 = blended or original LUT ptr
+// expand 512 B packed 1D tone LUT (0..256 verbatim + 240 step-16 segments) into SCRATCH_LUT1D_BUF,
+// then blend in-place against stock baseline when strength != 0
+// in: r4 = packed mode LUT ptr (4B-aligned), r5 = packed_cm (9..230) -> out: r4 = SCRATCH_LUT1D_BUF
 .section str_blend_lut1d
-    ldi:32  #SCRATCH_STRENGTH, r0
-    ld      @r0, r0
-    cmp     #0, r0 ; beq sbl_ret
-    cmp     #10, r0 ; bhi sbl_ret
-    ldi:8   #19, r1 ; cmp r1, r5 ; blt sbl_ret
-    ldi:8   #190, r1 ; cmp r1, r5 ; ble sbl_ok
-    ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; blt sbl_ret
-    // DuoTone (+1..+5, r0<=5): keep palette luma curve at 1.0x (only boost chroma) so dark/bright palettes stay in-gamut
-    ldi:8   #PACKED_DUOTONE0, r1 ; cmp r1, r5 ; blt sbl_ok
-    cmp     #5, r0 ; ble sbl_ret
-sbl_ok:
-
     st      r6, @-r15
     st      r7, @-r15
     st      r8, @-r15
     st      r9, @-r15
     st      r10, @-r15
+    st      r11, @-r15
 
+    // step 1: copy 0..256 verbatim (64 words) into SCRATCH_LUT1D_BUF
+    ldi:32  #SCRATCH_LUT1D_BUF, r8
+    mov     r4, r6
+    mov     r8, r7
+    ldi:8   #64, r0
+sbl_cp:
+    ld      @r6, r1
+    st      r1, @r7
+    add     #4, r6
+    add     #4, r7
+    add2    #-1, r0 ; bne sbl_cp
+
+    // step 2: linearly expand 240 segments (x = 256..4096 step 16) from r6 (src+256) into r7 (dst+256)
+    ldi:20  #240, r9
+    ldub    @r6, r1 ; add #1, r6        // r1 = y0
+sbl_seg:
+    ldub    @r6, r2 ; add #1, r6        // r2 = y1
+    mov     r2, r3 ; sub r1, r3         // r3 = dy = y1 - y0
+    mov     r1, r10 ; lsl #4, r10 ; add #8, r10
+    ldi:8   #16, r0
+sbl_in:
+    mov     r10, r11 ; asr #4, r11
+    stb     r11, @r7 ; add #1, r7
+    add     r3, r10
+    add2    #-1, r0 ; bne sbl_in
+    mov     r2, r1
+    add2    #-1, r9 ; bne sbl_seg
+
+    mov     r8, r4                      // r4 = SCRATCH_LUT1D_BUF (source & return ptr)
+
+    ldi:32  #SCRATCH_STRENGTH, r0
+    ld      @r0, r0
+    cmp     #0, r0 ; beq sbl_done
+    cmp     #10, r0 ; bhi sbl_done
+    ldi:8   #19, r1 ; cmp r1, r5 ; blt sbl_done
+    ldi:8   #190, r1 ; cmp r1, r5 ; ble sbl_ok
+    ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; blt sbl_done
+    // DuoTone (+1..+5, r0<=5): keep palette luma curve at 1.0x (only boost chroma) so dark/bright palettes stay in-gamut
+    ldi:8   #PACKED_DUOTONE0, r1 ; cmp r1, r5 ; blt sbl_ok
+    cmp     #5, r0 ; ble sbl_done
+sbl_ok:
     lsl     #1, r0
     ldi:32  #VA_STR_ALPHA_Q8, r1
     mov     r0, r13
@@ -249,8 +280,6 @@ sbl_bw:
     ldi:32  #0x00552C94, r7
 
 sbl_go:
-    st      r11, @-r15
-    ldi:32  #SCRATCH_LUT1D_BUF, r8
     ldi:32  #VA_CLAMP_CENTER, r9
     ldi:8   #128, r10
     ldi:8   #0, r11                     // prev output (enforces non-decreasing monotonicity)
@@ -273,14 +302,13 @@ sbl_mono:
     add     #1, r12
     cmp     r5, r12 ; blt sbl_lp
 
-    mov     r8, r4
+sbl_done:
     ld      @r15+, r11
     ld      @r15+, r10
     ld      @r15+, r9
     ld      @r15+, r8
     ld      @r15+, r7
     ld      @r15+, r6
-sbl_ret:
     ret
 
 // scale 12-sector MCAS off-diagonals in-place (stack buf + 0x46, stride 0x1E) and recompute diags = 1024 - o0 - o1

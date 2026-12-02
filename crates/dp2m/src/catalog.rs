@@ -71,6 +71,10 @@ pub const FILMS: &[Film] = films! {
     Quattro "sunset-red" "Sunset Red";
     Quattro "forest-green" "Forest Green";
     Quattro "teal-and-orange" "Teal & Orange";
+    FpColor "powder-blue" "Powder Blue";
+    FpColor "warm-gold" "Warm Gold";
+    FpColor "709-look" "709 Look";
+    Duotone "duotone" "DuoTone";
     OpticalMono "true-mono" "True Mono";
     OpticalMono "mono-yellow-8" "Mono Yellow #8";
     OpticalMono "mono-orange-21" "Mono Orange #21";
@@ -102,10 +106,6 @@ pub const FILMS: &[Film] = films! {
     BwSilver "kodak-tmax-100" "Kodak T-Max 100";
     BwSilver "rollei-retro-80s" "Rollei Retro 80S";
     SdLut "sd-custom-lut" "SD Custom LUT";
-    FpColor "powder-blue" "Powder Blue";
-    FpColor "warm-gold" "Warm Gold";
-    FpColor "709-look" "709 Look";
-    Duotone "duotone" "DuoTone";
 };
 
 macro_rules! papers {
@@ -191,17 +191,21 @@ pub fn paper_index(papers: &[Paper], slug: &str) -> Option<u8> {
 pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
     let f = &FILMS[film_idx];
     let k = films_of(f.kind).position(|(i, _)| i == film_idx).unwrap() as u8;
-    let mode = FILM_MODE0 + film_idx as u8;
     match f.kind {
+        FilmKind::Quattro => PACKED_QUATTRO0 + k,
+        FilmKind::OpticalMono => PACKED_MONO0 + k,
+        FilmKind::Reversal => PACKED_REV0 + k,
         FilmKind::Negative => PACKED_NEG0 + k * 8 + paper,
         FilmKind::BwSilver => PACKED_BW0 + k * 8 + paper,
         FilmKind::SdLut => PACKED_SD0 + paper,
         FilmKind::FpColor => PACKED_FP0 + k,
         FilmKind::Duotone => PACKED_DUOTONE0 + paper,
-        _ => mode,
     }
 }
 
+pub const PACKED_QUATTRO0: u8 = 9;
+pub const PACKED_MONO0: u8 = 14;
+pub const PACKED_REV0: u8 = 19;
 pub const PACKED_NEG0: u8 = 23;
 pub const PACKED_BW0: u8 = 151;
 pub const PACKED_SD0: u8 = 191;
@@ -232,7 +236,16 @@ mod tests {
     #[test]
     fn packed_layout_is_dense() {
         assert_eq!(FILMS.len(), 40);
-        assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), 19);
+        // Sigma digital/Quattro/fp/BF modes sit together before True Mono and analog film stocks
+        assert_eq!(film("teal-and-orange").unwrap().0, 4);
+        assert_eq!(film("powder-blue").unwrap().0, 5);
+        assert_eq!(film("warm-gold").unwrap().0, 6);
+        assert_eq!(film("709-look").unwrap().0, 7);
+        assert_eq!(film("duotone").unwrap().0, 8);
+        assert_eq!(film("true-mono").unwrap().0, 9);
+        assert_eq!(film("sd-custom-lut").unwrap().0, 39);
+        assert_eq!(packed_mode(film("true-mono").unwrap().0, 0), PACKED_MONO0);
+        assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), PACKED_REV0);
         assert_eq!(packed_mode(film("portra-160").unwrap().0, 0), PACKED_NEG0);
         assert_eq!(packed_mode(film("fujicolor-c200").unwrap().0, 7), PACKED_BW0 - 1);
         assert_eq!(packed_mode(film("kodak-trix-400").unwrap().0, 0), PACKED_BW0);

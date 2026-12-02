@@ -307,7 +307,7 @@ uint32_t osd_map(uint32_t cm) {
 }
 
 const struct icon *osd_icon(uint32_t id) {
-    const struct icon *ic = osd_label ? stock_icon(osd_label) : 0;
+    const struct icon *ic = (cache.magic == MAGIC && osd_label) ? stock_icon(osd_label) : 0;
     osd_label = 0;
     return ic ? ic : stock_icon(id);
 }

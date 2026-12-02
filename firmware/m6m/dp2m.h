@@ -277,6 +277,8 @@ void lv_boot_reset(void);
 void doom_boot_reset(void);
 void qs_slots_reset(void);
 void qs_sanitize_nv(uint8_t *nv_base);
+void qs_idle_poll(void);
+uint32_t app_get_ms(void);
 void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);

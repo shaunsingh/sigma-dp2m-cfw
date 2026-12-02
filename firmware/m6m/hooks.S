@@ -347,7 +347,7 @@ fn qs_sel_clamp
     hook HOOK_WORD, M_MPU_ICACHE_SITE, 0xE3A0000C, 0xE3A00008
     hook HOOK_WORD, M_MPU_EXEC_SITE, 0xE3800C06, 0xE3800000
 
-// SW28 change scan: report busy while SCREEN_DOOM (0x21) is active so stock SW28 handlers stay idle
+// SW28 change scan: report busy while SCREEN_DOOM (0x21) is active; poll QS idle auto-restore on SCREEN_QS (0x1A)
 fn sw28_guard_hook
     push {r4, lr}
     bl   stock_ui_screen_id
@@ -355,7 +355,10 @@ fn sw28_guard_hook
     bne  1f
     movs r0, #1
     pop  {r4, pc}
-1:  bl   stock_busy_check
+1:  cmp  r0, #0x1A
+    bne  2f
+    bl   qs_idle_poll
+2:  bl   stock_busy_check
     pop  {r4, pc}
     hook HOOK_CALL, M_SW28_GUARD_SITE, sw28_guard_hook, M_SW28_GUARD_OLD
 

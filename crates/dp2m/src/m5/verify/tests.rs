@@ -574,11 +574,11 @@ fn prop_color_effect_invariants() {
 fn prop_raw_negative_and_flat_scan_invariants() {
     let s2 = &*FIRM;
 
-    // 1. All 21 paperless Bank B 1D LUTs (16 color neg + 5 B&W) x sRGB/AdobeRGB: strictly non-decreasing & full-range
+    // 1. All 21 paperless Bank A packed 1D LUTs (16 color neg + 5 B&W) x sRGB/AdobeRGB: strictly non-decreasing & full-range
     for idx in 0..NEG_FLAT_COUNT {
         for &(name, base) in &[("sRGB", VA_NEG_LUTS_SRGB), ("AdobeRGB", VA_NEG_LUTS_ARGB)] {
-            let off = va_off(base + (idx as u32) * 4096);
-            let lut = &s2[off..off + 4096];
+            let off = va_off(base + (idx * LUT1D_PACKED_STRIDE) as u32);
+            let lut = unpack_lut1d_512(&s2[off..off + LUT1D_PACKED_STRIDE]);
             for i in 0..4095 {
                 assert!(lut[i] <= lut[i + 1], "flat neg idx={idx} {name} non-monotone at {i}: {} > {}", lut[i], lut[i + 1]);
             }
@@ -778,19 +778,20 @@ fn prop_m5_nor_and_bank_b_invariants_all_models() {
         let s2_off = model.s2_off();
         let stock_s2 = &fw[s2_off..s2_off + S2_LEN];
 
-        // Stock Bank A and Bank B must be strictly zero-filled
+        // Stock Bank A must be strictly zero-filled
         assert!(
-            stock_s2[va_off(0x005D_0000)..va_off(0x0080_0000)].iter().all(|&b| b == 0),
+            stock_s2[va_off(VA_BANK_A_START)..va_off(VA_NOR_END)].iter().all(|&b| b == 0),
             "{name}: stock Bank A not zero"
-        );
-        assert!(
-            stock_s2[va_off(0x0038_0000)..va_off(VA_BANK_B_END)].iter().all(|&b| b == 0),
-            "{name}: stock Bank B not zero"
         );
 
         let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
             .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
         assert_eq!(built.len(), S2_LEN);
+        assert_eq!(
+            &built[va_off(0x0010_0000)..va_off(0x0048_0000)],
+            &stock_s2[va_off(0x0010_0000)..va_off(0x0048_0000)],
+            "{name}: preserved Bank B region (0x00100000..0x00480000) modified"
+        );
         assert_eq!(&built[NOR_END_OFF..], &stock_s2[NOR_END_OFF..], "{name}: tail >= 0x800000 modified");
         assert_eq!(stored_checksum(&built), m5_checksum(&built), "{name}: M5 checksum mismatch");
     }

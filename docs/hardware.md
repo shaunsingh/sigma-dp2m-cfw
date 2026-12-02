@@ -43,11 +43,10 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 ### 2.2 NOR Flash Constraints & Layout
 
 - Physical NOR flash holds `VA < 0x00800000` (`file_off < 0x7C4080`). `s2[0x7C4080..]` must remain bit-exact stock
+- **Stock M5 updater constraint (`0x0049580A`, `"Overwrite Normal Camfile"`)**: on physical cameras, the 1-step stock updater unconditionally preserves `VA 0x00100000..0x00480000` (Bank B) from the previous NOR image before flashing, so Bank B is **never** written in a stock update. All custom M5Slave code & tables live strictly in **Bank A** (`0x005D0000..0x00800000`), and `crates/dp2m/src/m5/mod.rs` enforces at build time that `VA 0x00100000..0x00480000` is bit-exact stock (`0 B` modified in Bank B)
 - Checksum invariant: `u32_be(s2[0x4C..0x50]) == sum(s2[0x80..]) == sum(s2[0x80..0x800080])` (mod `2^32`)
-- Verified zero-filled free flash banks in stock `DP2MV105.bin`:
-  - **Bank A**: `0x005D0000..0x00800000` (`2,293,760` B) — hooks, YCC engine, spatial driver, ROM LUTs, CMCM, MCAS (sRGB + AdobeRGB), 1D LUTs (sRGB + AdobeRGB), 40 B&W toners, 132 sRGB 3D LUTs (`ends 0x007FF4A0`)
-  - **Bank B**: `0x00380000..0x00480000` (`1,048,576` B, verified zero on DP1M/DP2M/DP3M) — 132 AdobeRGB 3D LUTs (`0x00380000..0x004054A0`), Bank B negative helpers (`neg_meta` @ `0x00405900`, `neg_inv` @ `0x00405A00`), Q8 C-41 orange-mask affine (`0x00405FE0`), 21 paperless flat-negative CMCMs (`0x00406000`) & sRGB/AdobeRGB 1D LUTs (`0x00407000` / `0x0041C000`), Color Effect `-5..+5` tables & helpers (`0x00431000..0x00432C40`), and Sigma fp/BF + DuoTone tables (`0x00433000..0x0044F000`, `196 KiB` headroom below `0x00480000`)
-- Bank A layout (`crates/dp2m/src/m5/mod.rs`):
+- **Bank A**: `0x005D0000..0x00800000` (`2,293,760` B) — 100% of custom M5Slave code & tables (`1,551,360` B used, `725 KiB` free, ends `0x0074AC00`). All 1D tone LUTs use a `512 B` packed layout (`0..256@1` verbatim shadow entries + `256..4096@16` piecewise-linear knots, expanded on-the-fly into `SCRATCH_LUT1D_BUF` at `0x80110000` by `VA_STR_BLEND_LUT1D`)
+- Bank A layout (`crates/dp2m/src/m5/mod.rs` & `firmware/m5/m5_addrs.inc`):
 
 | VA | Content |
 | --- | --- |
@@ -57,13 +56,16 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | `0x005D2000` / `0x005D2100` | halation LUT / grain envelopes |
 | `0x005D2400` / `0x005D2800` / `0x005D2900` | per-mode meta (222 entries, modes `9..230`) / mono table / MCAS identity |
 | `0x005D2B00` / `0x005D2B10` / `0x005D2C00` | SD LUT path template / FX level table (`VA_FX_LEVELS`, 8 B) / clamp LUT |
-| `0x005D3000` | CMCM table |
+| `0x005D3000` | CMCM table (`9..198`) |
 | `0x005D4900..0x005D49C0` | crop size & rect tables (`4` 3:2 sizes × `5` aspect ratios) |
 | `0x005D49C0..0x005D5000` | crop hooks (`crop_lookup`, `crop_enc`, `crop_prev`, `exif_cs`) |
-| `0x005D5000` / `0x005E7000` | MCAS sRGB / AdobeRGB |
-| `0x005F9000` / `0x006B7000` | 1D LUTs sRGB / AdobeRGB |
-| `0x00775000` | 40 B&W toners |
-| `0x0077A000` | 132 sRGB 3D LUTs (`LUT3D_STRIDE = 0x1028`) |
+| `0x005D5000` / `0x005E7000` | MCAS sRGB / AdobeRGB (`19..150`) |
+| `0x005F9000` / `0x00611000` | 190 packed `512 B` 1D LUTs sRGB / AdobeRGB (`9..198`) |
+| `0x00629000` | 40 B&W toners (`151..190`) |
+| `0x0062E000` / `0x006B4000` | 132 sRGB / 132 AdobeRGB 3D LUTs (`LUT3D_STRIDE = 0x1028`) |
+| `0x0073A000..0x0073FE00` | paperless negative helpers (`neg_meta`, `neg_inv`, Q8 C-41 orange-mask affine), 21 flat-neg CMCMs & packed `512 B` sRGB/AdobeRGB 1D LUTs (`199..219`) |
+| `0x0073FE00..0x00741F00` | Color Effect `-1.0..+1.0` tables (`VA_STR_ALPHA_Q8`, `VA_STOCK_CMCM_Q10`, uncompressed `VA_ARGB_STD_LUT`) & `strength_helper.fr80` |
+| `0x00742000..0x0074AC00` | Sigma fp/BF + DuoTone tables (`220..230`: CMCM, MCAS sRGB/AdobeRGB, 8 toners, 3D LUTs sRGB/AdobeRGB, packed `512 B` 1D LUTs sRGB/AdobeRGB) |
 
 ### 2.3 SDRAM Map (Audited Across All `ldi:32` Pointers in `0x480000..0x550000`)
 
@@ -244,7 +246,7 @@ The 2 KB NOR record uses `0x00..0x3E3`; `0x3E4..0x7FF` has no accessor. F1/F2 li
 - `Get_Menu_Table` `0xA004CD08(id)`. Rows are 32 B: w0 row id (submenu id on page rows), w1 `0x01000000 | 110x70 QS icon`, w2 `(76x26 OSD icon << 16) | 54x42 strip icon`, w3 `sid << 16`, w4 value, w5 getter `| 1`, w6 setter `| 1`, w7 extra handler. Pages clip beyond 6 rows
 - Strings: `0xA0044AAC(sid, lang)` = `*(0xA07DF144 + sid * 0x44 + lang * 4)`, 672 stock sids. dp2m serves sids from 672 (English)
 - Screens: handler `*(0xA07DEB28 + 4 * id)`, opened w/ `0xA0042AEC(1, id)`. LV 21 (`0x15`), MODE 23 (`0x17`), PB 25 (`0x19`), QS 26 (`0x1A`), MENU 27 (`0x1B`), Custom Mode Setting 31 (`0x1F`), DOOM 33 (`0x21`)
-- QS commits the setter on every step & draws only icons (w1 low for the value, w2 low in the strip). `qs_draw_open` & `qs_draw_hook` (placed in `MCAS`, per-model sites in `ModelSpec`) show the full 4-slot overview on QS open/page flip, then auto-hide the overlay when adjusting live-preview items (`0x06` WB, `0x09` Color Mode, `0x0A..0x0C` Contrast/Sharpness/Saturation, `M_MENU_GRID` Grid/Aspect/HUD w/ live ARGB overlay preview, `MENU_PAPER` Print/Darkroom Paper, `MENU_CM_EFFECT` Color Mode Effect), keeping a vertically centered transparent right-edge 4-slot D-pad guide (`x=566..638, y=147..314`, right-edge active accent bar at `x=635..638`) & the bottom value strip (or live horizontal `-5..+5` slider bar for `MENU_CM_EFFECT`). `qs_sanitize_nv` (called in `nv_load_copy` & `qs_slots_reset`) migrates v2.0 custom QS IDs (`0x2F0..0x2FA` -> `0x320..0x32A`) and restores invalid/corrupt QS slots from `M_NV_DEFAULTS + 0x108`. `Screen 0x43` (Picture Settings) is extended to 4 rows (`Contrast`, `Sharpness`, `Saturation`, `Color Effect -5..+5`). Capture-only items (e.g., Grain, Halation) keep the full 4-slot QS grid visible. The main menu commits on OK or right & shows the w2-low icon, or the sid text when it is 0
+- QS commits the setter on every step & draws only icons (w1 low for the value, w2 low in the strip). `qs_draw_open` & `qs_draw_hook` (per-model sites in `ModelSpec`) keep the full 4-slot overview visible on QS open, page flip, and D-pad slot navigation (`key 2..5`), and auto-hide the central grid **only** while actively turning the command dial (`key 0x20/0x40`) on live-preview items (`0x06` WB, `0x09` Color Mode, `0x0A..0x0C` Contrast/Sharpness/Saturation, `M_MENU_GRID` Grid/Aspect/HUD w/ live ARGB overlay preview, `MENU_PAPER` Print/Darkroom Paper, `MENU_CM_EFFECT` Color Mode Effect). While hidden, `qs_draw_dpad_bar` draws a readable translucent right-edge 4-slot guide (`x=550..639, y=92..332`, right-edge active accent bar at `x=634..639`) & the bottom value strip (or live horizontal `-1.0..±0.0..+1.0` slider bar for `MENU_CM_EFFECT`), and `qs_idle_poll` (polled via `sw28_guard_hook`) automatically restores the full 4-slot overview after `1.8 s` of dial inactivity (cancelled cleanly on `qs_close_hook`). `qs_sanitize_nv` (called in `nv_load_copy` & `qs_slots_reset`) migrates v2.0 custom QS IDs (`0x2F0..0x2FA` -> `0x320..0x32A`) and restores invalid/corrupt QS slots from `M_NV_DEFAULTS + 0x108`. `Screen 0x43` (Picture Settings) is extended to 4 rows (`Contrast`, `Sharpness`, `Saturation`, `Color Effect -1.0..±0.0..+1.0`). Capture-only items (e.g., Grain, Halation) keep the full 4-slot QS grid visible. The main menu commits on OK or right & shows the w2-low icon, or the sid text when it is 0
 - Icons: `0xA0042AAC(id)` for ids 1..0x1A1 (table `0xA07DD784`); 8 bpp indices 0..16 (0 transparent, 1 white fill, 16 black outline), blitted by `0xA0040DD8` into the index plane `0xA2130000` (CLUT `0xA07DEC54`)
 - Text: `0xA0042684`, engine 0 ("BP4" outline fonts) only, line buffer `0xA093A514`; `labels.c` cold renders take `0.27M..3.11M` emulated instructions (`41` cached)
 - Film page: inserted as menu page 2 in the page template & live list (menu state `0xA07F22D2 + 0x14` / `+ 0x3C`; menu entry copies the template, now 11 pages); page-to-tab-group `0xA0058994` is hooked; tab geometry `0xA04F3100` (stock 56 px per tab, 52 px w/ 11 pages)
@@ -279,8 +281,8 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - `23..150`: `23 + neg_idx * 8 + paper_idx` (16 negative films × 8 print papers)
   - `151..190`: `151 + bw_idx * 8 + paper_idx` (5 B&W stocks × 8 darkroom papers/toners)
   - `191..198`: SD-card custom 3D LUTs (`D:\LUT1.BIN..D:\LUT8.BIN`)
-  - `199..214`: 16 paperless color negative stocks (`Flat Scan` / `Raw Negative`, Bank B CMCM & 1D LUTs)
-  - `215..219`: 5 paperless B&W negative stocks (`Flat Scan` / `Raw Negative`, Bank B CMCM & 1D LUTs)
+  - `199..214`: 16 paperless color negative stocks (`Flat Scan` / `Raw Negative`, Bank A CMCM & packed `512 B` 1D LUTs)
+  - `215..219`: 5 paperless B&W negative stocks (`Flat Scan` / `Raw Negative`, Bank A CMCM & packed `512 B` 1D LUTs)
   - `220..222`: Sigma fp/BF color looks (`Powder Blue`, `Warm Gold`, `709 Look`)
   - `223..230`: 8 Sigma fp `DuoTone` palettes (`#1..#6, #8, #9`)
 - `cmd[6]`: `(no_paper << 7) | (fill << 5) | (fx << 2) | cs` (`cs`: `1=sRGB, 2=AdobeRGB`; `fill`: `0..3`; `no_paper`: `1` for `Flat Scan` (9) or `Raw Negative` (10), forcing identity MCAS & disabling 3D LUT), stored by M5Slave `ipc_unpack` in `slot+0x14C` bits `[7:0]`. `fx` holds three bits:

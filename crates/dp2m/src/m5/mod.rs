@@ -29,6 +29,35 @@ const CHECKSUM_END: usize = CHECKSUM_START + 0x80_0000;
 const CHECKSUM_FIELD: std::ops::Range<usize> = 0x4C..0x50;
 const MCAS_STRIDE: u32 = 0x200;
 const LUT3D_STRIDE: usize = 0x1028;
+const LUT1D_PACKED_STRIDE: usize = 512;
+
+/// pack 4096-entry 1D tone LUT into 512 B: 0..256 verbatim + 241 knots at 256..=4080 step 16 & 4095
+pub(crate) fn pack_lut1d_512(lut: &[u8]) -> [u8; LUT1D_PACKED_STRIDE] {
+    let mut out = [0u8; LUT1D_PACKED_STRIDE];
+    out[..256].copy_from_slice(&lut[..256]);
+    for i in 0..240 {
+        out[256 + i] = lut[256 + i * 16];
+    }
+    out[256 + 240] = lut[4095];
+    out
+}
+
+/// expand 512 B packed 1D tone LUT back to 4096 entries (bit-exact with FR80 str_blend_lut1d)
+pub(crate) fn unpack_lut1d_512(packed: &[u8]) -> [u8; 4096] {
+    let mut out = [0u8; 4096];
+    out[..256].copy_from_slice(&packed[..256]);
+    for seg in 0..240 {
+        let y0 = packed[256 + seg] as i32;
+        let y1 = packed[256 + seg + 1] as i32;
+        let dy = y1 - y0;
+        let mut acc = (y0 << 4) + 8;
+        for k in 0..16 {
+            out[256 + seg * 16 + k] = (acc >> 4) as u8;
+            acc += dy;
+        }
+    }
+    out
+}
 
 // DP2 Quattro 2.03 in-camera CMCM entry 10 (DP2QV203.BIN file offset 0x4796B0), Q16 rounded to Q10.
 pub(crate) const DP2Q_TEAL_ORANGE_CMCM_Q10: [i16; 9] = [1092, 59, -127, 257, 392, 375, -17, -43, 1084];
@@ -116,43 +145,44 @@ pub(crate) const fn crop_rect(w: u16, h: u16, mode: u32) -> Option<[u16; 4]> {
         Some([cx as u16, 0, cw as u16, h])
     }
 }
+const VA_BANK_A_START: u32 = 0x005D_0000;
 const VA_MCAS_ARGB: u32 = 0x005E_7000;
 const VA_LUTS_SRGB: u32 = 0x005F_9000;
-const VA_LUTS_ARGB: u32 = 0x006B_7000;
-const VA_BW_TONER_40: u32 = 0x0077_5000;
-const VA_LUT3D_SRGB: u32 = 0x0077_A000;
+const VA_LUTS_ARGB: u32 = 0x0061_1000;
+const VA_BW_TONER_40: u32 = 0x0062_9000;
+const VA_LUT3D_SRGB: u32 = 0x0062_E000;
+const VA_LUT3D_ARGB: u32 = 0x006B_4000;
+const VA_NEG_META_SUB: u32 = 0x0073_A000;
+const VA_NEG_INV_SUB: u32 = 0x0073_A100;
+const VA_NEG_AFFINE: u32 = 0x0073_A6E0;
+const VA_NEG_CMCM_TABLE: u32 = 0x0073_A700;
+const VA_NEG_LUTS_SRGB: u32 = 0x0073_AA00;
+const VA_NEG_LUTS_ARGB: u32 = 0x0073_D400;
+const VA_STR_ALPHA_Q8: u32 = 0x0073_FE00;
+const VA_STOCK_CMCM_Q10: u32 = 0x0073_FE20;
+const VA_ARGB_STD_LUT: u32 = 0x0074_0000;
+const VA_STR_CS_SET: u32 = 0x0074_1000;
+const VA_STR_BLEND_CMCM: u32 = 0x0074_1040;
+const VA_STR_BLEND_MONO: u32 = 0x0074_1240;
+const VA_STR_BLEND_LUT1D: u32 = 0x0074_1340;
+const VA_STR_BLEND_MCAS: u32 = 0x0074_1540;
+const VA_STR_SAK_EXPAND: u32 = 0x0074_16C0;
+const VA_STR_BLEND_TONER: u32 = 0x0074_1880;
+const VA_STR_SEPIA_SCALE: u32 = 0x0074_1980;
+const VA_STR_FP_SPATIAL: u32 = 0x0074_1B00;
+const VA_STR_CODE_END: u32 = 0x0074_1C00;
+const VA_FP_CMCM_TABLE: u32 = 0x0074_2000;
+const VA_FP_MCAS_SRGB: u32 = 0x0074_2200;
+const VA_FP_MCAS_ARGB: u32 = 0x0074_2600;
+const VA_FP_TONER: u32 = 0x0074_2A00;
+const VA_FP_LUT3D_SRGB: u32 = 0x0074_3A00;
+const VA_FP_LUT3D_ARGB: u32 = 0x0074_5A50;
+const VA_FP_LUTS_SRGB: u32 = 0x0074_8000;
+const VA_FP_LUTS_ARGB: u32 = 0x0074_9600;
 const VA_NOR_END: u32 = 0x0080_0000;
-const VA_LUT3D_ARGB: u32 = 0x0038_0000;
-const VA_NEG_META_SUB: u32 = 0x0040_5900;
-const VA_NEG_INV_SUB: u32 = 0x0040_5A00;
-const VA_NEG_AFFINE: u32 = 0x0040_5FE0;
-const VA_NEG_CMCM_TABLE: u32 = 0x0040_6000;
-const VA_NEG_LUTS_SRGB: u32 = 0x0040_7000;
-const VA_NEG_LUTS_ARGB: u32 = 0x0041_C000;
-const VA_STR_ALPHA_Q8: u32 = 0x0043_1000;
-const VA_STOCK_CMCM_Q10: u32 = 0x0043_1020;
-const VA_ARGB_STD_LUT: u32 = 0x0043_1100;
-const VA_STR_CS_SET: u32 = 0x0043_2100;
-const VA_STR_BLEND_CMCM: u32 = 0x0043_2140;
-const VA_STR_BLEND_MONO: u32 = 0x0043_2340;
-const VA_STR_BLEND_LUT1D: u32 = 0x0043_2440;
-const VA_STR_BLEND_MCAS: u32 = 0x0043_2580;
-const VA_STR_SAK_EXPAND: u32 = 0x0043_2700;
-const VA_STR_BLEND_TONER: u32 = 0x0043_28C0;
-const VA_STR_SEPIA_SCALE: u32 = 0x0043_29C0;
-const VA_STR_FP_SPATIAL: u32 = 0x0043_2B40;
-const VA_STR_CODE_END: u32 = 0x0043_2C40;
-const VA_FP_CMCM_TABLE: u32 = 0x0043_3000;
-const VA_FP_MCAS_SRGB: u32 = 0x0043_3200;
-const VA_FP_MCAS_ARGB: u32 = 0x0043_3600;
-const VA_FP_TONER: u32 = 0x0043_3A00;
-const VA_FP_LUT3D_SRGB: u32 = 0x0043_4A00;
-const VA_FP_LUT3D_ARGB: u32 = 0x0043_6A50;
-const VA_FP_LUTS_SRGB: u32 = 0x0043_9000;
-const VA_FP_LUTS_ARGB: u32 = 0x0044_4000;
-const VA_BANK_B_END: u32 = 0x0048_0000; // verified zero-filled free Bank B in DP2MV105.bin
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 11; // 3 FP color (220..=222) + 8 DuoTone palettes (223..=230)
+const VA_BANK_A_USED_END: u32 = VA_FP_LUTS_ARGB + (FP_MODE_COUNT * LUT1D_PACKED_STRIDE) as u32;
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -185,6 +215,9 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
     let check_ordered = |tables: &[(&str, u32, usize)], limit_name: &str, limit_va: u32| -> Result<(), String> {
         for i in 0..tables.len() {
             let (name, va, len) = tables[i];
+            if !(VA_BANK_A_START..VA_NOR_END).contains(&va) {
+                return Err(format!("M5 table {name} ({va:#08x}) outside Bank A ({VA_BANK_A_START:#08x}..{VA_NOR_END:#08x})"));
+            }
             let end = va.checked_add(len as u32).ok_or_else(|| format!("M5 table {name} overflows u32"))?;
             let (next_name, next_va) = tables.get(i + 1).map_or((limit_name, limit_va), |&(n, v, _)| (n, v));
             if end > next_va {
@@ -211,20 +244,17 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
     let bank_a_bulk: &[(&str, u32, usize)] = &[
         ("mcas_srgb", VA_MCAS_SRGB, mcas_slots * MCAS_STRIDE as usize),
         ("mcas_argb", VA_MCAS_ARGB, mcas_slots * MCAS_STRIDE as usize),
-        ("luts_srgb", VA_LUTS_SRGB, total_modes * 4096),
-        ("luts_argb", VA_LUTS_ARGB, total_modes * 4096),
+        ("luts_srgb", VA_LUTS_SRGB, total_modes * LUT1D_PACKED_STRIDE),
+        ("luts_argb", VA_LUTS_ARGB, total_modes * LUT1D_PACKED_STRIDE),
         ("bw_toner_40", VA_BW_TONER_40, bw_slots * 512),
         ("lut3d_srgb", VA_LUT3D_SRGB, lut3d_slots * LUT3D_STRIDE),
-    ];
-    check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
-    let bank_b: &[(&str, u32, usize)] = &[
         ("lut3d_argb", VA_LUT3D_ARGB, lut3d_slots * LUT3D_STRIDE),
         ("neg_meta_sub", VA_NEG_META_SUB, (VA_NEG_INV_SUB - VA_NEG_META_SUB) as usize),
         ("neg_inv_sub", VA_NEG_INV_SUB, (VA_NEG_AFFINE - VA_NEG_INV_SUB) as usize),
         ("neg_affine", VA_NEG_AFFINE, 21),
         ("neg_cmcm_table", VA_NEG_CMCM_TABLE, NEG_FLAT_COUNT * 32),
-        ("neg_luts_srgb", VA_NEG_LUTS_SRGB, NEG_FLAT_COUNT * 4096),
-        ("neg_luts_argb", VA_NEG_LUTS_ARGB, NEG_FLAT_COUNT * 4096),
+        ("neg_luts_srgb", VA_NEG_LUTS_SRGB, NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE),
+        ("neg_luts_argb", VA_NEG_LUTS_ARGB, NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE),
         ("str_alpha_q8", VA_STR_ALPHA_Q8, EFFECT_ALPHA_Q8.len() * 2),
         ("stock_cmcm_q10", VA_STOCK_CMCM_Q10, STOCK_CMCM_Q10.len() * 32),
         ("argb_std_lut", VA_ARGB_STD_LUT, 4096),
@@ -235,10 +265,10 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("fp_toner", VA_FP_TONER, 8 * 512),
         ("fp_lut3d_srgb", VA_FP_LUT3D_SRGB, 2 * LUT3D_STRIDE),
         ("fp_lut3d_argb", VA_FP_LUT3D_ARGB, 2 * LUT3D_STRIDE),
-        ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * 4096),
-        ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * 4096),
+        ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
+        ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
     ];
-    check_ordered(bank_b, "BANK_B_END", VA_BANK_B_END)?;
+    check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
 }
 
@@ -277,11 +307,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     }
     let mut s2 = s2_stock.to_vec();
 
-    if s2[va_off(0x005D_0000)..va_off(0x0080_0000)].iter().any(|&b| b != 0) {
+    if s2[va_off(VA_BANK_A_START)..va_off(VA_NOR_END)].iter().any(|&b| b != 0) {
         return Err("M5Slave Bank A free flash (0x5D0000..0x800000) is not zero".into());
-    }
-    if s2[va_off(0x0038_0000)..va_off(VA_BANK_B_END)].iter().any(|&b| b != 0) {
-        return Err(format!("M5Slave Bank B free flash (0x380000..{VA_BANK_B_END:#08x}) is not zero"));
     }
 
     check_stock_instructions(&s2)?;
@@ -393,6 +420,9 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, str_code.get("str_fp_spatial").ok_or("strength_helper.fr80: missing str_fp_spatial")?),
     ];
     for &(name, va, limit, code) in placements {
+        if va < VA_BANK_A_START || limit > VA_NOR_END {
+            return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A"));
+        }
         if code.len() > (limit - va) as usize {
             return Err(format!("M5Slave {} ({} B) overflows slot 0x{:06X}..0x{:06X}", name, code.len(), va, limit));
         }
@@ -400,7 +430,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),
@@ -409,7 +439,10 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ycc_code.len(),
         drv_code.len(),
         neg.values().map(|v| v.len()).sum::<usize>(),
-        str_code.values().map(|v| v.len()).sum::<usize>()
+        str_code.values().map(|v| v.len()).sum::<usize>(),
+        VA_BANK_A_USED_END - VA_BANK_A_START,
+        VA_NOR_END - VA_BANK_A_START,
+        (VA_NOR_END - VA_BANK_A_USED_END) / 1024
     );
 
     check_nor_tables(pack)?;
@@ -511,10 +544,10 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         for (k, v) in m.cmcm.iter().enumerate() {
             s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
         }
-        let ls = va_off(VA_LUTS_SRGB + (idx as u32) * 4096);
-        let la = va_off(VA_LUTS_ARGB + (idx as u32) * 4096);
-        s2[ls..ls + 4096].copy_from_slice(&m.lut_s[..4096]);
-        s2[la..la + 4096].copy_from_slice(&m.lut_a[..4096]);
+        let ls = va_off(VA_LUTS_SRGB + (idx * LUT1D_PACKED_STRIDE) as u32);
+        let la = va_off(VA_LUTS_ARGB + (idx * LUT1D_PACKED_STRIDE) as u32);
+        s2[ls..ls + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(&m.lut_s[..4096]));
+        s2[la..la + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(&m.lut_a[..4096]));
         let mo = va_off(VA_MODE_META + (idx as u32) * 4);
         s2[mo..mo + 4].copy_from_slice(&scale_meta(m.meta, cfg));
     };
@@ -574,18 +607,18 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         write_mode(&mut s2, (PACKED_SD0 - FILM_MODE0) as usize + s_i, &sd);
     }
 
-    // paperless negative modes 199..=214 (16 color negs) and 215..=219 (5 B&W silver) in Bank B
-    let flat_lut_s = calibrate_lut_dp2m(&build_flat_neg_lut_srgb(), stock_std_lut);
-    let flat_lut_a = calibrate_lut_dp2m(&build_flat_neg_lut_argb(), stock_std_lut);
+    // paperless negative modes 199..=214 (16 color negs) and 215..=219 (5 B&W silver) in Bank A
+    let flat_lut_s = pack_lut1d_512(&calibrate_lut_dp2m(&build_flat_neg_lut_srgb(), stock_std_lut));
+    let flat_lut_a = pack_lut1d_512(&calibrate_lut_dp2m(&build_flat_neg_lut_argb(), stock_std_lut));
     let mut write_neg_flat = |slot: usize, packed: u8, cmcm: [i16; 9], meta: [u8; 4]| {
         let co = va_off(VA_NEG_CMCM_TABLE + (slot as u32) * 32);
         for (k, v) in cmcm.iter().enumerate() {
             s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
         }
-        let ls = va_off(VA_NEG_LUTS_SRGB + (slot as u32) * 4096);
-        let la = va_off(VA_NEG_LUTS_ARGB + (slot as u32) * 4096);
-        s2[ls..ls + 4096].copy_from_slice(&flat_lut_s);
-        s2[la..la + 4096].copy_from_slice(&flat_lut_a);
+        let ls = va_off(VA_NEG_LUTS_SRGB + (slot * LUT1D_PACKED_STRIDE) as u32);
+        let la = va_off(VA_NEG_LUTS_ARGB + (slot * LUT1D_PACKED_STRIDE) as u32);
+        s2[ls..ls + LUT1D_PACKED_STRIDE].copy_from_slice(&flat_lut_s);
+        s2[la..la + LUT1D_PACKED_STRIDE].copy_from_slice(&flat_lut_a);
         let mo = va_off(VA_MODE_META + ((packed - FILM_MODE0) as u32) * 4);
         s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
     };
@@ -599,17 +632,17 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         write_neg_flat(16 + k, PACKED_BW_FLAT0 + k as u8, r.cmcm_q10, r.meta);
     }
 
-    // Sigma fp & BF color looks (220..=222) and DuoTone palettes (223..=230) in Bank B
+    // Sigma fp & BF color looks (220..=222) and DuoTone palettes (223..=230) in Bank A
     let fp = fp_profiles();
     let write_fp_mode = |s2: &mut [u8], slot: usize, packed: u8, cmcm: [i16; 9], lut_s: &[u8; 4096], lut_a: &[u8; 4096], meta: [u8; 4]| {
         let co = va_off(VA_FP_CMCM_TABLE + (slot as u32) * 32);
         for (k, v) in cmcm.iter().enumerate() {
             s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
         }
-        let ls = va_off(VA_FP_LUTS_SRGB + (slot as u32) * 4096);
-        let la = va_off(VA_FP_LUTS_ARGB + (slot as u32) * 4096);
-        s2[ls..ls + 4096].copy_from_slice(lut_s);
-        s2[la..la + 4096].copy_from_slice(lut_a);
+        let ls = va_off(VA_FP_LUTS_SRGB + (slot * LUT1D_PACKED_STRIDE) as u32);
+        let la = va_off(VA_FP_LUTS_ARGB + (slot * LUT1D_PACKED_STRIDE) as u32);
+        s2[ls..ls + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(lut_s));
+        s2[la..la + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(lut_a));
         let mo = va_off(VA_MODE_META + ((packed - FILM_MODE0) as u32) * 4);
         s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
     };
@@ -639,6 +672,10 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[to..to + 512].copy_from_slice(&d.toner_cb_cr);
     }
 
+    // stock M5 updater ("Overwrite Normal Camfile" @ 0x0049580A) preserves VA 0x00100000..0x00480000 from old NOR
+    if s2[va_off(0x0010_0000)..va_off(0x0048_0000)] != s2_stock[va_off(0x0010_0000)..va_off(0x0048_0000)] {
+        return Err("CRITICAL: modified bytes in preserved Bank B region (VA 0x00100000..0x00480000)".into());
+    }
     if s2[NOR_END_OFF..] != s2_stock[NOR_END_OFF..] {
         return Err("CRITICAL: modified bytes at VA >= 0x800000 (exceeds 8 MB NOR flash)".into());
     }

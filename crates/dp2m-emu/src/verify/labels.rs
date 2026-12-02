@@ -680,8 +680,8 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         // dynamic paper (0x320 = MENU_PAPER | MENU_QS_COPY): color & B&W paper (11 rows) scroll, paper off (1 row) stays centered
         m.call(slot0_set, &[0x320])?;
         for (label, cm, set_fn) in [
-            ("Print Paper", 34u8, b.sym("nv_set_color_paper")),
-            ("Darkroom Paper", 39u8, b.sym("nv_set_bw_paper")),
+            ("Print Paper", (9 + str_idx("Vision3 200T")) as u8, b.sym("nv_set_color_paper")),
+            ("Darkroom Paper", (9 + str_idx("Kodak Tri-X 400")) as u8, b.sym("nv_set_bw_paper")),
         ] {
             m.w8(s.nv_cm, cm);
             for (val, exp_scroll, exp_tile) in [(9u32, 0u16, 1usize), (10, 0, 2), (8, 3, 7)] {

@@ -3881,7 +3881,11 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
 
     m.w8(s.nv_grid, 8); // 21:9 aspect mask
     m.w32(qs1_up, grid_qs);
+    *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
     m.call(qkey, &[2])?;
+    m.call(qdraw, &[])?;
+    r.eq((st.borrow().1, st.borrow().2), (1, 0), "D-pad (key 2) keeps full QS overview");
+    m.call(qkey, &[0x40])?;
     m.call(qdraw, &[])?;
     r.check(px(&m, 10, 10) == 10 && px(&m, 10, 74) == 0xFFFC, format!("qs_draw_hook on Grid ({grid_qs:#X}) renders 21:9 mask in ARGB_FB"));
 

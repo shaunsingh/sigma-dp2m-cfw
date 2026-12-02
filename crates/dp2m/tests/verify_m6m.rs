@@ -145,14 +145,14 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x15);
 
-            // Film mode (Velvia 100) + 3D spectral + grain + halation + X3 fill -> full dual-CPU FR80 capture
+            // Film mode (Velvia 100 = cm 23) + 3D spectral + grain + halation + X3 fill -> full dual-CPU FR80 capture
             let s = cam.stock();
             let (nv_engine, nv_grain, nv_halation, nv_fill) = (s.nv_engine, s.nv_grain, s.nv_halation, s.nv_fill);
             cam.cpu_mut().w8(nv_engine, 1);
             cam.cpu_mut().w8(nv_grain, 1);
             cam.cpu_mut().w8(nv_halation, 1);
             cam.cpu_mut().w8(nv_fill, 1);
-            cam.set_color_mode(19);
+            cam.set_color_mode(23);
             cam.set_grid_mode(14);
             let _ = cam.render_lcd();
             let insns = cam.press(Key::Shutter);
@@ -165,19 +165,31 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Play);
             assert!(!cam.in_playback());
 
-            // QS auto-hide on multi-model: QS -> QS2 -> Down (Color Mode) clears main LV & draws centered right-edge guide
+            // QS dial-only auto-hide on multi-model: D-pad keeps full overview, DialRight hides to larger right-edge guide, 1.8s idle restores
             cam.press(Key::Qs);
             cam.press(Key::Qs);
             cam.press(Key::Down);
+            let osd_dpad_nz: usize = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + 640 * 424]
+                .iter()
+                .filter(|&&b| b != 0)
+                .count();
+            assert!(osd_dpad_nz > 50_000, "{} QS D-pad Down must keep full overview", model.name());
+            cam.press(Key::DialRight);
             let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + 640 * 424];
             let main_nz: usize = (0..424usize)
-                .map(|y| osd[y * 640..y * 640 + 556].iter().filter(|&&b| b != 0).count())
+                .map(|y| osd[y * 640..y * 640 + 550].iter().filter(|&&b| b != 0).count())
                 .sum();
-            let guide_nz: usize = (146..318usize)
-                .map(|y| osd[y * 640 + 556..y * 640 + 640].iter().filter(|&&b| b != 0).count())
+            let guide_nz: usize = (92..332usize)
+                .map(|y| osd[y * 640 + 550..y * 640 + 640].iter().filter(|&&b| b != 0).count())
                 .sum();
-            assert_eq!(main_nz, 0, "{} QS Color Mode must clear main LV area", model.name());
-            assert!((1_500..=6_500).contains(&guide_nz), "{} QS centered right-edge guide nz={guide_nz}", model.name());
+            assert_eq!(main_nz, 0, "{} QS Color Mode DialRight must clear main LV area", model.name());
+            assert!((12_000..=22_000).contains(&guide_nz), "{} QS right-edge guide nz={guide_nz}", model.name());
+            cam.advance_ms(1_900);
+            let osd_restored_nz: usize = cam.cpu().sdram()[0x0213_0000..0x0213_0000 + 640 * 424]
+                .iter()
+                .filter(|&&b| b != 0)
+                .count();
+            assert!(osd_restored_nz > 50_000, "{} QS idle 1.9s must auto-restore full overview", model.name());
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x15);
 
@@ -209,13 +221,13 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Menu);
             assert_eq!(cam.screen_id(), 0x15);
 
-            // TASK-7 + TASK-9 on DP1M & DP3M: Powder Blue (45) at strength 0 vs +5 + DuoTone #8 Cyanotype (48, pal 7)
+            // TASK-7 + TASK-9 on DP1M & DP3M: Powder Blue (14) at strength 0 vs +5 + DuoTone #8 Cyanotype (17, pal 7)
             cam.cpu_mut().w8(nv_engine, 1);
             cam.cpu_mut().w8(nv_grain, 0);
             cam.cpu_mut().w8(nv_halation, 0);
             cam.cpu_mut().w8(nv_fill, 0);
             cam.cpu_mut().w8(s.nv_block + 0x10, 0); // NV_CM_EFFECT = 0
-            cam.set_color_mode(45); // Powder Blue
+            cam.set_color_mode(14); // Powder Blue
             cam.press(Key::Shutter);
             let cap_pb0 = cam.last_capture().expect("Powder Blue 0 capture").clone();
             assert_eq!(cap_pb0.packed_cm, 220);
@@ -223,7 +235,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Play);
 
             cam.cpu_mut().w8(s.nv_block + 0x10, 5); // NV_CM_EFFECT = +5
-            cam.set_color_mode(45);
+            cam.set_color_mode(14);
             cam.press(Key::Shutter);
             let cap_pb5 = cam.last_capture().expect("Powder Blue +5 capture").clone();
             assert_ne!(cap_pb0.rgba, cap_pb5.rgba, "{} Powder Blue +5 must differ from 0", model.name());
@@ -231,7 +243,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
 
             cam.cpu_mut().w8(s.nv_block + 0x10, 0);
             cam.cpu_mut().w8(s.nv_block + 0x11, 7); // NV_DUOTONE_PAL = 7 (#8 Cyanotype)
-            cam.set_color_mode(48); // DuoTone
+            cam.set_color_mode(17); // DuoTone
             cam.press(Key::Shutter);
             let cap_dt = cam.last_capture().expect("DuoTone #8 capture").clone();
             assert_eq!(cap_dt.packed_cm, 229);

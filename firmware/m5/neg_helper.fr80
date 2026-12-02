@@ -1,4 +1,4 @@
-// bank B negative helpers: level overrides + grain_amp==0 gate + C-41 / B&W negative inversion
+// bank A negative helpers: level overrides + grain_amp==0 gate + C-41 / B&W negative inversion
 
 .include "m5_addrs.inc"
 

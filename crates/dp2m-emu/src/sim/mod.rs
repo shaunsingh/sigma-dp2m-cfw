@@ -243,7 +243,39 @@ impl Camera {
         Self::new(c78, firm)
     }
 
+    pub fn nor_bytes(&self) -> [u8; 0x800] {
+        self.hw.borrow().nor
+    }
+
+    /// Cold-boots from a package with optional persisted NOR snapshot, dirty payload `.bss` (`0xA5`),
+    /// and an optional early `lv_config` (`lv_gamma_hook`) call before `ui_init` (`labels_boot`).
+    pub fn from_package_cold_boot(
+        pkg: &[u8],
+        nor: Option<&[u8; 0x800]>,
+        dirty_bss: bool,
+        early_lv_gamma: bool,
+    ) -> Result<Self, &'static str> {
+        let model = CameraModel::from_pkg_bytes(pkg)
+            .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
+        if pkg.len() < model.s3_off() + PKG_C78_LEN {
+            return Err("firmware package truncated");
+        }
+        let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
+        let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
+        Self::new_with_boot(c78, firm, nor, dirty_bss, early_lv_gamma)
+    }
+
     pub fn new(c78: &[u8], firm: &[u8]) -> Result<Self, &'static str> {
+        Self::new_with_boot(c78, firm, None, false, false)
+    }
+
+    fn new_with_boot(
+        c78: &[u8],
+        firm: &[u8],
+        nor: Option<&[u8; 0x800]>,
+        dirty_bss: bool,
+        early_lv_gamma: bool,
+    ) -> Result<Self, &'static str> {
         if c78.len() < IPL_LEN + S3_LEN {
             return Err("M6M firmware image truncated");
         }
@@ -264,12 +296,21 @@ impl Camera {
         b2y_gamma.copy_from_slice(&s3[lv_lut_off..lv_lut_off + 1024]);
 
         let hw = Rc::new(RefCell::new(HwState::new(b2y_gamma)));
+        if let Some(saved_nor) = nor {
+            hw.borrow_mut().nor.copy_from_slice(saved_nor);
+        }
 
         let mut cpu = Cpu::new();
         cpu.sdram_mut()[..S3_LEN].copy_from_slice(s3);
         let bss_start = (model.bss() - SDRAM_BASE) as usize;
         let bss_end = (model.bss_end() - SDRAM_BASE) as usize;
         cpu.sdram_mut()[bss_start..bss_end].fill(0);
+        if dirty_bss {
+            // payload .bss sits at 0xA1C0_0000..0xA1E0_0000 (not zeroed by stock IPL)
+            let p_start = (0xA1C0_0000u32 - SDRAM_BASE) as usize;
+            let p_end = (0xA1E0_0000u32 - SDRAM_BASE) as usize;
+            cpu.sdram_mut()[p_start..p_end].fill(0xA5);
+        }
         cpu.w32(s.font_scale, 1);
         cpu.w32(s.font_scale + 4, 1);
 
@@ -303,16 +344,23 @@ impl Camera {
             luma_src: Vec::new(),
         };
 
-        cam.boot_m6m();
+        cam.boot_m6m(nor.is_some(), early_lv_gamma);
         Ok(cam)
     }
 
-    fn boot_m6m(&mut self) {
+    fn boot_m6m(&mut self, use_saved_nor: bool, early_lv_gamma: bool) {
         let s = self.model.stock();
-        // default NV_DISP_LV = 4 (status bar + icons + grid, without unpopulated HW luma histogram)
-        self.cpu.w8(s.nv_display_mode, 4);
-        self.call_thumb(s.nv_flush, &[]);
+        if !use_saved_nor {
+            // default NV_DISP_LV = 4 (status bar + icons + grid, without unpopulated HW luma histogram)
+            self.cpu.w8(s.nv_display_mode, 4);
+            self.call_thumb(s.nv_flush, &[]);
+        }
         self.call_thumb(s.nv_load, &[s.nv_block]);
+        if early_lv_gamma {
+            // simulate B2Y gamma/MCAS running on LV task before ui_init_b/labels_boot completes
+            let (exp, _) = self.sync_ae_and_solve();
+            self.call_thumb(s.lv_config, &[2, 2, exp.iso_speed as u32]);
+        }
         self.call_thumb(s.ui_init_a, &[]);
         self.call_thumb(s.ui_init_b, &[]);
         // enable Live View AE metering path, mark flash detached (1), and mark SD card ready
@@ -509,6 +557,34 @@ impl Camera {
             return true;
         }
         false
+    }
+
+    /// Persists the current in-RAM NVRAM block to virtual NOR flash (same as stock `nv_flush`).
+    pub fn flush_nvram(&mut self) {
+        self.call_thumb(self.model.stock().nv_flush, &[]);
+    }
+
+    /// Advances virtual wall-clock time by `ms` milliseconds, runs the periodic main-loop
+    /// `sw28_guard` hook (which polls QS idle auto-restore), and drains any posted UI events.
+    pub fn advance_ms(&mut self, ms: u64) -> u64 {
+        {
+            let mut st = self.hw.borrow_mut();
+            st.sim_ms = st.sim_ms.wrapping_add(ms);
+        }
+        let site = self.model.stock().sw28_guard_site;
+        let hi = self.cpu.r16_be(site);
+        let lo = self.cpu.r16_be(site + 2);
+        let mut insns = 0u64;
+        if (hi & 0xF800) == 0xF000 && (lo & 0xF800) == 0xF800 {
+            let off = ((((hi & 0x7FF) as i32) << 21) >> 9) | (((lo & 0x7FF) as i32) << 1);
+            let target = site.wrapping_add(4).wrapping_add(off as u32);
+            if let Ok((_, n)) = self.cpu.call(target | 1, &[], &[], CALL_SP, 5_000_000) {
+                insns += n;
+            }
+        }
+        insns += self.drain_events();
+        self.lcd_dirty = true;
+        insns
     }
 
     pub fn set_tilt(&mut self, ax: i8, ay: i8) {

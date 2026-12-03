@@ -1,6 +1,10 @@
 #ifndef DP2M_H
 #define DP2M_H
 
+#ifdef __ASSEMBLER__
+#define ARGB_FB_ADDR   0xA21D8C00
+#else
+
 #include <stddef.h>
 #include <stdint.h>
 #include "model.h"
@@ -154,8 +158,9 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_BW_AUTO_ISO_MAX (M_NV_BLOCK + 0x12u) /* reserved (FX05 slot 11 compat; unused) */
+#define NV_RESERVED_12     (M_NV_BLOCK + 0x12u) /* reserved (FX05 slot 11 compat; unused) */
 #define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=0 */
+#define NV_EXTRA_FX_MAX    0x13u
 #define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
 #define ROM_QS_SLOTS       (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
@@ -164,9 +169,16 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 
 #define OSD0_FB        ((uint8_t *)0xA2130000u)
 #define OSD1_FB        ((uint8_t *)0xA2184600u)
-#define ARGB_FB        ((uint16_t *)0xA21D8C00u)
+#define ARGB_FB_ADDR   0xA21D8C00u
+#define ARGB_FB        ((uint16_t *)ARGB_FB_ADDR)
 #define ARGB1_FB       ((uint16_t *)0xA226EC00u)
 #define SPLASH_Y_FB    ((uint8_t *)0xA2520600u)
+
+/* SDRAM bounds for DMA plane pointer guards (LV Y/Cb/Cr and QV 640x426 frames) */
+#define SDRAM_LV_MIN   0xA0800000u
+#define SDRAM_LV_SPAN  0x0F800000u
+#define QV_Y_BYTES     (640u * 426u) /* 0x42900 */
+#define QV_C_BYTES     (320u * 213u) /* 0x10A40 */
 
 #define SCREEN_LV      0x15u
 #define SCREEN_QS      0x1Au
@@ -297,4 +309,5 @@ void boot_mark(uint32_t idx);
 #define boot_mark(idx) ((void)0)
 #endif
 
+#endif /* !__ASSEMBLER__ */
 #endif

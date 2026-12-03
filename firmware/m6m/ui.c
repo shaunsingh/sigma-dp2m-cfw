@@ -36,7 +36,7 @@ static uint32_t active_crop_mode(void) {
 
 static uint32_t extra_fx_byte(void) {
     uint32_t v = REG8(NV_EXTRA_FX);
-    return v <= 0x13u ? v : 0u;
+    return v <= NV_EXTRA_FX_MAX ? v : 0u;
 }
 
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs (fx b0 = raw_neg when no_paper)
@@ -144,7 +144,7 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     stock_qv_black(planes, w, h);
     uint32_t crop = active_crop_mode();
     if (!crop || !planes || w != 640u || h != 54u) return;
-    if (planes[0] < 0xA0842900u || planes[1] < 0xA0810A40u || planes[2] < 0xA0810A40u) return;
+    if (planes[0] < SDRAM_LV_MIN + QV_Y_BYTES || planes[1] < SDRAM_LV_MIN + QV_C_BYTES || planes[2] < SDRAM_LV_MIN + QV_C_BYTES) return;
     static const struct { uint8_t vert, size; } bars[5] = {
         { 0, 74 }, { 0, 32 }, { 1, 108 }, { 1, 70 }, { 1, 38 },
     };
@@ -154,9 +154,9 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     uint32_t off2 = vert ? (640u - s) : (426u - s) * 640u;
     uint32_t coff = off2 >> (vert ? 1u : 2u);
     hw_dcache_sync();
-    qv_bar_pair((uint8_t *)(planes[0] - 0x42900u), 640u, off2, bw,      bh,      0x00u);
-    qv_bar_pair((uint8_t *)(planes[1] - 0x10A40u), 320u, coff, bw >> 1, bh >> 1, 0x80u);
-    qv_bar_pair((uint8_t *)(planes[2] - 0x10A40u), 320u, coff, bw >> 1, bh >> 1, 0x80u);
+    qv_bar_pair((uint8_t *)(planes[0] - QV_Y_BYTES), 640u, off2, bw,      bh,      0x00u);
+    qv_bar_pair((uint8_t *)(planes[1] - QV_C_BYTES), 320u, coff, bw >> 1, bh >> 1, 0x80u);
+    qv_bar_pair((uint8_t *)(planes[2] - QV_C_BYTES), 320u, coff, bw >> 1, bh >> 1, 0x80u);
     hw_dcache_clean();
 }
 HOOK_CALL(M_QV_CROP1_SITE, qv_crop_fill, M_QV_BLACK_OLD);
@@ -466,7 +466,7 @@ __attribute__((section(".lv_mcas"))) uint32_t osd_cm(void) {
 }
 HOOK_CALL(M_OSD_CM_SITE, osd_cm, M_GET_CM_OLD);
 
-// Film page inserted as menu page 2: shoot 0..4, playback 5..6, setup 7..10
+// film page inserted as menu page 2: shoot 0..4, playback 5..6, setup 7..10
 __attribute__((section(".lv_mcas"))) uint32_t page_group(uint32_t page) {
     return page < 5u ? 0u : page < 7u ? 1u : 2u;
 }
@@ -853,7 +853,7 @@ CQS_TEXT void cqs_key_hook(uint32_t key) {
 }
 HOOK_CALL(M_CQS_KEY_HOOK, cqs_key_hook, M_CQS_KEY_EXPECT);
 
-// Picture Settings (Screen 0x43): extend panel height 192 -> 248 and append Row 3 (Color Effect -5..+5)
+// picture settings (Screen 0x43): extend panel height 192 -> 248 and append Row 3 (Color Effect -5..+5)
 static struct {
     uint8_t orig;
     uint8_t cur;

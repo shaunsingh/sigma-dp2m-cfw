@@ -28,10 +28,10 @@ static const uint8_t fx_off[FX_N] = {
     NV_MINSHUTTER - NV_COLOR_PAPER,  NV_GRAIN - NV_COLOR_PAPER,    NV_HALATION - NV_COLOR_PAPER,
     NV_BW_PAPER - NV_COLOR_PAPER,    NV_LUT_SLOT - NV_COLOR_PAPER, NV_SAVED_CROP - NV_COLOR_PAPER,
     NV_CM_EFFECT - NV_COLOR_PAPER,   NV_DUOTONE_PAL - NV_COLOR_PAPER,
-    NV_BW_AUTO_ISO_MAX - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
+    NV_RESERVED_12 - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
 };
 static const uint8_t fx_max[FX_N] __attribute__((section(".qsmenu.fx"))) = {
-    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 6u, 0x13u,
+    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 6u, NV_EXTRA_FX_MAX,
 };
 _Static_assert(NV_EXTRA_FX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 

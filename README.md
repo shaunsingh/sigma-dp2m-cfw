@@ -17,21 +17,26 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   <img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
 </p>
 
-- Full Merrill lineup support: DP1 Merrill (`DP1MV104.bin`), DP2 Merrill (`DP2MV105.bin`), & DP3 Merrill (`DP3MV102.bin`)
-- Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
-- Physically accurate film simulation (dedicated `Film` menu tab)
-  - HW-accelerated LUTs + 3D spectral processing, print/darkroom paper sim (incl. Flat Scan & Raw Negative), grain, halation, Highlight Diffusion (GR HDF), X3 Fill Light, & `-1.0..+1.0` Color Effect slider
-- Backported Quattro colour modes, Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, `DuoTone` w/ 8 palettes), & monochrome optical filters
-- Quartz Date Back (`Off / 'YY MM DD / YYYY MM DD / MM DD 'YY / DD MM 'YY`, crop-aware amber 7-segment LED imprint on JPEGs)
-- 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing
+
+- Support for the full Merrill lineup
+- 40 built-in color & film modes w/ physically accurate emulation
+  - custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+  - Print/Darkroom Papers (8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
+  - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
+  - Backported Quattro modes & Sigma FP/BF looks
+  - Quartz Date Back Sim
+- Live Preview enhancements
+  - 18 Grid/HUD/Aspect modes w/ XPAN simulation
+  - focus peaking
+  - zebras
+  - RGB histogram
+  - false color
+- 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit w/ shutter), 5-shot bracketing
+- 2x extra Quick Set modes w/ Auto-hide for live-preview items
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Min shutter speed for Auto ISO (`Screen 0x3D`) & unlocked AF Limit (`Screen 0x1C`: `0.20m` DP1M / `0.28m` DP2M)
-- Live-view & Quick Set enhancements
-  - 4-bank Quick Set (`QS1..QS4`, 16 customizable slots) w/ dial auto-hide for live-preview items, borderless right-edge D-pad guide, & `1.8 s` idle restore
-  - level, additional grids, & aspect masks (`21:9` XPan, `16:9`, `1:1`, `7:6`, `4:3`) w/ corresponding crops & EXIF dimension sync
-  - focus peaking (configurable color & sensitivity/Auto), zebras (`90%`/`95%`/`100%` IRE & dual Hi+Lo), RGB histogram, false colour
-- Imager temperature readout, shutter count, & AEL screenshot capture (`Setup page 4`)
+- Service Menus (Imager temp readout, real shutter count, & screenshot capture)
 - DOOM
+- Wasm emulator
 
 <p align="center">
   <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />

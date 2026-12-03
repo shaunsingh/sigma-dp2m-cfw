@@ -118,8 +118,12 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
             let scale = ((u32::from(env) * call.ctx[12]) >> 8) as i32;
             assert!(scale > 10, "expected active grain scale, got {scale}");
 
-            // Exact scalar replay of ftg_row's xorshift32 (seed 0x1357_9BDF) with per-pixel saturation.
-            let mut prng = 0x1357_9BDFu32;
+            // Exact scalar replay of ftg_row's frame-hashed xorshift32 + 0-DC rounded (+16 >> 5) grain.
+            let sample = (u32::from(img.p[0][0]) << 24)
+                | (u32::from(img.p[0][32]) << 16)
+                | (u32::from(img.p[0][16 * 64]) << 8)
+                | u32::from(img.p[0][16 * 64 + 32]);
+            let mut prng = (sample ^ ((64u32 << 16) | 32u32) ^ 0x1357_9BDFu32) | 1;
             let mut expected_y = img.p[0].clone();
             for by in (0..32usize).step_by(2) {
                 for bx in (0..64usize).step_by(4) {
@@ -130,11 +134,15 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
                         for lane in 0..4usize {
                             let byte = (prng >> (24 - lane * 8)) & 0xFF;
                             let tri = ((byte & 0xF) + (byte >> 4)) as i32 - 15;
-                            let g = (scale * tri).div_euclid(32);
+                            let g = (scale * tri + 16).div_euclid(32);
                             let idx = (by + dy) * 64 + bx + lane;
                             expected_y[idx] = (i32::from(img.p[0][idx]) + i32::from(dy_lsb) + g).clamp(0, 255) as u8;
                         }
                     }
+                    // C-41 chroma draws 1 extra xorshift32 per 4x2 tile
+                    prng ^= prng << 13;
+                    prng ^= prng >> 17;
+                    prng ^= prng << 5;
                 }
             }
             assert_eq!(shot.out.as_ref().unwrap().p[0], expected_y, "dy={dy_lsb} odd_y={odd_y}: odd-pixel grain wrapped or contaminated adjacent even pixel");
@@ -320,7 +328,7 @@ fn ycc_bench() {
                 println!("{}", line);
                 if prof {
                     for (k, (va, name)) in labels.iter().enumerate() {
-                        let end = labels.get(k + 1).map_or(VA_SPATIAL_DRV, |l| l.0);
+                        let end = labels.get(k + 1).map_or(VA_YCC_END, |l| l.0);
                         let n: u64 = hits[((va - VA_YCC_SUB) / 2) as usize..((end - VA_YCC_SUB) / 2) as usize].iter().sum();
                         if per(n) >= 0.5 {
                             println!("      {:>7.2}  0x{:06x}  {}", per(n), va, name);
@@ -471,7 +479,7 @@ fn prop_color_effect_invariants() {
         let is_bw = (151..=190).contains(&cm) || (223..=230).contains(&cm);
         let is_duotone = (223..=230).contains(&cm);
         for cs in [1u32, 2u32] {
-            let base_va = if is_bw { 0x0055_2C94 } else if cs == 2 { VA_ARGB_STD_LUT } else { 0x0054_CC94 };
+            let base_va = if cs == 2 { VA_ARGB_STD_LUT } else if is_bw { 0x0055_2C94 } else { 0x0054_CC94 };
             let base_lut = &s2[va_off(base_va)..va_off(base_va) + 4096];
             let lut_zero = run_lut1d(cm, cs, 0);
             let mut prev_dist = 0u64;
@@ -733,11 +741,7 @@ fn prop_duotone_invariants() {
             e.run(VA_STR_BLEND_TONER, 50_000).expect("str_blend_toner");
             assert_eq!(e.r[15], 0x8008_0100, "str_blend_toner SP unbalanced pal={pal} s={s}");
             let out_va = e.r[0];
-            if s == 0 {
-                assert_eq!(out_va, rom_va, "strength 0 must return ROM toner VA directly");
-            } else {
-                assert_eq!(out_va, SCRATCH_TONER_BUF, "strength {s} must return SCRATCH_TONER_BUF");
-            }
+            assert_eq!(out_va, SCRATCH_TONER_BUF, "strength {s} must stage toner LUT in Work SRAM SCRATCH_TONER_BUF");
             for (k, prev) in prev_mag.iter_mut().enumerate() {
                 let d = e.r8(out_va + k as u32) as i8;
                 assert!(d >= -127, "toner offset overflow pal={pal} s={s} k={k}: {d}");
@@ -838,13 +842,13 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
 
     let lut_err = crate::m5::hillclimb::measure_lut1d_packing_error(stock_s2, &pack);
     assert!(lut_err.lut_count >= 350, "expected full recipe coverage, got {}", lut_err.lut_count);
-    assert!(
-        lut_err.max_lsb_err <= 3,
-        "512 B packed 1D LUT max LSB error regressed to {} at {}",
+    assert_eq!(
+        lut_err.max_lsb_err, 0,
+        "512 B lossless run-length 1D LUT max LSB error regressed to {} at {}",
         lut_err.max_lsb_err,
         lut_err.worst_lut_name
     );
-    assert!(lut_err.rms_lsb_err < 0.5, "512 B packed 1D LUT RMS error too high: {:.4}", lut_err.rms_lsb_err);
+    assert_eq!(lut_err.rms_lsb_err, 0.0, "512 B lossless 1D LUT RMS error must be 0.0, got {:.4}", lut_err.rms_lsb_err);
 
     let seams = crate::m5::hillclimb::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
     assert_eq!(seams.len(), 2);

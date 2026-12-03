@@ -1,6 +1,9 @@
 // isotropic highlight scatter helpers (halation core fix + GR HDF Option B-Lean + standalone fast path)
 
 .include "m5_addrs.inc"
+.equ SCRATCH_HALO_1D_R0, SCRATCH_BLUR_LINE
+.equ SCRATCH_HALO_1D_R1, SCRATCH_BLUR_LINE + 164
+.equ SCRATCH_C41_TAB,    SCRATCH_BLUR_LINE + 328
 
 .equ SCRATCH_HALO_1D, SCRATCH_BLUR_LINE
 
@@ -112,11 +115,11 @@ b121_done:
     st      r5, @(r14, #-8)        // gw
     st      r6, @(r14, #-12)       // gh
     st      r7, @(r14, #-16)       // passes
-    ldi:8   #0, r0
+    ldi:8   #128, r0
     cmp     #0, r8 ; beq b5s_nb
     ldi:20  #256, r0
 b5s_nb:
-    st      r0, @(r14, #-20)       // rounding bias (0 or 256)
+    st      r0, @(r14, #-20)       // rounding bias (128 half-up for luma, 256 fixed-point-128 for chroma)
     ldi:8   #51, r3
 
 b5s_pass:
@@ -309,25 +312,22 @@ hp_no_fill_c:
     // compute hy = (e * (best_y + 128) * 171) >> 16
     mov     r6, r1 ; lsr2 #16, r1 ; ldi:8 #128, r2 ; add r2, r1
     mul     r0, r1 ; mov MDL, r1 ; ldi:8 #171, r2 ; mul r2, r1 ; mov MDL, r1 ; lsr2 #16, r1
-    // hcb = (e * (best_cb - 128) * 5) >> 10
+    // hcb = (e * (best_cb - 128)) >> 8 (exact +-127 max, 0 pre-blur chroma clip)
     mov     r6, r2 ; lsr #8, r2 ; extub r2 ; ldi:8 #128, r3 ; sub r3, r2
-    mul     r0, r2 ; mov MDL, r2 ; ldi:8 #5, r3 ; mul r3, r2 ; mov MDL, r2 ; asr #10, r2
-    // hcr = (e * (best_cr - 128) * 5) >> 10
+    mulh    r0, r2 ; mov MDL, r2 ; asr #8, r2
+    // hcr = (e * (best_cr - 128)) >> 8
     mov     r6, r3 ; extub r3 ; ldi:8 #128, r4 ; sub r4, r3
-    mul     r0, r3 ; mov MDL, r3 ; ldi:8 #5, r4 ; mul r4, r3 ; mov MDL, r3 ; asr #10, r3
+    mulh    r0, r3 ; mov MDL, r3 ; asr #8, r3
 
-    // pre-fuse Film Halation when halo_gain != 0 (linear superposition before blur!)
+    // pre-fuse Film Halation when halo_gain != 0 (strictly additive RGB: amber (-h/2,+h), crimson (-h/2,+1.25h))
     ld      @(r14, #-12), r0 ; cmp #0, r0 ; beq hp_store_cell
     ldi:32  #SCRATCH_GRAIN_SCALE, r4 ; mov r7, r13 ; ldub @(r13, r4), r0 // eh
     mov     r0, r4 ; lsr #1, r4 ; add r4, r1
     ld      @(r14, #-28), r5       // halo_tint: 0=crimson, 1=mono, 2=amber
     cmp     #1, r5 ; beq hp_store_cell
-    cmp     #2, r5 ; beq hp_fuse_amber
-    // crimson: hcb -= eh>>2, hcr += (eh>>1) + (eh>>2)
-    add     r4, r3 ; lsr #1, r4 ; sub r4, r2 ; add r4, r3
-    bra     hp_store_cell
-hp_fuse_amber:
-    sub     r4, r2 ; add r4, r3
+    add     r4, r3 ; lsr #1, r4 ; sub r4, r2
+    cmp     #2, r5 ; beq hp_store_cell
+    lsr     #1, r4 ; add r4, r3
 
 hp_store_cell:
     // clamp hy in 0..255, 128+hcb in 0..255, 128+hcr in 0..255 using VA_CLAMP_CENTER
@@ -494,10 +494,6 @@ hpb_bld:
     ret
 
 // ---------------------------------------------------------------------------
-// .section scatter_fast @ VA_SCATTER_FAST
-// standalone aligned smooth scatter fast path (1-cycle SRAM frame; 4x1 exact halation, 4x2 SWAR GR HDF / fused)
-// in: r4 = &ctx; preserves r8..r11,r14,r15,RP
-// ---------------------------------------------------------------------------
 .section scatter_fast
     st      r8, @-r15
     st      r9, @-r15
@@ -505,375 +501,532 @@ hpb_bld:
     st      r11, @-r15
     st      r14, @-r15
     st      RP, @-r15
-    ldi:20  #SCRATCH_FAST_FRAME, r14
 
-    st      r4, @(r14, #-4)        // &ctx
     mov     r4, r12
-    ldi:8   #12, r13 ; ld @(r13, r12), r0 ; ldi:8 #0xFC, r1 ; extsb r1 ; and r1, r0
-    cmp     #0, r0 ; ble.far sf_ret
-    st      r0, @(r14, #-8)        // W_aln (multiple of 4)
-    lsr     #1, r0 ; st r0, @(r14, #-12) // pairs_per_row = W_aln / 2
-    ldi:8   #16, r13 ; ld @(r13, r12), r0 ; cmp #0, r0 ; ble.far sf_ret
-    st      r0, @(r14, #-16)       // H
+    // validate W>=8, W%8==0, H>=1, 4B-aligned Cb/Cr/c_str, and even H>=2 for HDF BEFORE touching SCRATCH_FAST_FRAME!
+    ldi:8   #12, r13 ; ld @(r13, r12), r0
+    cmp     #8, r0 ; blt.far sf_fail
+    ldi:8   #7, r1 ; and r0, r1 ; bne.far sf_fail
+    ldi:8   #16, r13 ; ld @(r13, r12), r2 ; cmp #0, r2 ; ble.far sf_fail
+    ldi:8   #24, r13 ; ld @(r13, r12), r3
+    ldi:8   #4, r13 ; ld @(r13, r12), r1 ; or r1, r3
+    ldi:8   #8, r13 ; ld @(r13, r12), r1 ; or r1, r3
+    ldi:8   #3, r1 ; and r1, r3 ; bne.far sf_fail
+    ldi:8   #88, r13 ; ld @(r13, r12), r3 ; cmp #0, r3 ; beq sf_ok_go
+    cmp     #2, r2 ; blt.far sf_fail
+    ldi:8   #1, r1 ; and r2, r1 ; bne.far sf_fail
+sf_ok_go:
+    ldi:20  #SCRATCH_FAST_FRAME, r14
+    st      r12, @(r14, #-4)       // &ctx
+    st      r0, @(r14, #-8)        // W (multiple of 8)
+    lsr     #1, r0 ; st r0, @(r14, #-12) // pairs_per_row = W / 2
+    st      r2, @(r14, #-16)       // H
     ldi:8   #20, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-20) // y_str
     ldi:8   #24, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-24) // c_str
     ldi:8   #60, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-28) // halo_tint
     ldi:8   #64, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-32) // gw
     ldi:8   #68, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-36) // gh
-    ldi:8   #88, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-40) // hdf_cb_grid (0 = halation-only)
-
-    // x_step_pair = ((gw - 1) << 13) / pairs_per_row, y_step = ((gh - 1) << 13) / H
-    ld      @(r14, #-32), r0 ; add2 #-1, r0 ; ld @(r14, #-12), r1 ; call sf_q13_div ; st r2, @(r14, #-44)
-    ld      @(r14, #-36), r0 ; add2 #-1, r0 ; ld @(r14, #-16), r1 ; call sf_q13_div ; st r2, @(r14, #-48)
+    st      r3, @(r14, #-40)       // hdf_cb_grid (0 = halation-only)
+sf_h_ok:
+    // step2 = 2 * ((gw - 1) << 13) / pairs_per_row (advances 4 pixels); y_step = ((gh - 1) << 13) / H
+    ld      @(r14, #-32), r0 ; ld @(r14, #-12), r1 ; call:d sf_q13_div ; add2 #-1, r0
+    lsl     #1, r2 ; st r2, @(r14, #-44)
+    ld      @(r14, #-36), r0 ; ld @(r14, #-16), r1 ; call:d sf_q13_div ; add2 #-1, r0
+    st      r2, @(r14, #-48)
+    // hoist SWAR masks into 1-cycle CPU SRAM (avoids 3-cycle ldi:32 inside inner loops)
+    ldi:32  #0x80808080, r0 ; st r0, @(r14, #-132)
+    ldi:32  #0x00FF00FF, r0 ; st r0, @(r14, #-136)
+    ldi:32  #0x00800080, r0 ; st r0, @(r14, #-140)
+    ldi:32  #0xFF000000, r0 ; st r0, @(r14, #-144)
+    ldi:32  #0x00FF0000, r0 ; st r0, @(r14, #-148)
 
     ldi:8   #0, r0 ; st r0, @(r14, #-52) // y = 0
+    ld      @(r14, #-40), r0 ; cmp #0, r0 ; bne.far sf_hdf_row_lp
 
+    // =======================================================================
+    // HALATION 8x1 Q6 PER-PIXEL PATH (exact Q6 slope, 32-bit Cb/Cr, additive RGB)
+    // =======================================================================
 sf_row_lp:
     ld      @(r14, #-52), r0
     ld      @(r14, #-16), r1
-    cmp     r1, r0 ; bge.far sf_ret
+    cmp     r1, r0 ; bge.far sf_ok
 
-    // vertical 8-bit grid setup: exact row y for Halation, midpoint (y+0.5) for 4x2 HDF strips
-    ld      @(r14, #-48), r2       // y_step
-    mul     r2, r0 ; mov MDL, r0   // y * y_step
-    ld      @(r14, #-40), r3 ; cmp #0, r3 ; beq sf_v_1row
-    ld      @(r14, #-52), r3 ; add #1, r3 ; cmp r1, r3 ; bge sf_v_odd
-    ldi:8   #1, r3 ; st r3, @(r14, #-80) // two_rows = 1
-    lsr     #1, r2 ; add r2, r0          // sample at midpoint y + 0.5
-    bra     sf_v_go
-sf_v_odd:
-sf_v_1row:
-    ldi:8   #0, r3 ; st r3, @(r14, #-80) // two_rows = 0
-sf_v_go:
-    mov     r0, r2 ; lsr #5, r2 ; extub r2 ; st r2, @(r14, #-56) // fy (0..255)
-    lsr     #13, r0
-    ld      @(r14, #-36), r2 ; add2 #-1, r2
+    ld      @(r14, #-48), r2
+    mul     r2, r0 ; ld @(r14, #-36), r2 ; mov MDL, r0
+    mov     r0, r3 ; lsr #5, r3 ; extub r3 ; st r3, @(r14, #-56)
+    lsr     #13, r0 ; add2 #-1, r2
     cmp     r2, r0 ; ble sf_gy0 ; mov r2, r0
 sf_gy0:
     mov     r0, r3 ; add #1, r3
     cmp     r2, r3 ; ble sf_gy1 ; mov r2, r3
 sf_gy1:
     ld      @(r14, #-32), r1
-    mul     r1, r0 ; mov MDL, r4
-    mul     r1, r3 ; mov MDL, r5
+    muluh   r1, r0 ; ldi:20 #SCRATCH_HALO_1D, r9 ; mov MDL, r4
+    muluh   r1, r3 ; ldi:32 #SCRATCH_HALO_GRID, r0 ; mov MDL, r5
+    call    sf_vblend_q4
+    ldi:8   #32, r2 ; cmp r2, r1 ; blt.far sf_row_next
 
-    // vblend H_Y -> 1-cycle SRAM SCRATCH_HALO_1D; skip whole row(s) if OR < 2!
-    ldi:32  #SCRATCH_HALO_GRID, r0
-    ldi:20  #SCRATCH_HALO_1D, r9
-    call    sf_vblend
-    cmp     #2, r1 ; blt.far sf_row_next
-
-    // if HDF mode, also vblend H_Cb and H_Cr into 1-cycle SRAM and record neutral-128 flags in @(r14,#-72)
-    ld      @(r14, #-40), r0 ; cmp #0, r0 ; beq sf_no_hcb
-    ldi:20  #SCRATCH_HDF_CB_1D, r9 ; call sf_vblend_c
-    ldi:8   #0, r0 ; cmp #0, r1 ; beq sf_cb_n ; ldi:8 #1, r0
-sf_cb_n:
-    st      r0, @(r14, #-72)
-    ld      @(r14, #-4), r12 ; ldi:8 #92, r13 ; ld @(r13, r12), r0
-    ldi:20  #SCRATCH_HDF_CR_1D, r9 ; call sf_vblend_c
-    cmp     #0, r1 ; beq sf_no_hcb
-    ld      @(r14, #-72), r0 ; ldi:8 #2, r1 ; or r1, r0 ; st r0, @(r14, #-72)
-sf_no_hcb:
-
-    // compute row plane pointers: r8=Y, r9=Cb, r10=Cr, @(r14,#-60)=Y_end
+    // row pointers: r8=Y, r9=Cb, r10=Cr, @(r14,#-60)=Y_end
     ld      @(r14, #-52), r1
-    ld      @(r14, #-4), r12
-    ld      @(r14, #-20), r0 ; mul r1, r0 ; mov MDL, r8 ; ld @r12, r0 ; add r0, r8
-    ld      @(r14, #-8), r0 ; add r8, r0 ; st r0, @(r14, #-60)
-    ld      @(r14, #-24), r0 ; mul r1, r0 ; mov MDL, r9 ; mov r9, r10
-    ldi:8   #4, r13 ; ld @(r13, r12), r0 ; add r0, r9
-    ldi:8   #8, r13 ; ld @(r13, r12), r0 ; add r0, r10
+    ld      @(r14, #-20), r0 ; ld @(r14, #-4), r12
+    mul     r1, r0 ; ld @r12, r2 ; mov MDL, r8 ; add r2, r8
+    ld      @(r14, #-8), r0 ; ld @(r14, #-24), r2
+    add     r8, r0 ; st r0, @(r14, #-60)
+    mul     r1, r2 ; ldi:8 #4, r13 ; mov MDL, r9 ; mov r9, r10
+    ld      @(r13, r12), r0 ; ldi:8 #8, r13 ; add r0, r9
+    ld      @(r13, r12), r0 ; ldi:20 #SCRATCH_HALO_1D, r12 ; add r0, r10
 
-    ldi:8   #0, r11                // x_acc (q13)
-    ld      @(r14, #-40), r0 ; cmp #0, r0 ; bne.far sf_hdf_lp
+    lduh    @r12, r0 ; ldi:8 #0, r11 ; st r0, @(r14, #-84) // ha at x=0
 
-    // --- dedicated Halation-only tight loop: 1-cycle SRAM frame + 1-cycle SRAM H_Y + SWAR Y/Cb/Cr (0 NOR!) ---
-    // live across loop: r8=Y, r9=Cb, r10=Cr, r11=x_acc
 sf_halo_lp:
-    mov     r11, r4 ; lsr #13, r4
-    mov     r11, r5 ; lsr #5, r5 ; extub r5
-    ld      @(r14, #-44), r0 ; add r0, r11
-    mov     r11, r6 ; lsr #13, r6
-    mov     r11, r7 ; lsr #5, r7 ; extub r7
-    add     r0, r11
-
+    ld      @(r14, #-44), r0
     ldi:20  #SCRATCH_HALO_1D, r12
-    mov     r4, r13 ; ldub @(r13, r12), r0 ; add #1, r13 ; ldub @(r13, r12), r1
-    cmp     r4, r6 ; bne sf_h_diff
-    mov     r0, r2 ; or r1, r2 ; cmp #2, r2 ; blt.far sf_h_skip
-    cmp     r0, r1 ; beq sf_h_same
-    sub     r0, r1
-    mov     r1, r2 ; mul r5, r2 ; mov MDL, r2 ; asr #8, r2 ; add r0, r2 // h0
-    mul     r7, r1 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1              // h1
-    bra     sf_h_go
-sf_h_same:
-    mov     r0, r2 ; mov r0, r1 ; bra sf_h_go
-sf_h_diff:
-    mov     r6, r13 ; ldub @(r13, r12), r2 ; add #1, r13 ; ldub @(r13, r12), r3
-    mov     r0, r12 ; or r1, r12 ; or r2, r12 ; or r3, r12
-    cmp     #2, r12 ; blt.far sf_h_skip
-    sub     r0, r1 ; mul r5, r1 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1 ; mov r1, r0
-    sub     r2, r3 ; mul r7, r3 ; mov MDL, r3 ; asr #8, r3 ; add r2, r3 ; mov r3, r1
-    mov     r0, r2
-sf_h_go:
-    mov     r2, r0 ; or r1, r0 ; cmp #2, r0 ; blt.far sf_h_skip
-    // load aligned Y word @r8 = [Y0, Y1, Y2, Y3]
-    ld      @r8, r0
-    mov     r0, r4 ; lsr2 #24, r4 ; ldi:8 #255, r12 ; sub r4, r12 // inv0 = 255 - Y0
-    mov     r0, r4 ; lsr #8, r4 ; extub r4 ; ldi:8 #255, r3 ; sub r4, r3 // inv1 = 255 - Y2
-    mul     r2, r12 ; mov MDL, r12 ; lsr #9, r12 // dy0 (0..127)
-    mul     r1, r3  ; mov MDL, r3  ; lsr #9, r3  // dy1 (0..127)
-    mov     r12, r1 ; or r3, r1 ; beq.far sf_h_skip
+    add     r0, r11
+    mov     r11, r4 ; lsr #13, r4 ; lsl #1, r4
+    mov     r11, r5 ; lsr #5, r5 ; extub r5
+    add     r0, r11
+    mov     r11, r6 ; lsr #13, r6 ; lsl #1, r6
+    mov     r11, r7 ; lsr #5, r7
+    call:d  sf_interp_2h           // r2=hb, r1=hc (Q4)
+    extub   r7
+    ld      @(r14, #-84), r3       // r3=ha
+    st      r1, @(r14, #-84)       // carry hc -> next ha
+    mov     r3, r0 ; or r2, r0 ; or r1, r0
+    ldi:8   #32, r6 ; cmp r6, r0 ; blt.far sf_h_skip
 
-    // SWAR unsigned saturating add: r0 += [dy0, dy0, dy1, dy1] (each <= 127 -> 0 memory loads!)
-    mov     r12, r4 ; lsl #8, r4 ; or r12, r4 ; lsl2 #16, r4
-    mov     r3, r5 ; lsl #8, r5 ; or r3, r5 ; or r5, r4
-    ldi:32  #0x80808080, r6
-    mov     r0, r1 ; and r6, r1 ; eor r1, r0 ; add r4, r0
+    st      r2, @(r14, #-88)       // hb
+    st      r1, @(r14, #-92)       // hc
+    mov     r8, r0 ; mov r2, r1 ; call:d sf_halo_4px ; mov r3, r2 // Y0..3 -> r7=sum_lo
+    st      r7, @(r14, #-96)
+    ld      @(r14, #-88), r2 ; ld @(r14, #-92), r1
+    mov     r8, r0 ; call:d sf_halo_4px ; add #4, r0              // Y4..7 -> r7=sum_hi
+
+    ld      @(r14, #-96), r4
+    mov     r4, r0 ; or r7, r0 ; beq.far sf_h_skip
+
+    // tint: 1=mono (skip Cb/Cr), 2=amber (-dy/2, +dy), 0=crimson (-dy/2, +1.25*dy); strictly additive RGB!
+    ld      @(r14, #-28), r0
+    cmp     #1, r0 ; beq.far sf_h_skip
+    // shared dcb_p = (s_p + 1) >> 2 for BOTH crimson and amber (0..63, guaranteed <= 127)
+    ldi:32  #0x00010001, r6
+    ldi:32  #0x003F003F, r5
+    mov     r4, r1 ; add r6, r1 ; lsr #2, r1 ; and r5, r1
+    mov     r7, r2 ; add r6, r2 ; lsr #2, r2 ; call:d sf_pack4 ; and r5, r2
+    st      r0, @(r14, #-96)       // dcb_word
+    ld      @(r14, #-28), r0 ; cmp #2, r0 ; beq sf_h_amber
+
+    // crimson: dcr_p = (5*s_p + 4) >> 3 (1.25*dy, smooth every-integer 4:2:2, authentic cinema red-orange)
+    ldi:32  #0x00040004, r6
+    ld      @(r14, #-136), r5      // 0x00FF00FF
+    mov     r4, r1 ; lsl #2, r1 ; add r4, r1 ; add r6, r1 ; lsr #3, r1 ; and r5, r1
+    mov     r7, r2 ; lsl #2, r2 ; add r7, r2 ; add r6, r2 ; lsr #3, r2 ; call:d sf_pack4 ; and r5, r2
+    bra:d   sf_h_cbcr
+    mov     r0, r5
+
+sf_h_amber:
+    // amber: dcr_p = (s_p + 1) >> 1 (+1.0*dy; with dcb = -0.5*dy gives dB = +0.114*dy > 0)
+    ldi:32  #0x007F007F, r5
+    mov     r4, r1 ; add r6, r1 ; lsr #1, r1 ; and r5, r1
+    mov     r7, r2 ; add r6, r2 ; lsr #1, r2 ; call:d sf_pack4 ; and r5, r2
+    mov     r0, r5
+
+sf_h_cbcr:
+    ld      @(r14, #-96), r4
+    ld      @(r14, #-132), r3      // 0x80808080
+    cmp     #0, r4 ; beq sf_h_cr
+    ld      @r9, r0
+    ldi:8   #0xFF, r6 ; extsb r6 ; eor r6, r0
+    mov     r0, r1 ; and r3, r1 ; eor r1, r0 ; add r4, r0
     mov     r0, r2 ; and r1, r2 ; or r1, r0
     mov     r2, r1 ; lsr #7, r1 ; sub r1, r2 ; or r2, r0
-    st      r0, @r8
+    eor     r6, r0 ; st r0, @r9
 
-    // tint: 1=mono (skip Cb/Cr!), 2=amber (-dy, +dy), 0=crimson (-dy/2, +1.5*dy)
-    ld      @(r14, #-28), r0
-    cmp     #1, r0 ; beq sf_h_skip
-    cmp     #2, r0 ; beq sf_h_amber
-    mov     r12, r4 ; lsr #1, r4 ; mov r12, r1 ; add r4, r1
-    mov     r3, r5  ; lsr #1, r5 ; mov r3, r2  ; add r5, r2
-    bra     sf_h_cbcr
-sf_h_amber:
-    mov     r12, r4 ; mov r12, r1
-    mov     r3, r5  ; mov r3, r2
-sf_h_cbcr:
-    mov     r4, r0 ; or r5, r0 ; beq sf_h_cr
-    lsl     #8, r4 ; or r5, r4
-    lduh    @r9, r12
-    ldi:20  #0xFFFF, r6 ; eor r6, r12
-    ldi:20  #0x8080, r5
-    mov     r12, r0 ; and r5, r0 ; eor r0, r12 ; add r4, r12
-    mov     r12, r3 ; and r0, r3 ; or r0, r12
-    mov     r3, r0 ; lsr #7, r0 ; sub r0, r3 ; or r3, r12
-    eor     r6, r12 ; sth r12, @r9
 sf_h_cr:
-    mov     r1, r0 ; or r2, r0 ; beq sf_h_skip
-    ldi:8   #127, r6 ; cmp r6, r0 ; bhi sf_h_cr_slow
-    lsl     #8, r1 ; or r2, r1
-    lduh    @r10, r12
-    ldi:20  #0x8080, r5
-    mov     r12, r0 ; and r5, r0 ; eor r0, r12 ; add r1, r12
-    mov     r12, r3 ; and r0, r3 ; or r0, r12
-    mov     r3, r0 ; lsr #7, r0 ; sub r0, r3 ; or r3, r12
-    sth     r12, @r10
-    bra     sf_h_skip
+    cmp     #0, r5 ; beq sf_h_skip
+    mov     r5, r1 ; and r3, r1 ; bne sf_h_cr_slow
+    ld      @r10, r0
+    mov     r0, r1 ; and r3, r1 ; eor r1, r0 ; add r5, r0
+    mov     r0, r2 ; and r1, r2 ; or r1, r0
+    mov     r2, r1 ; lsr #7, r1 ; sub r1, r2 ; or r2, r0
+    bra:d   sf_h_skip
+    st      r0, @r10
 sf_h_cr_slow:
     ldi:20  #SCRATCH_CLAMP_CENTER, r6
-    lduh    @r10, r12
-    mov     r12, r13 ; lsr #8, r13 ; add r1, r13 ; ldub @(r13, r6), r0 ; lsl #8, r0
-    mov     r12, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r6), r12 ; or r12, r0
-    sth     r0, @r10
+    ld      @r10, r12
+    mov     r12, r13 ; lsr2 #24, r13 ; mov r5, r1 ; lsr2 #24, r1 ; add r1, r13 ; ldub @(r13, r6), r0 ; lsl #8, r0
+    mov     r12, r13 ; lsr2 #16, r13 ; extub r13 ; mov r5, r1 ; lsr2 #16, r1 ; extub r1 ; add r1, r13 ; ldub @(r13, r6), r2 ; or r2, r0 ; lsl #8, r0
+    mov     r12, r13 ; lsr #8, r13 ; extub r13 ; mov r5, r1 ; lsr #8, r1 ; extub r1 ; add r1, r13 ; ldub @(r13, r6), r2 ; or r2, r0 ; lsl #8, r0
+    mov     r12, r13 ; extub r13 ; mov r5, r1 ; extub r1 ; add r1, r13 ; ldub @(r13, r6), r2 ; or r2, r0
+    st      r0, @r10
+
 sf_h_skip:
-    add     #4, r8 ; add #2, r9 ; add #2, r10
     ld      @(r14, #-60), r0
+    add     #8, r8 ; add #4, r9 ; add #4, r10
     cmp     r0, r8 ; blo.far sf_halo_lp
-    jmp.far sf_row_next
-
-    // --- dedicated 4x2 SWAR GR HDF / Pre-Fused loop (4 pixel pairs/iter, 1-cycle SRAM frame & LUTs, 0 NOR!) ---
-sf_hdf_lp:
-    mov     r11, r4 ; lsr #13, r4
-    mov     r11, r5 ; lsr #5, r5 ; extub r5
-    ld      @(r14, #-44), r0 ; add r0, r11
-    mov     r11, r6 ; lsr #13, r6
-    mov     r11, r7 ; lsr #5, r7 ; extub r7
-    add     r0, r11
-
-    ldi:20  #SCRATCH_HALO_1D, r12
-    mov     r4, r13 ; ldub @(r13, r12), r0 ; add #1, r13 ; ldub @(r13, r12), r1
-    cmp     r4, r6 ; bne sf_diff_gx
-    mov     r0, r2 ; or r1, r2 ; cmp #2, r2 ; blt.far sf_col_skip
-    cmp     r0, r1 ; beq sf_hdf_same
-    sub     r0, r1
-    mov     r1, r2 ; mul r5, r2 ; mov MDL, r2 ; asr #8, r2 ; add r0, r2
-    mul     r7, r1 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1
-    bra     sf_have_h
-sf_hdf_same:
-    mov     r0, r2 ; mov r0, r1 ; bra sf_have_h
-sf_diff_gx:
-    mov     r6, r13 ; ldub @(r13, r12), r2 ; add #1, r13 ; ldub @(r13, r12), r3
-    mov     r0, r12 ; or r1, r12 ; or r2, r12 ; or r3, r12
-    cmp     #2, r12 ; blt.far sf_col_skip
-    sub     r0, r1 ; mul r5, r1 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1 ; mov r1, r0
-    sub     r2, r3 ; mul r7, r3 ; mov MDL, r3 ; asr #8, r3 ; add r2, r3 ; mov r3, r1
-    mov     r0, r2
-sf_have_h:
-    mov     r2, r0 ; or r1, r0 ; cmp #2, r0 ; blt.far sf_col_skip
-    st      r11, @(r14, #-64)      // save x_acc in 1-cycle SRAM
-    mov     r2, r6                 // keep h0 in r6 across Row 0 & Row 1 (0 spills!)
-    mov     r1, r7                 // keep h1 in r7 across Row 0 & Row 1 (0 spills!)
-
-    // Row 0 Y (@r8): ~Y gives all 4 inv bytes in 1 op, SWAR saturating add, store @r8
-    ld      @r8, r0
-    st      r0, @(r14, #-84)       // original Y_top for bit-exact Y_bot == Y_top shortcut
-    ldi:8   #0xFF, r11 ; extsb r11 ; eor r0, r11 // r11 = [255-Y0, 255-Y1, 255-Y2, 255-Y3]
-    mov     r11, r12 ; lsr2 #24, r12             // inv0_t
-    mov     r11, r3  ; lsr #8, r3 ; extub r3     // inv1_t
-    mov     r12, r11 ; lsl #8, r11 ; or r3, r11 ; st r11, @(r14, #-56) // pack inv_top
-    mul     r6, r12 ; mov MDL, r11 ; lsr #8, r11 // dy0_t
-    mul     r7, r3  ; mov MDL, r2  ; lsr #8, r2  // dy1_t
-    mov     r11, r1 ; or r2, r1 ; beq sf_hy0_same_out
-    ldi:8   #127, r12 ; cmp r12, r1 ; bhi sf_hy0_cl
-    mov     r11, r1 ; lsl #8, r1 ; or r11, r1 ; lsl2 #16, r1
-    mov     r2, r12 ; lsl #8, r12 ; or r2, r12 ; or r12, r1
-    ldi:32  #0x80808080, r3
-    mov     r0, r12 ; and r3, r12 ; eor r12, r0 ; add r1, r0
-    mov     r0, r2 ; and r12, r2 ; or r12, r0
-    mov     r2, r12 ; lsr #7, r12 ; sub r12, r2 ; or r2, r0
-    st      r0, @r8
-    bra     sf_hy0_same_out
-sf_hy0_cl:
-    call    sf_y_clamp4
-    mov     r1, r0
-    st      r0, @r8
-sf_hy0_same_out:
-    mov     r0, r2                 // r2 = Y_top_out
-
-sf_hdf_y1:
-    // Row 1 Y (@(y_str, r8)) when two_rows != 0 (h0 in r6, h1 in r7, Y_top_out in r2)
-    ld      @(r14, #-80), r0 ; cmp #0, r0 ; beq sf_hdf_cb
-    ld      @(r14, #-20), r13 ; ld @(r13, r8), r0
-    ld      @(r14, #-84), r1 ; cmp r1, r0 ; bne sf_hy1_calc
-    // bit-exact shortcut: Y_bot == Y_top -> reuse inv_top and Y_top_out!
-    ld      @(r14, #-56), r1 ; st r1, @(r14, #-68)
-    cmp     r0, r2 ; beq sf_hdf_cb
-    st      r2, @(r13, r8)
-    bra     sf_hdf_cb
-sf_hy1_calc:
-    ldi:8   #0xFF, r11 ; extsb r11 ; eor r0, r11 // [255-Y0, 255-Y1, 255-Y2, 255-Y3]
-    mov     r11, r12 ; lsr2 #24, r12             // inv0_b
-    mov     r11, r3  ; lsr #8, r3 ; extub r3     // inv1_b
-    mov     r12, r11 ; lsl #8, r11 ; or r3, r11 ; st r11, @(r14, #-68) // pack inv_bot
-    mul     r6, r12 ; mov MDL, r11 ; lsr #8, r11 // dy0_b
-    mul     r7, r3  ; mov MDL, r2  ; lsr #8, r2  // dy1_b
-    mov     r11, r1 ; or r2, r1 ; beq sf_hdf_cb
-    ldi:8   #127, r12 ; cmp r12, r1 ; bhi sf_hy1_cl
-    mov     r11, r1 ; lsl #8, r1 ; or r11, r1 ; lsl2 #16, r1
-    mov     r2, r12 ; lsl #8, r12 ; or r2, r12 ; or r12, r1
-    ldi:32  #0x80808080, r3
-    mov     r0, r12 ; and r3, r12 ; eor r12, r0 ; add r1, r0
-    mov     r0, r2 ; and r12, r2 ; or r12, r0
-    mov     r2, r12 ; lsr #7, r12 ; sub r12, r2 ; or r2, r0
-    ld      @(r14, #-20), r13 ; st r0, @(r13, r8)
-    bra     sf_hdf_cb
-sf_hy1_cl:
-    call    sf_y_clamp4
-    ld      @(r14, #-20), r13 ; st r1, @(r13, r8)
-
-sf_hdf_cb:
-    ld      @(r14, #-72), r0 ; cmp #0, r0 ; beq sf_col_done // neutral-white strip: 0 Cb/Cr work!
-    ldi:20  #SCRATCH_CLAMP_CENTER, r3
-    ldi:8   #1, r1 ; and r0, r1 ; beq sf_hdf_cr
-    ldi:20  #SCRATCH_HDF_CB_1D, r12 ; mov r9, r2 ; call sf_apply_c4x2
-sf_hdf_cr:
-    ld      @(r14, #-72), r0 ; ldi:8 #2, r1 ; and r0, r1 ; beq sf_col_done
-    ldi:20  #SCRATCH_HDF_CR_1D, r12 ; mov r10, r2 ; call sf_apply_c4x2
-
-sf_col_done:
-    ld      @(r14, #-64), r11
-sf_col_skip:
-    add     #4, r8 ; add #2, r9 ; add #2, r10
-    ld      @(r14, #-60), r0
-    cmp     r0, r8 ; blo.far sf_hdf_lp
 
 sf_row_next:
     ld      @(r14, #-52), r0 ; add #1, r0
-    ld      @(r14, #-80), r1 ; add r1, r0 // y += 1 + two_rows
     st      r0, @(r14, #-52)
     jmp.far sf_row_lp
 
+    // =======================================================================
+    // GR HDF / PRE-FUSED 8x2 SWAR PATH (2 rows at once, 2px/mul SWAR, 32-bit Cb/Cr)
+    // 0 SDRAM stack spills (RP saved in 1-cycle CPU SRAM @(r14,#-128))
+    // =======================================================================
+sf_hdf_row_lp:
+    ld      @(r14, #-52), r0
+    ld      @(r14, #-16), r1
+    cmp     r1, r0 ; bge.far sf_ok
+
+    // midpoint vertical fy for row pair (y, y+1): (y * y_step) + (y_step >> 1)
+    ld      @(r14, #-48), r2
+    mul     r2, r0 ; lsr #1, r2 ; mov MDL, r0 ; add r2, r0
+    mov     r0, r2 ; lsr #5, r2 ; extub r2 ; st r2, @(r14, #-56)
+    lsr     #13, r0 ; ld @(r14, #-36), r2 ; add2 #-1, r2
+    cmp     r2, r0 ; ble sf_hgy0 ; mov r2, r0
+sf_hgy0:
+    mov     r0, r3 ; add #1, r3
+    cmp     r2, r3 ; ble sf_hgy1 ; mov r2, r3
+sf_hgy1:
+    ld      @(r14, #-32), r1
+    muluh   r1, r0 ; ldi:20 #SCRATCH_HALO_1D, r9 ; mov MDL, r4
+    muluh   r1, r3 ; ldi:32 #SCRATCH_HALO_GRID, r0 ; mov MDL, r5
+    call    sf_vblend_q4
+    ldi:8   #32, r2 ; cmp r2, r1 ; blt.far sf_hdf_row_next
+
+    // vblend H_Cb and H_Cr -> 1-cycle SRAM + neutral-128 bitmask in @(r14,#-72)
+    ld      @(r14, #-40), r0 ; ldi:20 #SCRATCH_HDF_CB_1D, r9 ; call sf_vblend_c
+    ldi:8   #0, r0 ; cmp #0, r1 ; beq sf_hcb_n ; ldi:8 #1, r0
+sf_hcb_n:
+    st      r0, @(r14, #-72)
+    ld      @(r14, #-4), r12 ; ldi:8 #92, r13 ; ld @(r13, r12), r0
+    ldi:20  #SCRATCH_HDF_CR_1D, r9 ; call sf_vblend_c
+    cmp     #0, r1 ; beq sf_hcr_n
+    ld      @(r14, #-72), r0 ; ldi:8 #2, r1 ; or r1, r0 ; st r0, @(r14, #-72)
+sf_hcr_n:
+    // row pointers for row y: r8=Y_top, r9=Cb_top, r10=Cr_top, @(r14,#-60)=Y_end
+    ld      @(r14, #-52), r1
+    ld      @(r14, #-20), r0 ; ld @(r14, #-4), r12
+    mul     r1, r0 ; ld @r12, r2 ; mov MDL, r8 ; add r2, r8
+    ld      @(r14, #-8), r0 ; ld @(r14, #-24), r2
+    add     r8, r0 ; st r0, @(r14, #-60)
+    mul     r1, r2 ; ldi:8 #4, r13 ; mov MDL, r9 ; mov r9, r10
+    ld      @(r13, r12), r0 ; ldi:8 #8, r13 ; add r0, r9
+    ld      @(r13, r12), r0 ; ldi:20 #SCRATCH_HALO_1D, r12 ; add r0, r10
+
+    lduh    @r12, r0 ; ldi:8 #0, r11 ; st r0, @(r14, #-84)
+
+sf_hdf_lp:
+    st      r11, @(r14, #-64)      // save x_acc_start for optional colored chroma
+    ld      @(r14, #-44), r0
+    ldi:20  #SCRATCH_HALO_1D, r12
+    add     r0, r11
+    mov     r11, r4 ; lsr #13, r4 ; lsl #1, r4
+    mov     r11, r5 ; lsr #5, r5 ; extub r5
+    add     r0, r11
+    mov     r11, r6 ; lsr #13, r6 ; lsl #1, r6
+    mov     r11, r7 ; lsr #5, r7
+    call:d  sf_interp_2h           // r2=hb, r1=hc (Q4)
+    extub   r7
+    ld      @(r14, #-84), r3       // r3=ha
+    st      r1, @(r14, #-84)       // carry hc -> next ha
+    mov     r3, r0 ; or r2, r0 ; or r1, r0
+    ldi:8   #32, r6 ; cmp r6, r0 ; blt.far sf_col_skip
+
+    // 4 Q0 pair halo values: h0=(ha+8)>>4, h1=(ha+hb+16)>>5, h2=(hb+8)>>4, h3=(hb+hc+16)>>5
+    ldi:8   #16, r0
+    mov     r3, r4 ; add #8, r4 ; lsr #4, r4
+    mov     r3, r5 ; add r2, r5 ; add r0, r5 ; lsr #5, r5
+    mov     r2, r6 ; add #8, r6 ; lsr #4, r6 ; st r6, @(r14, #-96)
+    add     r1, r2 ; add r0, r2 ; lsr #5, r2 ; st r2, @(r14, #-100)
+
+    // left 4x2 (Y0..3 top & bot with h0, h1) -> r6=top (inv0<<8|inv2), r7=bot (inv0<<8|inv2)
+    mov     r8, r0 ; mov r4, r2 ; call:d sf_hdf_swar4x2 ; mov r5, r1
+    lsl2    #16, r6 ; st r6, @(r14, #-80)
+    lsl2    #16, r7 ; st r7, @(r14, #-104)
+
+    // right 4x2 (Y4..7 top & bot with h2, h3)
+    ld      @(r14, #-96), r2 ; ld @(r14, #-100), r1
+    mov     r8, r0 ; call:d sf_hdf_swar4x2 ; add #4, r0
+    ld      @(r14, #-80), r0 ; ld @(r14, #-104), r2
+    or      r6, r0 ; st r0, @(r14, #-80)     // top [inv0,inv2,inv4,inv6]
+    or      r7, r2 ; st r2, @(r14, #-104)    // bot [inv0,inv2,inv4,inv6]
+
+    // neutral-white row check: 0 Cb/Cr work when @(r14,#-72) == 0
+    ld      @(r14, #-72), r0 ; cmp #0, r0 ; beq sf_col_skip
+    st      r11, @(r14, #-76)
+    ldi:20  #SCRATCH_CLAMP_CENTER, r3
+    ldi:8   #1, r1 ; and r0, r1 ; beq sf_hdf_cr
+    ldi:20  #SCRATCH_HDF_CB_1D, r12 ; call:d sf_apply_c8x2 ; mov r9, r2
+sf_hdf_cr:
+    ld      @(r14, #-72), r0 ; ldi:8 #2, r1 ; and r0, r1 ; beq sf_col_done
+    ldi:20  #SCRATCH_HDF_CR_1D, r12 ; call:d sf_apply_c8x2 ; mov r10, r2
+sf_col_done:
+    ld      @(r14, #-76), r11
+sf_col_skip:
+    ld      @(r14, #-60), r0
+    add     #8, r8 ; add #4, r9 ; add #4, r10
+    cmp     r0, r8 ; blo.far sf_hdf_lp
+
+sf_hdf_row_next:
+    ld      @(r14, #-52), r0 ; add #2, r0
+    st      r0, @(r14, #-52)
+    jmp.far sf_hdf_row_lp
+
+sf_ok:
+    bra:d   sf_ret
+    ldi:8   #1, r0
+sf_fail:
+    ldi:8   #0, r0
 sf_ret:
     ld      @r15+, RP
     ld      @r15+, r14
     ld      @r15+, r11
     ld      @r15+, r10
     ld      @r15+, r9
+    ret:d
     ld      @r15+, r8
+
+// interpolate 2 Q4 H_Y points from SCRATCH_HALO_1D (r12): in r4=gx1<<1, r5=fx1, r6=gx2<<1, r7=fx2 -> r2=hb, r1=hc
+sf_interp_2h:
+    mov     r4, r13 ; lduh @(r13, r12), r0 ; add #2, r13 ; lduh @(r13, r12), r1
+    cmp     r4, r6 ; bne sfi_diff
+    cmp     r0, r1 ; beq:d sfi_same
+    mov     r0, r2
+    sub     r0, r1
+    mov     r1, r2 ; mulh r5, r2 ; mov MDL, r2 ; asr #8, r2 ; add r0, r2
+    mulh    r7, r1 ; mov MDL, r1 ; asr #8, r1
+    ret:d
+    add     r0, r1
+sfi_same:
+    ret:d
+    mov     r0, r1
+sfi_diff:
+    mov     r6, r13 ; lduh @(r13, r12), r2 ; add #2, r13 ; lduh @(r13, r12), r3
+    sub     r0, r1 ; mulh r5, r1 ; sub r2, r3 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1
+    mulh    r7, r3 ; mov r1, r0 ; mov MDL, r3 ; asr #8, r3 ; add r2, r3
+    mov     r3, r1
+    ret:d
+    mov     r0, r2
+
+// pack 4 bytes from r1=[0,a,0,b] and r2=[0,c,0,d] -> r0=[a,b,c,d]
+sf_pack4:
+    mov     r1, r0 ; lsr2 #16, r0 ; lsl #8, r0 ; extub r1 ; or r1, r0 ; lsl2 #16, r0
+    mov     r2, r3 ; lsr2 #16, r3 ; lsl #8, r3 ; extub r2 ; or r2, r3
+    ret:d
+    or      r3, r0
+
+// 4-pixel exact Q6 Halation block: in r0=Y_ptr, r2=ha(Q4), r1=hb(Q4) -> r7=[0, dy0+dy1, 0, dy2+dy3]
+// uses 3-cycle muluh (h_q6<=16320, inv<=255) & interleaved load-use/mul scheduling
+sf_halo_4px:
+    mov     r0, r3
+    ld      @r3, r0                // [Y0, Y1, Y2, Y3]
+    ldi:8   #0xFF, r4 ; extsb r4 ; eor r0, r4
+    beq:d   sfh4_zero
+    sub     r2, r1                 // r1 = exact Q6 dh = hb - ha
+    lsl     #2, r2                 // r2 = ha << 2 (Q6)
+    ldi:20  #16384, r6
+    // dy0
+    mov     r4, r12 ; lsr2 #24, r12 ; muluh r2, r12 ; add r1, r2
+    mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
+    // dy1
+    mov     r4, r7 ; lsr2 #16, r7 ; extub r7 ; muluh r2, r7 ; add r1, r2
+    mov     MDL, r7 ; add r6, r7 ; lsr #15, r7 ; or r12, r7 ; lsl2 #16, r7
+    // dy2
+    mov     r4, r12 ; lsr #8, r12 ; extub r12 ; muluh r2, r12 ; add r1, r2
+    mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
+    // dy3
+    extub   r4 ; muluh r2, r4 ; ld @(r14, #-132), r2 // overlap 1-cycle SRAM mask load with muluh!
+    mov     MDL, r4 ; add r6, r4 ; lsr #15, r4
+    or      r12, r4 ; or r7, r4
+    beq     sfh4_zero
+    // SWAR saturating add Y += dy (r2 = 0x80808080)
+    mov     r0, r1 ; and r2, r1 ; eor r1, r0 ; add r4, r0
+    mov     r0, r6 ; and r1, r6 ; or r1, r0
+    mov     r6, r1 ; lsr #7, r1 ; sub r1, r6 ; or r6, r0
+    st      r0, @r3
+    ld      @(r14, #-136), r6      // 0x00FF00FF
+    mov     r4, r7 ; lsr #8, r7 ; and r6, r7 ; and r6, r4
+    ret:d
+    add     r4, r7
+sfh4_zero:
+    ret:d
+    ldi:8   #0, r7
+
+// 4x2 SWAR HDF block (2px/mul SWAR, 0 SDRAM stack spills — saves RP in @(r14,#-128)!)
+// in r0=Y_top_ptr, r2=h_pair0(0..255), r1=h_pair1(0..255) -> r6=top (inv0<<8|inv2), r7=bot (inv0<<8|inv2)
+sf_hdf_swar4x2:
+    mov     r0, r3                 // r3 = Y_top_ptr
+    ld      @(r14, #-20), r13
+    ld      @r3, r0                // r0 = Y_top
+    ld      @(r13, r3), r5         // r5 = Y_bot
+    st      r5, @(r14, #-108)
+    st      r0, @(r14, #-112)
+    st      r2, @(r14, #-116)
+    st      r1, @(r14, #-120)
+    // save RP in 1-cycle SRAM via mov RP -> wait: no mov RP, rX in asm -> inline top+bot or use r15 ONLY?
+    // use inline jump with r5=0 (top) / r5=1 (bot) flag in @(r14,#-128): ZERO nested calls, ZERO RP save!!
+    ldi:8   #0, r5 ; st r5, @(r14, #-128)
+    bra     sf_hdf_swar4_word
+sfhs_after_top:
+    st      r6, @(r14, #-124)
+    ld      @(r14, #-108), r5      // Y_bot
+    ld      @(r14, #-112), r4      // old Y_top
+    ld      @(r14, #-20), r13
+    cmp     r4, r5 ; beq:d sfhs_same
+    add     r13, r3                // r3 = Y_bot_ptr
+    ld      @(r14, #-116), r2
+    ld      @(r14, #-120), r1
+    ldi:8   #1, r4 ; st r4, @(r14, #-128)
+    bra:d   sf_hdf_swar4_word
+    mov     r5, r0
+sfhs_after_bot:
+    mov     r6, r7
+    ret:d
+    ld      @(r14, #-124), r6
+sfhs_same:
+    cmp     r4, r0 ; beq sfhs_s0
+    st      r0, @r3
+sfhs_s0:
+    ld      @(r14, #-124), r6
+    ret:d
+    mov     r6, r7
+
+// 4-pixel 2px/mul SWAR HDF word (returns to sfhs_after_top or sfhs_after_bot via @(r14,#-128))
+sf_hdf_swar4_word:
+    ldi:8   #0xFF, r4 ; extsb r4 ; eor r0, r4 // r4 = inv = ~Y
+    beq:d   sfhw_zero
+    ldi:8   #0, r6
+    // extract (inv0<<8)|inv2 -> r6
+    mov     r4, r6 ; lsr2 #24, r6 ; lsl #8, r6
+    mov     r4, r12 ; lsr #8, r12 ; extub r12 ; or r12, r6
+    // pair 0: [0, inv0, 0, inv1] * h0 + 0x00800080 -> [dy0, dy1, 0, 0]
+    mov     r4, r7 ; lsr2 #16, r7 ; mov r7, r12 ; extub r12
+    ldi:20  #0xFF00, r13 ; and r13, r7 ; lsl #8, r7 ; or r12, r7
+    mul     r2, r7 ; ld @(r14, #-140), r12 ; mov MDL, r7 // r12 = 0x00800080
+    add     r12, r7 ; ld @(r14, #-144), r2               // r2 = 0xFF000000
+    and     r7, r2 ; lsl #8, r7 ; ld @(r14, #-148), r5   // r5 = 0x00FF0000
+    and     r5, r7 ; or r7, r2
+    // pair 1: [0, inv2, 0, inv3] * h1 + 0x00800080 -> [0, 0, dy2, dy3]
+    mov     r4, r7 ; extub r7 ; and r13, r4 ; lsl #8, r4 ; or r7, r4
+    mul     r1, r4 ; mov MDL, r4 ; add r12, r4
+    mov     r4, r7 ; lsr2 #16, r7 ; and r13, r7 ; lsr #8, r4 ; extub r4 ; or r4, r7
+    or      r7, r2                 // r2 = [dy0, dy1, dy2, dy3]
+    beq     sfhw_zero
+    // SWAR saturating add if all 4 dy <= 127, else 4-byte clamp LUT
+    ld      @(r14, #-132), r4      // 0x80808080
+    mov     r2, r1 ; and r4, r1 ; bne sfhw_cl
+    mov     r0, r1 ; and r4, r1 ; eor r1, r0 ; add r2, r0
+    mov     r0, r7 ; and r1, r7 ; or r1, r0
+    mov     r7, r1 ; lsr #7, r1 ; sub r1, r7 ; or r7, r0
+    bra:d   sfhw_zero
+    st      r0, @r3
+sfhw_cl:
+    ldi:20  #SCRATCH_CLAMP_CENTER, r4
+    mov     r0, r13 ; lsr2 #24, r13 ; mov r2, r1 ; lsr2 #24, r1 ; add r1, r13 ; ldub @(r13, r4), r7 ; lsl #8, r7
+    mov     r0, r13 ; lsr2 #16, r13 ; extub r13 ; mov r2, r1 ; lsr2 #16, r1 ; extub r1 ; add r1, r13 ; ldub @(r13, r4), r12 ; or r12, r7 ; lsl #8, r7
+    mov     r0, r13 ; lsr #8, r13 ; extub r13 ; mov r2, r1 ; lsr #8, r1 ; extub r1 ; add r1, r13 ; ldub @(r13, r4), r12 ; or r12, r7 ; lsl #8, r7
+    mov     r0, r13 ; extub r13 ; extub r2 ; add r2, r13 ; ldub @(r13, r4), r12 ; or r12, r7
+    mov     r7, r0 ; st r0, @r3
+sfhw_zero:
+    ld      @(r14, #-128), r12 ; cmp #0, r12 ; beq sfhs_after_top
+    bra     sfhs_after_bot
+
+// 8x2 (8-pair) 32-bit chroma scatter helper: 2 grid interps (x+0, x+4), 0 SDRAM stack spills, inv_bot==inv_top reuse!
+// in r12=SCRATCH_HDF_C_1D, r2=top_plane_ptr, r3=SCRATCH_CLAMP_CENTER
+sf_apply_c8x2:
+    ld      @(r14, #-64), r11      // x_acc_start
+    ld      @(r14, #-44), r7       // step2
+    mov     r11, r13 ; lsr #13, r13 ; mov r11, r6 ; lsr #5, r6 ; extub r6
+    ldub    @(r13, r12), r4 ; add #1, r13 ; ldub @(r13, r12), r1
+    sub     r4, r1 ; mulh r6, r1 ; add r7, r11 ; mov MDL, r1 ; asr #8, r1 ; add r1, r4
+    mov     r11, r13 ; lsr #13, r13 ; mov r11, r6 ; lsr #5, r6 ; extub r6
+    ldub    @(r13, r12), r5 ; add #1, r13 ; ldub @(r13, r12), r1
+    sub     r5, r1 ; mulh r6, r1 ; ldi:8 #128, r6 ; mov MDL, r1 ; asr #8, r1 ; add r1, r5
+    // biased deltas: d0=c0-128, d2=c2-128, d1=(d0+d2)>>1, d3=d2 (smooth 80x53 chroma field!)
+    sub     r6, r4 ; sub r6, r5
+    mov     r4, r1 ; add r5, r1 ; asr #1, r1
+    mov     r4, r7 ; or r5, r7 ; beq sfac2_ret
+    // save deltas in 1-cycle SRAM for bot row
+    st      r4, @(r14, #-108) ; st r1, @(r14, #-112) ; st r5, @(r14, #-116)
+    // top row: dc0..dc3 from top [inv0, inv2, inv4, inv6]
+    ld      @(r14, #-80), r11
+    mov     r11, r0 ; lsr2 #24, r0 ; mulh r4, r0 ; mov MDL, r0 ; asr #8, r0
+    mov     r11, r4 ; lsr2 #16, r4 ; extub r4 ; mulh r1, r4 ; mov MDL, r4 ; asr #8, r4
+    mov     r11, r1 ; lsr #8, r1 ; extub r1 ; mulh r5, r1 ; mov MDL, r1 ; asr #8, r1
+    mov     r11, r6 ; extub r6 ; mulh r5, r6 ; mov MDL, r6 ; asr #8, r6
+    mov     r0, r7 ; or r4, r7 ; or r1, r7 ; or r6, r7 ; beq sfac2_bot
+    ld      @r2, r12
+    mov     r12, r13 ; lsr2 #24, r13 ; add r0, r13 ; ldub @(r13, r3), r7 ; lsl #8, r7
+    mov     r12, r13 ; lsr2 #16, r13 ; extub r13 ; add r4, r13 ; ldub @(r13, r3), r5 ; or r5, r7 ; lsl #8, r7
+    mov     r12, r13 ; lsr #8, r13 ; extub r13 ; add r1, r13 ; ldub @(r13, r3), r5 ; or r5, r7 ; lsl #8, r7
+    mov     r12, r13 ; extub r13 ; add r6, r13 ; ldub @(r13, r3), r5 ; or r5, r7
+    st      r7, @r2
+sfac2_bot:
+    ld      @(r14, #-24), r13 ; ld @(r14, #-104), r5
+    add     r13, r2                // r2 = bot_plane_ptr
+    cmp     r11, r5 ; beq sfac2_bot_apply // inv_bot == inv_top: reuse r0,r4,r1,r6 with 0 muls!
+    mov     r5, r11
+    ld      @(r14, #-108), r4 ; ld @(r14, #-112), r1 ; ld @(r14, #-116), r5
+    mov     r11, r0 ; lsr2 #24, r0 ; mulh r4, r0 ; mov MDL, r0 ; asr #8, r0
+    mov     r11, r4 ; lsr2 #16, r4 ; extub r4 ; mulh r1, r4 ; mov MDL, r4 ; asr #8, r4
+    mov     r11, r1 ; lsr #8, r1 ; extub r1 ; mulh r5, r1 ; mov MDL, r1 ; asr #8, r1
+    extub   r11 ; mulh r5, r11 ; mov MDL, r6 ; asr #8, r6
+sfac2_bot_apply:
+    mov     r0, r7 ; or r4, r7 ; or r1, r7 ; or r6, r7 ; beq sfac2_ret
+    ld      @r2, r12
+    mov     r12, r13 ; lsr2 #24, r13 ; add r0, r13 ; ldub @(r13, r3), r7 ; lsl #8, r7
+    mov     r12, r13 ; lsr2 #16, r13 ; extub r13 ; add r4, r13 ; ldub @(r13, r3), r5 ; or r5, r7 ; lsl #8, r7
+    mov     r12, r13 ; lsr #8, r13 ; extub r13 ; add r1, r13 ; ldub @(r13, r3), r5 ; or r5, r7 ; lsl #8, r7
+    mov     r12, r13 ; extub r13 ; add r6, r13 ; ldub @(r13, r3), r5 ; or r5, r7
+    ret:d
+    st      r7, @r2
+sfac2_ret:
     ret
 
-// slow-path 4-byte Y clamp (dy > 127): in r0=Y4, r11=dy0, r2=dy1 -> out r1=clamped Y4; preserves r4..r10
-sf_y_clamp4:
-    ldi:20  #SCRATCH_CLAMP_CENTER, r3
-    mov     r0, r13 ; lsr2 #24, r13 ; add r11, r13 ; ldub @(r13, r3), r1 ; lsl #8, r1
-    mov     r0, r13 ; lsr2 #16, r13 ; extub r13 ; add r11, r13 ; ldub @(r13, r3), r12 ; or r12, r1 ; lsl #8, r1
-    mov     r0, r13 ; lsr #8, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r12 ; or r12, r1 ; lsl #8, r1
-    mov     r0, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r12 ; or r12, r1
-    ret
-
-// 4x2 fast chroma scatter helper: 1 smooth tile hc + inv_top==inv_bot reuse + 0 spills (r6,r7 free!)
-// in: r12=SCRATCH_HDF_C_1D, r2=plane_ptr (Cb or Cr), r3=SCRATCH_CLAMP_CENTER, r4=gx0, r5=fx0; preserves r3,r4,r5,r8..r10
-sf_apply_c4x2:
-    mov     r4, r13 ; ldub @(r13, r12), r0 ; add #1, r13 ; ldub @(r13, r12), r1
-    ldi:8   #128, r6
-    cmp     r0, r1 ; beq sfac_same
-    sub     r0, r1 ; mul r5, r1 ; mov MDL, r1 ; asr #8, r1 ; add r1, r0
-sfac_same:
-    sub     r6, r0 ; beq sfac_ret  // hc = H_C - 128; if 0 -> skip both rows!
-
-    // Row 0 (@r2): dc0 = (hc * inv0_t) >> 8 (r1), dc1 = (hc * inv1_t) >> 8 (r11); r6 = inv_top
-    ld      @(r14, #-56), r6
-    mov     r6, r1 ; lsr #8, r1 ; mul r0, r1 ; mov MDL, r1 ; asr #8, r1
-    mov     r6, r11 ; extub r11 ; mul r0, r11 ; mov MDL, r11 ; asr #8, r11
-    mov     r1, r12 ; or r11, r12 ; beq sfac_row1
-    lduh    @r2, r12
-    mov     r12, r13 ; lsr #8, r13 ; add r1, r13 ; ldub @(r13, r3), r7 ; lsl #8, r7
-    mov     r12, r13 ; extub r13 ; add r11, r13 ; ldub @(r13, r3), r12 ; or r12, r7
-    sth     r7, @r2
-
-sfac_row1:
-    ld      @(r14, #-80), r7 ; cmp #0, r7 ; beq sfac_ret
-    ld      @(r14, #-68), r12
-    cmp     r6, r12 ; beq sfac_r1_same // inv_bot == inv_top -> reuse (dc0, dc1) in r1, r11 with 0 multiplies!
-    mov     r12, r1 ; lsr #8, r1 ; mul r0, r1 ; mov MDL, r1 ; asr #8, r1
-    mov     r12, r11 ; extub r11 ; mul r0, r11 ; mov MDL, r11 ; asr #8, r11
-sfac_r1_same:
-    mov     r1, r12 ; or r11, r12 ; beq sfac_ret
-    ld      @(r14, #-24), r13 ; lduh @(r13, r2), r12
-    mov     r12, r13 ; lsr #8, r13 ; add r1, r13 ; ldub @(r13, r3), r7 ; lsl #8, r7
-    mov     r12, r13 ; extub r13 ; add r11, r13 ; ldub @(r13, r3), r12 ; or r12, r7
-    ld      @(r14, #-24), r13 ; sth r7, @(r13, r2)
-sfac_ret:
-    ret
-// vblend 2 grid rows using 8-bit fy @(r14,#-56): r0=grid, r4=gy0*gw, r5=gy1*gw, r9=dst_1d -> r1=OR; preserves r4,r5,r9
-sf_vblend:
+// vblend 2 grid rows into Q4 u16 (0..4080) using 8-bit fy @(r14,#-56) + sentinel [gw]=[gw-1]
+sf_vblend_q4:
     mov     r0, r3 ; add r4, r3
     add     r5, r0
-    ld      @(r14, #-32), r13      // gw
-    ld      @(r14, #-56), r6       // fy (0..255)
+    ld      @(r14, #-32), r7
+    ld      @(r14, #-56), r6
     ldi:8   #0, r1
-sfv_lp:
-    add2    #-1, r13
+sfvq_lp:
+    add2    #-1, r7
+    mov     r7, r13
     ldub    @(r13, r3), r2
     ldub    @(r13, r0), r12
-    sub     r2, r12 ; mul r6, r12 ; mov MDL, r12 ; asr #8, r12 ; add r12, r2
-    stb     r2, @(r13, r9)
+    sub     r2, r12 ; mulh r6, r12 ; lsl #4, r2 ; mov MDL, r12 ; add #8, r12 ; asr #4, r12
+    add     r12, r2
+    lsl     #1, r13 ; sth r2, @(r13, r9)
+    cmp     #0, r7 ; bgt:d sfvq_lp
     or      r2, r1
-    cmp     #0, r13 ; bgt sfv_lp
-    ret
+    ld      @(r14, #-32), r7 ; add2 #-1, r7 ; lsl #1, r7 ; mov r7, r13
+    lduh    @(r13, r9), r2 ; add #2, r13
+    ret:d
+    sth     r2, @(r13, r9)
 
-// vblend 128-biased chroma grid row -> dst_1d; returns r1 = OR of (byte ^ 128) (0 iff pure neutral row!)
+// vblend 128-biased chroma grid row -> dst_1d (+ sentinel); returns r1 = OR of (byte ^ 128)
 sf_vblend_c:
     mov     r0, r3 ; add r4, r3
     add     r5, r0
     ld      @(r14, #-32), r13
     ld      @(r14, #-56), r6
     ldi:8   #0, r1
+    ldi:8   #128, r7
 sfvc_lp:
     add2    #-1, r13
     ldub    @(r13, r3), r2
     ldub    @(r13, r0), r12
-    sub     r2, r12 ; mul r6, r12 ; mov MDL, r12 ; asr #8, r12 ; add r12, r2
+    sub     r2, r12 ; mulh r6, r12 ; mov MDL, r12 ; add r7, r12 ; asr #8, r12 ; add r12, r2
     stb     r2, @(r13, r9)
-    ldi:8   #128, r12 ; eor r12, r2 ; or r2, r1
-    cmp     #0, r13 ; bgt sfvc_lp
-    ret
+    eor     r7, r2
+    cmp     #0, r13 ; bgt:d sfvc_lp
+    or      r2, r1
+    ld      @(r14, #-32), r13 ; add2 #-1, r13
+    ldub    @(r13, r9), r2 ; add #1, r13
+    ret:d
+    stb     r2, @(r13, r9)
 
 // in: r0=num, r1=den -> r2=(num<<13)/den; preserves r12
 sf_q13_div:
@@ -882,14 +1035,10 @@ sf_q13_div:
 sfq_lp:
     cmp     r1, r0 ; blt sfq_s ; sub r1, r0 ; or r3, r2
 sfq_s:
-    lsr     #1, r1 ; lsr #1, r3 ; cmp #0, r3 ; bgt sfq_lp
+    lsr     #1, r3 ; cmp #0, r3 ; bgt:d sfq_lp
+    lsr     #1, r1
     ret
 
-// ---------------------------------------------------------------------------
-// .section grain_fast @ VA_GRAIN_FAST
-// Path G: 8x2 register-resident SWAR pure-grain engine (fx=2, aligned, W%8==0, 4B-aligned Cb/Cr)
-// 0 NOR reads (even on Y>223 bright scenes!), 0 inner-loop stack spills, 32-bit word Cb/Cr!
-// in: r4 = &ctx; preserves r8..r11,r14,r15,RP
 // ---------------------------------------------------------------------------
 .section grain_fast
     st      r8, @-r15
@@ -899,7 +1048,7 @@ sfq_s:
     st      r14, @-r15
     st      RP, @-r15
 
-    mov     r4, r8                 // preserve &ctx across optional VA_SCATTER_FAST
+    mov     r4, r8                 // preserve &ctx
     mov     r4, r12
     // require W>=8, W%8==0, H>=2, and 4B-aligned Cb/Cr/c_str (else return r0=0 for gen_entry fallback)
     ldi:8   #12, r13 ; ld @(r13, r12), r0
@@ -911,8 +1060,13 @@ sfq_s:
     ldi:8   #4, r13 ; ld @(r13, r12), r1 ; or r1, r0
     ldi:8   #8, r13 ; ld @(r13, r12), r1 ; or r1, r0
     ldi:8   #3, r1 ; and r1, r0 ; bne.far gf_fail
-    // if r5 != 0 (fx=6 Halation+Grain / HDF+Grain), run smooth Bank A VA_SCATTER_FAST before populating SRAM frame!
+    // if r5 != 0 (fx=6): fused single-pass 8x2 Halation+Grain when ctx[88]==0 & gw>=2 & gh>=2, else 2-pass HDF+Grain!
     cmp     #0, r5 ; beq gf_no_scat
+    ldi:8   #88, r13 ; ld @(r13, r12), r0 ; cmp #0, r0 ; bne gf_2pass_hdf
+    ldi:8   #64, r13 ; ld @(r13, r12), r0 ; cmp #2, r0 ; blt gf_2pass_hdf
+    ldi:8   #68, r13 ; ld @(r13, r12), r0 ; cmp #2, r0 ; blt gf_2pass_hdf
+    jmp.far fg_halo_grain
+gf_2pass_hdf:
     ldi:32  #VA_SCATTER_FAST, r12 ; call @r12
 gf_no_scat:
     ldi:20  #SCRATCH_FAST_FRAME, r14
@@ -924,22 +1078,8 @@ gf_no_scat:
     ldi:8   #24, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-20)
     ldi:8   #52, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-24)
 
-    // pre-scale SCRATCH_GRAIN_SCALE[0..255] = (grain_env[i] * grain_amp) >> 8
-    ldi:8   #44, r13 ; ld @(r13, r12), r3
-    ldi:8   #48, r13 ; ld @(r13, r12), r2
-    ldi:32  #SCRATCH_GRAIN_SCALE, r5
-    ldi:20  #256, r13
-gf_pre:
-    add2    #-1, r13
-    ldub    @(r13, r3), r0 ; mul r2, r0 ; mov MDL, r0 ; lsr #8, r0
-    stb     r0, @(r13, r5)
-    cmp     #0, r13 ; bgt gf_pre
-
-    // keep live across entire frame: r2=PRNG, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF
-    ldi:32  #0x13579BDF, r2
-    ldi:32  #0x20202020, r4
-    ldi:32  #0x0F0F0F0F, r6
-    ldi:32  #0x00FF00FF, r7
+    // pre-scale SCRATCH_GRAIN_SCALE[0..255] + precompute SCRATCH_C41_TAB[0..16]
+    call.far gf_pre_tables
 
     // initial row pointers: r8=Y, r9=Cb, r10=Cr; row deltas in -28 (Y: 2*y_str - W), -32 (C: 2*c_str - W/2)
     ld      @(r14, #-4), r12
@@ -949,9 +1089,19 @@ gf_pre:
     ld      @(r14, #-16), r0 ; lsl #1, r0 ; ld @(r14, #-8), r1 ; sub r1, r0 ; st r0, @(r14, #-28)
     ld      @(r14, #-20), r0 ; lsl #1, r0 ; lsr #1, r1 ; sub r1, r0 ; st r0, @(r14, #-32)
     ld      @(r14, #-12), r0 ; lsr #1, r0 ; st r0, @(r14, #-36) // strip_rows = H / 2
+    ldi:32  #0x80808080, r0 ; st r0, @(r14, #-44)
+    ldi:32  #0x00FF00FF, r0 ; st r0, @(r14, #-48)
+
+    // frame-hashed xorshift32 seed
+    call.far gf_init_seed
+
+    // keep live across entire frame: r2=PRNG, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF
+    ldi:32  #0x20202020, r4
+    ldi:32  #0x0F0F0F0F, r6
+    ldi:32  #0x00FF00FF, r7
 
 // apply exact triangular xorshift32 grain to 4 Y bytes in r5; writes clamped word to @ptr_reg (offset 0)
-// clobbers r0, r1, r12, r13; preserves r2(updated), r3, r4, r6, r7, r8..r11
+// clobbers r0, r1, r13; preserves r2(updated), r3, r4, r6, r7, r8..r12
 .macro gf_y_word ptr_reg, slow_lbl, done_lbl
     mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
     mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
@@ -965,27 +1115,30 @@ gf_pre:
     mul     r11, r0 ; mov MDL, r0 ; add r3, r0 ; lsr #5, r0 ; and r7, r0 ; lsl #8, r0
     or      r1, r0
     mov     r5, r1 ; sub r4, r1
+    ld      @(r14, #-44), r13
     mov     r1, r5 ; lsl #1, r5 ; and r1, r5
-    ldi:32  #0x80808080, r13 ; and r13, r5 ; bne \slow_lbl
-    add     r0, r1 ; st r1, @\ptr_reg
-    bra     \done_lbl
+    and     r13, r5 ; bne \slow_lbl
+    add     r0, r1
+    bra:d   \done_lbl
+    st      r1, @\ptr_reg
 \slow_lbl:
-    call    gf_y_clamp_reg
+    call.far gf_y_clamp_reg
     st      r1, @\ptr_reg
 \done_lbl:
 .endm
 
-// apply 32-bit SWAR checkerboard chroma add_reg to @ptr_reg (0 NOR reads, 0 SDRAM table reads!)
-.macro gf_c_word ptr_reg, add_reg, slow_lbl, done_lbl
+// apply 32-bit SWAR chroma word in r0 (bytes in [24..40], centered at 32) to @ptr_reg
+.macro gf_c_word ptr_reg, slow_lbl, done_lbl
     ld      @\ptr_reg, r5
+    ld      @(r14, #-44), r13
     mov     r5, r1 ; sub r4, r1
     mov     r1, r5 ; lsl #1, r5 ; and r1, r5
-    ldi:32  #0x80808080, r13 ; and r13, r5 ; bne \slow_lbl
-    add     \add_reg, r1 ; st r1, @\ptr_reg
-    bra     \done_lbl
+    and     r13, r5 ; bne \slow_lbl
+    add     r0, r1
+    bra:d   \done_lbl
+    st      r1, @\ptr_reg
 \slow_lbl:
-    mov     \add_reg, r0
-    call    gf_y_clamp_reg
+    call.far gf_y_clamp_reg
     st      r1, @\ptr_reg
 \done_lbl:
 .endm
@@ -996,13 +1149,15 @@ gf_row_lp:
 gf_tile_lp:
     // load Row-0 left Y word once: also provides Y00 for scale lookup!
     ld      @r8, r5
+    ldi:20  #SCRATCH_GRAIN_SCALE, r12
     mov     r5, r13 ; lsr2 #24, r13
-    ldi:32  #SCRATCH_GRAIN_SCALE, r12 ; ldub @(r13, r12), r11
+    ldub    @(r13, r12), r11
+    ldi:8   #15, r0
     cmp     #0, r11 ; beq.far gf_tile_skip
 
-    // r3 = packed 16-bit bias (1024 - 15 * scale)
-    ldi:8   #15, r0 ; mul r11, r0 ; mov MDL, r0
-    ldi:20  #1024, r3 ; sub r0, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
+    // r3 = packed 16-bit bias (1040 - 15 * scale) -> exact 0-DC rounded >> 5!
+    muluh   r11, r0 ; mov MDL, r0
+    ldi:20  #1040, r3 ; sub r0, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
 
     // Word 0: Row 0, pixels 0..3 (@r8)
     gf_y_word r8, gfs0, gfd0
@@ -1011,39 +1166,50 @@ gf_tile_lp:
     add     #4, r8 ; ld @r8, r5
     gf_y_word r8, gfs1, gfd1
 
-    // Word 2: Row 1, pixels 0..3 (@r8 - 4 + y_str); r12 is preserved by gf_y_word!
+    // Word 2: Row 1, pixels 0..3 (@r8 - 4 + y_str)
     ld      @(r14, #-16), r12 ; add2 #-4, r12 ; add r8, r12
     ld      @r12, r5
     gf_y_word r12, gfs2, gfd2
 
-    // Word 3: Row 1, pixels 4..7 (@r12 + 4) — leaves r0 = grain word for C-41!
+    // Word 3: Row 1, pixels 4..7 (@r12 + 4)
     add     #4, r12 ; ld @r12, r5
     gf_y_word r12, gfs3, gfd3
 
     // advance r8 by +4 (total +8)
     add     #4, r8
 
-    // C-41 checkerboard chroma on 32-bit aligned Cb/Cr words (skipped on B&W or c41==0!)
+    // 1-mul SWAR independent C-41 chroma via precomputed SCRATCH_C41_TAB (0 extra muls!)
     ld      @(r14, #-24), r1 ; cmp #0, r1 ; beq.far gf_skip_c
-    lsr2    #24, r0 ; ldi:8 #32, r1 ; sub r1, r0 ; asr #2, r0
-    cmp     #0, r0 ; beq.far gf_skip_c
+    add     #2, r11 ; lsr #2, r11
+    cmp     #2, r11 ; blt.far gf_skip_c
+    ldi:20  #SCRATCH_C41_TAB, r12
+    mov     r11, r13 ; lsl #3, r13
+    ld      @(r13, r12), r7        // r7 = r_word (preserved by gf_c_word!)
+    add     #4, r13
+    ld      @(r13, r12), r3        // r3 = base_word
 
-    // r3 = [32-d, 32+d, 32-d, 32+d], r11 = [32+d, 32-d, 32+d, 32-d]
-    ldi:8   #32, r1 ; sub r0, r1   // a = 32 - d
-    ldi:8   #32, r12 ; add r0, r12 // b = 32 + d
-    mov     r1, r3 ; lsl #8, r3 ; or r12, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
-    mov     r12, r11 ; lsl #8, r11 ; or r1, r11 ; mov r11, r0 ; lsl2 #16, r0 ; or r0, r11
-
-    // Cb Row 0 (+r3), Cb Row 1 (+r11), Cr Row 0 (+r11), Cr Row 1 (+r3)
-    gf_c_word r9, r3, gfc0s, gfc0d
+    // Cb Row 0 (low nibbles) & Cb Row 1 (high nibbles) — 1 mul each!
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    gf_c_word r9, gfc0s, gfc0d
+    mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
     ld      @(r14, #-20), r12 ; add r9, r12
-    gf_c_word r12, r11, gfc1s, gfc1d
+    gf_c_word r12, gfc1s, gfc1d
 
-    gf_c_word r10, r11, gfc2s, gfc2d
+    // Cr Row 0 (low nibbles) & Cr Row 1 (high nibbles) — 1 mul each!
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    gf_c_word r10, gfc2s, gfc2d
+    mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
     ld      @(r14, #-20), r12 ; add r10, r12
-    gf_c_word r12, r3, gfc3s, gfc3d
+    gf_c_word r12, gfc3s, gfc3d
 
-    bra     gf_skip_c
+    bra:d   gf_skip_c
+    ld      @(r14, #-48), r7       // restore r7 = 0x00FF00FF
 
 gf_tile_skip:
     add     #8, r8
@@ -1058,8 +1224,8 @@ gf_skip_c:
     ld      @(r14, #-36), r0 ; add2 #-1, r0 ; st r0, @(r14, #-36)
     cmp     #0, r0 ; bgt.far gf_row_lp
 
+    bra:d   gf_exit
     ldi:8   #1, r0
-    bra     gf_exit
 gf_fail:
     ldi:8   #0, r0
 gf_exit:
@@ -1068,25 +1234,543 @@ gf_exit:
     ld      @r15+, r11
     ld      @r15+, r10
     ld      @r15+, r9
+    ret:d
     ld      @r15+, r8
+
+// ---------------------------------------------------------------------------
+// Fused Single-Pass 8x2 fx=6 (exact Q6 Halation + 0-DC Grain + 1-mul SWAR C-41)
+// Two rows per strip: 1x scale/bias + 1x C-41 lookup + 1x SDRAM read/write!
+// ---------------------------------------------------------------------------
+fg_halo_grain:
+    ldi:20  #SCRATCH_FAST_FRAME, r14
+    mov     r8, r12
+    st      r12, @(r14, #-4)
+    ldi:8   #12, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-8)   // W
+    ldi:8   #16, r13 ; ld @(r13, r12), r0 ; ldi:8 #0xFE, r1 ; extsb r1 ; and r1, r0 ; st r0, @(r14, #-12) // H_even
+    ldi:8   #20, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-16)  // y_str
+    ldi:8   #24, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-20)  // c_str
+    ldi:8   #52, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-24)  // color_dye
+    ldi:8   #60, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-72)  // halo_tint
+    ldi:8   #64, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-28)  // gw
+    ldi:8   #68, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-32)  // gh
+
+    // q13 bilerp steps: x_step2 (4px), y_step (1row)
+    ld      @(r14, #-28), r0 ; add2 #-1, r0 ; ld @(r14, #-8), r1 ; lsr #1, r1 ; call gf_q13_div ; lsl #1, r2 ; st r2, @(r14, #-36)
+    ld      @(r14, #-32), r0 ; add2 #-1, r0 ; ld @(r14, #-12), r1 ; call gf_q13_div ; st r2, @(r14, #-40)
+
+    call    gf_pre_tables
+
+    // constants in 1-cycle CPU SRAM
+    ldi:32  #0x80808080, r0 ; st r0, @(r14, #-44)
+    ldi:32  #0x00FF00FF, r0 ; st r0, @(r14, #-48)
+    ldi:32  #0x0F0F0F0F, r0 ; st r0, @(r14, #-108)
+    ldi:32  #0x20202020, r0 ; st r0, @(r14, #-112)
+
+    // initial row pointers + 2-row strip advances + frame-hashed seed
+    ld      @(r14, #-4), r12
+    ld      @r12, r8 ; st r8, @(r14, #-120)
+    ldi:8   #4, r13 ; ld @(r13, r12), r9 ; st r9, @(r14, #-124)
+    ldi:8   #8, r13 ; ld @(r13, r12), r10 ; st r10, @(r14, #-128)
+    ld      @(r14, #-16), r0 ; lsl #1, r0 ; st r0, @(r14, #-140) // 2*y_str
+    ld      @(r14, #-20), r0 ; lsl #1, r0 ; st r0, @(r14, #-144) // 2*c_str
+    call    gf_init_seed
+    st      r2, @(r14, #-68)       // PRNG state
+    ldi:8   #0, r0 ; st r0, @(r14, #-52) // y = 0
+
+fgh_row_lp:
+    ld      @(r14, #-52), r0 ; ld @(r14, #-12), r1
+    cmp     r1, r0 ; bge.far fgh_done
+
+    // build 1D Q4 halo rows for y (R0) and y+1 (R1)
+    ldi:20  #SCRATCH_HALO_1D_R0, r9
+    call    gf_build_halo_row      // r1 = has0
+    st      r1, @(r14, #-76)
+    ld      @(r14, #-52), r0 ; add #1, r0
+    ldi:20  #SCRATCH_HALO_1D_R1, r9
+    call    gf_build_halo_row      // r1 = has1
+    ld      @(r14, #-76), r0 ; or r1, r0 ; st r0, @(r14, #-76) // row_has = has0 | has1
+
+    ld      @(r14, #-120), r8
+    ld      @(r14, #-124), r9
+    ld      @(r14, #-128), r10
+    ld      @(r14, #-8), r0 ; add r8, r0 ; st r0, @(r14, #-60) // Y_end
+    ldi:20  #SCRATCH_HALO_1D_R0, r12 ; lduh @r12, r0 ; st r0, @(r14, #-64)  // ha0
+    ldi:20  #SCRATCH_HALO_1D_R1, r12 ; lduh @r12, r0 ; st r0, @(r14, #-148) // ha1
+    ldi:8   #0, r11                // x_acc = 0
+
+fgh_tile_lp:
+    ld      @(r14, #-76), r0 ; ldi:8 #32, r6 ; cmp r6, r0 ; blt.far fgh_no_halo
+    ld      @(r14, #-36), r0
+    add     r0, r11
+    mov     r11, r4 ; lsr #13, r4 ; lsl #1, r4
+    mov     r11, r5 ; lsr #5, r5 ; extub r5
+    add     r0, r11
+    mov     r11, r6 ; lsr #13, r6 ; lsl #1, r6
+    mov     r11, r7 ; lsr #5, r7 ; extub r7
+    st      r4, @(r14, #-152) ; st r5, @(r14, #-156) ; st r6, @(r14, #-160) ; st r7, @(r14, #-164)
+    ldi:20  #SCRATCH_HALO_1D_R0, r12
+    call    gf_interp_2h           // r2=hb0, r1=hc0
+    st      r2, @(r14, #-80) ; st r1, @(r14, #-84)
+    ld      @(r14, #-64), r3 ; st r3, @(r14, #-168) ; st r1, @(r14, #-64) // save old ha0, carry hc0 -> ha0
+    or      r2, r3 ; or r1, r3 ; st r3, @(r14, #-104) // or0
+    ld      @(r14, #-152), r4 ; ld @(r14, #-156), r5 ; ld @(r14, #-160), r6 ; ld @(r14, #-164), r7
+    ldi:20  #SCRATCH_HALO_1D_R1, r12
+    call    gf_interp_2h           // r2=hb1, r1=hc1
+    st      r2, @(r14, #-152) ; st r1, @(r14, #-156)
+    ld      @(r14, #-148), r3 ; st r1, @(r14, #-148) // r3=ha1, carry hc1 -> ha1
+    st      r3, @(r14, #-160)      // save ha1 (old)
+    // restore old ha0? wait: we overwrote -64! save old ha0 BEFORE overwriting!
+    or      r2, r3 ; or r1, r3
+    ld      @(r14, #-104), r0 ; or r3, r0
+    ldi:8   #32, r6 ; cmp r6, r0 ; blt.far fgh_no_halo
+
+    // --- Fused 8x2 Halation + Grain (4 Y words + 4 Cb/Cr words, 1x scale & 1x grain-reg setup!) ---
+    st      r11, @(r14, #-136)     // save x_acc
+
+    // Pass A (in-register): load all 4 Y words ONCE, apply exact Q6 Halation, save halated words & h_sum4
+    ld      @r8, r0
+    ld      @(r14, #-168), r2 ; ld @(r14, #-80), r1
+    call    gf_halo_4px_inreg ; st r0, @(r14, #-88) ; st r7, @(r14, #-96)
+    ldi:8   #4, r13 ; ld @(r13, r8), r0
+    ld      @(r14, #-80), r2 ; ld @(r14, #-84), r1
+    call    gf_halo_4px_inreg ; st r0, @(r14, #-92) ; mov r7, r2
+    ld      @(r14, #-96), r1 ; call gf_pack4 ; st r0, @(r14, #-80) // Row-0 h_sum4
+
+    ld      @(r14, #-16), r13 ; ld @(r13, r8), r0
+    ld      @(r14, #-160), r2 ; ld @(r14, #-152), r1
+    call    gf_halo_4px_inreg ; st r0, @(r14, #-100) ; st r7, @(r14, #-96)
+    ld      @(r14, #-16), r13 ; add #4, r13 ; ld @(r13, r8), r0
+    ld      @(r14, #-152), r2 ; ld @(r14, #-156), r1
+    call    gf_halo_4px_inreg ; st r0, @(r14, #-104) ; mov r7, r2
+    ld      @(r14, #-96), r1 ; call gf_pack4 ; st r0, @(r14, #-84) // Row-1 h_sum4
+
+    // Pass B (in-register): 1x scale lookup + 1x constant load, grain all 4 Y words & store ONCE!
+    ld      @(r14, #-88), r5       // halated Row-0 L
+    ldi:20  #SCRATCH_GRAIN_SCALE, r12
+    mov     r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r11
+    st      r11, @(r14, #-96)      // save Y scale for C-41
+    cmp     #0, r11 ; beq fgh_y_nograin
+    ldi:8   #15, r1 ; muluh r11, r1 ; mov MDL, r1
+    ldi:20  #1040, r3 ; sub r1, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    ld      @(r14, #-68), r2
+    ld      @(r14, #-112), r4 ; ld @(r14, #-108), r6 ; ld @(r14, #-48), r7
+    call    gf_grain_4px_reg ; st r1, @r8
+    ld      @(r14, #-92), r5 ; call gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r8)
+    ld      @(r14, #-16), r12 ; add r8, r12
+    ld      @(r14, #-100), r5 ; call gf_grain_4px_reg ; st r1, @r12
+    ld      @(r14, #-104), r5 ; call gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r12)
+    st      r2, @(r14, #-68)
+    bra     fgh_y_done
+fgh_y_nograin:
+    st      r5, @r8
+    ld      @(r14, #-92), r0 ; ldi:8 #4, r13 ; st r0, @(r13, r8)
+    ld      @(r14, #-16), r12 ; add r8, r12
+    ld      @(r14, #-100), r0 ; st r0, @r12
+    ld      @(r14, #-104), r0 ; ldi:8 #4, r13 ; st r0, @(r13, r12)
+fgh_y_done:
+
+    // Fused Cb & Cr for Row 0 and Row 1 (1x C-41 table lookup, 1x SDRAM load+store per word, 0 stack pushes!)
+    ldi:8   #0, r11
+    ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fgh_sc_set
+    ld      @(r14, #-96), r0 ; add #2, r0 ; lsr #2, r0 ; cmp #2, r0 ; blt fgh_sc_set
+    mov     r0, r11
+fgh_sc_set:
+    st      r11, @(r14, #-132)
+    cmp     #0, r11 ; beq fgh_c_nosc
+    ldi:20  #SCRATCH_C41_TAB, r12
+    mov     r11, r13 ; lsl #3, r13
+    ld      @(r13, r12), r0 ; st r0, @(r14, #-96)  // r_word
+    add     #4, r13
+    ld      @(r13, r12), r0 ; st r0, @(r14, #-100) // base_word
+fgh_c_nosc:
+    ld      @(r14, #-72), r6       // halo_tint (1 = neutral)
+    cmp     #1, r6 ; beq fgh_c_neut_8x2
+
+    // Colored tint (Amber/Crimson): skip all 4 C words only if h0==0 && h1==0 && s_c==0
+    ld      @(r14, #-80), r0 ; ld @(r14, #-84), r1 ; or r1, r0 ; or r11, r0 ; beq.far fgh_halo_end
+    // generate 1 PRNG word for Cb Row0/Row1 if s_c != 0
+    cmp     #0, r11 ; beq fgh_cb0
+    call    gf_xorshift_step       // r2 = PRNG -> @(r14,#-68)
+fgh_cb0:
+    mov     r9, r12 ; ld @(r14, #-80), r0 ; ldi:8 #0, r7 ; call gf_fused_cb_word
+    ld      @(r14, #-20), r12 ; add r9, r12 ; ld @(r14, #-84), r0 ; ldi:8 #4, r7 ; call gf_fused_cb_word
+    // generate 1 PRNG word for Cr Row0/Row1 if s_c != 0
+    ld      @(r14, #-132), r11 ; cmp #0, r11 ; beq fgh_cr0
+    call    gf_xorshift_step
+fgh_cr0:
+    mov     r10, r12 ; ld @(r14, #-80), r0 ; ldi:8 #0, r7 ; call gf_fused_cr_word
+    ld      @(r14, #-20), r12 ; add r10, r12 ; ld @(r14, #-84), r0 ; ldi:8 #4, r7 ; call gf_fused_cr_word
+    bra     fgh_halo_end
+fgh_c_neut_8x2:
+    cmp     #0, r11 ; beq fgh_halo_end
+    call    gf_c41_8x2_only
+
+fgh_halo_end:
+    ld      @(r14, #-136), r11     // restore x_acc
+    bra     fgh_tile_next
+
+fgh_no_halo:
+    // --- Pure 8x2 grain fast path (zero halo overhead, 1x constant loads, 1x scale & C-41!) ---
+    ld      @r8, r5
+    ldi:20  #SCRATCH_GRAIN_SCALE, r12
+    mov     r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r0
+    cmp     #0, r0 ; beq.far fgh_tile_next
+    st      r11, @(r14, #-136)
+    mov     r0, r11
+    ldi:8   #15, r1 ; muluh r11, r1 ; mov MDL, r1
+    ldi:20  #1040, r3 ; sub r1, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    ld      @(r14, #-68), r2
+    ld      @(r14, #-112), r4 ; ld @(r14, #-108), r6 ; ld @(r14, #-48), r7
+    // 4 Y words with r2,r3,r4,r6,r7,r11 ALL live in registers!
+    call    gf_grain_4px_reg ; st r1, @r8
+    ldi:8   #4, r13 ; ld @(r13, r8), r5
+    call    gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r8)
+    ld      @(r14, #-16), r12 ; add r8, r12 ; ld @r12, r5
+    call    gf_grain_4px_reg ; st r1, @r12
+    add     #4, r12 ; ld @r12, r5
+    call    gf_grain_4px_reg ; st r1, @r12
+    st      r2, @(r14, #-68)
+    // optional C-41 chroma on all 4 words
+    ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fgh_nh_end
+    add     #2, r11 ; lsr #2, r11 ; cmp #2, r11 ; blt fgh_nh_end
+    ldi:20  #SCRATCH_C41_TAB, r12
+    mov     r11, r13 ; lsl #3, r13
+    ld      @(r13, r12), r0 ; st r0, @(r14, #-96)
+    add     #4, r13
+    ld      @(r13, r12), r0 ; st r0, @(r14, #-100)
+    call    gf_c41_8x2_only
+fgh_nh_end:
+    ld      @(r14, #-136), r11
+
+fgh_tile_next:
+    ld      @(r14, #-60), r0
+    add     #8, r8 ; add #4, r9 ; add #4, r10
+    cmp     r0, r8 ; blo.far fgh_tile_lp
+
+    // advance row pointers by 2 rows
+    ld      @(r14, #-120), r0 ; ld @(r14, #-140), r1 ; add r1, r0 ; st r0, @(r14, #-120)
+    ld      @(r14, #-124), r0 ; ld @(r14, #-144), r1 ; add r1, r0 ; st r0, @(r14, #-124)
+    ld      @(r14, #-128), r0 ; add r1, r0 ; st r0, @(r14, #-128)
+    ld      @(r14, #-52), r0 ; add #2, r0 ; st r0, @(r14, #-52)
+    jmp.far fgh_row_lp
+
+fgh_done:
+    ldi:8   #1, r0
+    bra.far gf_exit
+
+// --- helpers shared by grain_fast & fg_halo_grain ---
+
+// pre-scale SCRATCH_GRAIN_SCALE[0..255] and precompute SCRATCH_C41_TAB[0..16]
+gf_pre_tables:
+    ld      @(r14, #-4), r12
+    ldi:8   #44, r13 ; ld @(r13, r12), r3
+    ldi:8   #48, r13 ; ld @(r13, r12), r2
+    ldi:20  #SCRATCH_GRAIN_SCALE, r5
+    ldi:20  #256, r13
+gfpt_g:
+    add2    #-1, r13
+    ldub    @(r13, r3), r0 ; muluh r2, r0 ; mov MDL, r0 ; lsr #8, r0
+    cmp     #0, r13 ; bgt:d gfpt_g
+    stb     r0, @(r13, r5)
+    ldi:20  #SCRATCH_C41_TAB, r5
+    ldi:32  #0x01010101, r4
+    ldi:8   #0, r2
+gfpt_c:
+    ldi:8   #15, r0 ; muluh r2, r0 ; mov MDL, r0
+    mov     r0, r3 ; ldi:8 #16, r1 ; add r1, r3 ; lsr #5, r3
+    mov     r3, r1 ; lsl #5, r1 ; add #15, r1 ; sub r0, r1 ; lsr #1, r1
+    mul     r4, r1 ; mov MDL, r1
+    mov     r2, r13 ; lsl #3, r13 ; st r1, @(r13, r5)
+    ldi:8   #32, r1 ; sub r3, r1 ; mul r4, r1 ; mov MDL, r1
+    add     #4, r13 ; st r1, @(r13, r5)
+    add     #1, r2 ; ldi:8 #17, r0 ; cmp r0, r2 ; blt gfpt_c
+    ret
+
+// build 1D Q4 halo row at r9 from row index r0 -> r1 = OR of all entries
+gf_build_halo_row:
+    st      RP, @-r15
+    ld      @(r14, #-40), r1 ; mul r1, r0 ; mov MDL, r0
+    mov     r0, r2 ; lsr #5, r2 ; extub r2 ; st r2, @(r14, #-56)
+    lsr     #13, r0
+    ld      @(r14, #-32), r2 ; add2 #-1, r2
+    cmp     r2, r0 ; ble gfbh0 ; mov r2, r0
+gfbh0:
+    mov     r0, r3 ; add #1, r3
+    cmp     r2, r3 ; ble gfbh1 ; mov r2, r3
+gfbh1:
+    ld      @(r14, #-28), r1
+    muluh   r1, r0 ; mov MDL, r4
+    muluh   r1, r3 ; mov MDL, r5
+    ld      @(r14, #-4), r12 ; ldi:8 #76, r13 ; ld @(r13, r12), r0
+    call    gf_vblend_q4
+    ld      @r15+, RP
+    ret
+
+// xorshift32 step on @(r14,#-68) -> r2
+gf_xorshift_step:
+    ld      @(r14, #-68), r2
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    ret:d
+    st      r2, @(r14, #-68)
+
+// pure C-41 8x2 (4 Cb/Cr words, leaf on hot path = 0 SDRAM stack pushes!)
+gf_c41_8x2_only:
+    ld      @(r14, #-108), r6 ; ld @(r14, #-112), r4
+    ld      @(r14, #-96), r7 ; ld @(r14, #-100), r3
+    ld      @(r14, #-68), r2
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @r9, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc0s
+    add     r0, r1 ; st r1, @r9 ; bra fgc0d
+fgc0s:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r9
+fgc0d:
+    mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @(r14, #-20), r12 ; add r9, r12
+    ld      @r12, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc1s
+    add     r0, r1 ; st r1, @r12 ; bra fgc1d
+fgc1s:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r12
+fgc1d:
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    st      r2, @(r14, #-68)
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @r10, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc2s
+    add     r0, r1 ; st r1, @r10 ; bra fgc2d
+fgc2s:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r10
+fgc2d:
+    mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @(r14, #-20), r12 ; add r10, r12
+    ld      @r12, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc3s
+    add     r0, r1
+    ret:d
+    st      r1, @r12
+fgc3s:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    ret:d
+    st      r1, @r12
+
+// fused single-load/store Cb word (leaf on hot path = 0 SDRAM stack pushes!): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
+gf_fused_cb_word:
+    ld      @(r14, #-132), r11
+    mov     r0, r1 ; or r11, r1 ; beq gfcw_ret
+    ld      @r12, r5
+    lsr     #2, r0 ; ldi:32 #0x3F3F3F3F, r1 ; and r1, r0
+    beq     gfcb_c41
+    ld      @(r14, #-44), r3
+    ldi:8   #0xFF, r6 ; extsb r6 ; eor r6, r5
+    mov     r5, r1 ; and r3, r1 ; eor r1, r5 ; add r0, r5
+    mov     r5, r2 ; and r1, r2 ; or r1, r5
+    mov     r2, r1 ; lsr #7, r1 ; sub r1, r2 ; or r2, r5
+    eor     r6, r5
+gfcb_c41:
+    cmp     #0, r11 ; beq gfcb_st
+    ld      @(r14, #-68), r2 ; ld @(r14, #-108), r6 ; ld @(r14, #-96), r1 ; ld @(r14, #-100), r3
+    cmp     #0, r7 ; beq gfcb_lo ; lsr #4, r2
+gfcb_lo:
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r1, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @(r14, #-112), r4
+    mov     r5, r1 ; sub r4, r1
+    ld      @(r14, #-44), r13
+    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
+    and     r13, r5 ; bne gfcb_cl
+    add     r0, r1
+    ret:d
+    st      r1, @r12
+gfcb_cl:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    ret:d
+    st      r1, @r12
+gfcb_st:
+    ret:d
+    st      r5, @r12
+gfcw_ret:
+    ret
+
+// fused single-load/store Cr word (leaf on hot path = 0 SDRAM stack pushes!): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
+gf_fused_cr_word:
+    ld      @(r14, #-132), r11
+    mov     r0, r1 ; or r11, r1 ; beq gfcw_ret
+    ld      @r12, r5
+    mov     r0, r4
+    lsr     #1, r0 ; ldi:32 #0x7F7F7F7F, r1 ; and r1, r0
+    beq     gfcr_c41
+    ld      @(r14, #-44), r3
+    mov     r5, r1 ; and r3, r1 ; eor r1, r5 ; add r0, r5
+    mov     r5, r2 ; and r1, r2 ; or r1, r5
+    mov     r2, r1 ; lsr #7, r1 ; sub r1, r2 ; or r2, r5
+    ld      @(r14, #-72), r6 ; cmp #2, r6 ; beq gfcr_c41
+    mov     r4, r0 ; lsr #3, r0 ; ldi:32 #0x1F1F1F1F, r1 ; and r1, r0
+    beq     gfcr_c41
+    mov     r5, r1 ; and r3, r1 ; eor r1, r5 ; add r0, r5
+    mov     r5, r2 ; and r1, r2 ; or r1, r5
+    mov     r2, r1 ; lsr #7, r1 ; sub r1, r2 ; or r2, r5
+gfcr_c41:
+    cmp     #0, r11 ; beq gfcr_st
+    ld      @(r14, #-68), r2 ; ld @(r14, #-108), r6 ; ld @(r14, #-96), r1 ; ld @(r14, #-100), r3
+    cmp     #0, r7 ; beq gfcr_lo ; lsr #4, r2
+gfcr_lo:
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r1, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @(r14, #-112), r4
+    mov     r5, r1 ; sub r4, r1
+    ld      @(r14, #-44), r13
+    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
+    and     r13, r5 ; bne gfcr_cl
+    add     r0, r1
+    ret:d
+    st      r1, @r12
+gfcr_cl:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    ret:d
+    st      r1, @r12
+gfcr_st:
+    ret:d
+    st      r5, @r12
+// 4-point frame-hashed xorshift32 seed -> r2 (reads @(r14,#-8/-12/-16), r8=Y)
+gf_init_seed:
+    ld      @(r14, #-8), r4 ; lsr #1, r4
+    ld      @(r14, #-12), r5 ; lsr #1, r5
+    ld      @(r14, #-16), r6 ; mul r5, r6 ; mov MDL, r5
+    ldub    @r8, r2 ; lsl #8, r2
+    mov     r4, r13 ; ldub @(r13, r8), r1 ; or r1, r2 ; lsl #8, r2
+    mov     r5, r13 ; ldub @(r13, r8), r1 ; or r1, r2 ; lsl #8, r2
+    add     r4, r5 ; mov r5, r13 ; ldub @(r13, r8), r1 ; or r1, r2
+    ld      @(r14, #-8), r1 ; lsl2 #16, r1 ; ld @(r14, #-12), r0 ; extuh r0 ; or r0, r1
+    eor     r1, r2
+    ldi:32  #0x13579BDF, r1 ; eor r1, r2
+    ldi:8   #1, r1
+    ret:d
+    or      r1, r2
+
+// in-register triangular grain: in r5=Y_word, r2=PRNG, r3=g_bias, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF, r11=scale
+// out: r1=clamped Y_word, r2=updated PRNG; preserves r3,r4,r6,r7,r8..r11
+gf_grain_4px_reg:
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    mov     r2, r0 ; and r6, r0
+    mov     r2, r1 ; lsr #4, r1 ; and r6, r1
+    add     r1, r0
+    mov     r0, r1 ; and r7, r1
+    sub     r1, r0 ; lsr #8, r0
+    mul     r11, r1 ; mov MDL, r1 ; add r3, r1 ; lsr #5, r1 ; and r7, r1
+    mul     r11, r0 ; mov MDL, r0 ; add r3, r0 ; lsr #5, r0 ; and r7, r0 ; lsl #8, r0
+    or      r1, r0
+gf_c_inreg:
+    mov     r5, r1 ; sub r4, r1
+    ld      @(r14, #-44), r13
+    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
+    and     r13, r5 ; bne.far gf_y_clamp_reg
+    ret:d
+    add     r0, r1
+
+// in-register exact Q6 Halation for 4 Y px: in r0=[Y0..Y3], r2=ha(Q4), r1=hb(Q4) -> r0=halated, r7=[0,dy0+dy1,0,dy2+dy3]
+gf_halo_4px_inreg:
+    mov     r2, r4 ; or r1, r4 ; beq gfh4_zero
+    ldi:8   #0xFF, r4 ; extsb r4 ; eor r0, r4
+    beq:d   gfh4_zero
+    sub     r2, r1
+    lsl     #2, r2
+    ldi:20  #16384, r6
+    mov     r4, r12 ; lsr2 #24, r12 ; muluh r2, r12 ; add r1, r2
+    mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
+    mov     r4, r7 ; lsr2 #16, r7 ; extub r7 ; muluh r2, r7 ; add r1, r2
+    mov     MDL, r7 ; add r6, r7 ; lsr #15, r7 ; or r12, r7 ; lsl2 #16, r7
+    mov     r4, r12 ; lsr #8, r12 ; extub r12 ; muluh r2, r12 ; add r1, r2
+    mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
+    extub   r4 ; muluh r2, r4 ; ld @(r14, #-44), r2
+    mov     MDL, r4 ; add r6, r4 ; lsr #15, r4
+    or      r12, r4 ; or r7, r4
+    beq     gfh4_zero
+    mov     r0, r1 ; and r2, r1 ; eor r1, r0 ; add r4, r0
+    mov     r0, r6 ; and r1, r6 ; or r1, r0
+    mov     r6, r1 ; lsr #7, r1 ; sub r1, r6 ; or r6, r0
+    ld      @(r14, #-48), r6
+    mov     r4, r7 ; lsr #8, r7 ; and r6, r7 ; and r6, r4
+    ret:d
+    add     r4, r7
+gfh4_zero:
+    ret:d
+    ldi:8   #0, r7
+
+gf_pack4:
+    mov     r1, r0 ; lsr2 #16, r0 ; lsl #8, r0 ; extub r1 ; or r1, r0 ; lsl2 #16, r0
+    mov     r2, r3 ; lsr2 #16, r3 ; lsl #8, r3 ; extub r2 ; or r2, r3
+    ret:d
+    or      r3, r0
+
+gf_interp_2h:
+    mov     r4, r13 ; lduh @(r13, r12), r0 ; add #2, r13 ; lduh @(r13, r12), r1
+    cmp     r4, r6 ; bne gfi_diff
+    cmp     r0, r1 ; beq:d gfi_same
+    mov     r0, r2
+    sub     r0, r1
+    mov     r1, r2 ; mulh r5, r2 ; mov MDL, r2 ; asr #8, r2 ; add r0, r2
+    mulh    r7, r1 ; mov MDL, r1 ; asr #8, r1
+    ret:d
+    add     r0, r1
+gfi_same:
+    ret:d
+    mov     r0, r1
+gfi_diff:
+    mov     r6, r13 ; lduh @(r13, r12), r2 ; add #2, r13 ; lduh @(r13, r12), r3
+    sub     r0, r1 ; mulh r5, r1 ; sub r2, r3 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1
+    mulh    r7, r3 ; mov r1, r0 ; mov MDL, r3 ; asr #8, r3 ; add r2, r3
+    mov     r3, r1
+    ret:d
+    mov     r0, r2
+
+gf_vblend_q4:
+    mov     r0, r3 ; add r4, r3
+    add     r5, r0
+    ld      @(r14, #-28), r7
+    ld      @(r14, #-56), r6
+    ldi:8   #0, r1
+gfvq_lp:
+    add2    #-1, r7
+    mov     r7, r13
+    ldub    @(r13, r3), r2
+    ldub    @(r13, r0), r12
+    sub     r2, r12 ; mulh r6, r12 ; lsl #4, r2 ; mov MDL, r12 ; add #8, r12 ; asr #4, r12
+    add     r12, r2
+    lsl     #1, r13 ; sth r2, @(r13, r9)
+    cmp     #0, r7 ; bgt:d gfvq_lp
+    or      r2, r1
+    ld      @(r14, #-28), r7 ; add2 #-1, r7 ; lsl #1, r7 ; mov r7, r13
+    lduh    @(r13, r9), r2 ; add #2, r13
+    ret:d
+    sth     r2, @(r13, r9)
+
+gf_q13_div:
+    lsl     #13, r0 ; lsl #15, r1
+    ldi:8   #0, r2 ; ldi:20 #0x8000, r3
+gfq_lp:
+    cmp     r1, r0 ; blt gfq_s ; sub r1, r0 ; or r3, r2
+gfq_s:
+    lsr     #1, r3 ; cmp #0, r3 ; bgt:d gfq_lp
+    lsr     #1, r1
     ret
 
 // pure-register 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020) — 0 NOR reads, 0 SDRAM reads!
-// preserves r2, r3, r4, r6, r7, r8..r11; restores r12 from @(r14,#-44) when needed (caller keeps ptr in r8/r9/r10/r12)
 gf_y_clamp_reg:
-    mov     r1, r5 ; add r4, r5    // recover exact original r5 = (r5 - r4) + r4
+    mov     r1, r5 ; add r4, r5
     st      r12, @-r15
     st      r3, @-r15
     ldi:8   #32, r3
     ldi:8   #255, r12
-    // lane 3 (bits 31..24)
     mov     r5, r13 ; lsr2 #24, r13 ; mov r0, r1 ; lsr2 #24, r1 ; add r13, r1 ; sub r3, r1
     cmp     #0, r1 ; bge gfc_l3h ; ldi:8 #0, r1
 gfc_l3h:
     cmp     r12, r1 ; ble gfc_l3d ; mov r12, r1
 gfc_l3d:
     lsl     #8, r1 ; mov r1, r13
-    // lane 2 (bits 23..16)
     mov     r5, r1 ; lsr2 #16, r1 ; extub r1 ; mov r0, r12 ; lsr2 #16, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
     ldi:8   #255, r12
     cmp     #0, r1 ; bge gfc_l2h ; ldi:8 #0, r1
@@ -1094,7 +1778,6 @@ gfc_l2h:
     cmp     r12, r1 ; ble gfc_l2d ; mov r12, r1
 gfc_l2d:
     or      r1, r13 ; lsl #8, r13
-    // lane 1 (bits 15..8)
     mov     r5, r1 ; lsr #8, r1 ; extub r1 ; mov r0, r12 ; lsr #8, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
     ldi:8   #255, r12
     cmp     #0, r1 ; bge gfc_l1h ; ldi:8 #0, r1
@@ -1102,7 +1785,6 @@ gfc_l1h:
     cmp     r12, r1 ; ble gfc_l1d ; mov r12, r1
 gfc_l1d:
     or      r1, r13 ; lsl #8, r13
-    // lane 0 (bits 7..0)
     mov     r5, r1 ; extub r1 ; mov r0, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
     ldi:8   #255, r12
     cmp     #0, r1 ; bge gfc_l0h ; ldi:8 #0, r1

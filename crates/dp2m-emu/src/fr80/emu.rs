@@ -409,6 +409,7 @@ impl<'a> Emulator<'a> {
         let (mut fl_n, mut fl_z, mut fl_v, mut fl_c) = self.flags;
         let mut mem = self.mem;
         let mut steps = 0u64;
+        let mut delay_pc: Option<u32> = None;
 
         macro_rules! tally {
             ($addr:expr) => {{
@@ -494,10 +495,16 @@ impl<'a> Emulator<'a> {
             steps += 1;
             self.virtual_ticks = self.virtual_ticks.wrapping_add(1);
 
+            let in_delay = delay_pc.take();
             let hi8 = (op >> 8) as u8;
             let lo8 = op as u8;
             let n1 = ((op >> 4) & 0xF) as usize;
             let n0 = (op & 0xF) as usize;
+            if in_delay.is_some()
+                && (hi8 == 0x9B || (hi8 == 0x9F && (n1 == 8 || n1 <= 2)) || (hi8 == 0x97 && n1 <= 2) || hi8 >= 0xD0)
+            {
+                return Err(format!("illegal FR80 delay-slot op 0x{:04X} @ 0x{:06X}", op, pc - 2));
+            }
 
             match hi8 {
                 0x00 => {
@@ -644,6 +651,12 @@ impl<'a> Emulator<'a> {
                     r[n0] = ((n1 as u32) << 16) | (u16::from_be_bytes(self.fetch(pc)) as u32);
                     pc = pc.wrapping_add(2);
                 }
+                0x9F if n1 == 0 => delay_pc = Some(r[n0]),
+                0x9F if n1 == 1 => {
+                    rp = pc.wrapping_add(2);
+                    delay_pc = Some(r[n0]);
+                }
+                0x9F if op == 0x9F20 => delay_pc = Some(rp),
                 0x9F if n1 == 8 => {
                     r[n0] = u32::from_be_bytes(self.fetch(pc));
                     pc = pc.wrapping_add(4);
@@ -655,6 +668,9 @@ impl<'a> Emulator<'a> {
                     r[15] = r[15].wrapping_add(4);
                 }
                 0x9F if op == 0x9FA0 => {}
+                0xA0 => r[n0] = r[n0].wrapping_add(n1 as u32),
+                0xA1 => r[n0] = r[n0].wrapping_add(n1 as u32 | 0xFFFF_FFF0),
+                0xA2 => r[n0] = r[n0].wrapping_add(r[n1]),
                 0xA3 => {
                     let d = (lo8 as i8 as i32) * 4;
                     r[15] = r[15].wrapping_add(d as u32);
@@ -687,13 +703,27 @@ impl<'a> Emulator<'a> {
                     set_nz!(r[n0]);
                 }
                 0xB7 if n1 == 5 => r[n0] = mdl,
-                0xC0..=0xCF => r[n0] = ((op >> 4) & 0xFF) as u32,
-                0xD0..=0xD7 => {
-                    rp = pc;
-                    let disp = ((((op & 0x7FF) as i32) << 21) >> 21) * 2;
-                    pc = pc.wrapping_add(disp as u32);
+                0xBB => {
+                    mdl = (r[n0] as u16 as u32) * (r[n1] as u16 as u32);
+                    set_nz!(mdl);
                 }
-                0xE0..=0xEF => {
+                0xBF => {
+                    mdl = ((r[n0] as i16 as i32) * (r[n1] as i16 as i32)) as u32;
+                    set_nz!(mdl);
+                }
+                0xC0..=0xCF => r[n0] = ((op >> 4) & 0xFF) as u32,
+                0xD0..=0xDF => {
+                    let disp = ((((op & 0x7FF) as i32) << 21) >> 21) * 2;
+                    let tgt = pc.wrapping_add(disp as u32);
+                    if hi8 >= 0xD8 {
+                        rp = pc.wrapping_add(2);
+                        delay_pc = Some(tgt);
+                    } else {
+                        rp = pc;
+                        pc = tgt;
+                    }
+                }
+                0xE0..=0xFF => {
                     let take = match hi8 & 0xF {
                         0x0 => true,
                         0x2 => fl_z,
@@ -710,10 +740,18 @@ impl<'a> Emulator<'a> {
                     };
                     if take {
                         let disp = (lo8 as i8 as i32) * 2;
-                        pc = pc.wrapping_add(disp as u32);
+                        let tgt = pc.wrapping_add(disp as u32);
+                        if hi8 >= 0xF0 {
+                            delay_pc = Some(tgt);
+                        } else {
+                            pc = tgt;
+                        }
                     }
                 }
                 _ => return Err(format!("unsupported FR80 op 0x{:04X} @ 0x{:06X}", op, pc - 2)),
+            }
+            if let Some(tgt) = in_delay {
+                pc = tgt;
             }
         }
         self.r = r;
@@ -898,5 +936,44 @@ mod tests {
                 assert!(dt >= 14, "uncached SDRAM read must cost >=14 ticks, got {dt}");
             }
         }
+    }
+
+    #[test]
+    fn mulh_muluh_addn_and_delayed_branches() {
+        use super::super::asm::assemble_file;
+        let _ = assemble_file;
+        // test mulh (-3 * 5 = -15), muluh (0xFFFF * 2 = 0x1FFFE), addn preserves flags,
+        // call:d + ret:d + bne:d delay slot execution
+        let rom = [
+            0x17, 0x81, // st rp, @-r15
+            0xBF, 0x10, // mulh r1, r0 -> mdl = -15
+            0xB7, 0x52, // mov mdl, r2
+            0xBB, 0x34, // muluh r3, r4 -> mdl = 0x1FFFE
+            0xB7, 0x55, // mov mdl, r5
+            0xA8, 0x06, // cmp #0, r6 (Z=1 when r6==0)
+            0xA0, 0x16, // addn #1, r6 (r6=1, Z stays 1!)
+            0xF2, 0x02, // beq:d +4 (taken because Z stayed 1!)
+            0xA0, 0x26, // [delay slot] addn #2, r6 -> r6=3
+            0xA0, 0x86, // [skipped] addn #8, r6
+            0xD8, 0x03, // call:d +6 (rp = pc+4 = after delay slot)
+            0xA0, 0x46, // [delay slot] addn #4, r6 -> r6=7
+            0x07, 0x81, // ld @r15+, rp
+            0x97, 0x20, // ret (exit!)
+            // callee @ +28:
+            0x9F, 0x20, // ret:d
+            0xA0, 0x86, // [delay slot] addn #8, r6 -> r6=15
+        ];
+        let mut e = Emulator::new(&rom, 0);
+        e.map_sdram(0x8000_0000, 64);
+        e.r[15] = 0x8000_0040;
+        e.r[0] = 0x1234_FFFD; // low16 = -3
+        e.r[1] = 0x5678_0005; // low16 = 5
+        e.r[3] = 0xABCD_FFFF; // low16 = 65535
+        e.r[4] = 0x9999_0002; // low16 = 2
+        e.r[6] = 0;
+        e.run(0, 32).unwrap();
+        assert_eq!(e.r[2] as i32, -15);
+        assert_eq!(e.r[5], 0x1_FFFE);
+        assert_eq!(e.r[6], 15);
     }
 }

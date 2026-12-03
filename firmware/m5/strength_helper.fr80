@@ -209,7 +209,7 @@ sbm_lp:
     ld      @r15+, r6
     ret
 
-// expand 512 B packed 1D tone LUT (0..256 verbatim + 240 step-16 segments) into SCRATCH_LUT1D_BUF,
+// expand 512 B lossless run-length 1D tone LUT (256 x big-endian u16 value counts) into SCRATCH_LUT1D_BUF,
 // then blend in-place against stock baseline when strength != 0
 // in: r4 = packed mode LUT ptr (4B-aligned), r5 = packed_cm (9..230) -> out: r4 = SCRATCH_LUT1D_BUF
 .section str_blend_lut1d
@@ -220,33 +220,21 @@ sbm_lp:
     st      r10, @-r15
     st      r11, @-r15
 
-    // step 1: copy 0..256 verbatim (64 words) into SCRATCH_LUT1D_BUF
+    // step 1: expand 256 x u16 counts into exact 4096 B monotone LUT at SCRATCH_LUT1D_BUF (0 LSB error)
     ldi:32  #SCRATCH_LUT1D_BUF, r8
     mov     r4, r6
     mov     r8, r7
-    ldi:8   #64, r0
-sbl_cp:
-    ld      @r6, r1
-    st      r1, @r7
-    add     #4, r6
-    add     #4, r7
-    add2    #-1, r0 ; bne sbl_cp
-
-    // step 2: linearly expand 240 segments (x = 256..4096 step 16) from r6 (src+256) into r7 (dst+256)
-    ldi:20  #240, r9
-    ldub    @r6, r1 ; add #1, r6        // r1 = y0
-sbl_seg:
-    ldub    @r6, r2 ; add #1, r6        // r2 = y1
-    mov     r2, r3 ; sub r1, r3         // r3 = dy = y1 - y0
-    mov     r1, r10 ; lsl #4, r10 ; add #8, r10
-    ldi:8   #16, r0
-sbl_in:
-    mov     r10, r11 ; asr #4, r11
-    stb     r11, @r7 ; add #1, r7
-    add     r3, r10
-    add2    #-1, r0 ; bne sbl_in
-    mov     r2, r1
-    add2    #-1, r9 ; bne sbl_seg
+    ldi:8   #0, r1
+    ldi:20  #256, r9
+sbl_val:
+    lduh    @r6, r0 ; add #2, r6
+    cmp     #0, r0 ; beq sbl_vnext
+sbl_fill:
+    stb     r1, @r7 ; add #1, r7
+    add2    #-1, r0 ; bne sbl_fill
+sbl_vnext:
+    add     #1, r1
+    add2    #-1, r9 ; bne sbl_val
 
     mov     r8, r4                      // r4 = SCRATCH_LUT1D_BUF (source & return ptr)
 
@@ -266,13 +254,13 @@ sbl_ok:
     mov     r0, r13
     lduh    @(r13, r1), r6              // r6 = alpha_q8
 
-    // pick baseline LUT: B&W 151..190 or DuoTone 223..230 -> 0x552C94, AdobeRGB -> VA_ARGB_STD_LUT, sRGB -> 0x54CC94
-    ldi:8   #PACKED_DUOTONE0, r1 ; cmp r1, r5 ; bge sbl_bw
-    ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; bge sbl_col
-    ldi:8   #151, r1 ; cmp r1, r5 ; bge sbl_bw
-sbl_col:
+    // pick baseline LUT: AdobeRGB (all modes incl. B&W/DuoTone) -> VA_ARGB_STD_LUT; sRGB B&W/DuoTone -> 0x552C94, sRGB color -> 0x54CC94
     ldi:32  #SYM_COLORSPACE_RAM, r1 ; ld @r1, r1
     cmp     #2, r1 ; beq sbl_argb
+    ldi:8   #PACKED_DUOTONE0, r1 ; cmp r1, r5 ; bge sbl_bw
+    ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; bge sbl_srgb
+    ldi:8   #151, r1 ; cmp r1, r5 ; bge sbl_bw
+sbl_srgb:
     ldi:32  #0x0054CC94, r7 ; bra sbl_go
 sbl_argb:
     ldi:32  #VA_ARGB_STD_LUT, r7 ; bra sbl_go
@@ -417,7 +405,7 @@ sse_str_ok:
     // SDRAM lut3d ptr (>= 0x80000000, signed < 0) is mutable SD LUT and always invalidates cache
     cmp     #0, r4 ; blt sse_clear
     ldi:8   #4, r13 ; ld @(r13, r8), r2 ; cmp r4, r2 ; bne sse_clear
-    ldi:32  #SCRATCH_SAK_STR, r0 ; ld @r0, r2 ; cmp r7, r2 ; beq sse_done
+    ldi:32  #SCRATCH_SAK_STR, r0 ; ld @r0, r2 ; cmp r7, r2 ; beq sse_stage_sram
 
 sse_clear:
     ldi:8   #0, r2
@@ -440,7 +428,8 @@ sse_raw_lp:
     ldub    @r4, r5 ; add #1, r4 ; lsl2 #16, r5
     ldub    @r4, r6 ; add #1, r4 ; or r6, r5 ; st r5, @r9
     ldub    @r4, r6 ; add #1, r4 ; st r6, @(r13, r9)
-    add     #8, r9 ; add2 #-1, r10 ; bne sse_raw_lp
+    add2    #-1, r10 ; bne:d sse_raw_lp
+    add     #8, r9
     bra     sse_commit
 
 sse_scaled:
@@ -450,21 +439,42 @@ sse_scaled:
     ldi:8   #128, r2
 sse_sc_lp:
     // Y delta byte
-    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mul r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
+    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mulh r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
     mov     r0, r13 ; ldub @(r13, r3), r5 ; lsl2 #16, r5
     // Cb delta byte
-    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mul r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
+    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mulh r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
     mov     r0, r13 ; ldub @(r13, r3), r0 ; or r0, r5 ; st r5, @r9
     // Cr delta byte
-    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mul r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
+    ldub    @r4, r0 ; add #1, r4 ; sub r2, r0 ; mulh r6, r0 ; mov MDL, r0 ; add r2, r0 ; asr #8, r0 ; add r2, r0
     mov     r0, r13 ; ldub @(r13, r3), r0
     ldi:8   #4, r13 ; st r0, @(r13, r9)
-    add     #8, r9 ; add2 #-1, r10 ; bne sse_sc_lp
+    add2    #-1, r10 ; bne:d sse_sc_lp
+    add     #8, r9
 
 sse_commit:
     st      r1, @r8
     ldi:8   #4, r13 ; st r11, @(r13, r8)
     ldi:32  #SCRATCH_SAK_STR, r0 ; st r7, @r0
+
+sse_stage_sram:
+    // stage 11,016 B vertices into ephemeral stage[4] Work SRAM (0x6A019D00..0x6A01C807, T06 SP >= 0x6A01C974)
+    // and clear 512 B hot Work-SRAM Sakamoto cache (0x6A010200..0x6A0103FF) every shot!
+    ldi:32  #SCRATCH_SAK_VERTS, r4
+    ldi:32  #SCRATCH_SAK_VERTS_SRAM, r5
+    ldi:20  #11016, r13
+sse_cp_lp:
+    add2    #-4, r13
+    ld      @(r13, r4), r0
+    cmp     #0, r13 ; bgt:d sse_cp_lp
+    st      r0, @(r13, r5)
+
+    ldi:32  #SCRATCH_SAK_CACHE_SRAM, r5
+    ldi:20  #512, r13
+    ldi:8   #0, r0
+sse_zc_lp:
+    add2    #-4, r13
+    cmp     #0, r13 ; bgt:d sse_zc_lp
+    st      r0, @(r13, r5)
 
 sse_done:
     ld      @r15+, r11
@@ -472,23 +482,22 @@ sse_done:
     ld      @r15+, r9
     ld      @r15+, r8
     ld      @r15+, r7
+    ret:d
     ld      @r15+, r6
-    ret
-
-// scale 256 x (i8 dCb, i8 dCr) B&W toner pairs into SCRATCH_TONER_BUF when strength != 0
-// in: r4 = src toner VA -> out: r0 = SCRATCH_TONER_BUF (or original r4 if strength == 0)
+// stage 256 x (i8 dCb, i8 dCr) B&W toner pairs into Work SRAM SCRATCH_TONER_BUF (always copies at str=0 for 0 NOR/pair!)
+// in: r4 = src toner VA -> out: r0 = SCRATCH_TONER_BUF
 .section str_blend_toner
-    mov     r4, r0
+    ldi:32  #SCRATCH_TONER_BUF, r0
     ldi:32  #SCRATCH_STRENGTH, r1
     ld      @r1, r1
-    cmp     #0, r1 ; beq sbt_ret
-    cmp     #10, r1 ; bhi sbt_ret
+    cmp     #0, r1 ; beq sbt_copy
+    cmp     #10, r1 ; bhi sbt_copy
 
     st      r6, @-r15
     st      r7, @-r15
     lsl     #1, r1
     ldi:32  #VA_STR_ALPHA_Q8, r2 ; mov r1, r13 ; lduh @(r13, r2), r6
-    ldi:32  #SCRATCH_TONER_BUF, r7
+    mov     r0, r7
     ldi:8   #128, r3
     ldi:8   #127, r5
     ldi:32  #-127, r12
@@ -496,18 +505,26 @@ sse_done:
 sbt_lp:
     add2    #-1, r13
     ldub    @(r13, r4), r0 ; extsb r0
-    mul     r6, r0 ; mov MDL, r0 ; add r3, r0 ; asr #8, r0
+    mulh    r6, r0 ; mov MDL, r0 ; add r3, r0 ; asr #8, r0
     cmp     r5, r0 ; ble sbt_hi ; mov r5, r0
 sbt_hi:
     cmp     r12, r0 ; bge sbt_lo ; mov r12, r0
 sbt_lo:
+    cmp     #0, r13 ; bgt:d sbt_lp
     stb     r0, @(r13, r7)
-    cmp     #0, r13 ; bgt sbt_lp
 
     mov     r7, r0
     ld      @r15+, r7
+    ret:d
     ld      @r15+, r6
-sbt_ret:
+
+sbt_copy:
+    ldi:20  #512, r13
+sbt_cp_lp:
+    add2    #-4, r13
+    ld      @(r13, r4), r2
+    cmp     #0, r13 ; bgt:d sbt_cp_lp
+    st      r2, @(r13, r0)
     ret
 
 // scale stock Sepia (cm==1) chroma offset around 128 across active JobCtx ROI when strength != 0

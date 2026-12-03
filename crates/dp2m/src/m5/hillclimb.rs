@@ -11,8 +11,8 @@ use super::verify::{
 };
 use super::{
     m5_checksum, pack_lut1d_512, stored_checksum, unpack_lut1d_512, va_off, CHECKSUM_START, FP_MODE_COUNT,
-    NEG_FLAT_COUNT, NOR_END_OFF, S2_LEN, VA_BANK_A_START, VA_BANK_A_USED_END, VA_NOR_END, VA_SPATIAL_DRV,
-    VA_GRAIN_FAST, VA_GRAIN_FAST_END, VA_QUARTZ_IMPRINT, VA_SCATTER_FAST, VA_YCC_SUB,
+    NEG_FLAT_COUNT, NOR_END_OFF, S2_LEN, VA_BANK_A_START, VA_BANK_A_USED_END, VA_NOR_END,
+    VA_GRAIN_FAST, VA_GRAIN_FAST_END, VA_SCATTER_FAST, VA_SCATTER_FAST_END, VA_YCC_END, VA_YCC_SUB,
 };
 use crate::catalog::{PACKED_BW0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
 use crate::fp_profiles::fp_profiles;
@@ -376,15 +376,15 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         let call = drv.call.ok_or("expected ycc engine call for profile")?;
         let mut hits = Vec::new();
         let (lo, hi) = if bank_a {
-            (VA_SCATTER_FAST, VA_GRAIN_FAST_END)
+            (VA_GRAIN_FAST, VA_SCATTER_FAST_END)
         } else {
-            (VA_YCC_SUB, VA_SPATIAL_DRV)
+            (VA_YCC_SUB, VA_YCC_END)
         };
         let (_, steps, _) = super::verify::run_engine_range(firm, &call, &img, Some((lo, hi, &mut hits)))?;
         let mut out = Vec::new();
         if bank_a {
             for &(start, end, name) in &[
-                (VA_SCATTER_FAST, VA_QUARTZ_IMPRINT, "scatter_fast (Bank A)"),
+                (VA_SCATTER_FAST, VA_SCATTER_FAST_END, "scatter_fast (Bank A)"),
                 (VA_GRAIN_FAST, VA_GRAIN_FAST_END, "grain_fast (Bank A)"),
             ] {
                 let n: u64 = hits[((start - lo) / 2) as usize..((end - lo) / 2) as usize].iter().sum();
@@ -400,7 +400,7 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
             }
         } else {
             for (k, (va, name)) in labels.iter().enumerate() {
-                let end = labels.get(k + 1).map_or(VA_SPATIAL_DRV, |l| l.0);
+                let end = labels.get(k + 1).map_or(VA_YCC_END, |l| l.0);
                 let n: u64 = hits[((va - VA_YCC_SUB) / 2) as usize..((end - VA_YCC_SUB) / 2) as usize].iter().sum();
                 let pct = 100.0 * (n as f64) / (steps.max(1) as f64);
                 if pct >= 1.0 {

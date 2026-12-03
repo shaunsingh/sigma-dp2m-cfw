@@ -202,7 +202,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             for _ in 0..2 {
                 cam.press(Key::Right);
             }
-            for _ in 0..3 {
+            for _ in 0..4 {
                 cam.press(Key::Down);
             }
             cam.press(Key::Ok);
@@ -254,7 +254,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert_eq!(cap_dt.tag59, "DuoTone");
             cam.press(Key::Play);
 
-            // reorganized menus on DP1M & DP3M: Shoot P2 row 0 (Color Mode), Film row 3 (Highlight Diffusion), Setup P2 row 5 (Extended EXIF)
+            // reorganized menus on DP1M & DP3M: Shoot P2 row 0 (Color Mode), Film row 3 (Highlight Diffusion), Setup P2 row 2 (Extended EXIF)
             cam.set_color_mode(3);
             cam.cpu_mut().w8(s.nv_block + 0x12, 0);
             cam.cpu_mut().w8(s.nv_block + 0x13, 0);
@@ -281,13 +281,13 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             for _ in 0..6 {
                 cam.press(Key::DialRight); // page 8 = Setup P2
             }
-            for _ in 0..6 {
-                cam.press(Key::Down); // row 5 = Extended EXIF
+            for _ in 0..3 {
+                cam.press(Key::Down); // row 2 = Extended EXIF (below File Numbering)
             }
             cam.press(Key::Right);
             cam.press(Key::Down); // Off (1)
             cam.press(Key::Ok);
-            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Setup P2 row 5 must toggle Extended EXIF Off", model.name());
+            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Setup P2 row 2 must toggle Extended EXIF Off", model.name());
             cam.cpu_mut().w8(s.nv_block + 0x12, 0);
             while cam.screen_id() != 0x15 {
                 cam.press(Key::Menu);

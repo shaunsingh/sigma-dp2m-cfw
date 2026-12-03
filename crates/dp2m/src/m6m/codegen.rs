@@ -28,7 +28,9 @@ const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
 const SID_ISO50: u32 = 53;
 const SID_DATE_TIME: u32 = 361;
+const SID_FILE_NUM: u32 = 392;
 const SID_GRID: u32 = 399;
+const SID_SOUND_SETTINGS: u32 = 428;
 const SID_VIDEO_MODE: u32 = 443;
 const SID_IMAGER_TEMP: u32 = 463;
 const SID_SCREENSHOT_AEL: u32 = 507;
@@ -299,6 +301,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
+    let t_cfx_qs = st.intern("CFX");
     menus.push((
         MENU_FILM_PAGE,
         ".data.menu",
@@ -313,7 +316,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     ));
 
     let qs_items = [
-        (MENU_CM_EFFECT, t_cm_effect, t_cm_effect),
+        (MENU_CM_EFFECT, t_cm_effect, t_cfx_qs),
         (MENU_PAPER, paper_title, paper_title),
         (MENU_ENGINE, t_engine, t_engine),
         (MENU_GRAIN, t_grain, t_grain),
@@ -362,17 +365,17 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 other => panic!("unexpected MENU_FILL value {other}"),
             }),
             MENU_CM_EFFECT => Some(match val {
-                10 => ("Eff -1.0", "-1.0"),
-                9 => ("Eff -0.8", "-0.8"),
-                8 => ("Eff -0.6", "-0.6"),
-                7 => ("Eff -0.4", "-0.4"),
-                6 => ("Eff -0.2", "-0.2"),
-                0 => ("Eff 0.0", "0.0"),
-                1 => ("Eff +0.2", "+0.2"),
-                2 => ("Eff +0.4", "+0.4"),
-                3 => ("Eff +0.6", "+0.6"),
-                4 => ("Eff +0.8", "+0.8"),
-                5 => ("Eff +1.0", "+1.0"),
+                10 => ("CFX -1.0", "-1.0"),
+                9 => ("CFX -0.8", "-0.8"),
+                8 => ("CFX -0.6", "-0.6"),
+                7 => ("CFX -0.4", "-0.4"),
+                6 => ("CFX -0.2", "-0.2"),
+                0 => ("CFX 0.0", "0.0"),
+                1 => ("CFX +0.2", "+0.2"),
+                2 => ("CFX +0.4", "+0.4"),
+                3 => ("CFX +0.6", "+0.6"),
+                4 => ("CFX +0.8", "+0.8"),
+                5 => ("CFX +1.0", "+1.0"),
                 other => panic!("unexpected MENU_CM_EFFECT value {other}"),
             }),
             MENU_SAVED_CROP => Some(match val {
@@ -458,17 +461,11 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let qs_slot_len = qs_slot_tmpl.len() + 1;
     menus.push((0, ".qsmenu.qs_slot_tmpl", qs_slot_tmpl));
 
-    let page = |va: u32, drop: u32, add: &[Row]| -> Result<Vec<Row>, String> {
-        let mut rows: Vec<Row> = stock_rows(s3, va, 1)?.into_iter().filter(|w| w[0] != drop).map(Row::stock).collect();
+    let page = |va: u32, add: &[Row]| -> Result<Vec<Row>, String> {
+        let mut rows: Vec<Row> = stock_rows(s3, va, 1)?.into_iter().map(Row::stock).collect();
         rows.extend_from_slice(add);
         Ok(rows)
     };
-    let ael_btn_row = Row::stock(
-        stock_rows(s3, sm.shoot_p4, 1)?
-            .into_iter()
-            .find(|w| w[0] == 0x23)
-            .ok_or("missing AEL Button Settings row (0x23) in Shoot P4")?,
-    );
     let shoot_p2_stock = stock_rows(s3, sm.shoot_p2, 1)?;
     let cm_row = Row::stock(
         shoot_p2_stock
@@ -487,19 +484,38 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .ok_or("missing Grid Segment Display row in Shoot P3")?;
     shoot_p3_rows.insert(grid_idx + 1, Row::page(MENU_SAVED_CROP, t_saved_crop));
     menus.push((0x10, ".data.menu", shoot_p3_rows));
-    menus.push((0x11, ".data.menu", page(sm.shoot_p4, 0x23, &[Row::page(MENU_PEAKCOL, t_peak)])?));
-    menus.push((
-        0x14,
-        ".data.menu",
-        page(sm.setup_p1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
-    ));
-    menus.push((0x15, ".qsmenu.menu", page(sm.setup_p2, u32::MAX, &[Row::page(MENU_EXIF_META, t_exif_meta)])?));
+    let setup_p1_stock = stock_rows(s3, sm.setup_p1, 1)?;
+    let sound_row = Row::stock(
+        setup_p1_stock
+            .iter()
+            .copied()
+            .find(|w| (w[3] >> 16) == SID_SOUND_SETTINGS)
+            .ok_or("missing Sound Settings row in Setup P1")?,
+    );
+    let mut setup_p1_rows: Vec<Row> = setup_p1_stock
+        .into_iter()
+        .filter(|w| (w[3] >> 16) != SID_SOUND_SETTINGS)
+        .map(Row::stock)
+        .collect();
+    setup_p1_rows.extend_from_slice(&[
+        Row::page(MENU_ZEBRALVL, t_zebralvl),
+        Row::page(MENU_PEAKSENS, t_peaksens),
+        Row::page(MENU_PEAKCOL, t_peak),
+    ]);
+    menus.push((0x14, ".data.menu", setup_p1_rows));
+    let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
+    let fnum_idx = setup_p2_rows
+        .iter()
+        .position(|r| (r.w[3] >> 16) == SID_FILE_NUM)
+        .ok_or("missing File Numbering row in Setup P2")?;
+    setup_p2_rows.insert(fnum_idx + 1, Row::page(MENU_EXIF_META, t_exif_meta));
+    menus.push((0x15, ".qsmenu.menu", setup_p2_rows));
     let mut setup_p3_rows: Vec<Row> = stock_rows(s3, sm.setup_p3, 1)?.into_iter().map(Row::stock).collect();
     let vid_idx = setup_p3_rows
         .iter()
         .position(|r| (r.w[3] >> 16) == SID_VIDEO_MODE)
         .ok_or("missing Video Mode row in Setup P3")?;
-    setup_p3_rows[vid_idx] = Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP);
+    setup_p3_rows[vid_idx] = sound_row;
     let dt_idx = setup_p3_rows
         .iter()
         .position(|r| (r.w[3] >> 16) == SID_DATE_TIME)
@@ -508,8 +524,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     menus.push((0x16, ".data.menu", setup_p3_rows));
     let doom_entry = cfg.m6m.doom;
     let mut setup_p4_add = vec![
+        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
         Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
-        ael_btn_row,
         Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
     ];
     if doom_entry {
@@ -521,11 +537,11 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             extra: Fp::Sym("doom_open"),
         });
     }
-    menus.push((0x17, ".data.menu", page(sm.setup_p4, u32::MAX, &setup_p4_add)?));
+    menus.push((0x17, ".data.menu", page(sm.setup_p4, &setup_p4_add)?));
     menus.push((
         spec.menu_iso_auto,
         ".menu.iso_auto",
-        page(sm.iso_auto, u32::MAX, &[Row::page(MENU_MINSHUTTER, t_minsh)])?,
+        page(sm.iso_auto, &[Row::page(MENU_MINSHUTTER, t_minsh)])?,
     ));
 
     let bkt = stock_rows(s3, sm.bkt_order, 1)?;

@@ -376,13 +376,21 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         shoot_p3_ids.windows(2).any(|w| w == [s.menu_grid, stock::MENU_SAVED_CROP]),
         "Shoot P3 (0x10) puts Match LV Mask (0x12A) directly below Grid Segment Display",
     );
+    let shoot_p4_ids = page_ids(&mut m, 0x11)?;
     r.check(
-        page_ids(&mut m, 0x11)?.contains(&s.menu_shoot_p4_focus) && page_ids(&mut m, 0x11)?.contains(&0x124),
-        "Shoot P4 (0x11) has focus options and Peaking Color (0x124)",
+        m.menu_table(0x11)? == ms.menu_table(0x11)?
+            && shoot_p4_ids.first() == Some(&0x23)
+            && !shoot_p4_ids.contains(&stock::MENU_PEAKCOL),
+        "Shoot P4 (0x11) is stock with AEL Button Settings (0x23) at row 0",
     );
+    let setup_p1_tbl = m.menu_table(0x14)?;
+    let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
+    let setup_p1_ids: Vec<u32> = setup_p1_rows.iter().map(|r| r.id()).collect();
     r.check(
-        page_ids(&mut m, 0x14)?.contains(&0x129) && page_ids(&mut m, 0x14)?.contains(&0x128),
-        "Setup P1 (0x14) has Zebra Level (0x129) and Peaking Level (0x128)",
+        setup_p1_ids.len() == 6
+            && setup_p1_ids[3..] == [stock::MENU_ZEBRALVL, stock::MENU_PEAKSENS, stock::MENU_PEAKCOL]
+            && !setup_p1_rows.iter().any(|row| row.sid() == 428),
+        "Setup P1 (0x14) drops Sound Settings and ends with [Zebra Level, Peaking Level, Peaking Color]",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -397,23 +405,27 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         ],
         "Film menu has [Paper, Engine, Grain, Highlight Diffusion, Halation, Fill]",
     );
-    let setup_p2_ids = page_ids(&mut m, 0x15)?;
+    let setup_p2_tbl = m.menu_table(0x15)?;
+    let setup_p2_rows = read_rows_mach(&m, setup_p2_tbl, 16);
+    let setup_p2_ids: Vec<u32> = setup_p2_rows.iter().map(|r| r.id()).collect();
     r.check(
-        setup_p2_ids.last() == Some(&stock::MENU_EXIF_META)
+        setup_p2_ids.len() == 6
+            && setup_p2_rows[1].sid() == 392
+            && setup_p2_ids[2] == stock::MENU_EXIF_META
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has Extended EXIF (0x12C) at row 5",
+        "Setup P2 (0x15) puts Extended EXIF (0x12C) at row 2 directly below File Numbering",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
     let setup_p3_ids: Vec<u32> = setup_p3_rows.iter().map(|r| r.id()).collect();
     r.check(
         setup_p3_ids.len() == 6
-            && setup_p3_ids[0] == s.menu_imager_temp
+            && setup_p3_rows[0].sid() == 428
             && setup_p3_rows[3].sid() == 361
             && setup_p3_ids[4] == stock::MENU_QUARTZ_DATE
             && !setup_p3_rows.iter().any(|row| row.sid() == 443),
-        "Setup P3 (0x16) puts Imager Temp at row 0 (no Video Mode) and Quartz Date directly below Date / Time",
+        "Setup P3 (0x16) puts Sound Settings at row 0 (no Video Mode) and Quartz Date directly below Date / Time",
     );
     let eff_tbl = m.menu_table(stock::MENU_CM_EFFECT)?;
     let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(|row| row.value()).collect();
@@ -425,11 +437,10 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let p4_ids = page_ids(&mut m, 0x17)?;
     let has_doom_ok = !b.syms.contains_key("doom_open") || p4_ids.contains(&0x114);
     r.check(
-        !p4_ids.contains(&s.menu_imager_temp)
-            && p4_ids.contains(&s.menu_shutter_count)
-            && p4_ids.windows(2).any(|w| w == [0x23, s.menu_screenshot_ael])
+        !p4_ids.contains(&0x23)
+            && p4_ids.windows(3).any(|w| w == [s.menu_imager_temp, s.menu_shutter_count, s.menu_screenshot_ael])
             && has_doom_ok,
-        "Setup P4 (0x17) has Shutter Count, AEL Button Settings (0x23) above AEL Screenshot, and DOOM",
+        "Setup P4 (0x17) has [Imager Temp, Shutter Count, AEL Screenshot] and DOOM",
     );
 
     for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {

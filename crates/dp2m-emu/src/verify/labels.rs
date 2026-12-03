@@ -31,7 +31,7 @@ const NAMES: &[&str] = &[
     "Mono Orange #21", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebras",
     "Grain Auto", "Grain High", "Halo Off", "Flat Scan", "Raw Neg", "Mask On", "Grid 21:9", "Fill +0.5",
 ];
-const QS_ITEMS: &[&str] = &["Color Effect", "Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
+const QS_ITEMS: &[&str] = &["CFX", "Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
 const TOKENS: &[(&str, &str)] = &[("Red", "F1"), ("Yellow", "F2"), ("White", "M2"), ("Black", "P")];
 
 struct RenderedIcon {

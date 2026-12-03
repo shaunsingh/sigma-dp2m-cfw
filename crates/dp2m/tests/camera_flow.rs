@@ -1196,12 +1196,12 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -691);
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, 0);
 
-    // menu -> shoot page 5 (idx 4) -> row 3 (AF Limit Mode) -> submenu -> On -> Right -> Screen 0x1C
+    // menu -> Shoot P4 (idx 4) -> row 3 (AF Limit Mode) -> submenu -> On -> Right -> Screen 0x1C
     cam.press(Key::Menu);
     for _ in 0..4 {
         cam.press(Key::Right);
     }
-    for _ in 0..3 {
+    for _ in 0..4 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
@@ -1871,26 +1871,26 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Film row 3 -> Highlight Diffusion must set NV_EXTRA_FX[1:0] = 3");
 
-    // tab bar (Up x 4) -> Setup P2 (page 8: 0x15) -> row 5 = Extended EXIF (0x12C)
+    // tab bar (Up x 4) -> Setup P2 (page 8: 0x15) -> row 2 = Extended EXIF (0x12C, below File Numbering)
     for _ in 0..4 {
         cam.press(Key::Up);
     }
     for _ in 0..6 {
         cam.press(Key::Right);
     }
-    for _ in 0..6 {
+    for _ in 0..3 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x1B, "Setup P2 row 5 (Extended EXIF) submenu must open cleanly");
+    assert_eq!(cam.screen_id(), 0x1B, "Setup P2 row 2 (Extended EXIF) submenu must open cleanly");
     cam.press(Key::Down); // Off (1)
     cam.press(Key::Ok);
     let nv_exif = cam.stock().nv_block + 0x12;
     assert_eq!(cam.cpu().r8(nv_exif), 1, "Setup P2 -> Extended EXIF must set NV_EXIF_META = 1");
     cam.write_u8(nv_exif, 0);
 
-    // tab bar (Up x 6) -> Setup P3 (page 9: 0x16) -> row 4 = Quartz Date (0x12E, below Date / Time) -> YYYY MM DD (2)
-    for _ in 0..6 {
+    // tab bar (Up x 3) -> Setup P3 (page 9: 0x16) -> row 4 = Quartz Date (0x12E, below Date / Time) -> YYYY MM DD (2)
+    for _ in 0..3 {
         cam.press(Key::Up);
     }
     cam.press(Key::Right);

@@ -49,7 +49,13 @@ jobs:
             https://www.sigma-global.com/en/support/download/DP3MV102.bin \
             03a69e7c995f357b8721675ff6ebb1195ef51ff068ebbf1eb0bc6d4d7b2cd477
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
-      - run: cargo build --release -p dp2m-web --target wasm32-unknown-unknown
+      - name: Build web simulator WASM
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: -C strip=symbols
+        run: |
+          cargo build --release -p dp2m-web --target wasm32-unknown-unknown
+          mkdir -p out/web-sim
+          cp web/index.html target/wasm32-unknown-unknown/release/dp2m_web.wasm out/web-sim/
       - name: Build firmware (DP1M, DP2M, DP3M)
         run: |
           set -euo pipefail
@@ -110,6 +116,11 @@ jobs:
             out/release/SHA256SUMS.txt
             out/build-summary.txt
             out/verify-summary.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-sim
+          if-no-files-found: error
+          path: out/web-sim
 
   release:
     needs: build
@@ -262,3 +273,46 @@ jobs:
                 --prerelease
             fi
           fi
+
+  pages:
+    needs: build
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-sim
+          path: site
+      - name: Deploy web simulator to gh-pages
+        run: |
+          set -euo pipefail
+          test -f site/index.html && test -f site/dp2m_web.wasm
+          : > site/.nojekyll
+          printf 'x3f.nyoom.engineering\n' > site/CNAME
+          cat <<'EOF' > site/_headers
+          /*
+            X-Content-Type-Options: nosniff
+            Referrer-Policy: no-referrer
+
+          /index.html
+            Cache-Control: public, max-age=300, must-revalidate
+
+          /dp2m_web.wasm
+            Content-Type: application/wasm
+            Cache-Control: public, max-age=3600, must-revalidate
+          EOF
+          cd site
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy web simulator (${GITHUB_SHA::7})"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push --force "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/gh-pages

@@ -26,6 +26,21 @@
     aspect-ratio: 4 / 3; image-rendering: pixelated; display: block;
     background: #000; border: 1px solid var(--surface); outline: none;
   }
+  #landing {
+    position: fixed; inset: 0; z-index: 15; display: none;
+    place-content: center; justify-items: center; gap: 10px; pointer-events: none;
+  }
+  body.need-fw #landing { display: grid; }
+  #dropzone {
+    border: 1px dashed var(--border); border-radius: 0; padding: 16px 24px;
+    background: var(--surface); color: var(--fg); font: inherit; font-size: 11px;
+    cursor: pointer; pointer-events: auto;
+  }
+  #dropzone:hover, #dropzone:focus-visible, body.dragging #dropzone {
+    border-color: var(--pink); color: var(--pink); outline: none;
+  }
+  #landing a { pointer-events: auto; font-size: 10px; color: var(--purple); text-decoration: none; }
+  #landing a:hover { color: var(--pink); }
   #keys {
     position: fixed; right: 12px; bottom: 12px; z-index: 10;
     background: var(--surface); border: 1px solid var(--border); border-radius: 0;
@@ -89,6 +104,10 @@
 </head>
 <body>
 <canvas id="lcd" width="640" height="480" tabindex="0"></canvas>
+<div id="landing">
+  <button id="dropzone" type="button">Drop firmware .bin or click to select</button>
+  <a href="https://github.com/shaunsingh/sigma-dp2m-cfw/releases" target="_blank" rel="noopener">Get firmware releases &#8599;</a>
+</div>
 <aside id="keys" aria-label="Controls">
   <div id="keys-hdr" title="Toggle controls (?)">
     <span>Controls<em id="model"></em></span><kbd>?</kbd>
@@ -121,16 +140,23 @@
   <div id="note" class="note" title="Click or drop files">Drop or click: image, LUT, DOOM, or firmware</div>
   <input id="pick" type="file" multiple hidden>
 </aside>
-<script>
+<script data-cfasync="false">
 (() => {
   const W = 640, H = 480, LV_H = 424, BYTES = W * H * 4;
   const C78_LEN = 0x00820000, M5_MIN_LEN = 0x007C4080, PKG_MIN_LEN = 0x01800000;
   const MODELS = ['', 'DP1M', 'DP2M', 'DP3M'];
+  const DROP_PROMPT = 'Drop firmware .bin or click to select';
   const $ = (id) => document.getElementById(id);
   const canvas = $('lcd'), keysEl = $('keys'), modelEl = $('model'), noteEl = $('note'), pickEl = $('pick');
+  const dropEl = $('dropzone');
   const qsBtns = Array.from(keysEl.querySelectorAll('[data-qs]'));
   const ctx = canvas.getContext('2d', { alpha: false });
   const imgData = ctx.createImageData(W, H);
+
+  const q = new URLSearchParams(location.search);
+  const pkgUrl = q.get('pkg'), m6mParam = q.get('m6m'), firmParam = q.get('firm');
+  const isLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost' || location.hostname === '[::1]';
+  const autoLoad = isLocal || Boolean(pkgUrl || m6mParam || firmParam);
 
   const KEY_MAP = {
     Enter: 0x01, ArrowUp: 0x02, KeyW: 0x02, ArrowDown: 0x03, KeyS: 0x03,
@@ -140,8 +166,25 @@
     BracketLeft: 0x20, Minus: 0x20, BracketRight: 0x40, Equal: 0x40, Space: 0xFE,
   };
 
-  let ex = null, ready = false, qsBank = 0, tiltX = 0, tiltY = 64;
+  let ex = null, ready = false, qsBank = 0, tiltX = 0, tiltY = 64, userToggledKeys = false;
   let pendingM6m = null, pendingFirm = null, dragDepth = 0, lastTs = 0;
+
+  if (!autoLoad) { document.body.classList.add('need-fw'); keysEl.classList.add('collapsed'); }
+
+  async function loadWasm() {
+    try {
+      return (await WebAssembly.instantiateStreaming(fetch('dp2m_web.wasm'), {})).instance.exports;
+    } catch {
+      const res = await fetch('dp2m_web.wasm');
+      if (!res.ok) throw new Error('WASM fetch failed (' + res.status + ')');
+      return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance.exports;
+    }
+  }
+  const wasmPromise = loadWasm();
+
+  const setNote = (msg, accent = false) => { noteEl.textContent = msg; noteEl.classList.toggle('accent', accent); };
+  const paint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  const syncRtc = () => { const d = new Date(); ex.cam_set_rtc_date(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
 
   function pressCode(code) {
     const wasQs = ex.cam_screen_id() === 0x1A;
@@ -178,12 +221,15 @@
     a.click();
   }
 
-  $('keys-hdr').addEventListener('click', () => { keysEl.classList.toggle('collapsed'); canvas.focus(); });
+  $('keys-hdr').addEventListener('click', () => {
+    userToggledKeys = true; keysEl.classList.toggle('collapsed'); canvas.focus();
+  });
   noteEl.addEventListener('click', () => pickEl.click());
+  dropEl.addEventListener('click', () => pickEl.click());
   pickEl.addEventListener('change', async () => {
     if (pickEl.files && pickEl.files.length) await handleFiles(pickEl.files);
     pickEl.value = '';
-    canvas.focus();
+    if (ready) canvas.focus();
   });
   keysEl.addEventListener('click', (e) => {
     const el = e.target.closest('[data-qs], [data-code], [data-tilt], [data-act]');
@@ -196,9 +242,6 @@
     canvas.focus();
   });
 
-  const setNote = (msg, accent = false) => { noteEl.textContent = msg; noteEl.classList.toggle('accent', accent); };
-  const syncRtc = () => { const d = new Date(); ex.cam_set_rtc_date(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
-
   function draw() {
     if (!ready) return;
     const ptr = ex.cam_render();
@@ -209,6 +252,9 @@
 
   function onBooted() {
     ready = true; qsBank = 0; pendingM6m = pendingFirm = null; syncRtc();
+    document.body.classList.remove('need-fw');
+    dropEl.textContent = DROP_PROMPT;
+    if (!userToggledKeys && window.innerWidth >= 900) keysEl.classList.remove('collapsed');
     const name = MODELS[ex.cam_model()] || '';
     if (name) { modelEl.textContent = name; modelEl.classList.add('on'); document.title = name; }
     setNote('Drop or click: image, LUT, DOOM, or firmware');
@@ -258,23 +304,41 @@
   }
 
   async function handleFiles(files) {
-    if (!ex || !files || !files.length) return;
+    if (!files || !files.length) return;
+    if (!ex) {
+      try { ex = await wasmPromise; }
+      catch { dropEl.textContent = 'Failed to load WebAssembly'; return; }
+    }
     for (const file of files) {
       if (file.type.startsWith('image/')) { if (ready) await loadImageFile(file); continue; }
       const buf = new Uint8Array(await file.arrayBuffer());
       const m16 = ascii(buf, 16), m8 = m16.slice(0, 8), m4 = m16.slice(0, 4);
       if (buf.length > PKG_MIN_LEN && m4 === 'SIGM') {
-        bootPkg(buf);
+        dropEl.textContent = 'Booting ' + file.name + '…';
+        await paint();
+        if (!bootPkg(buf)) { dropEl.textContent = 'Failed to boot ' + file.name; setNote('Boot failed: ' + file.name, true); }
       } else if (m8 === 'FUJITSU!' && buf.length === C78_LEN) {
         pendingM6m = buf;
-        if (pendingFirm) bootSplit(pendingM6m, pendingFirm);
-        else setNote('Loaded ' + file.name + ' · drop Firm.bin', true);
+        if (pendingFirm) {
+          dropEl.textContent = 'Booting…';
+          await paint();
+          if (!bootSplit(pendingM6m, pendingFirm)) { pendingM6m = pendingFirm = null; dropEl.textContent = 'Failed to boot firmware'; }
+        } else {
+          const msg = 'Loaded ' + file.name + ' · drop Firm.bin';
+          dropEl.textContent = msg; setNote(msg, true);
+        }
       } else if (m16 === 'SIGMA.CODSLRSD15' && buf.length >= M5_MIN_LEN) {
         pendingFirm = buf;
-        if (pendingM6m) bootSplit(pendingM6m, pendingFirm);
-        else setNote('Loaded ' + file.name + ' · drop C77/C78/C79FRM.bin', true);
+        if (pendingM6m) {
+          dropEl.textContent = 'Booting…';
+          await paint();
+          if (!bootSplit(pendingM6m, pendingFirm)) { pendingM6m = pendingFirm = null; dropEl.textContent = 'Failed to boot firmware'; }
+        } else {
+          const msg = 'Loaded ' + file.name + ' · drop C77/C78/C79FRM.bin';
+          dropEl.textContent = msg; setNote(msg, true);
+        }
       } else if (!ready) {
-        continue;
+        dropEl.textContent = 'Unrecognized file · drop DP1M/DP2M/DP3M .bin';
       } else if (m4 === 'D2ML') {
         const m = file.name.match(/([1-8])/);
         withBuf(buf, (ptr, len) => ex.cam_set_sd_lut(m ? Number(m[1]) : 1, ptr, len));
@@ -295,7 +359,7 @@
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if ((e.code === 'Slash' && e.shiftKey) || e.code === 'KeyH') {
-      e.preventDefault(); keysEl.classList.toggle('collapsed'); return;
+      e.preventDefault(); userToggledKeys = true; keysEl.classList.toggle('collapsed'); return;
     }
     if (!ready) return;
     if (e.code === 'KeyC') { e.preventDefault(); savePng(); return; }
@@ -337,32 +401,33 @@
   }
 
   async function boot() {
-    const { instance } = await WebAssembly.instantiateStreaming(fetch('dp2m_web.wasm'), {});
-    ex = instance.exports;
-    const q = new URLSearchParams(location.search);
-    const pkgUrl = q.get('pkg');
-    if (pkgUrl) {
-      const pkg = await fetchBytes(pkgUrl);
-      if (pkg) bootPkg(pkg);
-    } else {
-      const m6mParam = q.get('m6m');
-      const [m6m0, firm] = await Promise.all([
-        fetchBytes(m6mParam || 'C78FRM.bin'),
-        fetchBytes(q.get('firm') || 'Firm.bin'),
-      ]);
-      if (firm) {
-        let m6m = m6m0;
-        if (!m6m && !m6mParam) {
-          for (const alt of ['C77FRM.bin', 'C79FRM.bin']) { m6m = await fetchBytes(alt); if (m6m) break; }
+    ex = await wasmPromise;
+    if (autoLoad) {
+      if (pkgUrl) {
+        const pkg = await fetchBytes(pkgUrl);
+        if (pkg) bootPkg(pkg);
+      } else {
+        const [m6m0, firm] = await Promise.all([
+          fetchBytes(m6mParam || 'C78FRM.bin'),
+          fetchBytes(firmParam || 'Firm.bin'),
+        ]);
+        if (firm) {
+          let m6m = m6m0;
+          if (!m6m && !m6mParam) {
+            for (const alt of ['C77FRM.bin', 'C79FRM.bin']) { m6m = await fetchBytes(alt); if (m6m) break; }
+          }
+          if (m6m) bootSplit(m6m, firm);
         }
-        if (m6m) bootSplit(m6m, firm);
+      }
+      if (ready && isLocal) {
+        const [doom, wad] = await Promise.all([fetchBytes('DOOM.BIN'), fetchBytes('DOOM1.WAD')]);
+        if (doom) mountSdFile('DOOM.BIN', doom);
+        if (wad) mountSdFile('DOOM1.WAD', wad);
       }
     }
-    if (ready) {
-      const [doom, wad] = await Promise.all([fetchBytes('DOOM.BIN'), fetchBytes('DOOM1.WAD')]);
-      if (doom) mountSdFile('DOOM.BIN', doom);
-      if (wad) mountSdFile('DOOM1.WAD', wad);
-    } else {
+    if (!ready) {
+      document.body.classList.add('need-fw');
+      if (!userToggledKeys) keysEl.classList.add('collapsed');
       setNote('Drop or click: DP1M/DP2M/DP3M pkg or C7xFRM + Firm', true);
     }
 
@@ -390,7 +455,7 @@
     requestAnimationFrame(loop);
   }
 
-  boot().catch(console.error);
+  boot().catch((err) => { console.error(err); dropEl.textContent = 'Failed to load WebAssembly'; });
 })();
 </script>
 </body>

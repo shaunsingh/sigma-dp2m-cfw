@@ -42,6 +42,6 @@
        :grids (collect [_ g (ipairs dp2m.grids)] (values g.slug true))}
 
  :sd {:mount   "/Volumes/SIGMA DP2M"
-      :package true    ;; DP2MVxxx.bin, stock updater (shows version)
-      :firm    false   ;; loose Firm.bin / C78FRM.bin, debug updater
-      :c78     false}}
+      :package true    ;; DP1MVxxx / DP2MVxxx / DP3MVxxx.bin, stock updater (shows version)
+      :firm    false   ;; loose Firm.bin, M5 debug updater
+      :c78     false}} ;; loose C77FRM / C78FRM / C79FRM.bin, M6M debug updater

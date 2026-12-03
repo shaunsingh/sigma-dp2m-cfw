@@ -6,9 +6,10 @@
 <title>DP2M</title>
 <style>
   :root {
-    --bg: #000; --surface: #262626; --border: #393939;
+    --bg: #000; --blend: #131313; --surface: #262626; --border: #393939;
     --comment: #8d8d8d; --desc: #c6c6c6; --fg: #f2f4f8; --bright: #ffffff;
     --purple: #be95ff; --cyan: #3ddbd9; --pink: #ff7eb6;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -48,30 +49,30 @@
   #keys.collapsed .rows, #keys.collapsed .note { display: none; }
   #keys-hdr {
     display: flex; align-items: center; justify-content: space-between; gap: 14px;
-    padding: 6px 10px; cursor: pointer; color: var(--fg); font-size: 10px;
-    letter-spacing: 0.08em; text-transform: uppercase;
+    padding: 6px 10px; cursor: pointer; color: var(--fg); font-size: 11px; font-weight: 500;
   }
   #keys:not(.collapsed) #keys-hdr { border-bottom: 1px solid var(--border); }
   #keys-hdr kbd { color: var(--purple); }
   #keys-hdr:hover kbd { color: var(--pink); }
   #model {
     display: none; margin-left: 6px; padding: 0 4px; font-style: normal;
+    font-family: var(--mono); font-size: 10px; font-weight: 400;
     background: transparent; color: var(--cyan); border: 1px solid var(--border); border-radius: 0;
   }
   #model.on { display: inline-block; }
-  .dpad-wrap { display: grid; place-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  .dpad-wrap { display: grid; place-items: center; padding: 6px 10px; background: var(--blend); border-bottom: 1px solid var(--border); }
   .dpad { display: grid; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(3, 24px); gap: 2px; }
   .dpad button {
     all: unset; display: grid; place-items: center;
     border: 1px solid var(--border); border-radius: 0;
-    background: transparent; cursor: pointer; font: inherit; font-size: 11px;
+    background: var(--surface); cursor: pointer; font: inherit; font-size: 11px;
   }
   .qs-bar { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
   .qs-bar button {
     all: unset; display: grid; place-items: center; padding: 4px 0 5px;
     border-right: 1px solid var(--border); border-radius: 0;
     box-shadow: inset 0 -2px 0 var(--qs);
-    cursor: pointer; font: inherit; font-size: 10px; letter-spacing: 0.04em;
+    cursor: pointer; font: inherit; font-size: 10px;
   }
   .qs-bar button:last-child { border-right: 0; }
   .qs-bar button[data-qs="0"] { --qs: #00aefd; }
@@ -82,17 +83,23 @@
   .qs-bar button[data-qs="2"].active { --qs: #7fff00; }
   .qs-bar button:hover, .dpad button:hover { background: var(--border); }
   .qs-bar button:hover kbd, .dpad button:hover kbd { color: var(--pink); }
-  .rows { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; padding: 4px 0; }
+  .rows { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; padding: 4px 0; background: var(--blend); }
   .row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; padding: 2px 10px; }
   .row[data-code], .row[data-act] { cursor: pointer; }
   .row[data-code]:hover, .row[data-act]:hover { background: var(--border); }
   .row[data-code]:hover kbd, .row[data-act]:hover kbd { color: var(--pink); }
-  kbd { font: inherit; font-weight: 500; color: var(--bright); text-align: right; white-space: nowrap; }
+  kbd { font: inherit; font-family: var(--mono); font-weight: 400; color: var(--bright); text-align: right; white-space: nowrap; }
   .chips { display: inline-flex; justify-content: flex-end; gap: 3px; white-space: nowrap; }
   .chips kbd { cursor: pointer; padding: 0 2px; }
   .chips kbd.on { color: var(--cyan); background: var(--border); }
   .chips kbd:hover, .chips kbd.on:hover { color: var(--pink); background: var(--border); }
   .row span { color: var(--desc); }
+  #cam-sel {
+    display: none; width: 100%; border: 0; border-top: 1px solid var(--border); border-radius: 0;
+    padding: 5px 10px; background: var(--surface); color: var(--fg);
+    font: inherit; font-size: 10px; cursor: pointer; outline: none; color-scheme: dark;
+  }
+  #keys.cam-on:not(.collapsed) #cam-sel { display: block; }
   .note {
     padding: 6px 10px; border-top: 1px solid var(--border);
     color: var(--comment); font-size: 10px; cursor: pointer;
@@ -137,6 +144,7 @@
     <div class="row"><div class="chips"><kbd data-act="cam" id="btn-cam" title="Webcam (F; Shift+F switch)">F</kbd><kbd data-act="screen" id="btn-scr" title="Screen feed (G)">G</kbd></div><span id="feed-lbl">Webcam · Screen</span></div>
     <div class="row" data-act="png"><kbd>C</kbd><span>LCD PNG</span></div>
   </div>
+  <select id="cam-sel" aria-label="Camera"></select>
   <div id="note" class="note" title="Click or drop files">Drop/paste: image, video, LUT, DOOM, fw</div>
   <input id="pick" type="file" multiple hidden>
 </aside>
@@ -149,16 +157,22 @@
   const DEFAULT_NOTE = 'Drop/paste: image, video, LUT, DOOM, fw';
   const $ = (id) => document.getElementById(id);
   const canvas = $('lcd'), keysEl = $('keys'), modelEl = $('model'), noteEl = $('note'), pickEl = $('pick');
-  const dropEl = $('dropzone'), btnCam = $('btn-cam'), btnScr = $('btn-scr'), feedLbl = $('feed-lbl');
+  const dropEl = $('dropzone'), btnCam = $('btn-cam'), btnScr = $('btn-scr'), feedLbl = $('feed-lbl'), camSel = $('cam-sel');
   const qsBtns = Array.from(keysEl.querySelectorAll('[data-qs]'));
   const ctx = canvas.getContext('2d', { alpha: false });
   const imgData = ctx.createImageData(W, H);
 
   const offCanvas = Object.assign(document.createElement('canvas'), { width: W, height: LV_H });
   const octx = offCanvas.getContext('2d', { willReadFrequently: true });
-  const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true });
-  video.style.cssText = 'position:fixed;left:-9px;top:-9px;width:1px;height:1px;opacity:0;pointer-events:none';
+  const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, autoplay: true });
+  video.setAttribute('muted', ''); video.setAttribute('playsinline', ''); video.setAttribute('autoplay', '');
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
   document.body.appendChild(video);
+  video.onloadeddata = () => {
+    if (feedKind && ready && !ex.cam_in_playback() && video.videoWidth > 0 && video.videoHeight > 0) {
+      if (drawSourceToScene(video, video.videoWidth, video.videoHeight, feedMirror)) draw();
+    }
+  };
 
   const q = new URLSearchParams(location.search);
   const pkgUrl = q.get('pkg'), m6mParam = q.get('m6m'), firmParam = q.get('firm');
@@ -201,12 +215,30 @@
     feedLbl.textContent = { cam: 'Webcam (Live)', screen: 'Screen (Live)', video: 'Video (Live)' }[feedKind] || 'Webcam · Screen';
   }
 
+  async function refreshCamList() {
+    const md = navigator.mediaDevices;
+    if (feedKind !== 'cam' || !md || !md.enumerateDevices) { keysEl.classList.remove('cam-on'); return; }
+    try {
+      const cams = (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      camSel.textContent = '';
+      cams.forEach((d, i) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || ('Camera ' + (i + 1));
+        camSel.appendChild(opt);
+      });
+      if (feedDeviceId) camSel.value = feedDeviceId;
+      keysEl.classList.toggle('cam-on', feedKind === 'cam' && cams.length > 0);
+    } catch { keysEl.classList.remove('cam-on'); }
+  }
+
   function stopFeed() {
     feedReqId++;
     if (feedStream) { for (const t of feedStream.getTracks()) { t.onended = null; t.stop(); } feedStream = null; }
     video.pause(); video.srcObject = null;
     if (feedObjUrl) { URL.revokeObjectURL(feedObjUrl); feedObjUrl = null; video.removeAttribute('src'); video.load(); }
     feedKind = null; feedMirror = false; lastFeedTs = 0;
+    keysEl.classList.remove('cam-on');
     updateFeedUi();
   }
 
@@ -238,14 +270,19 @@
     video.loop = false; video.srcObject = stream;
     await video.play();
     updateFeedUi(); setNote(DEFAULT_NOTE);
+    if (kind === 'cam') refreshCamList();
+    else keysEl.classList.remove('cam-on');
   }
 
-  async function startWebcam(cycle = false) {
+  async function startWebcam(arg = false) {
     if (!ready) return;
-    if (!cycle && feedKind === 'cam') { stopFeed(); setNote(DEFAULT_NOTE); return; }
+    const explicit = typeof arg === 'string' && arg.length > 0;
+    const cycle = arg === true;
+    if (!explicit && !cycle && feedKind === 'cam') { stopFeed(); setNote(DEFAULT_NOTE); return; }
+    if (explicit && feedKind === 'cam' && arg === feedDeviceId) return;
     const md = navigator.mediaDevices;
     if (!md || !md.getUserMedia) { setNote('Webcam unavailable in this browser', true); return; }
-    let nextId = null;
+    let nextId = explicit ? arg : null;
     if (cycle && feedKind === 'cam' && md.enumerateDevices) {
       try {
         const cams = (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput');
@@ -257,9 +294,17 @@
     const req = ++feedReqId;
     const vc = nextId
       ? { deviceId: { exact: nextId }, width: { ideal: 640 }, height: { ideal: 424 } }
-      : { width: { ideal: 640 }, height: { ideal: 424 }, facingMode: { ideal: 'environment' } };
+      : (navigator.maxTouchPoints || 0) >= 2
+        ? { width: { ideal: 640 }, height: { ideal: 424 }, facingMode: { ideal: 'environment' } }
+        : { width: { ideal: 640 }, height: { ideal: 424 } };
     try {
-      const stream = await md.getUserMedia({ video: vc, audio: false });
+      let stream;
+      try { stream = await md.getUserMedia({ video: vc, audio: false }); }
+      catch (err) {
+        if (nextId && err && err.name === 'OverconstrainedError') {
+          stream = await md.getUserMedia({ video: { deviceId: { ideal: nextId } }, audio: false });
+        } else throw err;
+      }
       const track = stream.getVideoTracks()[0];
       const st = track && track.getSettings ? track.getSettings() : {};
       await attachStream(stream, req, 'cam', st.facingMode === 'user', st.deviceId || nextId || null);
@@ -337,7 +382,12 @@
     pickEl.value = '';
     if (ready) canvas.focus();
   });
+  camSel.addEventListener('change', () => { if (camSel.value) startWebcam(camSel.value); canvas.focus(); });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', () => { if (feedKind === 'cam') refreshCamList(); });
+  }
   keysEl.addEventListener('click', (e) => {
+    if (e.target.closest('select')) return;
     const el = e.target.closest('[data-qs], [data-code], [data-tilt], [data-act]');
     if (!el || !ready) return;
     e.stopPropagation();
@@ -460,6 +510,7 @@
 
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (document.activeElement && document.activeElement.tagName === 'SELECT') return;
     if ((e.code === 'Slash' && e.shiftKey) || e.code === 'KeyH') {
       e.preventDefault(); userToggledKeys = true; keysEl.classList.toggle('collapsed'); return;
     }
@@ -511,7 +562,7 @@
         const dt = Math.min(250, Math.max(0, Math.round(ts - lastTs)));
         if (dt > 0 && ex.cam_advance_ms(dt) > 0) dirty = true;
       }
-      if (feedKind && video.readyState >= 2 && ts - lastFeedTs >= 55 && !ex.cam_in_playback() && (sid === 0x15 || sid === 0x1A)) {
+      if (feedKind && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && ts - lastFeedTs >= 55 && !ex.cam_in_playback() && (sid === 0x15 || sid === 0x1A)) {
         lastFeedTs = ts;
         if (drawSourceToScene(video, video.videoWidth, video.videoHeight, feedMirror)) dirty = true;
       }

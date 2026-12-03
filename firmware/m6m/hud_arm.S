@@ -242,8 +242,7 @@ arm_fn hud_hist_accum
     .size hud_hist_accum, . - hud_hist_accum
 
 // void peaking_pair_slow(const uint8_t *r0, uint32_t *o0a, uint32_t on, uint32_t thresh)
-// compact 2-pass ARM evaluator placed in QSMENU (ARM-only caller -> +-32 MB bl range, zero veneers)
-// operates directly on raw BE words (zero unpack overhead; 248 B total)
+// fast paths: vertical edge (u==c==d==e), horizontal edge (const row), 2-pass general
 .macro pk_eval_hl gxa, gxb, yreg, boff, off
     ldrb    r5, [r0, #\boff]
     and     r12, \yreg, #0xFF00
@@ -272,26 +271,79 @@ arm_fn hud_hist_accum
     strhs   r2, [r4, #\off]
 .endm
 
+.macro pk_vpix_hi ga, gb, off
+    mov     r12, \ga, lsr #24
+    subs    r12, r12, \gb, lsr #24
+    rsbmi   r12, r12, #0
+    cmp     r12, r3
+    blo     1f
+    str     r2, [r1, #\off]
+    str     r2, [r4, #\off]
+    str     r2, [r5, #\off]
+    str     r2, [r9, #\off]
+1:
+.endm
+
+.macro pk_vpix_lo ga, gb, off
+    and     r12, \ga, #0xFF00
+    and     r10, \gb, #0xFF00
+    subs    r12, r12, r10
+    rsbmi   r12, r12, #0
+    cmp     r12, r3, lsl #8
+    blo     1f
+    str     r2, [r1, #\off]
+    str     r2, [r4, #\off]
+    str     r2, [r5, #\off]
+    str     r2, [r9, #\off]
+1:
+.endm
+
 arm_fn peaking_pair_slow
     stmfd   sp!, {r4-r11, lr}
     sub     r4, r0, #4
-    add     r4, r4, #0x500
-    ldmia   r4, {r6, r7, r8}        // row 1: r1[-4..+6]
-    add     r4, r4, #0x500
-    ldmia   r4, {r9, r10, r11}      // row 2: r2[-4..+6]
-    bl      .Lpps_4px               // Row A (y): gx=r6..r8, gy_other=r9..r11, r0=row0, r1=o0a
-    add     r0, r0, #0xF00          // row 3: r3
+    add     r5, r4, #0x500
+    ldmia   r5, {r6, r7, r8}        // row 1: c[-4..+6]
+    add     r5, r5, #0x500
+    ldmia   r5, {r9, r10, r11}      // row 2: d[-4..+6]
+    // vertical-edge fast path: if u == c == d == e, |gy| == 0 and Row A == Row B
+    cmp     r6, r9
+    cmpeq   r7, r10
+    cmpeq   r8, r11
+    bne     .Lpps_gen
+    ldmia   r4, {r9, r10, r11}      // row 0: u[-4..+6]
+    cmp     r6, r9
+    cmpeq   r7, r10
+    cmpeq   r8, r11
+    bne     .Lpps_fix_gen
+    add     r5, r5, #0x500
+    ldmia   r5, {r9, r10, r11}      // row 3: e[-4..+6]
+    cmp     r6, r9
+    cmpeq   r7, r10
+    cmpeq   r8, r11
+    bne     .Lpps_fix_gen
+    // unrolled 4-pixel vertical-edge writer (writes all 4 output rows, skips stores on miss)
+    add     r4, r1, #0x500
+    add     r5, r1, #0xA00
+    add     r9, r1, #0xF00
+    pk_vpix_hi r6, r7, 0
+    pk_vpix_lo r6, r7, 4
+    pk_vpix_hi r7, r8, 8
+    pk_vpix_lo r7, r8, 12
+    ldmfd   sp!, {r4-r11, pc}
+.Lpps_fix_gen:
+    mov     r9, r6                  // restore d == c
+    mov     r10, r7
+    mov     r11, r8
+.Lpps_gen:
+    bl      .Lpps_4px               // row a: gx=r6..r8 (c), gy_other=r9..r11 (d)
+    sub     r4, r0, #4
+    add     r5, r4, #0x500
+    ldmia   r5, {r9, r10, r11}      // row 1: c
+    add     r5, r5, #0x500
+    ldmia   r5, {r6, r7, r8}        // row 2: d
+    add     r0, r0, #0xF00          // row 3: e
     add     r1, r1, #0xA00          // o0b
-    mov     r4, r6
-    mov     r5, r7
-    mov     r12, r8
-    mov     r6, r9
-    mov     r7, r10
-    mov     r8, r11
-    mov     r9, r4
-    mov     r10, r5
-    mov     r11, r12
-    bl      .Lpps_4px               // Row B (y+2): gx=r2, gy_other=r1, r0=row3, r1=o0b
+    bl      .Lpps_4px               // row b
     ldmfd   sp!, {r4-r11, pc}
 .Lpps_4px:
     add     r4, r1, #0x500          // o0 + FB_W/2
@@ -302,42 +354,86 @@ arm_fn peaking_pair_slow
     bx      lr
     .size peaking_pair_slow, . - peaking_pair_slow
 
-// uint32_t peaking_scan_row_arm(const uint32_t *p, uint32_t c1, uint32_t d1, const uint32_t *state)
-// state[8] = { dv0a, dv0b, bias, smask, delta, on, thresh, o0_end }
-// dual-mode exact scanner:
-//   1. horizontally-constant 16-px fast-skip with writeback ldmia! (12.5 insns per 8-px block)
-//   2. tight carry-over 8-px SWAR Sobel filter rejecting |diff| <= (thresh - 1) / 2
+// uint32_t peaking_scan_row_arm(const uint32_t *r0, uint32_t *f0a, const uint32_t *state)
+// state[6] = { bias, smask_fast, smask_exact, on, thresh, delta }
+// handles left border (x=2,4) + 79x 8-px blocks (x=6..636) for Row A (y) and Row B (y+2)
 arm_fn peaking_scan_row_arm
-    mov     r12, #0                 // active flag -> saved at [sp, #40] after sub sp, #8
-    stmfd   sp!, {r4-r11, r12, lr}  // 40 B
-    sub     sp, sp, #8              // +0 state_tail, +4 pad (total 48 B -> 8B SP aligned!)
-    ldmia   r3!, {r4, r5, r7, r8, r9} // r4=dv0a, r5=dv0b, r7=bias, r8=smask, r9=delta
-    str     r3, [sp, #0]            // state_tail -> { on, thresh, o0_end }
-    mov     r3, r2                  // r3 = d1
-    mov     r2, r1                  // r2 = c1
-    mov     r1, #79                 // 79 blocks -> x = 6..636
-    mov     r6, #0xFF
-    orr     r6, r6, r6, lsl #16     // 0x00FF00FF
+    stmfd   sp!, {r4-r11, lr}       // 36 B
+    sub     sp, sp, #12             // +0 state, +4 o0_end, +8 active (total 48 B, 8B SP aligned)
+    mov     r12, #0
+    str     r2,  [sp, #0]           // state
+    str     r12, [sp, #8]           // active = 0
+    add     r12, r1, #0x500
+    sub     r12, r12, #4            // o0_end = f0a + 12 + 79 * 16 = f0a + 0x4FC
+    str     r12, [sp, #4]
+    ldmia   r2,  {r7, r8}           // r7 = bias, r8 = smask_fast
+    add     r5,  r0, #0x500         // &c[0]
+    add     r9,  r0, #0xA00         // &d[0]
+    mov     r6,  #0xFF
+    orr     r6,  r6, r6, lsl #16    // 0x00FF00FF
+    // left border x=2,4 for Row A and Row B + prime c1_b (r2), d1_b (r3), dv0 (r4)
+    ldmia   r0!, {r10, r11}         // u0_raw, u1_raw (r0 -> &u[2])
+    and     r10, r6, r10, lsr #8    // u0
+    and     r11, r6, r11, lsr #8    // u1
+    ldmia   r9!, {r3, r4}           // d0_raw, d1_raw (r9 -> &d[2])
+    and     r3,  r6, r3,  lsr #8    // d0
+    and     r4,  r6, r4,  lsr #8    // d1
+    add     r10, r10, r7            // u0 + b
+    sub     lr,  r10, r3            // row a gy_l0 = u0 - d0 + b
+    add     r11, r11, r7            // u1 + b
+    sub     r11, r11, r4            // dv0a = u1 - d1 + b
+    orr     lr,  lr,  r11
+    add     r3,  r3,  r7            // d0 + b
+    sub     r10, r3,  r4            // row b gx_l = d0 - d1 + b
+    orr     lr,  lr,  r10
+    add     r3,  r4,  r7            // r3 = d1_b = d1 + b
+    mov     r4,  r11                // r4 = dv0a
+    ldmia   r5!, {r10, r11}         // c0_raw, c1_raw (r5 -> &c[2])
+    and     r10, r6, r10, lsr #8    // c0
+    and     r11, r6, r11, lsr #8    // c1
+    add     r10, r10, r7            // c0 + b
+    sub     r12, r10, r11           // row a gx_l = c0 - c1 + b
+    orr     lr,  lr,  r12
+    ldr     r12, [r9, #0x4F8]       // e0_raw (&e[0] = r9 + 0x500 - 8)
+    and     r12, r6, r12, lsr #8    // e0
+    sub     r10, r10, r12           // row b gy_l0 = c0 - e0 + b
+    orr     lr,  lr,  r10
+    ldr     r12, [r9, #0x4FC]       // e1_raw (&e[1])
+    and     r12, r6, r12, lsr #8    // e1
+    add     r2,  r11, r7            // r2 = c1_b = c1 + b
+    sub     r12, r2,  r12           // dv0b = c1 - e1 + b
+    orr     lr,  lr,  r12
+    orr     r4,  r4,  r12           // r4 = dv0a | dv0b
+    tst     lr,  r8                 // all left-border diffs in [0, m/2 - 1]?
+    blne    .Lpk_left_slow
+    mov     r1,  #79                // 79 blocks -> x = 6..636
 .Lpk_try_const:
+    ldr     r10, [r0, #-4]          // u_ref
+    ldr     r12, [r0, #0]           // u[0]: fast-reject before saving regs
+    cmp     r12, r10
+    bne     .Lpk_blk
+.Lpk_try_const_eq:
     cmp     r1, #2
     blo     .Lpk_blk
-    ldr     r10, [r0, #-4]          // u_ref
-    ldr     r11, [r0, #0x4FC]       // c_ref (0x500 - 4)
+    ldr     r11, [r5, #-4]          // c_ref
+    ldr     r12, [r5, #0]           // c[0]: fast-reject before saving regs
+    cmp     r11, r12
+    bne     .Lpk_blk
     eor     r12, r10, r10, lsl #16
     eor     lr,  r11, r11, lsl #16
     orr     r12, r12, lr
     tst     r12, #0xFF000000
     bne     .Lpk_blk
-    stmfd   sp!, {r1, r2, r3, r4, r5} // +20 B -> state_tail at [sp, #20]
-    ldr     r2, [r0, #0x9FC]        // d_ref (0xA00 - 4)
-    ldr     r3, [r0, #0xEFC]        // e_ref (0xF00 - 4)
+    stmfd   sp!, {r1, r2, r3, r4}   // +16 B -> state at [sp, #16]
+    ldr     r2, [r9, #-4]           // d_ref
+    ldr     r3, [r9, #0x4FC]        // e_ref (0x500 - 4)
     eor     r12, r2, r2, lsl #16
     eor     lr,  r3, r3, lsl #16
     orr     r12, r12, lr
     tst     r12, #0xFF000000
     bne     .Lpk_const_abort
-    ldr     r8, [sp, #20]           // state_tail
-    ldr     r8, [r8, #4]            // thresh
+    ldr     r8, [sp, #16]           // state
+    ldr     r8, [r8, #16]           // thresh
     mov     r12, r10, lsr #24
     subs    r12, r12, r2, lsr #24
     rsbmi   r12, r12, #0
@@ -349,149 +445,262 @@ arm_fn peaking_scan_row_arm
     cmp     r12, r8
     bhs     .Lpk_const_abort
     mov     r4, r0
-    add     r5, r0, #0x500
-    add     r6, r0, #0xA00
-    add     r7, r0, #0xF00
+    mov     r6, r9                  // &d (r5 already = &c)
+    add     r7, r9, #0x500          // &e
+    sub     r1, r1, #2
 .Lpk_cloop:
     ldmia   r4!, {r8, r9, r12, lr}
     cmp     r8, r10
     cmpeq   r9, r10
     cmpeq   r12, r10
     cmpeq   lr, r10
-    bne     .Lpk_const_mismatch
-    ldmia   r5!, {r8, r9, r12, lr}
-    cmp     r8, r11
+    ldmiaeq r5!, {r8, r9, r12, lr}
+    cmpeq   r8, r11
     cmpeq   r9, r11
     cmpeq   r12, r11
     cmpeq   lr, r11
-    bne     .Lpk_const_mismatch
-    ldmia   r6!, {r8, r9, r12, lr}
-    cmp     r8, r2
+    ldmiaeq r6!, {r8, r9, r12, lr}
+    cmpeq   r8, r2
     cmpeq   r9, r2
     cmpeq   r12, r2
     cmpeq   lr, r2
-    bne     .Lpk_const_mismatch
-    ldmia   r7!, {r8, r9, r12, lr}
-    cmp     r8, r3
+    ldmiaeq r7!, {r8, r9, r12, lr}
+    cmpeq   r8, r3
     cmpeq   r9, r3
     cmpeq   r12, r3
     cmpeq   lr, r3
     bne     .Lpk_const_mismatch
     subs    r1, r1, #2
-    cmp     r1, #2
     bhs     .Lpk_cloop
+    add     r1, r1, #2
     mov     r0, r4
     b       .Lpk_const_recompute
 .Lpk_const_mismatch:
-    sub     r0, r4, #16             // r4 already auto-incremented by 16 on first ldmia!
+    add     r1, r1, #2
+    sub     r4, r4, #16
+    // try 1-block (8-px = 2-word) const tail
+    ldmia   r4, {r8, r9}
+    cmp     r8, r10
+    cmpeq   r9, r10
+    bne     .Lpk_const_chk0
+    add     r5, r4, #0x500
+    ldmia   r5, {r8, r9}
+    cmp     r8, r11
+    cmpeq   r9, r11
+    add     r6, r4, #0xA00
+    ldmiaeq r6, {r8, r9}
+    cmpeq   r8, r2
+    cmpeq   r9, r2
+    add     r7, r4, #0xF00
+    ldmiaeq r7, {r8, r9}
+    cmpeq   r8, r3
+    cmpeq   r9, r3
+    addeq   r4, r4, #8
+    subeq   r1, r1, #1
+.Lpk_const_chk0:
+    cmp     r4, r0
+    beq     .Lpk_const_abort_r6
+    mov     r0, r4
 .Lpk_const_recompute:
-    str     r1, [sp, #0]            // update rem
+    cmp     r1, #0
+    addeq   sp, sp, #16
+    beq     .Lpk_done
     mov     r6, #0xFF
     orr     r6, r6, r6, lsl #16
     and     r10, r6, r10, lsr #8    // u1
     and     r11, r6, r11, lsr #8    // c1
     and     r2,  r6, r2,  lsr #8    // d1
     and     r3,  r6, r3,  lsr #8    // e1
-    ldr     r12, [sp, #20]          // state_tail
-    ldr     r7, [r12, #-12]         // bias
-    ldr     r9, [r12, #-4]          // delta
-    add     r4, r10, r7
-    sub     r4, r4, r2              // dv0a
-    add     r12, r4, r9
-    orr     r4, r4, r12             // dv0a | (dv0a + delta)
-    add     r5, r11, r7
-    sub     r5, r5, r3              // dv0b
-    add     r12, r5, r9
-    orr     r5, r5, r12             // dv0b | (dv0b + delta)
-    str     r11, [sp, #4]           // c1
-    str     r2,  [sp, #8]           // d1
-    str     r4,  [sp, #12]          // dv0a
-    str     r5,  [sp, #16]          // dv0b
+    ldr     r12, [sp, #16]          // state
+    ldmia   r12, {r7, r8}           // bias, smask_fast
+    add     r10, r10, r7            // u1 + bias
+    sub     r4,  r10, r2            // raw dv0a = u1 - d1 + bias
+    add     r11, r11, r7            // c1 + bias
+    sub     r3,  r11, r3            // raw dv0b = c1 - e1 + bias
+    orr     r4,  r4,  r3            // merged dv0 = dv0a | dv0b
+    add     r3,  r2,  r7            // d1_b = d1 + bias
+    mov     r2,  r11                // c1_b = c1 + bias
+    add     r5,  r0,  #0x500        // restore lockstep &c
+    add     r9,  r0,  #0xA00        // restore lockstep &d
+    add     sp,  sp,  #16
+    b       .Lpk_blk
+.Lpk_const_abort_r6:
+    mov     r6, #0xFF
+    orr     r6, r6, r6, lsl #16
 .Lpk_const_abort:
-    ldr     r12, [sp, #20]          // state_tail
-    ldmdb   r12, {r7, r8, r9}       // restore bias, smask, delta
-    ldmfd   sp!, {r1, r2, r3, r4, r5}
-    cmp     r1, #0
-    beq     .Lpk_done
-.Lpk_blk:
-    ldr     r10, [r0, #0x500]
-    ldr     r11, [r0, #0x504]
-    and     r10, r6, r10, lsr #8    // c2
-    add     r12, r2, r7
-    and     r2, r6, r11, lsr #8     // c3 (new c1)
-    sub     lr, r12, r10            // c1 - c2 + bias
-    add     r12, lr, r9
-    orr     lr, lr, r12
-    add     r12, r10, r7
-    sub     r11, r12, r2            // c2 - c3 + bias
-    orr     lr, lr, r11
-    add     r11, r11, r9
-    orr     lr, lr, r11
-    ldr     r11, [r0, #0xF00]
-    orr     lr, lr, r5, lsl #16     // prev dv0b (already includes delta)
-    and     r11, r6, r11, lsr #8    // e2
-    sub     r12, r12, r11           // c2 - e2 + bias
-    orr     lr, lr, r12
-    add     r12, r12, r9
-    orr     lr, lr, r12
-    ldr     r11, [r0, #0xF04]
-    add     r12, r2, r7
-    and     r11, r6, r11, lsr #8    // e3
-    sub     r5, r12, r11            // c3 - e3 + bias
-    add     r12, r5, r9
-    orr     r5, r5, r12             // carried dv0b | (dv0b + delta)
-    orr     lr, lr, r5
-    ldr     r10, [r0, #0xA00]
-    ldr     r11, [r0, #0xA04]
-    and     r10, r6, r10, lsr #8    // d2
-    add     r12, r3, r7
-    and     r3, r6, r11, lsr #8     // d3 (new d1)
-    sub     r12, r12, r10           // d1 - d2 + bias
-    orr     lr, lr, r12
-    add     r12, r12, r9
-    orr     lr, lr, r12
-    add     r12, r10, r7
-    sub     r12, r12, r3            // d2 - d3 + bias
-    orr     lr, lr, r12
-    add     r12, r12, r9
-    orr     lr, lr, r12
-    ldmia   r0!, {r11, r12}
-    orr     lr, lr, r4, lsl #16     // prev dv0a (already includes delta)
-    and     r11, r6, r11, lsr #8    // u2
-    and     r12, r6, r12, lsr #8    // u3
-    add     r11, r11, r7
-    sub     r11, r11, r10           // u2 - d2 + bias
-    orr     lr, lr, r11
-    add     r11, r11, r9
-    orr     lr, lr, r11
-    add     r12, r12, r7
-    sub     r4, r12, r3             // u3 - d3 + bias
-    add     r12, r4, r9
-    orr     r4, r4, r12             // carried dv0a | (dv0a + delta)
-    orr     lr, lr, r4
-    tst     lr, r8
-    beq     .Lpk_skip
-    stmfd   sp!, {r0, r1, r2, r3}   // +16 B (total 64 B -> 8B SP aligned!)
-    ldr     r12, [sp, #16]          // state_tail
-    sub     r0, r0, #8
-    ldmia   r12, {r2, r3, r12}      // on, thresh, o0_end
-    sub     r1, r12, r1, lsl #4     // o0a = o0_end - n * 16
-    bl      peaking_pair_slow
-    ldmfd   sp!, {r0, r1, r2, r3}
-    str     r1, [sp, #40]           // mark row-pair active
-    subs    r1, r1, #1
-    bne     .Lpk_blk
-    b       .Lpk_done
+    ldr     r12, [sp, #16]          // state
+    ldmia   r12, {r7, r8}           // restore bias, smask_fast
+    add     r5,  r0,  #0x500        // restore &c
+    add     r9,  r0,  #0xA00        // restore &d
+    ldmfd   sp!, {r1, r2, r3, r4}
+    b       .Lpk_blk
+
 .Lpk_skip:
     subs    r1, r1, #1
     beq     .Lpk_done
-    cmp     r3, r10                 // d3 == d2 -> try re-entering 16-px const-row fast-skip
-    beq     .Lpk_try_const
+    ldr     r10, [r0, #0]           // u4_raw; r12 holds u3_raw == [r0, #-4]
+    cmp     r10, r12
+    beq     .Lpk_try_const_eq       // on match, r10 == u_ref
+.Lpk_blk:
+    // stage 1: 38-insn zero-delta SWAR pass with lockstep ldmia (r5=&c, r9=&d, r0=&u)
+    ldmia   r5!, {r10, r11}         // c2_raw, c3_raw (r5 += 8)
+    and     r10, r6, r10, lsr #8    // c2
+    sub     lr,  r2, r10            // row a gx01 = c1 - c2 + bias
+    and     r2,  r6, r11, lsr #8    // c3
+    add     r12, r10, r7            // c2 + bias
+    sub     r11, r12, r2            // row a gx23 = c2 - c3 + bias
+    orr     lr,  lr, r11
+    ldr     r11, [r9, #0x500]       // e2_raw
+    and     r11, r6, r11, lsr #8    // e2
+    sub     r12, r12, r11           // row b gy12 = c2 - e2 + bias
+    orr     lr,  lr, r12
+    orr     lr,  lr, r4, lsl #16    // | prev (dv0a | dv0b)
+    ldr     r11, [r9, #0x504]       // e3_raw
+    add     r2,  r2, r7             // new c1_b = c3 + bias
+    and     r11, r6, r11, lsr #8    // e3
+    sub     r4,  r2, r11            // new dv0b = c3 - e3 + bias
+    orr     lr,  lr, r4
+    ldmia   r9!, {r10, r11}         // d2_raw, d3_raw (r9 += 8)
+    and     r10, r6, r10, lsr #8    // d2
+    sub     r12, r3, r10            // row b gx01 = d1 - d2 + bias
+    and     r3,  r6, r11, lsr #8    // d3
+    orr     lr,  lr, r12
+    add     r12, r10, r7            // d2 + bias
+    sub     r11, r12, r3            // row b gx23 = d2 - d3 + bias
+    orr     lr,  lr, r11
+    ldmia   r0!, {r11, r12}         // u2_raw=r11, u3_raw=r12 (r0 += 8, keep u3_raw in r12)
+    and     r11, r6, r11, lsr #8    // u2
+    add     r11, r11, r7            // u2 + bias
+    sub     r11, r11, r10           // row a gy12 = u2 - d2 + bias
+    orr     lr,  lr, r11
+    and     r11, r6, r12, lsr #8    // u3
+    add     r11, r11, r7            // u3 + bias
+    sub     r11, r11, r3            // new dv0a = u3 - d3 + bias
+    add     r3,  r3, r7             // new d1_b = d3 + bias
+    orr     lr,  lr, r11
+    orr     r4,  r4, r11            // merged new dv0 = dv0a | dv0b
+    tst     lr,  r8                 // all 16 diffs in [0, m/2 - 1] => safe skip
+    beq     .Lpk_skip
+    ldr     r11, [sp, #0]           // state
+    ldr     r11, [r11, #8]          // smask_exact
+    tst     lr,  r11                // any diff < 0 or >= m => definite hit
+    bne     .Lpk_hit
+    // stage 2 (middle band [m/2, m - 1]): compact exact +delta verify
+    stmfd   sp!, {r1, r2, r3, r4, r5, r9} // +24 B -> state at [sp, #24]
+    ldr     r12, [sp, #24]
+    ldr     r8,  [r12, #20]         // delta
+    sub     r1,  r0, #12            // &u[-4]
+    add     r12, r1, #0x500         // row a: gx=c, gy=u-d
+    bl      .Lpk_s2_row             // returns r9 = exact Row A mask
+    mov     lr, r9
+    add     r12, r1, #0xA00         // row b: gx=d, gy=c-e
+    add     r1,  r1, #0x500         // gy_hi = c
+    bl      .Lpk_s2_row             // returns r9 = exact Row B mask
+    orr     lr,  lr, r9
+    ldr     r12, [sp, #24]
+    ldr     r8,  [r12, #4]          // restore smask_fast
+    ldr     r11, [r12, #8]          // smask_exact
+    ldmfd   sp!, {r1, r2, r3, r4, r5, r9}
+    tst     lr,  r11                // exact <= 2*b check
+    ldreq   r12, [r0, #-4]          // restore u3_raw for .Lpk_skip
+    beq     .Lpk_skip
+.Lpk_hit:
+    stmfd   sp!, {r0, r1, r2, r3}   // +16 B (total 64 B, 8B SP aligned)
+    ldr     r12, [sp, #16]          // state
+    sub     r0, r0, #8
+    ldr     r2, [r12, #12]          // on
+    ldr     r3, [r12, #16]          // thresh
+    ldr     r12, [sp, #20]          // o0_end
+    sub     r1, r12, r1, lsl #4     // o0a = o0_end - n * 16
+    bl      peaking_pair_slow
+    ldmfd   sp!, {r0, r1, r2, r3}
+    str     r1, [sp, #8]            // mark row-pair active
+    subs    r1, r1, #1
+    beq     .Lpk_done
+    ldr     r10, [r0, #-4]          // re-enter const skip right after border hit
+    ldr     r12, [r0, #0]
+    cmp     r10, r12
+    beq     .Lpk_try_const_eq
     b       .Lpk_blk
 .Lpk_done:
-    ldr     r0, [sp, #40]
-    add     sp, sp, #8
-    ldmfd   sp!, {r4-r11, r12, pc}
+    ldr     r0, [sp, #8]
+    add     sp, sp, #12
+    ldmfd   sp!, {r4-r11, pc}
+
+// helper: r12=&gx[-4], r1=&gy_hi[-4] (gy_lo = r1 + 0xA00), r6=0x00FF00FF, r7=bias, r8=delta -> r9
+.Lpk_s2_row:
+    ldmia   r12, {r2, r3, r4}       // gx1, gx2, gx3
+    and     r2, r6, r2, lsr #8
+    and     r3, r6, r3, lsr #8
+    and     r4, r6, r4, lsr #8
+    add     r2, r2, r7
+    sub     r5, r2, r3
+    add     r9, r5, r8
+    add     r3, r3, r7
+    sub     r5, r3, r4
+    add     r5, r5, r8
+    orr     r9, r9, r5
+    ldmia   r1, {r2, r3, r4}        // gy_hi1, gy_hi2, gy_hi3
+    and     r2, r6, r2, lsr #8
+    and     r3, r6, r3, lsr #8
+    and     r4, r6, r4, lsr #8
+    add     r12, r1, #0xA00
+    ldmia   r12, {r5, r10, r11}     // gy_lo1, gy_lo2, gy_lo3
+    and     r5,  r6, r5,  lsr #8
+    and     r10, r6, r10, lsr #8
+    and     r11, r6, r11, lsr #8
+    add     r2, r2, r7
+    sub     r2, r2, r5
+    add     r2, r2, r8
+    orr     r9, r9, r2, lsl #16
+    add     r3, r3, r7
+    sub     r3, r3, r10
+    add     r3, r3, r8
+    orr     r9, r9, r3
+    add     r4, r4, r7
+    sub     r4, r4, r11
+    add     r4, r4, r8
+    orr     r9, r9, r4
+    bx      lr
+
+// rare left-border exact eval (x=2,4 for Row A and Row B): r0=&u[2], r1=f0a
+.Lpk_left_slow:
+    stmfd   sp!, {r0-r9, lr}        // +44 B -> state at [sp, #44], active at [sp, #52]
+    ldr     r12, [sp, #44]          // state
+    ldr     r6, [r12, #12]          // on
+    ldr     r7, [r12, #16]          // thresh
+    sub     r2, r0, #8              // &u[0] (Row A ru)
+    mov     r8, #2                  // 2 rows: Row A, Row B
+.Lpk_ls_row:
+    add     r3, r2, #0x500          // rc
+    add     r4, r2, #0xA00          // rd
+    add     r9, r1, #0x500          // fo + FB_W/2
+    mov     r0, #0                  // byte offset 0 (x=2), then 2 (x=4)
+.Lpk_ls_px:
+    ldrb    r5,  [r3, r0]
+    add     r12, r0, #4
+    ldrb    r10, [r3, r12]
+    subs    r5,  r5, r10
+    rsbmi   r5,  r5, #0
+    add     r12, r0, #2
+    ldrb    r10, [r2, r12]
+    ldrb    r11, [r4, r12]
+    subs    r10, r10, r11
+    rsbmi   r10, r10, #0
+    add     r5,  r5, r10
+    cmp     r5,  r7
+    addhs   r12, r12, r12           // fo byte off: 2->4, 4->8
+    strhs   r6,  [r1, r12]
+    strhs   r6,  [r9, r12]
+    strhs   r8,  [sp, #52]          // active != 0
+    adds    r0,  r0, #2
+    cmp     r0,  #4
+    blo     .Lpk_ls_px
+    subs    r8,  r8, #1
+    ldmfdeq sp!, {r0-r9, pc}
+    mov     r2,  r3                 // row b: ru = rc (&c[0])
+    add     r1,  r1, #0xA00         // f0b
+    b       .Lpk_ls_row
     .size peaking_scan_row_arm, . - peaking_scan_row_arm
 
     .section .rodata.zebra_stripes, "a", %progbits

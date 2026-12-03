@@ -71,7 +71,7 @@ static struct box draw(const struct cls *c, const char *s, int32_t n, uint32_t p
     return scan_box(rows_of(px));
 }
 
-__attribute__((noinline, target("arm")))
+__attribute__((noinline, minsize))
 static void put(uint8_t *t, const struct cls *c, int32_t x, int32_t y, const uint8_t *src, uint32_t w, uint32_t h, uint32_t stride) {
     int32_t j0 = y < 0 ? -y : 0;
     int32_t j1 = (int32_t)h;
@@ -92,7 +92,7 @@ static void put(uint8_t *t, const struct cls *c, int32_t x, int32_t y, const uin
 }
 
 // MODE / widget tokens & mid-size text: strokes 1 px heavier; stock outline shapes: r = 1 plus, r = 2 5x5 without corners
-__attribute__((noinline, target("arm")))
+__attribute__((noinline, minsize))
 static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint32_t r, uint8_t *m, struct box ink) {
     uint32_t ix0 = ink.x0, iy0 = ink.y0, ix1 = ink.x1, iy1 = ink.y1;
     if (ix0 >= ix1 || iy0 >= iy1) return;
@@ -332,13 +332,11 @@ void boot_mark(uint32_t idx) {
         uint32_t on = mask & 1u;
         for (uint32_t r = 0; r < 22u; r++, y += 640u, o += 640u, a += 640u) {
             if (r < 16u && on) {
-                for (uint32_t c = 0; c < 20u; c++) {
-                    y[c] = 0xFFu;
-                    o[c] = osd;
-                    a[c] = argb;
-                }
+                memset(y, 0xFFu, 20u);
+                memset(o, osd, 20u);
+                for (uint32_t c = 0; c < 20u; c++) a[c] = argb;
             } else if (r >= 18u) {
-                for (uint32_t c = 0; c < 20u; c++) y[c] = 0x55u;
+                memset(y, 0x55u, 20u);
             }
         }
     }

@@ -1,5 +1,5 @@
 // ARM946E-S (ARMv5TE BE) freestanding runtime primitives:
-// 32-byte cache-line burst memset/memcpy, 4-bit clz uidivmod, and word-spliced shift_plane_right
+// 32-byte cache-line burst memset/memcpy, clz uidivmod, and word-spliced shift_plane_right
     .syntax unified
     .arm
 
@@ -63,23 +63,12 @@ memset:
     stmia   r3!, {r1, r4-r9, r12}
     subs    r2, r2, #32
     bhs     .Lms_32
-    tst     r2, #16
-    stmiane r3!, {r1, r4-r6}
-    tst     r2, #8
-    stmiane r3!, {r1, r4}
-    tst     r2, #4
-    strne   r1, [r3], #4
+    add     r2, r2, #32
     ldmfd   sp!, {r4-r9}
-    b       .Lms_tail21
 .Lms_words:
-    mov     r12, r1
-    tst     r2, #16
-    stmiane r3!, {r1, r12}
-    stmiane r3!, {r1, r12}
-    tst     r2, #8
-    stmiane r3!, {r1, r12}
-    tst     r2, #4
-    strne   r1, [r3], #4
+    subs    r2, r2, #4
+    strhs   r1, [r3], #4
+    bhs     .Lms_words
 .Lms_tail21:
     tst     r2, #2
     strhne  r1, [r3], #2
@@ -127,24 +116,13 @@ __aeabi_memcpy4:
     stmia   r3!, {r4-r10, r12}
     subs    r2, r2, #32
     bhs     .Lmc_32
-    tst     r2, #16
-    ldmiane r1!, {r4-r7}
-    stmiane r3!, {r4-r7}
-    tst     r2, #8
-    ldmiane r1!, {r4-r5}
-    stmiane r3!, {r4-r5}
-    tst     r2, #4
-    ldrne   r4, [r1], #4
-    strne   r4, [r3], #4
+    add     r2, r2, #32
     ldmfd   sp!, {r4-r10}
-    b       .Lmc_tail21
 .Lmc_words:
-    sub     r2, r2, #4
-.Lmc_w4:
-    ldr     r12, [r1], #4
-    str     r12, [r3], #4
     subs    r2, r2, #4
-    bhs     .Lmc_w4
+    ldrhs   r12, [r1], #4
+    strhs   r12, [r3], #4
+    bhs     .Lmc_words
 .Lmc_tail21:
     tst     r2, #2
     ldrhne  r12, [r1], #2
@@ -160,24 +138,6 @@ __aeabi_memcpy4:
     mov     r8, r12, lsl #3         // lsh = (src & 3) * 8
     rsb     r9, r8, #32             // rsh = 32 - lsh
     ldr     r4, [r1], #4
-    cmp     r2, #16
-    blo     .Lmc_u4
-    sub     r2, r2, #16
-.Lmc_u16:
-    ldmia   r1!, {r5, r6, r7, r12}
-    mov     r4, r4, lsl r8
-    orr     r4, r4, r5, lsr r9
-    mov     r5, r5, lsl r8
-    orr     r5, r5, r6, lsr r9
-    mov     r6, r6, lsl r8
-    orr     r6, r6, r7, lsr r9
-    mov     r7, r7, lsl r8
-    orr     r7, r7, r12, lsr r9
-    stmia   r3!, {r4, r5, r6, r7}
-    mov     r4, r12
-    subs    r2, r2, #16
-    bhs     .Lmc_u16
-    add     r2, r2, #16
 .Lmc_u4:
     subs    r2, r2, #4
     blo     .Lmc_udone
@@ -216,27 +176,7 @@ __aeabi_uidiv:
     sub     r3, r2, r3              // sh = clz(d) - clz(n) in 0..31
     mov     r1, r1, lsl r3          // aligned divisor, guaranteed no overflow
     mov     r2, #0
-    subs    r3, r3, #3
-    blt     .Ldiv_tail
-.Ldiv_4:
-    cmp     r0, r1
-    subhs   r0, r0, r1
-    adc     r2, r2, r2
-    cmp     r0, r1, lsr #1
-    subhs   r0, r0, r1, lsr #1
-    adc     r2, r2, r2
-    cmp     r0, r1, lsr #2
-    subhs   r0, r0, r1, lsr #2
-    adc     r2, r2, r2
-    cmp     r0, r1, lsr #3
-    subhs   r0, r0, r1, lsr #3
-    adc     r2, r2, r2
-    mov     r1, r1, lsr #4
-    subs    r3, r3, #4
-    bge     .Ldiv_4
-.Ldiv_tail:
-    adds    r3, r3, #4              // remaining bits in 0..3
-    beq     .Ldiv_done
+    add     r3, r3, #1
 .Ldiv_1:
     cmp     r0, r1
     subhs   r0, r0, r1
@@ -288,18 +228,7 @@ arm_fn shift_plane_right, .lv_text.shift_plane_right
     subne   r6, r6, #2
     ands    r12, r4, #3
     bne     .Lspr_unaligned
-    // aligned backwards: 32-byte L1 cache-line bursts then 4-byte words
-    cmp     r6, #32
-    blo     .Lspr_a4
-    stmfd   sp!, {r0-r3}
-    sub     r6, r6, #32
-.Lspr_a32:
-    ldmdb   r4!, {r0-r3, r7-r9, lr}
-    stmdb   r5!, {r0-r3, r7-r9, lr}
-    subs    r6, r6, #32
-    bhs     .Lspr_a32
-    add     r6, r6, #32
-    ldmfd   sp!, {r0-r3}
+    // aligned backwards 4-byte words
 .Lspr_a4:
     subs    r6, r6, #4
     blo     .Lspr_a4_done

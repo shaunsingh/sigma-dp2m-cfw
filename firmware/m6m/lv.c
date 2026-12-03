@@ -264,15 +264,14 @@ void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
     if (lv_boot_state != 3u) return;
     uint32_t packed = packed_cm(orig_cm), no_mcas = neg_no_paper(orig_cm), str = lv_effect_str();
     const struct lv_look *l = look_of(packed);
+    int32_t cb = 0, cr = 0, do_tint = 0;
     if (orig_cm == 1u && str) {
-        int32_t alpha = (int32_t)effect_alpha_q8[str];
-        int32_t cb = clamp_i32((-20 * alpha + 128) >> 8, -127, 127);
-        int32_t cr = clamp_i32((20 * alpha + 128) >> 8, -127, 127);
-        uint8_t cfg[8] = { 0, 1, 0, 0, 0, 0, (uint8_t)(int8_t)cb, (uint8_t)(int8_t)cr };
-        stock_b2y_set_mono(cfg);
+        cb = -20; cr = 20; do_tint = 1;
     } else if (l && (l->flags & LV_TINT)) {
         const int8_t *t = dp2m_bw_tint[l->aux];
-        int32_t cb = t[0], cr = t[1];
+        cb = t[0]; cr = t[1]; do_tint = 1;
+    }
+    if (do_tint) {
         if (str) {
             int32_t alpha = (int32_t)effect_alpha_q8[str];
             cb = clamp_i32((cb * alpha + 128) >> 8, -127, 127);
@@ -348,13 +347,16 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     const struct lv_look *l = look_of(packed);
     const int16_t *cmcm_src = 0;
     uint32_t is_mono_cmcm = 0u;
+    uint32_t is_stock = 0u;
     if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
         if (str && cm >= 4u && cm <= 8u) {
             cmcm_src = stock_cmcm_q10[cm - 4u];
-        } else {
+        } else if (lv_mode == 7u) {
             cmcm_cache.mat_key = 0u;
             stock_lv_cmcm(lv_mode, cm);
             return;
+        } else {
+            is_stock = 1u;
         }
     } else if (l->flags & LV_CMCM) {
         cmcm_src = l->cmcm;
@@ -363,9 +365,11 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     }
 
     uint32_t cache_ok = (gamma.boot_magic == LV_BOOT_MAGIC);
-    uint32_t mkey = 0x80000000u | ((lv_mode & 0x7FFFu) << 16) | (packed << 8) | str;
+    uint32_t mkey = is_stock
+        ? (0x40000000u | (((cm - 1u < 8u) ? cm : 3u) << 8))
+        : (0x80000000u | ((lv_mode & 0x7FFFu) << 16) | (packed << 8) | str);
     uint16_t m[14];
-    if (!cmcm_src) {
+    if (!cmcm_src && !is_stock) {
         if (cache_ok && cmcm_cache.mat_key == mkey) return;
         if (str) {
             int32_t alpha = (int32_t)effect_alpha_q8[str];
@@ -391,19 +395,26 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
                 diff |= (uint32_t)(cc[k] ^ cmcm_cache.raw_cc[k]);
             if (!diff) return;
         }
-        if (str) {
-            uint32_t bkey = 0x80000000u | (packed << 8) | str;
-            if (!cache_ok || cmcm_cache.bcm_key != bkey) {
-                blend_cmcm_q10(cmcm_src, cmcm_cache.bcm, str, is_mono_cmcm);
-                if (cache_ok) cmcm_cache.bcm_key = bkey;
+        if (is_stock) {
+            cmcm_cache.mat_key = 0u;
+            stock_lv_cmcm(lv_mode, cm);
+        } else {
+            if (str) {
+                uint32_t bkey = 0x80000000u | (packed << 8) | str;
+                if (!cache_ok || cmcm_cache.bcm_key != bkey) {
+                    blend_cmcm_q10(cmcm_src, cmcm_cache.bcm, str, is_mono_cmcm);
+                    if (cache_ok) cmcm_cache.bcm_key = bkey;
+                }
+                cmcm_src = cmcm_cache.bcm;
             }
-            cmcm_src = cmcm_cache.bcm;
+            lv_cmcm_mul_arm(cmcm_src, cc, m);
         }
-        lv_cmcm_mul_arm(cmcm_src, cc, m);
         if (cache_ok) memcpy(cmcm_cache.raw_cc, cc, sizeof cmcm_cache.raw_cc);
     }
-    m[9] = 0x004D; m[10] = 0x0096; m[11] = 0x001D; m[12] = 2u << 8; m[13] = 0;
-    stock_b2y_set_mat(m);
+    if (!is_stock) {
+        m[9] = 0x004D; m[10] = 0x0096; m[11] = 0x001D; m[12] = 2u << 8; m[13] = 0;
+        stock_b2y_set_mat(m);
+    }
     if (cache_ok) cmcm_cache.mat_key = mkey;
 }
 HOOK_CALL(M_LV_CMCM_SITE, lv_cmcm_hook, M_LV_CMCM_OLD);

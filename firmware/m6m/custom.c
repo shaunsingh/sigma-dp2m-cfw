@@ -95,7 +95,7 @@ static APPLET_TEXT void qs_ext_sanitize(void) {
     }
 }
 
-static void cs_reset(void) {
+static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
     memcpy(cs.slot[0], (const void *)ROM_CUR, SLOT_SZ);

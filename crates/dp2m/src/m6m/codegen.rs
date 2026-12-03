@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use dp2m_emu::stock::{
-    MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_FILL, MENU_FILM_PAGE, MENU_GRAIN,
-    MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS,
-    MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
+    MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META, MENU_FILL, MENU_FILM_PAGE,
+    MENU_GRAIN, MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL,
+    MENU_PEAKSENS, MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
 };
 
 use crate::catalog::{
@@ -27,7 +27,9 @@ const SID0: u32 = 672;
 const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
 const SID_ISO50: u32 = 53;
+const SID_DATE_TIME: u32 = 361;
 const SID_GRID: u32 = 399;
+const SID_VIDEO_MODE: u32 = 443;
 const SID_IMAGER_TEMP: u32 = 463;
 const SID_SCREENSHOT_AEL: u32 = 507;
 const SID_SHUTTER_COUNT: u32 = 508;
@@ -266,6 +268,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_peaksens = st.add("Peaking Level");
     let t_zebralvl = st.add("Zebra Level");
     setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
+    setting(MENU_EXIF_META, "exif_meta", &[SID_ON, SID_OFF]);
+    let t_exif_meta = st.add("Extended EXIF");
     let t_cm_effect = st.add("Color Effect");
     let eff_rows: Vec<Row> = [
         ("-1.0", 10u32), ("-0.8", 9), ("-0.6", 8), ("-0.4", 7), ("-0.2", 6), ("$0.0", 0),
@@ -302,8 +306,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_PAPER, paper_title),
             Row::page(MENU_ENGINE, t_engine),
             Row::page(MENU_GRAIN, t_grain),
-            Row::page(MENU_HALATION, t_halation),
             Row::page(MENU_DIFFUSION, t_diffusion),
+            Row::page(MENU_HALATION, t_halation),
             Row::page(MENU_FILL, t_fill),
         ],
     ));
@@ -421,12 +425,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             (si, si)
         }
     };
-    // QS copies mirror their base menus with tile/strip label icons; ui.c materializes them in RAM
+    // qs copies mirror their base menus with tile/strip label icons; ui.c materializes them in RAM
     let mut qs_copy_descs: Vec<(u32, u32)> = Vec::new();
     let mut qs_copy_icons: Vec<(u32, u32)> = Vec::new();
     let mut qs_copy_max_rows: usize = 0;
     for (id, _, rows) in &menus {
-        let is_paper_cls = (*id >= MENU_PAPER_CLS0) && (*id <= MENU_PAPER_CLS0 + 4);
+        let is_paper_cls = (MENU_PAPER_CLS0..=MENU_PAPER_CLS0 + 4).contains(id);
         if !(qs_items.iter().any(|q| q.0 == *id) || is_paper_cls) {
             continue;
         }
@@ -476,19 +480,36 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let mut shoot_p2_rows = vec![cm_row];
     shoot_p2_rows.extend(shoot_p2_stock.into_iter().filter(|w| w[0] != 0x09).map(Row::stock));
     menus.push((0x0F, ".data.menu", shoot_p2_rows));
-    menus.push((0x10, ".data.menu", page(sm.shoot_p3, u32::MAX, &[Row::page(MENU_SAVED_CROP, t_saved_crop)])?));
+    let mut shoot_p3_rows: Vec<Row> = stock_rows(s3, sm.shoot_p3, 1)?.into_iter().map(Row::stock).collect();
+    let grid_idx = shoot_p3_rows
+        .iter()
+        .position(|r| r.w[0] == spec.menu_grid)
+        .ok_or("missing Grid Segment Display row in Shoot P3")?;
+    shoot_p3_rows.insert(grid_idx + 1, Row::page(MENU_SAVED_CROP, t_saved_crop));
+    menus.push((0x10, ".data.menu", shoot_p3_rows));
     menus.push((0x11, ".data.menu", page(sm.shoot_p4, 0x23, &[Row::page(MENU_PEAKCOL, t_peak)])?));
     menus.push((
         0x14,
         ".data.menu",
         page(sm.setup_p1, u32::MAX, &[Row::page(MENU_ZEBRALVL, t_zebralvl), Row::page(MENU_PEAKSENS, t_peaksens)])?,
     ));
-    menus.push((0x15, ".qsmenu.menu", page(sm.setup_p2, u32::MAX, &[ael_btn_row])?));
-    menus.push((0x16, ".data.menu", page(sm.setup_p3, u32::MAX, &[Row::page(MENU_QUARTZ_DATE, t_qdate)])?));
+    menus.push((0x15, ".qsmenu.menu", page(sm.setup_p2, u32::MAX, &[Row::page(MENU_EXIF_META, t_exif_meta)])?));
+    let mut setup_p3_rows: Vec<Row> = stock_rows(s3, sm.setup_p3, 1)?.into_iter().map(Row::stock).collect();
+    let vid_idx = setup_p3_rows
+        .iter()
+        .position(|r| (r.w[3] >> 16) == SID_VIDEO_MODE)
+        .ok_or("missing Video Mode row in Setup P3")?;
+    setup_p3_rows[vid_idx] = Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP);
+    let dt_idx = setup_p3_rows
+        .iter()
+        .position(|r| (r.w[3] >> 16) == SID_DATE_TIME)
+        .ok_or("missing Date / Time row in Setup P3")?;
+    setup_p3_rows.insert(dt_idx + 1, Row::page(MENU_QUARTZ_DATE, t_qdate));
+    menus.push((0x16, ".data.menu", setup_p3_rows));
     let doom_entry = cfg.m6m.doom;
     let mut setup_p4_add = vec![
-        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
         Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
+        ael_btn_row,
         Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
     ];
     if doom_entry {
@@ -556,6 +577,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FILL", MENU_FILL),
         ("MENU_SAVED_CROP", MENU_SAVED_CROP),
         ("MENU_CM_EFFECT", MENU_CM_EFFECT),
+        ("MENU_EXIF_META", MENU_EXIF_META),
         ("MENU_DIFFUSION", MENU_DIFFUSION),
         ("MENU_QUARTZ_DATE", MENU_QUARTZ_DATE),
         ("MENU_QS_COPY", MENU_QS_COPY),
@@ -601,7 +623,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "none"] {
+    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "exif_meta", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -753,6 +775,7 @@ fn nv_get(nv: &str) -> &'static str {
         "zebralvl" => "nv_get_zebralvl",
         "saved_crop" => "nv_get_saved_crop",
         "cm_effect" => "nv_get_cm_effect",
+        "exif_meta" => "nv_get_exif_meta",
         "none" => "nv_get_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -776,6 +799,7 @@ fn nv_set(nv: &str) -> &'static str {
         "zebralvl" => "nv_set_zebralvl",
         "saved_crop" => "nv_set_saved_crop",
         "cm_effect" => "nv_set_cm_effect",
+        "exif_meta" => "nv_set_exif_meta",
         "none" => "nv_set_none",
         other => panic!("unknown NV setting: {other}"),
     }

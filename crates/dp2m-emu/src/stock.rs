@@ -34,6 +34,7 @@ pub const MENU_PEAKSENS: u32 = 0x128;
 pub const MENU_ZEBRALVL: u32 = 0x129;
 pub const MENU_SAVED_CROP: u32 = 0x12A;
 pub const MENU_CM_EFFECT: u32 = 0x12B;
+pub const MENU_EXIF_META: u32 = 0x12C;
 pub const MENU_DIFFUSION: u32 = 0x12D;
 pub const MENU_QUARTZ_DATE: u32 = 0x12E;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
@@ -318,10 +319,6 @@ pub struct StockMap {
     pub app1_srgb_site: u32,
     pub app1_argb_site: u32,
     pub save1_pad32_site: u32,
-    pub exif_srgb_fn: u32,
-    pub exif_argb_fn: u32,
-    pub ser_srgb_fn: u32,
-    pub ser_argb_fn: u32,
     pub pad_align_fn: u32,
     pub file_write_fn: u32,
     pub exif_meta_base: u32,
@@ -933,10 +930,6 @@ pub static DP1M: StockMap = StockMap {
     app1_srgb_site: 0xA014_93BE,
     app1_argb_site: 0xA014_9442,
     save1_pad32_site: 0xA014_2108,
-    exif_srgb_fn: 0xA014_9394,
-    exif_argb_fn: 0xA014_941A,
-    ser_srgb_fn: 0xA014_1CFC,
-    ser_argb_fn: 0xA014_1EB0,
     pad_align_fn: 0xA011_2308,
     file_write_fn: 0xA011_21F0,
     exif_meta_base: 0xA07F_6B6C,
@@ -1350,10 +1343,6 @@ pub static DP2M: StockMap = StockMap {
     app1_srgb_site: 0xA014_91A6,
     app1_argb_site: 0xA014_922A,
     save1_pad32_site: 0xA014_1EF0,
-    exif_srgb_fn: 0xA014_917C,
-    exif_argb_fn: 0xA014_9202,
-    ser_srgb_fn: 0xA014_1AE4,
-    ser_argb_fn: 0xA014_1C98,
     pad_align_fn: 0xA011_20F0,
     file_write_fn: 0xA011_1FD8,
     exif_meta_base: 0xA07F_641C,
@@ -1767,10 +1756,6 @@ pub static DP3M: StockMap = StockMap {
     app1_srgb_site: 0xA014_96C6,
     app1_argb_site: 0xA014_974A,
     save1_pad32_site: 0xA014_2410,
-    exif_srgb_fn: 0xA014_969C,
-    exif_argb_fn: 0xA014_9722,
-    ser_srgb_fn: 0xA014_2004,
-    ser_argb_fn: 0xA014_21B8,
     pad_align_fn: 0xA011_2610,
     file_write_fn: 0xA011_24F8,
     exif_meta_base: 0xA07F_6F4C,

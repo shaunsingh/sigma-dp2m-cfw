@@ -254,10 +254,11 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert_eq!(cap_dt.tag59, "DuoTone");
             cam.press(Key::Play);
 
-            // Reorganized menus on DP1M & DP3M: Shoot P2 row 0 (Color Mode), Film row 4 (Highlight Diffusion), Setup P2 row 5 (AEL Button Settings)
-            cam.set_color_mode(3); // Standard
-            cam.cpu_mut().w8(s.nv_block + 0x13, 0); // NV_EXTRA_FX = 0
-            cam.press(Key::Menu); // remembers page 4 (Shoot P4)
+            // reorganized menus on DP1M & DP3M: Shoot P2 row 0 (Color Mode), Film row 3 (Highlight Diffusion), Setup P2 row 5 (Extended EXIF)
+            cam.set_color_mode(3);
+            cam.cpu_mut().w8(s.nv_block + 0x12, 0);
+            cam.cpu_mut().w8(s.nv_block + 0x13, 0);
+            cam.press(Key::Menu);
             for _ in 0..3 {
                 cam.press(Key::DialLeft); // page 1 = Shoot P2
             }
@@ -268,23 +269,26 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert_eq!(cam.color_mode(), 4, "{} Shoot P2 row 0 must select Color Mode", model.name());
 
             cam.press(Key::DialRight); // page 2 = Film
-            for _ in 0..5 {
-                cam.press(Key::Down); // row 4 = Highlight Diffusion (under Halation)
+            for _ in 0..4 {
+                cam.press(Key::Down); // row 3 = Highlight Diffusion (above Halation)
             }
             cam.press(Key::Right);
             cam.press(Key::Down);
             cam.press(Key::Down); // 1/4 (2)
             cam.press(Key::Ok);
-            assert_eq!(cam.cpu().r8(s.nv_block + 0x13) & 3, 2, "{} Film row 4 must set Highlight Diffusion", model.name());
+            assert_eq!(cam.cpu().r8(s.nv_block + 0x13) & 3, 2, "{} Film row 3 must set Highlight Diffusion", model.name());
 
             for _ in 0..6 {
                 cam.press(Key::DialRight); // page 8 = Setup P2
             }
             for _ in 0..6 {
-                cam.press(Key::Down); // row 5 = AEL Button Settings
+                cam.press(Key::Down); // row 5 = Extended EXIF
             }
             cam.press(Key::Right);
-            assert_eq!(cam.screen_id(), 0x1B, "{} Setup P2 row 5 (AEL Button Settings) must open submenu", model.name());
+            cam.press(Key::Down); // Off (1)
+            cam.press(Key::Ok);
+            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Setup P2 row 5 must toggle Extended EXIF Off", model.name());
+            cam.cpu_mut().w8(s.nv_block + 0x12, 0);
             while cam.screen_id() != 0x15 {
                 cam.press(Key::Menu);
             }

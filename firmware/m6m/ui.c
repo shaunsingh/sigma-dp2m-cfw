@@ -80,7 +80,7 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
 }
 
 // sync exif PixelX/YDimension (job+0x1C/+0x1E) from m5's encoded jpeg sof0 (x3f bypasses these)
-static __attribute__((section(".exif_text"))) void sync_exif_dims(uint8_t *job) {
+static EXIF_TEXT void sync_exif_dims(uint8_t *job) {
     if (!job) return;
     const uint8_t *buf = *(const uint8_t *const *)job;
     uint32_t len = *(const uint32_t *)(job + 4);
@@ -112,7 +112,7 @@ static __attribute__((section(".exif_text"))) void sync_exif_dims(uint8_t *job) 
     }
 }
 
-__attribute__((section(".exif_text"))) int32_t jpg_save1_hook(uint8_t *job) {
+EXIF_TEXT int32_t jpg_save1_hook(uint8_t *job) {
     sync_exif_dims(job);
     uint32_t mode = exif_prepare(job, 1u);
     int32_t rc = stock_jpg_save1(job);
@@ -120,7 +120,7 @@ __attribute__((section(".exif_text"))) int32_t jpg_save1_hook(uint8_t *job) {
     return rc;
 }
 
-__attribute__((section(".exif_text"))) int32_t jpg_save2_hook(uint8_t *job) {
+EXIF_TEXT int32_t jpg_save2_hook(uint8_t *job) {
     sync_exif_dims(job);
     uint32_t mode = exif_prepare(job, 0u);
     int32_t rc = stock_jpg_save2(job);
@@ -245,7 +245,7 @@ HOOK_CALL(M_PB_HIRES2_SITE, pb_hires_resize, M_PB_RESIZE_OLD);
 // as both buffers are static templates; no stock name prefixes "Film", so stock reads 0
 static const char film_tag[] = "Film ";
 
-__attribute__((section(".exif_text"))) void mn_film(uint32_t cm, char *tag3d, char *tag59) {
+EXIF_TEXT void mn_film(uint32_t cm, char *tag3d, char *tag59) {
     uint32_t f = cm - FILM_MODE0, tens = (f * 205u) >> 11; /* f / 10 for f < 1029 */
     memset(tag3d, 0, 11);
     memset(tag59, 0, 16);
@@ -283,6 +283,7 @@ NV_SETTING(peaksens, NV_PEAKSENS, 3u, (void)0)
 NV_SETTING(zebralvl, NV_ZEBRALVL, 3u, (void)0)
 NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
+NV_SETTING(exif_meta, NV_EXIF_META, 1u, (void)0)
 
 #define APPLET_TEXT __attribute__((section(".applet.text")))
 #define QS_TEXT __attribute__((section(".qs_text")))
@@ -423,7 +424,7 @@ static LV_TEXT const struct menu_row *qs_slot_table(uint32_t k) {
     return qs_slots_ram[k];
 }
 
-static __attribute__((section(".exif_text"), noinline)) const struct menu_row *qs_copy_table(uint32_t id) {
+static EXIF_NOINL const struct menu_row *qs_copy_table(uint32_t id) {
     if (qs_copy_magic != QS_COPY_MAGIC) {
         qs_copy_ready = 0u;
         qs_copy_magic = QS_COPY_MAGIC;

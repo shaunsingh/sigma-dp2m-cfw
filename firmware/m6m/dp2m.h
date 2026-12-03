@@ -161,7 +161,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_RESERVED_12     (M_NV_BLOCK + 0x12u) /* reserved (FX05 slot 11 compat; unused) */
+#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* 0 = On, 1 = Off */
 #define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=0 */
 #define NV_EXTRA_FX_MAX    0x13u
 #define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
@@ -308,6 +308,9 @@ uint32_t app_get_ms(void);
 void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);
+#define EXIF_TEXT  __attribute__((section(".exif_text")))
+#define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
+
 void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx);
 uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail);
 void exif_restore(uint32_t mode);

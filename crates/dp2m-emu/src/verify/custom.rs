@@ -171,11 +171,11 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&pat(0x60, 4));
     cs_test.extend_from_slice(&FX_MAGIC.to_be_bytes());
     let fx_slots: [[u8; FX_N]; 5] = [
-        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 5, 0x05],
+        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 1, 0x05],
         [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2, 0, 0x0A],
-        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 3, 0x0F],
-        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 6, 0x13],
-        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 2, 0x02],
+        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 1, 0x0F],
+        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 1, 0x13],
+        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 0, 0x02],
     ];
     let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3, 1, 0x09];
     for s in &fx_slots {
@@ -412,7 +412,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.check(seq().is_empty() && m.rd(s.nv_cur, SZ) == p_set, "F1->F1 is a no-op");
 
     // Film FX per-slot save / switch / backup-restore / boot-reload / modified indicator
-    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 4, 0x0D];
+    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 1, 0x0D];
     fx_wr(&mut m, &p_fx);
     m.w8(s.nv_expo, 3);
     m.w8(s.expo_shadow, 3);

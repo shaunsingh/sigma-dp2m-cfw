@@ -186,7 +186,7 @@
     canvas.focus();
   });
   keysEl.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-qs], kbd[data-code], kbd[data-tilt], button[data-code], .row[data-code], .row[data-act]');
+    const el = e.target.closest('[data-qs], [data-code], [data-tilt], [data-act]');
     if (!el || !ready) return;
     e.stopPropagation();
     if (el.dataset.qs !== undefined) jumpQs(Number(el.dataset.qs));
@@ -240,11 +240,7 @@
     return withBuf(nb, (np, nl) => withBuf(bytes, (dp, dl) => ex.cam_mount_sd_file(np, nl, dp, dl)));
   }
 
-  function ascii(buf, n) {
-    let s = '';
-    for (let i = 0; i < n && i < buf.length; i++) s += String.fromCharCode(buf[i]);
-    return s;
-  }
+  const ascii = (buf, n) => String.fromCharCode(...buf.subarray(0, n));
 
   async function loadImageFile(file) {
     const bmp = await createImageBitmap(file);

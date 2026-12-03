@@ -371,9 +371,10 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         shoot_p2_ids.first() == Some(&0x09) && shoot_p2_ids.len() == 6 && !shoot_p2_ids.contains(&0x23),
         "Shoot P2 (0x0F) puts Color Mode (0x09) at row 0 with 6 stock rows and no AEL Button Settings",
     );
+    let shoot_p3_ids = page_ids(&mut m, 0x10)?;
     r.check(
-        page_ids(&mut m, 0x10)?.contains(&s.menu_grid) && page_ids(&mut m, 0x10)?.contains(&0x12A),
-        "Shoot P3 (0x10) has Grid Segment Display and Match LV Mask (0x12A)",
+        shoot_p3_ids.windows(2).any(|w| w == [s.menu_grid, stock::MENU_SAVED_CROP]),
+        "Shoot P3 (0x10) puts Match LV Mask (0x12A) directly below Grid Segment Display",
     );
     r.check(
         page_ids(&mut m, 0x11)?.contains(&s.menu_shoot_p4_focus) && page_ids(&mut m, 0x11)?.contains(&0x124),
@@ -390,22 +391,29 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             stock::MENU_PAPER,
             stock::MENU_ENGINE,
             stock::MENU_GRAIN,
-            stock::MENU_HALATION,
             stock::MENU_DIFFUSION,
+            stock::MENU_HALATION,
             stock::MENU_FILL,
         ],
-        "Film menu has [Paper, Engine, Grain, Halation, Highlight Diffusion, Fill]",
+        "Film menu has [Paper, Engine, Grain, Highlight Diffusion, Halation, Fill]",
     );
     let setup_p2_ids = page_ids(&mut m, 0x15)?;
     r.check(
-        setup_p2_ids.last() == Some(&0x23)
+        setup_p2_ids.last() == Some(&stock::MENU_EXIF_META)
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has AEL Button Settings (0x23) at row 5",
+        "Setup P2 (0x15) has Extended EXIF (0x12C) at row 5",
     );
+    let setup_p3_tbl = m.menu_table(0x16)?;
+    let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
+    let setup_p3_ids: Vec<u32> = setup_p3_rows.iter().map(|r| r.id()).collect();
     r.check(
-        page_ids(&mut m, 0x16)?.contains(&stock::MENU_QUARTZ_DATE),
-        "Setup P3 (0x16) has Quartz Date (0x12E)",
+        setup_p3_ids.len() == 6
+            && setup_p3_ids[0] == s.menu_imager_temp
+            && setup_p3_rows[3].sid() == 361
+            && setup_p3_ids[4] == stock::MENU_QUARTZ_DATE
+            && !setup_p3_rows.iter().any(|row| row.sid() == 443),
+        "Setup P3 (0x16) puts Imager Temp at row 0 (no Video Mode) and Quartz Date directly below Date / Time",
     );
     let eff_tbl = m.menu_table(stock::MENU_CM_EFFECT)?;
     let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(|row| row.value()).collect();
@@ -415,9 +423,13 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Color Effect (0x12B) rows map -5..0..+5 to NVRAM [10..6, 0, 1..5]",
     );
     let p4_ids = page_ids(&mut m, 0x17)?;
+    let has_doom_ok = !b.syms.contains_key("doom_open") || p4_ids.contains(&0x114);
     r.check(
-        p4_ids.contains(&s.menu_imager_temp) && p4_ids.contains(&s.menu_shutter_count) && p4_ids.contains(&s.menu_screenshot_ael),
-        "Setup P4 (0x17) exposes Imager Temp, Shutter Count, and AEL Screenshot",
+        !p4_ids.contains(&s.menu_imager_temp)
+            && p4_ids.contains(&s.menu_shutter_count)
+            && p4_ids.windows(2).any(|w| w == [0x23, s.menu_screenshot_ael])
+            && has_doom_ok,
+        "Setup P4 (0x17) has Shutter Count, AEL Button Settings (0x23) above AEL Screenshot, and DOOM",
     );
 
     for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {
@@ -433,8 +445,14 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
             let got_tbl = m.menu_table(row.value())?;
-            let exp = if row.value() == (paper | qs) { m.menu_table(paper0 | qs)? } else { got_tbl };
-            if got_tbl == 0 || got_slot != got_tbl || got_tbl != exp {
+            let tbl_ok = if row.value() == (paper | qs) {
+                got_tbl == m.menu_table(paper0 | qs)?
+            } else if let Some(&va) = gmap.get(&row.value()) {
+                got_tbl == va
+            } else {
+                qs_mids.contains(&row.value())
+            };
+            if got_tbl == 0 || got_slot != got_tbl || !tbl_ok {
                 ok = false;
             }
         }
@@ -1341,7 +1359,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     let sp = STACK.1 - 0x200;
     let eb = s.exif_base;
 
-    // snapshot exact stock EXIF template fields so we verify 100% restore after every save
+    // snapshot stock EXIF template fields to verify full restore after every save
     let stock_srgb_e = m.rd(eb + OFF_SRGB_DESC_E, 12);
     let stock_argb_e = m.rd(eb + OFF_ARGB_DESC_E, 12);
     let stock_uc_e = m.rd(eb + OFF_UC_E, 12);
@@ -1350,7 +1368,20 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     let stock_uc_b = m.rd(eb + OFF_UC_B, 44);
     let stock_fill = m.rd(eb + OFF_MN_FILL, 8);
 
-    // captured per-save state observed inside stubbed stock_jpg_save1 / stock_jpg_save2
+    let template_restored = |m: &Machine| {
+        m.rd(eb + OFF_SRGB_DESC_E, 12) == stock_srgb_e
+            && m.rd(eb + OFF_ARGB_DESC_E, 12) == stock_argb_e
+            && m.rd(eb + OFF_UC_E, 12) == stock_uc_e
+            && m.rd(eb + OFF_SRGB_DESC_B, 32) == stock_srgb_b
+            && m.rd(eb + OFF_ARGB_DESC_B, 32) == stock_argb_b
+            && m.rd(eb + OFF_UC_B, 44) == stock_uc_b
+            && m.rd(eb + OFF_MN_FILL, 8) == stock_fill
+    };
+    let cstr = |buf: &[u8]| {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..end]).into_owned()
+    };
+
     #[derive(Default, Clone)]
     struct SaveObs {
         srgb_cnt: u32,
@@ -1368,19 +1399,30 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         tail_bytes: Vec<u8>,
         padded_end: u32,
     }
+    let read_obs = move |rd32: &dyn Fn(u32) -> u32, rd: &dyn Fn(u32, u32) -> Vec<u8>| SaveObs {
+        srgb_cnt: rd32(eb + OFF_SRGB_DESC_E + 4),
+        srgb_off: rd32(eb + OFF_SRGB_DESC_E + 8),
+        argb_cnt: rd32(eb + OFF_ARGB_DESC_E + 4),
+        argb_off: rd32(eb + OFF_ARGB_DESC_E + 8),
+        uc_cnt: rd32(eb + OFF_UC_E + 4),
+        uc_off: rd32(eb + OFF_UC_E + 8),
+        srgb_buf: rd(eb + OFF_SRGB_DESC_B, 32),
+        argb_buf: rd(eb + OFF_ARGB_DESC_B, 32),
+        uc_buf: rd(eb + OFF_UC_B, 44),
+        fill_num: rd32(eb + OFF_MN_FILL) as i32,
+        fill_den: rd32(eb + OFF_MN_FILL + 4) as i32,
+        ..SaveObs::default()
+    };
+
     let obs: Rc<RefCell<SaveObs>> = Rc::new(RefCell::new(SaveObs::default()));
     let tail_rc: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     let end_rc: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
 
-    // stub stock_file_write & stock_pad_align so save1_pad32_hook runs real ARM946E-S code
+    // stub file_write & pad_align so save1_pad32_hook runs real ARM946E-S code
     let tw = tail_rc.clone();
     m.stub_on(s.file_write_fn, move |cpu| {
         let (buf, len, wptr) = (cpu.r[1], cpu.r[2], cpu.r[3]);
-        let mut bytes = Vec::with_capacity(len as usize);
-        for i in 0..len {
-            bytes.push(cpu.r8(buf + i));
-        }
-        tw.borrow_mut().extend_from_slice(&bytes);
+        tw.borrow_mut().extend((0..len).map(|i| cpu.r8(buf + i)));
         if wptr != 0 {
             cpu.w32(wptr, len);
         }
@@ -1390,41 +1432,17 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     m.stub_on(s.pad_align_fn, move |cpu| {
         let (cur_pos, align) = (cpu.r[1], cpu.r[2]);
         let rem = cur_pos % align;
-        let final_pos = if rem == 0 { cur_pos } else { cur_pos + align - rem };
-        *pe.borrow_mut() = final_pos;
+        *pe.borrow_mut() = if rem == 0 { cur_pos } else { cur_pos + align - rem };
         Some(0)
     });
 
-    // snapshot helper invoked by stubbed stock_jpg_save1 / stock_jpg_save2
-    let snap_template = |cpu: &mut crate::arm9::Cpu, eb: u32| -> SaveObs {
-        let rd = |c: &crate::arm9::Cpu, va: u32, n: u32| (0..n).map(|i| c.r8(va + i)).collect::<Vec<_>>();
-        SaveObs {
-            srgb_cnt: cpu.r32(eb + OFF_SRGB_DESC_E + 4),
-            srgb_off: cpu.r32(eb + OFF_SRGB_DESC_E + 8),
-            argb_cnt: cpu.r32(eb + OFF_ARGB_DESC_E + 4),
-            argb_off: cpu.r32(eb + OFF_ARGB_DESC_E + 8),
-            uc_cnt: cpu.r32(eb + OFF_UC_E + 4),
-            uc_off: cpu.r32(eb + OFF_UC_E + 8),
-            srgb_buf: rd(cpu, eb + OFF_SRGB_DESC_B, 32),
-            argb_buf: rd(cpu, eb + OFF_ARGB_DESC_B, 32),
-            uc_buf: rd(cpu, eb + OFF_UC_B, 44),
-            fill_num: cpu.r32(eb + OFF_MN_FILL) as i32,
-            fill_den: cpu.r32(eb + OFF_MN_FILL + 4) as i32,
-            app1_len: 0,
-            tail_bytes: Vec::new(),
-            padded_end: 0,
-        }
-    };
-
-    // stub stock_jpg_save1 to capture live template state (we invoke app1_len_hook & save1_pad32_hook right inside)
-    let o1 = obs.clone();
-    m.stub_on(s.jpg_save1_fn, move |cpu| {
-        *o1.borrow_mut() = snap_template(cpu, eb);
-        Some(0)
-    });
+    m.stub_on(s.jpg_save1_fn, |_| Some(0));
     let o2 = obs.clone();
     m.stub_on(s.jpg_save2_fn, move |cpu| {
-        *o2.borrow_mut() = snap_template(cpu, eb);
+        *o2.borrow_mut() = read_obs(
+            &|va| cpu.r32(va),
+            &|va, n| (0..n).map(|i| cpu.r8(va + i)).collect(),
+        );
         Some(0)
     });
 
@@ -1444,7 +1462,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     let exif_prep = b.sym("exif_prepare");
     let exif_rest = b.sym("exif_restore");
 
-    // helper: run full save1 sequence (sync_exif_dims + exif_prepare + app1_len_hook + save1_pad32_hook + exif_restore)
+    // run full save1 sequence: hook wrapper restore check, then direct prepare/hooks/restore to inspect APP1
     let run_save1 = |m: &mut Machine, cm: u32, w: u16, h: u16, thumb: u32, prev_ptr: u32, prev_len: u32, ts: &[u8; 8]| -> Result<(u32, SaveObs), String> {
         let jdata = make_sof0_jpg(w, h);
         m.wr(job, &[0u8; 0xE0]);
@@ -1459,39 +1477,15 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         m.wr(job + 0x66, ts);
         m.w8(job + 0xA6, cm as u8);
 
-        // 1. Run real jpg_save1_hook via jpg_save1_site (verifies sync_exif_dims + prepare + restore)
         m.run_slice(s.jpg_save1_site, s.jpg_save1_site + 4, 200_000, sp, &[(0, job)])?;
-        let restored = m.rd(eb + OFF_SRGB_DESC_E, 12) == stock_srgb_e
-            && m.rd(eb + OFF_ARGB_DESC_E, 12) == stock_argb_e
-            && m.rd(eb + OFF_UC_E, 12) == stock_uc_e
-            && m.rd(eb + OFF_SRGB_DESC_B, 32) == stock_srgb_b
-            && m.rd(eb + OFF_ARGB_DESC_B, 32) == stock_argb_b
-            && m.rd(eb + OFF_UC_B, 44) == stock_uc_b
-            && m.rd(eb + OFF_MN_FILL, 8) == stock_fill;
-        if !restored {
+        if !template_restored(m) {
             return Err("exif_restore failed to restore template bytes".into());
         }
 
-        // 2. Now run prepare -> app1_len_hook -> save1_pad32_hook -> restore directly to inspect APP1 bytes
         m.w16(job + 0x1C, w);
         m.w16(job + 0x1E, h);
         let mode = m.call(exif_prep, &[job, 1])?;
-        let mut snap = SaveObs {
-            srgb_cnt: m.u32(eb + OFF_SRGB_DESC_E + 4),
-            srgb_off: m.u32(eb + OFF_SRGB_DESC_E + 8),
-            argb_cnt: m.u32(eb + OFF_ARGB_DESC_E + 4),
-            argb_off: m.u32(eb + OFF_ARGB_DESC_E + 8),
-            uc_cnt: m.u32(eb + OFF_UC_E + 4),
-            uc_off: m.u32(eb + OFF_UC_E + 8),
-            srgb_buf: m.rd(eb + OFF_SRGB_DESC_B, 32),
-            argb_buf: m.rd(eb + OFF_ARGB_DESC_B, 32),
-            uc_buf: m.rd(eb + OFF_UC_B, 44),
-            fill_num: m.u32(eb + OFF_MN_FILL) as i32,
-            fill_den: m.u32(eb + OFF_MN_FILL + 4) as i32,
-            app1_len: 0,
-            tail_bytes: Vec::new(),
-            padded_end: 0,
-        };
+        let mut snap = read_obs(&|va| m.u32(va), &|va, n| m.rd(va, n as usize));
         let raw_end = if prev_ptr != 0 && prev_len != 0 {
             0x1378 + ((thumb + 3) & !3) + prev_len
         } else {
@@ -1510,7 +1504,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         Ok((mode, snap))
     };
 
-    // helper: parse tail-of-APP1 layout as an independent TIFF reader
+    // parse tail-of-APP1 layout as an independent TIFF reader
     let parse_tail = |raw_end: u32, snap: &SaveObs| -> Result<(String, String), String> {
         if snap.padded_end != 2 + snap.app1_len as u32 {
             return Err(format!("APP1_len mismatch: padded_end={} vs 2+app1_len={}", snap.padded_end, 2 + snap.app1_len as u32));
@@ -1545,18 +1539,18 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         Ok((desc, uc))
     };
 
-    // 1. Pure stock bypass: cm=0 Standard, all custom FX = 0, full-frame 3:2
+    // pure stock bypass: cm=0 Standard, all custom FX = 0, full-frame 3:2
     let (mode, st) = run_save1(&mut m, 0, 4704, 3136, 0x2400, 0xA200_0000, 0x4000, &[0; 8])?;
     r.check(
         mode == 0 && st.tail_bytes.is_empty() && st.fill_num == 0 && st.fill_den == 10 && st.srgb_cnt == 32 && st.uc_cnt == 44,
         "EXIF: pure stock shot bypasses patching (stock template, X3FillLight=0, zero tail bytes)",
     );
 
-    // 2. Stock color mode (Vivid=4) + custom FX (Grain Low + HDF 1/4 + Fill +0.5 + 21:9 crop)
+    // stock color mode (Vivid=4) + custom FX (odd thumb_len, prev_len == 0 -> pad0 = 1)
     m.w8(addrs["grain"], 2);
     m.w8(addrs["fill"], 1);
-    m.w8(s.nv_block + 0x13, 2); // HDF 1/4
-    let raw2 = 0x1378 + 0x2401; // odd thumb_len, prev_len == 0 -> tests pad0 = 1
+    m.w8(s.nv_block + 0x13, 2);
+    let raw2 = 0x1378 + 0x2401;
     let (mode2, st2) = run_save1(&mut m, 4, 4704, 2016, 0x2401, 0, 0, &[1, 2, 3, 4, 5, 6, 7, 8])?;
     let (d2, u2) = parse_tail(raw2, &st2)?;
     r.check(
@@ -1564,18 +1558,18 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         format!("EXIF: stock cm + custom FX (odd thumb, prev=0): '{d2}', X3FillLight=5/10"),
     );
 
-    // 3. Worst-case all-10-settings color negative film (odd thumb + odd prev -> pad0=1, 3D Spectral, Eff -1.0, Fill -0.5, Date, 16:9)
+    // all 10 settings on color negative film (odd thumb + odd prev -> pad0 = 1)
     let neg_f = b.catalog.films.iter().find(|f| f.paper_cls == 1).ok_or("no color neg film")?;
     let neg_name = &b.catalog.strings[(neg_f.cm - FILM_MODE0) as usize];
     m.load_nv_defaults();
-    m.w8(addrs["color_paper"], 8); // 8th color paper
+    m.w8(addrs["color_paper"], 8);
     m.w8(addrs["engine"], 1);
-    m.w8(addrs["cm_effect"], 10); // -1.0
-    m.w8(addrs["grain"], 4); // High
-    m.w8(addrs["halation"], 4); // High
-    m.w8(addrs["fill"], 3); // -0.5
-    m.w8(s.nv_block + 0x13, 3 | (2 << 2)); // HDF 1/2 + QuartzDate YYYY MM DD
-    let raw3 = 0x1378 + ((0x2401 + 3) & !3) + 0x3501; // odd prev_len -> raw_end odd -> pad0=1
+    m.w8(addrs["cm_effect"], 10);
+    m.w8(addrs["grain"], 4);
+    m.w8(addrs["halation"], 4);
+    m.w8(addrs["fill"], 3);
+    m.w8(s.nv_block + 0x13, 3 | (2 << 2));
+    let raw3 = 0x1378 + ((0x2401 + 3) & !3) + 0x3501;
     let (mode3, st3) = run_save1(&mut m, neg_f.cm, 4704, 2640, 0x2401, 0xA200_0000, 0x3501, &[9; 8])?;
     let (d3, u3) = parse_tail(raw3, &st3)?;
     let p8_name = &b.catalog.strings[(b.cat("EXIF_STR_COLOR_PAPER0") + 7) as usize];
@@ -1586,37 +1580,35 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         format!("EXIF: all 10 settings tail-of-APP1 ({} chars, odd prev): exact match + X3FillLight=-5/10", d3.len()),
     );
 
-    // 4. Raw Negative suppresses Engine + Quartz Date; Flat Scan shows Flat Scan + no Engine
-    m.w8(addrs["color_paper"], 10); // Raw Negative
+    // raw negative suppresses engine + quartz date; flat scan omits engine only
+    m.w8(addrs["color_paper"], 10);
     let raw4 = 0x1378 + 0x2400;
     let (_, st4) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[4; 8])?;
     let (d4, _) = parse_tail(raw4, &st4)?;
     let exp4 = format!("{neg_name} | Raw Negative | Eff -1.0 | Grain High | Halo High | HDF 1/2 | Fill -0.5");
     r.eq(d4, exp4, "EXIF: Raw Negative shows 'Raw Negative' and suppresses Engine & Quartz Date");
 
-    m.w8(addrs["color_paper"], 9); // Flat Scan
+    m.w8(addrs["color_paper"], 9);
     let (_, st4b) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[5; 8])?;
     let (d4b, _) = parse_tail(raw4, &st4b)?;
     let exp4b = format!("{neg_name} | Flat Scan | Eff -1.0 | Grain High | Halo High | HDF 1/2 | Fill -0.5 | Date {qd2_name}");
     r.eq(d4b, exp4b.clone(), "EXIF: Flat Scan shows 'Flat Scan', suppresses Engine, keeps Quartz Date");
 
-    // 5. Near-0xFFFF overflow guard falls back cleanly to inline 31B/36B buffers with zero tail bytes
+    // near-0xFFFF APP1 guard falls back to inline 31B/36B buffers with zero tail bytes
     let (mode5, st5) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0xEC00, 0, 0, &[6; 8])?;
-    let d5_inl = String::from_utf8_lossy(&st5.srgb_buf[..st5.srgb_buf.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
-    let u5_inl = String::from_utf8_lossy(&st5.uc_buf[8..8 + st5.uc_buf[8..].iter().position(|&c| c == 0).unwrap_or(36)]).into_owned();
     r.check(
         mode5 == 2
             && st5.tail_bytes.is_empty()
             && st5.srgb_cnt == 32
             && st5.uc_cnt == 44
             && st5.argb_buf == st5.srgb_buf
-            && d5_inl == exp4b[..exp4b.len().min(31)]
+            && cstr(&st5.srgb_buf) == exp4b[..exp4b.len().min(31)]
             && &st5.uc_buf[..8] == b"ASCII\0\0\0"
-            && u5_inl == exp4b[..exp4b.len().min(36)],
+            && cstr(&st5.uc_buf[8..]) == exp4b[..exp4b.len().min(36)],
         "EXIF: near-0xFFFF APP1 falls back cleanly to inline 31B/36B buffers and restores",
     );
 
-    // 6. jpg_save2_hook (inline-only path) writes inline buffers + X3FillLight and restores cleanly
+    // jpg_save2_hook (inline-only path) writes inline buffers + X3FillLight and restores
     m.wr(job, &[0u8; 0xE0]);
     m.w32(job, jpg_buf);
     m.w32(job + 4, 32);
@@ -1625,17 +1617,15 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     m.w8(job + 0xA6, neg_f.cm as u8);
     m.run_slice(s.jpg_save2_site, s.jpg_save2_site + 4, 200_000, sp, &[(0, job)])?;
     let o2v = obs.borrow().clone();
-    let d6_inl = String::from_utf8_lossy(&o2v.srgb_buf[..o2v.srgb_buf.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
-    let restored6 = m.rd(eb + OFF_SRGB_DESC_B, 32) == stock_srgb_b
-        && m.rd(eb + OFF_ARGB_DESC_B, 32) == stock_argb_b
-        && m.rd(eb + OFF_UC_B, 44) == stock_uc_b
-        && m.rd(eb + OFF_MN_FILL, 8) == stock_fill;
     r.check(
-        o2v.argb_buf == o2v.srgb_buf && d6_inl == exp4b[..exp4b.len().min(31)] && o2v.fill_num == -5 && restored6,
+        o2v.argb_buf == o2v.srgb_buf
+            && cstr(&o2v.srgb_buf) == exp4b[..exp4b.len().min(31)]
+            && o2v.fill_num == -5
+            && template_restored(&m),
         "EXIF: jpg_save2_hook writes inline description + X3FillLight and restores template",
     );
 
-    // 7. Burst dev_ring timestamp lookup: capture shot 1, change NVRAM for shot 2, then save shot 1
+    // burst dev_ring lookup: capture shot 1, mutate NVRAM for shot 2, then save shot 1
     let f1 = &b.catalog.films[0];
     let f2 = &b.catalog.films[1];
     let ts1: [u8; 8] = [0x20, 0x26, 0x04, 0x19, 0x12, 0x34, 0x56, 0x01];
@@ -1652,16 +1642,14 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         Ok(())
     };
     m.load_nv_defaults();
-    m.w8(addrs["grain"], 4); // Shot 1: Grain High, Fill +1.0
+    m.w8(addrs["grain"], 4);
     m.w8(addrs["fill"], 2);
     run_ipc(&mut m, f1.cm, &ts1)?;
 
-    // User changes settings before shot 1 finishes JPEG save
     m.load_nv_defaults();
-    m.w8(addrs["halation"], 2); // Shot 2: Halo Low, Fill 0
+    m.w8(addrs["halation"], 2);
     run_ipc(&mut m, f2.cm, &ts2)?;
 
-    // Now save shot 1 while NVRAM holds shot 2's settings!
     let (_, st7) = run_save1(&mut m, f1.cm, 4704, 3136, 0x2400, 0, 0, &ts1)?;
     let (d7, _) = parse_tail(raw4, &st7)?;
     let f1_name = &b.catalog.strings[(f1.cm - FILM_MODE0) as usize];
@@ -1670,7 +1658,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         format!("EXIF: burst dev_ring preserves shot 1 settings ('{d7}', X3FillLight=10/10) after NVRAM changed"),
     );
 
-    // 8. 709 Look (PACKED_FP0 + 2) has no 3D LUT in M5 -> omits HW / 3D Spectral engine suffix
+    // 709 Look (PACKED_FP0 + 2) has no 3D LUT in M5 -> omits HW / 3D Spectral suffix
     let fp709 = b.catalog.films.iter().find(|f| f.packed == b.cat("PACKED_FP0") + 2).ok_or("no 709 Look film")?;
     m.load_nv_defaults();
     m.w8(addrs["engine"], 1);
@@ -1682,7 +1670,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         format!("EXIF: 709 Look omits engine label even with engine=1 ('{d8}')"),
     );
 
-    // 9. Stock Standard (cm=0) + nonzero NV_CM_EFFECT keeps pure stock bypass (M5 ignores cm_effect)
+    // stock Standard (cm=0) + nonzero cm_effect keeps pure stock bypass
     m.load_nv_defaults();
     m.w8(addrs["cm_effect"], 5);
     let (mode9, st9) = run_save1(&mut m, 0, 4704, 3136, 0x2400, 0, 0, &[10; 8])?;
@@ -1691,7 +1679,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         "EXIF: stock Standard with nonzero cm_effect keeps pure stock bypass",
     );
 
-    // 10. save1_pad32_hook rejects mismatched cur_pos with -1 instead of writing misaligned APP1
+    // save1_pad32_hook fails closed (-1) on mismatched cur_pos
     m.load_nv_defaults();
     m.w8(addrs["fill"], 1);
     m.wr(job, &[0u8; 0xE0]);
@@ -1706,6 +1694,31 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     r.check(
         mode10 == 1 && bad_rc == -1 && tail_rc.borrow().is_empty(),
         "EXIF: save1_pad32_hook fails closed (-1) on cur_pos != g_exif_raw_end",
+    );
+
+    // Extended EXIF toggle (NV_EXIF_META @ +0x12): defaults On (0), Off (1) bypasses all extended EXIF
+    let get_em = b.sym("nv_get_exif_meta");
+    let set_em = b.sym("nv_set_exif_meta");
+    m.load_nv_defaults();
+    let em_def = m.call(get_em, &[])?;
+    m.w8(addrs["grain"], 4);
+    m.w8(addrs["fill"], 2);
+    m.call(set_em, &[1])?;
+    let (mode_off, st_off) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[11; 8])?;
+    m.call(set_em, &[0])?;
+    let (mode_on, st_on) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[12; 8])?;
+    let (d_on, _) = parse_tail(raw4, &st_on)?;
+    r.check(
+        em_def == 0
+            && mode_off == 0
+            && st_off.tail_bytes.is_empty()
+            && st_off.fill_num == 0
+            && st_off.srgb_cnt == 32
+            && st_off.uc_cnt == 44
+            && mode_on == 1
+            && d_on.starts_with(neg_name)
+            && st_on.fill_num == 10,
+        "EXIF: Extended EXIF defaults On (0), Off (1) bypasses patching, On (0) re-enables",
     );
 
     Ok(())
@@ -4945,7 +4958,7 @@ fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         b.img.u8(s.nv_defaults + 0x12),
         0,
-        "stock NV_DEFAULTS + 0x12 (reserved FX05 slot 11) defaults to 0",
+        "stock NV_DEFAULTS + 0x12 (NV_EXIF_META, FX05 slot 11) defaults to 0 (On)",
     );
     Ok(())
 }

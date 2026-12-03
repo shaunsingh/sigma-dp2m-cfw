@@ -167,7 +167,7 @@ fn film_menu_osd_golden() {
         fnv = fnv.wrapping_mul(0x0000_0100_0000_01b3);
     }
     println!("arm9 OSD FNV1a64 = {fnv:#018x}");
-    assert_eq!(fnv, 0x572f_8b48_1c17_02cf, "Film menu OSD plane differs from the golden hash");
+    assert_eq!(fnv, 0x8ef2_e30d_250c_82eb, "Film menu OSD plane differs from the golden hash");
 
     // Closing Menu via 2D DMA rect fill must clear the menu backdrop back to Live View OSD
     let menu_nz = osd.iter().filter(|&&b| b != 0).count();
@@ -297,7 +297,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(0xA093_9688), 5, "Print Paper submenu must update NV_COLOR_PAPER to 5");
 
-    // Step via DialRight to Tab 3 (Shoot page 3 = 0x10): verify 5th row (Match LV Mask) renders in y=340..395
+    // step via DialRight to Tab 3 (Shoot P3 = 0x10): verify 6th row renders in y=348..392
     cam.press(Key::DialRight);
     assert!(cam.cpu().last_error.is_none(), "Tab 3 hit error: {:?}", cam.cpu().last_error);
     let osd_tab3 = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
@@ -305,7 +305,7 @@ fn menus_exposure_wb_and_native_playback_views() {
         .chunks(LCD_W)
         .map(|row| row[60..580].iter().filter(|&&b| b != 0 && b != osd_tab3[348 * LCD_W + 20]).count())
         .sum::<usize>();
-    assert!(row5_text_nz > 400, "Tab 3 row 5 (Match LV Mask) missing: {row5_text_nz}");
+    assert!(row5_text_nz > 400, "Tab 3 row 5 missing: {row5_text_nz}");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
@@ -735,12 +735,12 @@ fn saved_photo_menu_and_crop_capture_flow() {
     cam.press(Key::Play);
     assert!(!cam.in_playback());
 
-    // main menu -> shooting page 3 (idx 3) -> match lv mask (row 5)
+    // main menu -> shoot p3 (idx 3) -> match lv mask (row 3, below grid segment display)
     cam.press(Key::Menu);
     for _ in 0..3 {
         cam.press(Key::Right);
     }
-    for _ in 0..6 {
+    for _ in 0..4 {
         cam.press(Key::Down);
     }
     cam.press(Key::Right); // open match lv mask submenu
@@ -1503,7 +1503,7 @@ fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
     const NV_CM_EFFECT: u32 = 0xA093_9694;
     const NV_ENGINE: u32 = 0xA093_9689;
 
-    // 1. Film Menu (tab 2) has Film Engine at row 1 (0=Print Paper, 1=Film Engine, 2=Grain, 3=Halation, 4=Highlight Diffusion, 5=Fill)
+    // film menu (tab 2) has Film Engine at row 1 (Paper, Engine, Grain, Highlight Diffusion, Halation, Fill)
     cam.press(Key::Menu);
     cam.press(Key::DialRight);
     cam.press(Key::DialRight); // Film menu
@@ -1847,14 +1847,13 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     cam.set_scene_rgba(&scene, LCD_W, 424);
     cam.set_rtc_date(2026, 4, 20);
 
-    // 1. Navigate Film (page 2: MENU_FILM_PAGE) -> row 4 = Highlight Diffusion (0x12D, under Halation) -> select Strong (3)
-    //    Menu opens focused on tab bar (page 0): 2 Rights -> Film; 5 Downs (enter row 0 + 4 rows) -> row 4
+    // film (page 2) -> row 3 = Highlight Diffusion (0x12D, above Halation) -> Strong (3)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
     for _ in 0..2 {
         cam.press(Key::Right);
     }
-    for _ in 0..5 {
+    for _ in 0..4 {
         cam.press(Key::Down);
     }
     if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
@@ -1870,10 +1869,10 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
         write_png(&std::path::Path::new(&dir).join("02_diffusion_submenu.png"), LCD_W, LCD_H, cam.render_lcd());
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Film row 4 -> Highlight Diffusion must set NV_EXTRA_FX[1:0] = 3");
+    assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Film row 3 -> Highlight Diffusion must set NV_EXTRA_FX[1:0] = 3");
 
-    // 1b. Return to tab bar (Up x 5), advance 6 tabs to Setup P2 (page 8: 0x15), Down x 6 -> row 5 = AEL Button Settings (0x23)
-    for _ in 0..5 {
+    // tab bar (Up x 4) -> Setup P2 (page 8: 0x15) -> row 5 = Extended EXIF (0x12C)
+    for _ in 0..4 {
         cam.press(Key::Up);
     }
     for _ in 0..6 {
@@ -1883,15 +1882,19 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x1B, "Setup P2 row 5 (AEL Button Settings) submenu must open cleanly");
-    cam.press(Key::Left); // close AEL submenu back to Setup P2 row 5
+    assert_eq!(cam.screen_id(), 0x1B, "Setup P2 row 5 (Extended EXIF) submenu must open cleanly");
+    cam.press(Key::Down); // Off (1)
+    cam.press(Key::Ok);
+    let nv_exif = cam.stock().nv_block + 0x12;
+    assert_eq!(cam.cpu().r8(nv_exif), 1, "Setup P2 -> Extended EXIF must set NV_EXIF_META = 1");
+    cam.write_u8(nv_exif, 0);
 
-    // 2. Return to tab bar (Up x 6), advance to Setup P3 (page 9: 0x16), Down x 6 -> Quartz Date (0x12E) -> YYYY MM DD (2)
+    // tab bar (Up x 6) -> Setup P3 (page 9: 0x16) -> row 4 = Quartz Date (0x12E, below Date / Time) -> YYYY MM DD (2)
     for _ in 0..6 {
         cam.press(Key::Up);
     }
     cam.press(Key::Right);
-    for _ in 0..6 {
+    for _ in 0..5 {
         cam.press(Key::Down);
     }
     if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {

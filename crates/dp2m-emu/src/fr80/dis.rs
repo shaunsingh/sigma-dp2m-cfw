@@ -111,8 +111,14 @@ fn dis_one(buf: &[u8], off: usize, va: u32) -> (usize, String) {
             _ => format!(".hword   0x{:04x}", op),
         },
         0x9A => format!("eor      r{}, r{}", n1, n0),
+        0x9F if n1 == 0 => format!("jmp:d    @r{}", n0),
+        0x9F if n1 == 1 => format!("call:d   @r{}", n0),
+        0x9F if op == 0x9F20 => "ret:d".to_string(),
         0x9F if op == 0x9F90 => "leave".to_string(),
         0x9F if op == 0x9FA0 => "nop".to_string(),
+        0xA0 => format!("addn     #{}, r{}", n1, n0),
+        0xA1 => format!("addn2    #{}, r{}", (n1 as i32) - 16, n0),
+        0xA2 => format!("addn     r{}, r{}", n1, n0),
         0xA3 => format!("addsp    #{}", s8(lo8) * 4),
         0xA4 => format!("add      #{}, r{}", n1, n0),
         0xA5 => format!("add2     #{}, r{}", (n1 as i32) - 16, n0),
@@ -128,6 +134,8 @@ fn dis_one(buf: &[u8], off: usize, va: u32) -> (usize, String) {
         0xB7 => format!("mov      {}, r{}", dr_name(n1), n0),
         0xB8 => format!("asr      #{}, r{}", n1, n0),
         0xB9 => format!("asr2     #{}, r{}", (n1 as u32) + 16, n0),
+        0xBB => format!("muluh    r{}, r{}", n1, n0),
+        0xBF => format!("mulh     r{}, r{}", n1, n0),
         _ => format!(".hword   0x{:04x}", op),
     };
     (2, text)

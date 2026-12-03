@@ -33,30 +33,30 @@ const MCAS_STRIDE: u32 = 0x200;
 const LUT3D_STRIDE: usize = 0x1028;
 const LUT1D_PACKED_STRIDE: usize = 512;
 
-/// pack 4096-entry 1D tone LUT into 512 B: 0..256 verbatim + 241 knots at 256..=4080 step 16 & 4095
+/// pack monotone 4096-entry 1D tone LUT losslessly into 512 B: 256 x big-endian u16 value counts
 pub(crate) fn pack_lut1d_512(lut: &[u8]) -> [u8; LUT1D_PACKED_STRIDE] {
-    let mut out = [0u8; LUT1D_PACKED_STRIDE];
-    out[..256].copy_from_slice(&lut[..256]);
-    for i in 0..240 {
-        out[256 + i] = lut[256 + i * 16];
+    let mut counts = [0u16; 256];
+    let mut cur = 0u8;
+    for &v in &lut[..4096] {
+        cur = cur.max(v);
+        counts[cur as usize] += 1;
     }
-    out[256 + 240] = lut[4095];
+    let mut out = [0u8; LUT1D_PACKED_STRIDE];
+    for (v, &c) in counts.iter().enumerate() {
+        out[v * 2..v * 2 + 2].copy_from_slice(&c.to_be_bytes());
+    }
     out
 }
 
-/// expand 512 B packed 1D tone LUT back to 4096 entries (bit-exact with FR80 str_blend_lut1d)
+/// expand 512 B run-length 1D tone LUT back to 4096 entries (bit-exact with FR80 str_blend_lut1d)
 pub(crate) fn unpack_lut1d_512(packed: &[u8]) -> [u8; 4096] {
     let mut out = [0u8; 4096];
-    out[..256].copy_from_slice(&packed[..256]);
-    for seg in 0..240 {
-        let y0 = packed[256 + seg] as i32;
-        let y1 = packed[256 + seg + 1] as i32;
-        let dy = y1 - y0;
-        let mut acc = (y0 << 4) + 8;
-        for k in 0..16 {
-            out[256 + seg * 16 + k] = (acc >> 4) as u8;
-            acc += dy;
-        }
+    let mut pos = 0usize;
+    for v in 0..256usize {
+        let c = u16::from_be_bytes([packed[v * 2], packed[v * 2 + 1]]) as usize;
+        let end = (pos + c).min(4096);
+        out[pos..end].fill(v as u8);
+        pos = end;
     }
     out
 }
@@ -83,7 +83,6 @@ const VA_MCAS_HOOK: u32 = 0x005D_0200;
 const VA_CS_SET_HOOK: u32 = 0x005D_0300;
 const VA_CS_EXF_HOOK: u32 = 0x005D_0320;
 const VA_IPC_UNPK_HOOK: u32 = 0x005D_0340;
-const VA_YCC_SUB: u32 = 0x005D_03C0;
 const VA_SPATIAL_DRV: u32 = 0x005D_1500;
 
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
@@ -187,16 +186,19 @@ const VA_IPC_UNPK_EXT: u32 = 0x0074_AD20;
 const VA_SCATTER_BLUR121: u32 = 0x0074_AE00;
 const VA_SCATTER_BLUR5SYM: u32 = 0x0074_B000;
 const VA_SCATTER_HDF_PYR: u32 = 0x0074_B280;
-pub(super) const VA_SCATTER_FAST: u32 = 0x0074_B900;
 pub(super) const VA_QUARTZ_IMPRINT: u32 = 0x0074_C000;
 const VA_QUARTZ_LUT: u32 = 0x0074_C800;
 const VA_QUARTZ_GLYPHS: u32 = 0x0074_CC00;
 pub(super) const VA_GRAIN_FAST: u32 = 0x0075_0E00;
-pub(super) const VA_GRAIN_FAST_END: u32 = 0x0075_1600;
+pub(super) const VA_GRAIN_FAST_END: u32 = 0x0075_2000;
+pub(super) const VA_SCATTER_FAST: u32 = 0x0075_2000;
+pub(super) const VA_SCATTER_FAST_END: u32 = 0x0075_3000;
+pub(super) const VA_YCC_SUB: u32 = 0x0075_3000;
+pub(super) const VA_YCC_END: u32 = 0x0075_5000;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 11; // 3 FP color (220..=222) + 8 DuoTone palettes (223..=230)
-const VA_BANK_A_USED_END: u32 = VA_GRAIN_FAST_END;
+const VA_BANK_A_USED_END: u32 = VA_YCC_END;
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -289,6 +291,8 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("quartz_lut", VA_QUARTZ_LUT, 1024),
         ("quartz_glyphs", VA_QUARTZ_GLYPHS, quartz::QUARTZ_GLYPH_COUNT * quartz::QUARTZ_GLYPH_W * quartz::QUARTZ_GLYPH_H),
         ("grain_fast", VA_GRAIN_FAST, (VA_GRAIN_FAST_END - VA_GRAIN_FAST) as usize),
+        ("scatter_fast", VA_SCATTER_FAST, (VA_SCATTER_FAST_END - VA_SCATTER_FAST) as usize),
+        ("ycc_engine", VA_YCC_SUB, (VA_YCC_END - VA_YCC_SUB) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -444,8 +448,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("hook_mcas", VA_MCAS_HOOK, VA_CS_SET_HOOK, &mcas_code),
         ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, misc.get("cs_set").ok_or("hook_ipc_exif.fr80: missing cs_set section")?),
         ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, misc.get("cs_exf").ok_or("hook_ipc_exif.fr80: missing cs_exf section")?),
-        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_YCC_SUB, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
-        ("ycc_engine", VA_YCC_SUB, VA_SPATIAL_DRV, &ycc_code),
+        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
+        ("ycc_engine", VA_YCC_SUB, VA_YCC_END, &ycc_code),
         ("spatial_driver", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, &drv_code),
         ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, crop.get("crop_lookup").ok_or("hook_crop.fr80: missing crop_lookup section")?),
         ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, crop.get("crop_enc").ok_or("hook_crop.fr80: missing crop_enc section")?),
@@ -465,10 +469,10 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, misc.get("ipc_unpack_ext").ok_or("hook_ipc_exif.fr80: missing ipc_unpack_ext")?),
         ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, scatter_code.get("blur_121").ok_or("scatter_helper.fr80: missing blur_121")?),
         ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, scatter_code.get("blur_5tap_sym").ok_or("scatter_helper.fr80: missing blur_5tap_sym")?),
-        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_SCATTER_FAST, scatter_code.get("hdf_pyr").ok_or("scatter_helper.fr80: missing hdf_pyr")?),
-        ("scatter_fast", VA_SCATTER_FAST, VA_QUARTZ_IMPRINT, scatter_code.get("scatter_fast").ok_or("scatter_helper.fr80: missing scatter_fast")?),
+        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, scatter_code.get("hdf_pyr").ok_or("scatter_helper.fr80: missing hdf_pyr")?),
         ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, &quartz_code),
         ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, scatter_code.get("grain_fast").ok_or("scatter_helper.fr80: missing grain_fast")?),
+        ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, scatter_code.get("scatter_fast").ok_or("scatter_helper.fr80: missing scatter_fast")?),
     ];
     for &(name, va, limit, code) in placements {
         if va < VA_BANK_A_START || limit > VA_NOR_END {
@@ -518,11 +522,12 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[go + 1] = gh;
     }
 
+    // 384 zeros + 256 identity + 384 0xFF -> supports signed index [-384..+639] with zero underflow
     let mut clamp_tbl = [0u8; 1024];
     for i in 0..256 {
-        clamp_tbl[256 + i] = i as u8;
+        clamp_tbl[384 + i] = i as u8;
     }
-    clamp_tbl[512..].fill(255);
+    clamp_tbl[640..].fill(255);
     s2[va_off(VA_CLAMP_LUT)..va_off(VA_CLAMP_LUT) + 1024].copy_from_slice(&clamp_tbl);
     s2[va_off(VA_HALO_OPT_LUT)..va_off(VA_HALO_OPT_LUT) + 256].copy_from_slice(&pack.rom_halo_lut);
     s2[va_off(VA_GRAIN_ENVS)..va_off(VA_GRAIN_ENVS) + 768].copy_from_slice(&pack.rom_grain_envs);

@@ -29,7 +29,10 @@ pub(super) const SCRATCH_STRENGTH: u32 = 0x8010_4548;
 pub(super) const SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const SCRATCH_SAK_STR: u32 = 0x8010_47F4;
 const SCRATCH_LUT1D_BUF: u32 = 0x8011_0000;
-const SCRATCH_TONER_BUF: u32 = 0x6A01_9D00;
+const SCRATCH_TONER_BUF: u32 = 0x6A01_0000;
+const SCRATCH_SAK_CACHE_SRAM: u32 = 0x6A01_0200;
+const SCRATCH_SAK_VERTS_SRAM: u32 = 0x6A01_9D00;
+const SCRATCH_SAK_VERTS_LEN: usize = 17 * 9 * 9 * 8;
 const CPU_SRAM_T01_BASE: u32 = 0x0000_8F3C;
 const CPU_SRAM_T01_LEN: usize = 0x7B0;
 
@@ -82,6 +85,8 @@ pub(super) struct EngineCall {
     pub(super) scratch: Vec<u8>,
     pub(super) cpu_sram_t01: Vec<u8>,
     pub(super) toner_sram: Vec<u8>,
+    pub(super) sak_cache_sram: Vec<u8>,
+    pub(super) sak_verts_sram: Vec<u8>,
 }
 
 pub(super) struct Shot {
@@ -170,12 +175,16 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
         let cpu_sram_t01 = em.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].to_vec();
         let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
         let toner_sram = em.work_sram[toner_off..toner_off + 512].to_vec();
+        let sc_off = (SCRATCH_SAK_CACHE_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+        let sak_cache_sram = em.work_sram[sc_off..sc_off + 512].to_vec();
+        let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+        let sak_verts_sram = em.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].to_vec();
         let result = if engine { em.run(VA_YCC_SUB, EMU_STEPS) } else { Ok(0) };
         *cc.borrow_mut() = Some(result.and_then(|_| {
             if em.r[15] != sp {
                 return Err("ycc engine stack imbalance".into());
             }
-            Ok(EngineCall { ctx, scratch, cpu_sram_t01, toner_sram })
+            Ok(EngineCall { ctx, scratch, cpu_sram_t01, toner_sram, sak_cache_sram, sak_verts_sram })
         }));
         ret
     });
@@ -205,7 +214,7 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
 /// runs the ycc engine on `img` with a captured driver ctx & scratch (planes, dims & strides rebound to `img`);
 /// `prof` receives per-halfword hits over `VA_YCC_SUB..VA_SPATIAL_DRV`
 pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc, prof: Option<&mut Vec<u64>>) -> Result<(Ycc, u64, [u64; 3]), String> {
-    run_engine_range(s2, call, img, prof.map(|p| (VA_YCC_SUB, VA_SPATIAL_DRV, p)))
+    run_engine_range(s2, call, img, prof.map(|p| (VA_YCC_SUB, VA_YCC_END, p)))
 }
 
 pub(super) fn run_engine_range(
@@ -224,6 +233,10 @@ pub(super) fn run_engine_range(
     e.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].copy_from_slice(&call.cpu_sram_t01);
     let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
     e.work_sram[toner_off..toner_off + 512].copy_from_slice(&call.toner_sram);
+    let sc_off = (SCRATCH_SAK_CACHE_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+    e.work_sram[sc_off..sc_off + 512].copy_from_slice(&call.sak_cache_sram);
+    let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+    e.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].copy_from_slice(&call.sak_verts_sram);
     let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
     for (i, v) in planes_and_dims.into_iter().chain(call.ctx[7..].iter().copied()).enumerate() {
         e.w32(EMU_CTX + 4 * i as u32, v);
@@ -691,7 +704,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             9.. => s2[va_off(VA_MODE_META + (cm - 9) * 4)..][..4].try_into().unwrap(),
             _ => [28, 0, 64, 0],
         };
-        let toner = if (151..=190).contains(&cm) { VA_BW_TONER_40 + (cm - 151) * 512 } else { 0 };
+        let toner = if (151..=190).contains(&cm) { SCRATCH_TONER_BUF } else { 0 };
         let lut = match cm {
             19..=150 => (if cs == 2 { VA_LUT3D_ARGB } else { VA_LUT3D_SRGB }) + (cm - 19) * LUT3D_STRIDE as u32,
             191..=198 => SCRATCH_SD_LUT + 0x10,
@@ -1076,9 +1089,11 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         (23u32, 1u32, 0x0054_CC94u32),
         (23u32, 2u32, VA_ARGB_STD_LUT),
         (151u32, 1u32, 0x0055_2C94u32),
+        (151u32, 2u32, VA_ARGB_STD_LUT),
         (u32::from(PACKED_FP0), 1u32, 0x0054_CC94u32),
         (u32::from(PACKED_FP0), 2u32, VA_ARGB_STD_LUT),
         (u32::from(PACKED_DUOTONE0), 1u32, 0x0055_2C94u32),
+        (u32::from(PACKED_DUOTONE0), 2u32, VA_ARGB_STD_LUT),
     ] {
         let src_va = if cm >= u32::from(PACKED_FP0) {
             (if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB })
@@ -1279,10 +1294,10 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
     let bw0 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
     let bw_m5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(10)))?;
     let bw_p5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
-    if bw0.call.as_ref().unwrap().ctx[10] != VA_BW_TONER_40 + (bw_cm - 151) * 512 {
-        return Err("B&W toner str=0 must pass direct ROM toner pointer".into());
+    if bw0.call.as_ref().unwrap().ctx[10] != SCRATCH_TONER_BUF {
+        return Err("B&W toner str=0 must stage toner LUT in Work SRAM SCRATCH_TONER_BUF".into());
     }
-    for (s, shot) in [(10usize, &bw_m5), (5usize, &bw_p5)] {
+    for (s, shot) in [(0usize, &bw0), (10usize, &bw_m5), (5usize, &bw_p5)] {
         let c = shot.call.as_ref().unwrap();
         if c.ctx[10] != SCRATCH_TONER_BUF {
             return Err(format!("B&W toner str={s} ctx[10]={:#x} != {SCRATCH_TONER_BUF:#x}", c.ctx[10]));
@@ -1337,9 +1352,10 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         let d_cm = u32::from(PACKED_DUOTONE0) + pal;
         let d0 = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
         let dp5 = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
-        let exp_toner = VA_FP_TONER + pal * 512;
-        if d0.call.as_ref().unwrap().ctx[10] != exp_toner {
-            return Err(format!("DuoTone pal={pal} str=0 ctx.toner={:#x} != {exp_toner:#x}", d0.call.as_ref().unwrap().ctx[10]));
+        let rom_off = va_off(VA_FP_TONER + pal * 512);
+        let c0 = d0.call.as_ref().unwrap();
+        if c0.ctx[10] != SCRATCH_TONER_BUF || c0.toner_sram != s2[rom_off..rom_off + 512] {
+            return Err(format!("DuoTone pal={pal} str=0 must stage ROM toner in SCRATCH_TONER_BUF"));
         }
         let c5 = dp5.call.as_ref().unwrap();
         if c5.ctx[10] != SCRATCH_TONER_BUF || dp5.out.as_ref().unwrap().p[0] != img.p[0] {

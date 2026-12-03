@@ -13,7 +13,7 @@ pub(crate) fn build_hdf_opt_lut() -> [u8; 256] {
 }
 
 /// GR HDF level gains: [Off, 1/8 Subtle, 1/4 GR HDF, 1/2 Strong]
-pub(crate) const HDF_LEVELS: [u8; 4] = [0, 128, 205, 255];
+pub(crate) const HDF_LEVELS: [u8; 4] = [0, 72, 148, 255];
 
 pub(crate) const QUARTZ_GLYPH_W: usize = 32;
 pub(crate) const QUARTZ_GLYPH_H: usize = 48;

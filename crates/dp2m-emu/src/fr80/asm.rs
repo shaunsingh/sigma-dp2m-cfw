@@ -394,7 +394,7 @@ enum Item {
     Branch { loc: String, cc: u8, target: String },
     BranchFar { loc: String, cc: u8, target: String },
     JmpFar { loc: String, target: String },
-    CallRel { loc: String, target: String },
+    CallRel { loc: String, target: String, delayed: bool },
     CallFar { loc: String, target: String },
 }
 
@@ -481,7 +481,12 @@ fn assemble_lines(
         let mut line = raw_line.as_str();
         while let Some(colon) = line.find(':') {
             let candidate = line[..colon].trim();
-            if !candidate.is_empty() && !candidate.contains(char::is_whitespace) && candidate != "ldi" {
+            let after = line[colon + 1..].trim_start();
+            let is_suffix = (candidate.eq_ignore_ascii_case("ldi")
+                && (after.starts_with("8") || after.starts_with("20") || after.starts_with("32")))
+                || ((after.starts_with('d') || after.starts_with('D'))
+                    && after[1..].chars().next().is_none_or(|c| c.is_whitespace() || c == ';'));
+            if !candidate.is_empty() && !candidate.contains(char::is_whitespace) && !is_suffix {
                 items.push(Item::Label { loc: loc.clone(), name: candidate.to_string() });
                 line = line[colon + 1..].trim();
             } else {
@@ -544,7 +549,7 @@ fn assemble_lines(
                     if let Some(&tgt) = labels.get(target) {
                         let disp = (tgt as i64) - ((cur as i64) + 2);
                         if disp % 2 == 0 && (-2048..=2046).contains(&disp) {
-                            *it = Item::CallRel { loc: loc.clone(), target: target.clone() };
+                            *it = Item::CallRel { loc: loc.clone(), target: target.clone(), delayed: false };
                             shrunk = true;
                         }
                     }
@@ -612,7 +617,7 @@ fn assemble_lines(
                 out.extend_from_slice(&[0x97, 0x0C]);
                 cur += 8;
             }
-            Item::CallRel { loc, target } => {
+            Item::CallRel { loc, target, delayed } => {
                 let tgt = *labels
                     .get(target)
                     .ok_or_else(|| err(loc, format!("undefined label '{}'", target)))?;
@@ -623,7 +628,8 @@ fn assemble_lines(
                         format!("short call to '{}' out of range (disp={}); use call.far", target, disp),
                     ));
                 }
-                let op = 0xD000u16 | (((disp / 2) as u16) & 0x07FF);
+                let base = if *delayed { 0xD800u16 } else { 0xD000u16 };
+                let op = base | (((disp / 2) as u16) & 0x07FF);
                 out.extend_from_slice(&op.to_be_bytes());
                 cur += 2;
             }
@@ -655,7 +661,10 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         return Ok(Item::JmpFar { loc: loc.to_string(), target: ops[0].clone() });
     }
     if mnem == "call" && ops.len() == 1 && !ops[0].starts_with('@') {
-        return Ok(Item::CallRel { loc: loc.to_string(), target: ops[0].clone() });
+        return Ok(Item::CallRel { loc: loc.to_string(), target: ops[0].clone(), delayed: false });
+    }
+    if mnem == "call:d" && ops.len() == 1 && !ops[0].starts_with('@') {
+        return Ok(Item::CallRel { loc: loc.to_string(), target: ops[0].clone(), delayed: true });
     }
     if mnem == "call.far" {
         if ops.len() != 1 {
@@ -671,6 +680,14 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         }
         return Ok(Item::BranchFar { loc: loc.to_string(), cc, target: ops[0].clone() });
     }
+    if let Some(base) = mnem.strip_suffix(":d")
+        && let Some(cc) = cc_from_name(base)
+    {
+        if ops.len() != 1 {
+            return Err(e("expected 1 target label".into()));
+        }
+        return Ok(Item::Branch { loc: loc.to_string(), cc: cc + 0x10, target: ops[0].clone() });
+    }
     if let Some(cc) = cc_from_name(&mnem) {
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
@@ -681,6 +698,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
     let bytes: Vec<u8> = match mnem.as_str() {
         "nop" => vec![0x9F, 0xA0],
         "ret" => vec![0x97, 0x20],
+        "ret:d" => vec![0x9F, 0x20],
         "leave" => vec![0x9F, 0x90],
         "andccr" | "orccr" | "stilm" => {
             let imm = eval_expr(&ops[0], syms).map_err(e)?;
@@ -743,32 +761,35 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                 vec![0x8B, (src << 4) | dst]
             }
         }
-        "add" => {
+        "add" | "addn" => {
+            let is_n = mnem == "addn";
             if ops[0].starts_with('#') {
                 let u4 = eval_expr(&ops[0], syms).map_err(e)?;
                 let dst = parse_reg(&ops[1]).map_err(e)?;
                 if !(0..=15).contains(&u4) {
-                    return Err(e(format!("add #u4 out of range: {}", u4)));
+                    return Err(e(format!("{} #u4 out of range: {}", mnem, u4)));
                 }
-                vec![0xA4, ((u4 as u8) << 4) | dst]
+                vec![if is_n { 0xA0 } else { 0xA4 }, ((u4 as u8) << 4) | dst]
             } else {
                 let src = parse_reg(&ops[0]).map_err(e)?;
                 let dst = parse_reg(&ops[1]).map_err(e)?;
-                vec![0xA6, (src << 4) | dst]
+                vec![if is_n { 0xA2 } else { 0xA6 }, (src << 4) | dst]
             }
         }
-        "add2" => {
+        "add2" | "addn2" => {
             let neg = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
             if !(-16..=-1).contains(&neg) {
-                return Err(e(format!("add2 immediate {} out of [-16..-1]", neg)));
+                return Err(e(format!("{} immediate {} out of [-16..-1]", mnem, neg)));
             }
-            vec![0xA5, (((neg + 16) as u8) << 4) | dst]
+            vec![if mnem == "addn2" { 0xA1 } else { 0xA5 }, (((neg + 16) as u8) << 4) | dst]
         }
-        "sub" | "mul" | "and" | "or" | "eor" => {
+        "sub" | "mul" | "mulh" | "muluh" | "and" | "or" | "eor" => {
             let op = match mnem.as_str() {
                 "sub" => 0xAC,
                 "mul" => 0xAF,
+                "mulh" => 0xBF,
+                "muluh" => 0xBB,
                 "and" => 0x82,
                 "or" => 0x92,
                 _ => 0x9A,
@@ -827,9 +848,17 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let r = parse_reg(ops[0].trim_start_matches('@')).map_err(e)?;
             vec![0x97, r]
         }
+        "jmp:d" => {
+            let r = parse_reg(ops[0].trim_start_matches('@')).map_err(e)?;
+            vec![0x9F, r]
+        }
         "call" => {
             let r = parse_reg(ops[0].trim_start_matches('@')).map_err(e)?;
             vec![0x97, 0x10 | r]
+        }
+        "call:d" => {
+            let r = parse_reg(ops[0].trim_start_matches('@')).map_err(e)?;
+            vec![0x9F, 0x10 | r]
         }
         "ld" => {
             let mem = parse_mem(&ops[0], syms).map_err(e)?;

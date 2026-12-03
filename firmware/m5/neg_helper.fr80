@@ -35,7 +35,7 @@ nm_rn_yes:
     st      r10, @-r15
     st      r11, @-r15
     st      RP, @-r15
-    enter   #72
+    enter   #76
 
     // cache JobCtx geometry: -4=Y, -8=Cb, -12=Cr, -16=W/2, -20=H, -24=y_str, -28=c_str
     ld      @r4, r0 ; st r0, @(r14, #-4)

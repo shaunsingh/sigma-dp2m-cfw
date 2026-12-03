@@ -169,20 +169,30 @@ fn apply_hsv_lut(rgb: [f64; 3], tbl: &[[f64; 3]; 24], inv: bool) -> [f64; 3] {
         let vs = a0[2] * (1.0 - fr) + a1[2] * fr;
         return hsv_to_rgb((h + dh).rem_euclid(360.0), (s * ss).clamp(0.0, 1.0), (v * (1.0 + (vs - 1.0) * s)).clamp(0.0, 1.0));
     }
-    let (mut h2, mut s2, mut v2) = (h, s, v);
-    for _ in 0..4 {
+    let mut h2 = h;
+    for _ in 0..32 {
         let hf = (h2 / 15.0).rem_euclid(24.0);
         let j0 = (hf.floor() as usize) % 24;
         let j1 = (j0 + 1) % 24;
         let fr = hf - hf.floor();
-        let (b0, b1) = (tbl[j0], tbl[j1]);
-        let dh = b0[0] * (1.0 - fr) + b1[0] * fr;
-        let ss = b0[1] * (1.0 - fr) + b1[1] * fr;
-        let vs = b0[2] * (1.0 - fr) + b1[2] * fr;
-        h2 = (h - dh).rem_euclid(360.0);
-        s2 = (s / ss.max(1e-3)).clamp(0.0, 1.0);
-        v2 = (v / (1.0 + (vs - 1.0) * s2).max(1e-3)).clamp(0.0, 1.0);
+        let dh = tbl[j0][0] * (1.0 - fr) + tbl[j1][0] * fr;
+        let mut err = (h - (h2 + dh)).rem_euclid(360.0);
+        if err > 180.0 {
+            err -= 360.0;
+        }
+        if err.abs() < 1e-9 {
+            break;
+        }
+        h2 = (h2 + 0.5 * err).rem_euclid(360.0);
     }
+    let hf = (h2 / 15.0).rem_euclid(24.0);
+    let j0 = (hf.floor() as usize) % 24;
+    let j1 = (j0 + 1) % 24;
+    let fr = hf - hf.floor();
+    let ss = tbl[j0][1] * (1.0 - fr) + tbl[j1][1] * fr;
+    let vs = tbl[j0][2] * (1.0 - fr) + tbl[j1][2] * fr;
+    let s2 = (s / ss.max(1e-3)).clamp(0.0, 1.0);
+    let v2 = (v / (1.0 + (vs - 1.0) * s2).max(1e-3)).clamp(0.0, 1.0);
     hsv_to_rgb(h2, s2, v2)
 }
 
@@ -239,15 +249,19 @@ fn upsample_257_to_4096(src: &[u8; 257]) -> [u8; 4096] {
     out
 }
 
-/// Convert sRGB-gamma 4096-entry LUT to AdobeRGB (gamma 256/563), monotonic.
-fn srgb_lut_to_argb(srgb: &[u8; 4096]) -> [u8; 4096] {
+/// Upsample 257-pt sRGB LUT directly in float to AdobeRGB (gamma 256/563) 4096-entry LUT (avoids 8-bit double quantization).
+fn upsample_257_to_4096_argb(src: &[u8; 257]) -> [u8; 4096] {
     let mut out = [0u8; 4096];
     let mut prev = 0u8;
-    for (i, &s) in srgb.iter().enumerate() {
-        let lin = srgb_eotf(s as f64 / 255.0);
-        let v = rint_even(argb_oetf(lin) * 255.0).clamp(0.0, 255.0) as u8;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = (i as f64 / 2048.0).clamp(0.0, 1.0);
+        let pos = x * 256.0;
+        let k = (pos.floor() as usize).min(255);
+        let f = pos - k as f64;
+        let s_f = (src[k] as f64 * (1.0 - f) + src[k + 1] as f64 * f) / 255.0;
+        let v = rint_even(argb_oetf(srgb_eotf(s_f)) * 255.0).clamp(0.0, 255.0) as u8;
         prev = prev.max(v);
-        out[i] = prev;
+        *slot = prev;
     }
     out
 }
@@ -310,7 +324,7 @@ fn build_profiles() -> FpProfiles {
             mck_srgb_q10: Some(raw::POWDER_BLUE_MCK_SRGB_Q10),
             mck_argb_q10: Some(mcas_srgb_to_argb(&raw::POWDER_BLUE_MCK_SRGB_Q10)),
             lut_srgb_raw: pb_lut_s,
-            lut_argb_raw: srgb_lut_to_argb(&pb_lut_s),
+            lut_argb_raw: upsample_257_to_4096_argb(&raw::POWDER_BLUE_LUT_SRGB_257),
             lut3d_srgb_q1: Some(pb_3d_s),
             lut3d_argb_q1: Some(pb_3d_a),
             meta: [22, 0, 56, 1],
@@ -320,7 +334,7 @@ fn build_profiles() -> FpProfiles {
             mck_srgb_q10: Some(raw::WARM_GOLD_MCK_SRGB_Q10),
             mck_argb_q10: Some(mcas_srgb_to_argb(&raw::WARM_GOLD_MCK_SRGB_Q10)),
             lut_srgb_raw: wg_lut_s,
-            lut_argb_raw: srgb_lut_to_argb(&wg_lut_s),
+            lut_argb_raw: upsample_257_to_4096_argb(&raw::WARM_GOLD_LUT_SRGB_257),
             lut3d_srgb_q1: Some(wg_3d_s),
             lut3d_argb_q1: Some(wg_3d_a),
             meta: [26, 0, 72, 2],
@@ -330,7 +344,7 @@ fn build_profiles() -> FpProfiles {
             mck_srgb_q10: None,
             mck_argb_q10: None,
             lut_srgb_raw: l709_lut_s,
-            lut_argb_raw: srgb_lut_to_argb(&l709_lut_s),
+            lut_argb_raw: upsample_257_to_4096_argb(&raw::LOOK_709_LUT_SRGB_257),
             lut3d_srgb_q1: None,
             lut3d_argb_q1: None,
             meta: [20, 1, 40, 1],
@@ -342,7 +356,7 @@ fn build_profiles() -> FpProfiles {
         let [wr, wg, wb] = p.luma_q10;
         let cmcm_q10 = [wr, wg, wb, wr, wg, wb, wr, wg, wb];
         let lut_srgb_raw = upsample_257_to_4096(&p.lut_257);
-        let lut_argb_raw = srgb_lut_to_argb(&lut_srgb_raw);
+        let lut_argb_raw = upsample_257_to_4096_argb(&p.lut_257);
         let mut toner_cb_cr = [0u8; 512];
         for y in 0..256 {
             toner_cb_cr[y * 2] = p.toner_cb[y] as u8;

@@ -37,16 +37,20 @@
 .equ SYM_STRIDE_5,        0x00490CA4
 
 // verified 1-cycle CPU-local SRAM: dead T01 boot stack 0x00008F3C..0x000096EB (1,968 B; identical DP1M/DP2M/DP3M)
-.equ SCRATCH_CLAMP_LUT,   0x00008F40  // 1024 B 1-cycle SRAM copy of VA_CLAMP_LUT (ends 0x9340)
-.equ SCRATCH_CLAMP_CENTER,0x00009040  // SCRATCH_CLAMP_LUT + 256
+.equ SCRATCH_CLAMP_LUT,   0x00008F40  // 1024 B 1-cycle SRAM copy of VA_CLAMP_LUT (384 zero + 256 id + 384 0xFF)
+.equ SCRATCH_CLAMP_CENTER,0x000090C0  // SCRATCH_CLAMP_LUT + 384: saturating LUT for [-384..+639] -> [0..255]
 .equ SCRATCH_GRAIN_SCALE, 0x00009340  // 256 B pre-scaled grain envelope (ends 0x9440)
 .equ SCRATCH_BLUR_LINE,   0x00009440  // 256 B: scaled halo LUT in driver, then 1D halo/fill rows in engine (ends 0x9540)
-.equ SCRATCH_HDF_CB_1D,   0x00009540  // 128 B 1D vertically blended HDF Cb row (ends 0x95C0)
-.equ SCRATCH_HDF_CR_1D,   0x000095C0  // 128 B 1D vertically blended HDF Cr row (ends 0x9640)
-.equ SCRATCH_FAST_FRAME,  0x000096C0  // 96 B 1-cycle SRAM local frame 0x9660..0x96BF (44 B margin < T01_SP 0x96EC)
+.equ SCRATCH_HDF_CB_1D,   0x00009540  // 84 B 1D vertically blended HDF Cb row (gw<=80 + sentinel, ends 0x9594)
+.equ SCRATCH_HDF_CR_1D,   0x00009594  // 84 B 1D vertically blended HDF Cr row (gw<=80 + sentinel, ends 0x95E8)
+.equ SCRATCH_FAST_FRAME,  0x000096C0  // 216 B 1-cycle SRAM local frame 0x95E8..0x96BF (44 B margin < T01_SP 0x96EC)
 
-// verified Milbeaut on-chip Work SRAM: bottom of T06 12 KB stack 0x6A019C64..0x6A01CC63 (>10 KB below live SP)
-.equ SCRATCH_TONER_BUF,   0x6A019D00  // 512 B scaled B&W / DuoTone toner LUT (ends 0x6A019F00)
+// verified Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
+.equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200, 0 NOR reads/pair!)
+.equ SCRATCH_SAK_CACHE_SRAM, 0x6A010200 // 512 B (64 x 8 B) on-chip Work-SRAM Sakamoto cache (ends 0x6A010400)
+.equ SCRATCH_C41_WORK,    0x6A010400  // 136 B (17 x 8 B) precomputed C-41 table for ycc_engine (ends 0x6A010488)
+// verified ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 364 B margin)
+.equ SCRATCH_SAK_VERTS_SRAM, 0x6A019D00 // 11,016 B (17x9x9x8) hot Sakamoto vertices (ends 0x6A01C808, 0 SDRAM reads!)
 
 // SDRAM scratch 0x80100000..0x80113500 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
 .equ SCRATCH_HALO_GRID,   0x80100000
@@ -68,7 +72,7 @@
 .equ SCRATCH_HDF_CR,      0x80112400  // 4352 B 128-biased 80x53 HDF Cr grid
 
 // rom map (must stay < 0x00800000, 8 MB NOR limit)
-.equ VA_YCC_SUB,          0x005D03C0
+.equ VA_YCC_SUB,          0x00753000
 .equ VA_HALO_OPT_LUT,     0x005D2000
 .equ VA_GRAIN_ENVS,       0x005D2100
 .equ VA_MODE_META,        0x005D2400
@@ -77,7 +81,7 @@
 .equ VA_SD_PATH_TMPL,     0x005D2B00
 .equ VA_FX_LEVELS,        0x005D2B10  // 8 B: [0, g_low, g_med, g_high, 0, h_low, h_med, h_high]
 .equ VA_CLAMP_LUT,        0x005D2C00
-.equ VA_CLAMP_CENTER,     0x005D2D00  // 0x5D2C00 + 256: saturating LUT for [-256..+767] -> [0..255]
+.equ VA_CLAMP_CENTER,     0x005D2D80  // 0x5D2C00 + 384: saturating LUT for [-384..+639] -> [0..255]
 .equ VA_CMCM_TABLE,       0x005D3000
 .equ VA_CROP_SIZES,       0x005D4900  // 4 x (u16 w, u16 h) supported 3:2 capture resolutions
 .equ VA_CROP_TABLE,       0x005D4910  // 4 sizes x 5 modes x (u16 x, u16 y, u16 w, u16 h)
@@ -87,7 +91,7 @@
 .equ VA_CROP_PREV_HOOK,   0x005D4B40
 .equ VA_MCAS_SRGB,        0x005D5000
 .equ VA_MCAS_ARGB,        0x005E7000
-.equ VA_LUTS_SRGB,        0x005F9000  // 190 x 512 B packed 1D LUT sRGB (0..256@1 + 256..4096@16)
+.equ VA_LUTS_SRGB,        0x005F9000  // 190 x 512 B lossless run-length 1D LUT sRGB (256 x u16 counts)
 .equ VA_LUTS_ARGB,        0x00611000  // 190 x 512 B packed 1D LUT AdobeRGB
 .equ VA_BW_TONER_40,      0x00629000  // 40 x 512 B B&W toner
 .equ VA_LUT3D_SRGB,       0x0062E000  // 132 x 0x1028 B Q1 3D LUT sRGB
@@ -124,8 +128,8 @@
 .equ VA_SCATTER_BLUR121,  0x0074AE00  // 2-pass zero-mul [1,2,1]/4 binomial gaussian (bias 0 or 128)
 .equ VA_SCATTER_BLUR5SYM, 0x0074B000  // 5-tap separable box blur with exact neutral-128 rounding
 .equ VA_SCATTER_HDF_PYR,  0x0074B280  // 80x53 peak_rgb HDF pyramid + halation pre-fusion + 3-plane blur
-.equ VA_SCATTER_FAST,     0x0074B900  // standalone aligned 4x2 SWAR scatter fast path (halation / HDF / fused)
 .equ VA_QUARTZ_IMPRINT,   0x0074C000  // crop-aware 4:2:2 quartz date back optical imprinter
 .equ VA_QUARTZ_LUT,       0x0074C800  // 256 x 4 B [Y, Cb, Cr, alpha] optical phosphor ramp
 .equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
-.equ VA_GRAIN_FAST,       0x00750E00  // 8x2 register-resident SWAR pure-grain fast path (0 NOR reads!)
+.equ VA_GRAIN_FAST,       0x00750E00  // 8x2 SWAR pure-grain & fused fx=6 scatter+grain fast path (0 NOR reads!)
+.equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x2 SWAR GR HDF fast path (0 NOR reads!)

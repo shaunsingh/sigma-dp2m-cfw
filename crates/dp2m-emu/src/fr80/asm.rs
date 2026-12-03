@@ -390,12 +390,33 @@ fn parse_mem(op: &str, syms: &HashMap<String, i64>) -> Result<MemAddr, String> {
 
 enum Item {
     Label { loc: String, name: String },
-    Bytes(Vec<u8>),
+    Bytes { loc: String, bytes: Vec<u8> },
     Branch { loc: String, cc: u8, target: String },
     BranchFar { loc: String, cc: u8, target: String },
     JmpFar { loc: String, target: String },
     CallRel { loc: String, target: String, delayed: bool },
     CallFar { loc: String, target: String },
+}
+
+fn item_loc(it: &Item) -> &str {
+    match it {
+        Item::Label { loc, .. }
+        | Item::Bytes { loc, .. }
+        | Item::Branch { loc, .. }
+        | Item::BranchFar { loc, .. }
+        | Item::JmpFar { loc, .. }
+        | Item::CallRel { loc, .. }
+        | Item::CallFar { loc, .. } => loc,
+    }
+}
+
+fn is_delayed_item(it: &Item) -> bool {
+    match it {
+        Item::Branch { cc, .. } => *cc >= 0xF0,
+        Item::CallRel { delayed, .. } => *delayed,
+        Item::Bytes { bytes, .. } => bytes.len() == 2 && bytes[0] == 0x9F && (bytes[1] >> 4) <= 2,
+        _ => false,
+    }
 }
 
 pub fn assemble_file(
@@ -499,6 +520,37 @@ fn assemble_lines(
         items.push(encode_stmt(loc, line, consts)?);
     }
 
+    // enforce FR80 CM71-00101-5E §5.4 delay-slot legality before relaxation
+    for i in 0..items.len() {
+        if !is_delayed_item(&items[i]) {
+            continue;
+        }
+        let next = items[i + 1..].iter().find(|it| !matches!(it, Item::Label { .. }));
+        match next {
+            None => {
+                return Err(err(item_loc(&items[i]), "missing delay-slot instruction after `:d` branch"));
+            }
+            Some(Item::Bytes { loc, bytes }) => {
+                if bytes.len() != 2 {
+                    return Err(err(loc, "multi-word instruction is illegal in FR80 `:d` delay slot"));
+                }
+                let op = u16::from_be_bytes([bytes[0], bytes[1]]);
+                if super::emu::is_illegal_delay_slot_op(op) {
+                    return Err(err(
+                        loc,
+                        format!("illegal FR80 `:d` delay-slot instruction (0x{:04X})", op),
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(err(
+                    item_loc(other),
+                    "branch/call instruction is illegal in FR80 `:d` delay slot",
+                ));
+            }
+        }
+    }
+
     let mut labels: HashMap<String, u32> = HashMap::new();
     // Monotone relaxation: start at worst-case .far sizes and shrink in-range jumps/calls to 2 B until fixpoint.
     // Shrinking only decreases distances between any two addresses, so convergence is guaranteed.
@@ -512,7 +564,7 @@ fn assemble_lines(
                         return Err(err(loc, format!("duplicate label '{}'", name)));
                     }
                 }
-                Item::Bytes(b) => pos += b.len() as u32,
+                Item::Bytes { bytes: b, .. } => pos += b.len() as u32,
                 Item::Branch { .. } | Item::CallRel { .. } => pos += 2,
                 Item::BranchFar { .. } => pos += 10,
                 Item::JmpFar { .. } | Item::CallFar { .. } => pos += 8,
@@ -523,7 +575,7 @@ fn assemble_lines(
         for it in &mut items {
             let sz = match it {
                 Item::Label { .. } => 0,
-                Item::Bytes(b) => b.len() as u32,
+                Item::Bytes { bytes: b, .. } => b.len() as u32,
                 Item::Branch { .. } | Item::CallRel { .. } => 2,
                 Item::BranchFar { loc, cc, target } => {
                     if let Some(&tgt) = labels.get(target) {
@@ -565,7 +617,7 @@ fn assemble_lines(
     let pos = items.iter().fold(base_va, |p, it| {
         p + match it {
             Item::Label { .. } => 0,
-            Item::Bytes(b) => b.len() as u32,
+            Item::Bytes { bytes: b, .. } => b.len() as u32,
             Item::Branch { .. } | Item::CallRel { .. } => 2,
             Item::BranchFar { .. } => 10,
             Item::JmpFar { .. } | Item::CallFar { .. } => 8,
@@ -577,7 +629,7 @@ fn assemble_lines(
     for it in &items {
         match it {
             Item::Label { .. } => {}
-            Item::Bytes(b) => {
+            Item::Bytes { bytes: b, .. } => {
                 out.extend_from_slice(b);
                 cur += b.len() as u32;
             }
@@ -959,7 +1011,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         }
         _ => return Err(e(format!("unknown mnemonic '{}'", mnem))),
     };
-    Ok(Item::Bytes(bytes))
+    Ok(Item::Bytes { loc: loc.to_string(), bytes })
 }
 
 #[cfg(test)]
@@ -994,5 +1046,47 @@ mod tests {
         src.push_str("call tgt\n");
         let b = assemble_str(&src, 0x004D_3652, &empty).unwrap();
         assert_eq!(&b[b.len() - 2..], &[0xD7, 0x3C]);
+    }
+
+    #[test]
+    fn mulh_muluh_encodings_match_cm71_00101_5e() {
+        let empty = HashMap::new();
+        // per CM71-00101-5E pp. 125, 127: mulh r2, r3 = 0xBF23; muluh r2, r3 = 0xBB23
+        assert_eq!(assemble_str("mulh r2, r3", 0, &empty).unwrap(), vec![0xBF, 0x23]);
+        assert_eq!(assemble_str("muluh r2, r3", 0, &empty).unwrap(), vec![0xBB, 0x23]);
+    }
+
+    #[test]
+    fn delay_slot_legality_enforced_at_assemble_time() {
+        let empty = HashMap::new();
+        // legal 1-word non-branch / load / store / alu / ldi:8 delay slots
+        for legal in [
+            "tgt:\nbra:d tgt\nnop",
+            "tgt:\nbne:d tgt\nadd #1, r0",
+            "tgt:\ncall:d tgt\nmov r1, r2",
+            "ret:d\nld @r15+, r8",
+            "jmp:d @r0\nldi:8 #7, r1",
+            "call:d @r0\nstb r0, @(r13, r4)",
+        ] {
+            assert!(assemble_str(legal, 0, &empty).is_ok(), "should allow: {legal}");
+        }
+        // illegal delay slots per CM71-00101-5E §5.4
+        for illegal in [
+            "tgt:\nbra:d tgt\nldi:32 #0x12345678, r0",
+            "tgt:\nbra:d tgt\nldi:20 #0x12345, r0",
+            "tgt:\nbra:d tgt\nbra tgt",
+            "tgt:\nbne:d tgt\nbeq tgt",
+            "tgt:\nbra:d tgt\ncall tgt",
+            "tgt:\ncall:d tgt\nret",
+            "ret:d\nleave",
+            "ret:d\nenter #16",
+            "ret:d\nmul r1, r0",
+            "ret:d\nmulh r1, r0",
+            "ret:d\nmuluh r1, r0",
+            "tgt:\nbra:d tgt\njmp.far tgt",
+            "tgt:\nbra:d tgt\n",
+        ] {
+            assert!(assemble_str(illegal, 0, &empty).is_err(), "should reject: {illegal}");
+        }
     }
 }

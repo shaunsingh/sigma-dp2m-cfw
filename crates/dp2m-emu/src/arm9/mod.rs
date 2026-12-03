@@ -5,6 +5,15 @@ pub const SDRAM_SIZE: usize = 0x0800_0000; // 128 MB: 0xA0000000..0xA8000000
 pub const RET_SENTINEL: u32 = 0xA27F_0000;
 
 const CODE_BITMAP_SPAN: usize = 0x0020_0000; // 2 MB of code halfwords (0xA0000000..0xA0200000)
+const PAGE_BITMAP_WORDS: usize = (CODE_BITMAP_SPAN / 4096) / 64; // 512 x 4 KB pages = 64 B
+
+// bit `nzcv = (N<<3)|(Z<<2)|(C<<1)|V` in entry `cond` gives ARM condition pass/fail
+const COND_LUT: [u16; 16] = [
+    0xF0F0, 0x0F0F, 0xCCCC, 0x3333,
+    0xFF00, 0x00FF, 0xAAAA, 0x5555,
+    0x0C0C, 0xF3F3, 0xAA55, 0x55AA,
+    0x0A05, 0xF5FA, 0xFFFF, 0x0000,
+];
 
 type Hook = Box<dyn FnMut(&mut Cpu) -> HookAction>;
 
@@ -43,6 +52,7 @@ pub struct Cpu {
     write_log: Vec<(u32, u32)>,
     cache_log: Option<Vec<(u32, u32, u32)>>,
     mmio: Vec<(u32, Box<[u8; 4096]>)>,
+    page_hooks: [u64; PAGE_BITMAP_WORDS],
     hook_bits: Vec<u64>,
     has_high_hooks: bool,
     hooks: Vec<(u32, Hook)>,
@@ -76,6 +86,7 @@ impl Cpu {
             write_log: Vec::new(),
             cache_log: None,
             mmio: Vec::new(),
+            page_hooks: [0; PAGE_BITMAP_WORDS],
             hook_bits: vec![0; (CODE_BITMAP_SPAN / 2) / 64],
             has_high_hooks: false,
             hooks: Vec::new(),
@@ -88,7 +99,7 @@ impl Cpu {
         self.sdram[..n].copy_from_slice(&s3[..n]);
     }
 
-    #[inline]
+    #[inline(always)]
     fn cpsr(&self) -> u32 {
         ((self.n as u32) << 31)
             | ((self.z as u32) << 30)
@@ -99,7 +110,7 @@ impl Cpu {
             | (self.cpsr_low & 0x07FF_FFDF)
     }
 
-    #[inline]
+    #[inline(always)]
     fn set_cpsr(&mut self, val: u32, mask: u32) {
         let cur = (self.cpsr() & !mask) | (val & mask);
         self.n = (cur >> 31) & 1 != 0;
@@ -188,7 +199,7 @@ impl Cpu {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn arm_load_word(&self, addr: u32) -> u32 {
         self.r32(addr).rotate_right((addr & 3) * 8)
     }
@@ -403,6 +414,8 @@ impl Cpu {
         if off < CODE_BITMAP_SPAN {
             let idx = off >> 1;
             self.hook_bits[idx >> 6] |= 1u64 << (idx & 63);
+            let pg = off >> 12;
+            self.page_hooks[pg >> 6] |= 1u64 << (pg & 63);
         } else if off < SDRAM_SIZE {
             self.has_high_hooks = true;
         }
@@ -433,7 +446,7 @@ impl Cpu {
         self.stubs.push(RangeStub { lo, hi, ret });
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn branch_exchange(&mut self, target: u32) {
         if target & 1 != 0 {
             self.thumb = true;
@@ -493,16 +506,29 @@ impl Cpu {
                 self.total_steps = self.total_steps.wrapping_add(step);
                 return Err(self.wild_pc(pc));
             }
-            // The fast loop skips per-instruction hooks and exit checks.
-            let word = if off < CODE_BITMAP_SPAN {
-                self.hook_bits[off >> 7]
-            } else if self.has_high_hooks {
-                u64::MAX
+            // pick widest hook-free and exit-free span so inner loop skips per-step hook/exit checks
+            let fast_mask = if off < CODE_BITMAP_SPAN {
+                let pg = off >> 12;
+                if (self.page_hooks[pg >> 6] >> (pg & 63)) & 1 == 0 && (pc & !0xFFF) != (until & !0xFFF) {
+                    !0xFFF
+                } else if self.hook_bits[off >> 7] == 0 && (pc & !0x7F) != (until & !0x7F) {
+                    !0x7F
+                } else {
+                    0
+                }
+            } else if !self.has_high_hooks {
+                if (pc & !0xFFFF) != (until & !0xFFFF) {
+                    !0xFFFF
+                } else if (pc & !0x7F) != (until & !0x7F) {
+                    !0x7F
+                } else {
+                    0
+                }
             } else {
                 0
             };
-            let line = pc & !0x7F;
-            if word == 0 && line != (until & !0x7F) {
+            if fast_mask != 0 {
+                let line = pc & fast_mask;
                 if self.thumb {
                     loop {
                         let i = (pc as usize & (SDRAM_SIZE - 1)) >> 1;
@@ -513,7 +539,7 @@ impl Cpu {
                         };
                         step += 1;
                         pc = self.r[15];
-                        if !still_thumb || (pc & !0x7F) != line || step >= max_steps {
+                        if !still_thumb || (pc & fast_mask) != line || step >= max_steps {
                             break;
                         }
                     }
@@ -527,14 +553,19 @@ impl Cpu {
                         }
                         step += 1;
                         pc = self.r[15];
-                        if self.thumb || (pc & !0x7F) != line || step >= max_steps {
+                        if self.thumb || (pc & fast_mask) != line || step >= max_steps {
                             break;
                         }
                     }
                 }
                 continue;
             }
-            if (word >> ((off >> 1) & 63)) & 1 != 0 && self.fire_hook(pc) {
+            let maybe_hook = if off < CODE_BITMAP_SPAN {
+                (self.hook_bits[off >> 7] >> ((off >> 1) & 63)) & 1 != 0
+            } else {
+                self.has_high_hooks
+            };
+            if maybe_hook && self.fire_hook(pc) {
                 step += 1;
                 continue;
             }
@@ -620,24 +651,8 @@ impl Cpu {
 
     #[inline(always)]
     fn cond_ok(&self, cond: u32) -> bool {
-        match cond {
-            0x0 => self.z,
-            0x1 => !self.z,
-            0x2 => self.c,
-            0x3 => !self.c,
-            0x4 => self.n,
-            0x5 => !self.n,
-            0x6 => self.v,
-            0x7 => !self.v,
-            0x8 => self.c && !self.z,
-            0x9 => !self.c || self.z,
-            0xA => self.n == self.v,
-            0xB => self.n != self.v,
-            0xC => !self.z && (self.n == self.v),
-            0xD => self.z || (self.n != self.v),
-            0xE => true,
-            _ => false,
-        }
+        let nzcv = ((self.n as u32) << 3) | ((self.z as u32) << 2) | ((self.c as u32) << 1) | (self.v as u32);
+        (COND_LUT[(cond & 0xF) as usize] >> nzcv) & 1 != 0
     }
 
     #[inline(always)]
@@ -843,19 +858,56 @@ impl Cpu {
                     if w && (list & (1 << rn)) == 0 {
                         self.r[rn] = wb;
                     }
-                    let mut m = list;
-                    while m != 0 {
-                        let reg = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let val = self.r32(addr);
-                        addr = addr.wrapping_add(4);
-                        if reg == 15 {
+                    let off = (addr.wrapping_sub(SDRAM_BASE) & !3) as usize;
+                    if off.checked_add((count as usize) * 4).is_some_and(|end| end <= SDRAM_SIZE) {
+                        let words = &self.sdram.as_chunks::<4>().0[off >> 2..(off >> 2) + count as usize];
+                        let mut m = list;
+                        let mut pc_val = None;
+                        for &slot in words {
+                            let reg = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let val = u32::from_be_bytes(slot);
+                            if reg == 15 {
+                                pc_val = Some(val);
+                            } else {
+                                self.r[reg] = val;
+                            }
+                        }
+                        if let Some(val) = pc_val {
                             self.branch_exchange(val);
-                        } else {
-                            self.r[reg] = val;
+                        }
+                    } else {
+                        let mut m = list;
+                        while m != 0 {
+                            let reg = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let val = self.r32(addr);
+                            addr = addr.wrapping_add(4);
+                            if reg == 15 {
+                                self.branch_exchange(val);
+                            } else {
+                                self.r[reg] = val;
+                            }
                         }
                     }
                 } else {
+                    if !WATCH {
+                        let off = (addr.wrapping_sub(SDRAM_BASE) & !3) as usize;
+                        if off.checked_add((count as usize) * 4).is_some_and(|end| end <= SDRAM_SIZE) {
+                            let words = &mut self.sdram.as_chunks_mut::<4>().0[off >> 2..(off >> 2) + count as usize];
+                            let mut m = list;
+                            for slot in words {
+                                let reg = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                let val = if reg == 15 { pc8 } else { self.r[reg] };
+                                *slot = val.to_be_bytes();
+                            }
+                            if w {
+                                self.r[rn] = wb;
+                            }
+                            return Ok(());
+                        }
+                    }
                     let mut m = list;
                     while m != 0 {
                         let reg = m.trailing_zeros() as usize;
@@ -977,7 +1029,6 @@ impl Cpu {
         };
 
         let cin = self.c;
-        let write_rd = !matches!(opcode, 8..=11);
         let logic_s = s && rd != 15;
         let res = match opcode {
             0x0 => {
@@ -996,10 +1047,10 @@ impl Cpu {
             0x5 => if logic_s { self.adc_flags(rn, op2, cin) } else { rn.wrapping_add(op2).wrapping_add(cin as u32) },
             0x6 => if logic_s { self.sbc_flags(rn, op2, cin) } else { rn.wrapping_add(!op2).wrapping_add(cin as u32) },
             0x7 => if logic_s { self.sbc_flags(op2, rn, cin) } else { op2.wrapping_add(!rn).wrapping_add(cin as u32) },
-            0x8 => { self.set_nz(rn & op2); self.c = sc; 0 }
-            0x9 => { self.set_nz(rn ^ op2); self.c = sc; 0 }
-            0xA => { self.sub_flags(rn, op2); 0 }
-            0xB => { self.add_flags(rn, op2); 0 }
+            0x8 => { self.set_nz(rn & op2); self.c = sc; return Ok(()); }
+            0x9 => { self.set_nz(rn ^ op2); self.c = sc; return Ok(()); }
+            0xA => { self.sub_flags(rn, op2); return Ok(()); }
+            0xB => { self.add_flags(rn, op2); return Ok(()); }
             0xC => {
                 let r = rn | op2;
                 if logic_s { self.set_nz(r); self.c = sc; }
@@ -1022,13 +1073,11 @@ impl Cpu {
             _ => unreachable!(),
         };
 
-        if write_rd {
-            if rd == 15 {
-                // ARMv5 data-processing writes to PC stay in ARM state (no interworking)
-                self.r[15] = res & !3;
-            } else {
-                self.r[rd] = res;
-            }
+        if rd == 15 {
+            // ARMv5 data-processing writes to PC stay in ARM state (no interworking)
+            self.r[15] = res & !3;
+        } else {
+            self.r[rd] = res;
         }
         Ok(())
     }
@@ -1485,36 +1534,73 @@ impl Cpu {
                             // PUSH
                             let count = list.count_ones() + (rbit as u32);
                             let new_sp = self.r[13].wrapping_sub(count * 4);
-                            let mut a = new_sp;
-                            let mut m = list;
-                            while m != 0 {
-                                let reg = m.trailing_zeros() as usize;
-                                m &= m - 1;
-                                self.w32_inner::<WATCH>(a, self.r[reg]);
-                                a = a.wrapping_add(4);
-                            }
-                            if rbit {
-                                self.w32_inner::<WATCH>(a, self.r[14]);
+                            let off = (new_sp.wrapping_sub(SDRAM_BASE) & !3) as usize;
+                            if !WATCH && off.checked_add((count as usize) * 4).is_some_and(|end| end <= SDRAM_SIZE) {
+                                let words = &mut self.sdram.as_chunks_mut::<4>().0[off >> 2..(off >> 2) + count as usize];
+                                let mut m = list;
+                                let mut idx = 0usize;
+                                while m != 0 {
+                                    let reg = m.trailing_zeros() as usize;
+                                    m &= m - 1;
+                                    words[idx] = self.r[reg].to_be_bytes();
+                                    idx += 1;
+                                }
+                                if rbit {
+                                    words[idx] = self.r[14].to_be_bytes();
+                                }
+                            } else {
+                                let mut a = new_sp;
+                                let mut m = list;
+                                while m != 0 {
+                                    let reg = m.trailing_zeros() as usize;
+                                    m &= m - 1;
+                                    self.w32_inner::<WATCH>(a, self.r[reg]);
+                                    a = a.wrapping_add(4);
+                                }
+                                if rbit {
+                                    self.w32_inner::<WATCH>(a, self.r[14]);
+                                }
                             }
                             self.r[13] = new_sp;
                         } else {
                             // POP
-                            let mut a = self.r[13];
-                            let mut m = list;
-                            while m != 0 {
-                                let reg = m.trailing_zeros() as usize;
-                                m &= m - 1;
-                                self.r[reg] = self.r32(a);
-                                a = a.wrapping_add(4);
-                            }
-                            if rbit {
-                                let tgt = self.r32(a);
-                                a = a.wrapping_add(4);
-                                self.r[13] = a;
-                                self.branch_exchange(tgt);
-                                return Ok(self.thumb);
+                            let count = list.count_ones() + (rbit as u32);
+                            let a = self.r[13];
+                            let off = (a.wrapping_sub(SDRAM_BASE) & !3) as usize;
+                            if off.checked_add((count as usize) * 4).is_some_and(|end| end <= SDRAM_SIZE) {
+                                let words = &self.sdram.as_chunks::<4>().0[off >> 2..(off >> 2) + count as usize];
+                                let mut m = list;
+                                let mut idx = 0usize;
+                                while m != 0 {
+                                    let reg = m.trailing_zeros() as usize;
+                                    m &= m - 1;
+                                    self.r[reg] = u32::from_be_bytes(words[idx]);
+                                    idx += 1;
+                                }
+                                self.r[13] = a.wrapping_add(count * 4);
+                                if rbit {
+                                    let tgt = u32::from_be_bytes(words[idx]);
+                                    self.branch_exchange(tgt);
+                                    return Ok(self.thumb);
+                                }
                             } else {
-                                self.r[13] = a;
+                                let mut a = a;
+                                let mut m = list;
+                                while m != 0 {
+                                    let reg = m.trailing_zeros() as usize;
+                                    m &= m - 1;
+                                    self.r[reg] = self.r32(a);
+                                    a = a.wrapping_add(4);
+                                }
+                                if rbit {
+                                    let tgt = self.r32(a);
+                                    a = a.wrapping_add(4);
+                                    self.r[13] = a;
+                                    self.branch_exchange(tgt);
+                                    return Ok(self.thumb);
+                                } else {
+                                    self.r[13] = a;
+                                }
                             }
                         }
                     } else {
@@ -1527,17 +1613,44 @@ impl Cpu {
                     // Format 15: STMIA / LDMIA Rb!, {rlist}
                     let rb = ((op >> 8) & 7) as usize;
                     let list = op & 0xFF;
-                    let mut a = self.r[rb];
+                    let count = list.count_ones();
+                    let a = self.r[rb];
+                    let off = (a.wrapping_sub(SDRAM_BASE) & !3) as usize;
+                    let in_sdram = off.checked_add((count as usize) * 4).is_some_and(|end| end <= SDRAM_SIZE);
                     if (op >> 11) & 1 == 0 {
+                        if !WATCH && in_sdram {
+                            let words = &mut self.sdram.as_chunks_mut::<4>().0[off >> 2..(off >> 2) + count as usize];
+                            let mut m = list;
+                            for slot in words {
+                                let reg = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                *slot = self.r[reg].to_be_bytes();
+                            }
+                            self.r[rb] = a.wrapping_add(count * 4);
+                        } else {
+                            let mut a = a;
+                            let mut m = list;
+                            while m != 0 {
+                                let reg = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                self.w32_inner::<WATCH>(a, self.r[reg]);
+                                a = a.wrapping_add(4);
+                            }
+                            self.r[rb] = a;
+                        }
+                    } else if in_sdram {
+                        let words = &self.sdram.as_chunks::<4>().0[off >> 2..(off >> 2) + count as usize];
                         let mut m = list;
-                        while m != 0 {
+                        for &slot in words {
                             let reg = m.trailing_zeros() as usize;
                             m &= m - 1;
-                            self.w32_inner::<WATCH>(a, self.r[reg]);
-                            a = a.wrapping_add(4);
+                            self.r[reg] = u32::from_be_bytes(slot);
                         }
-                        self.r[rb] = a;
+                        if (list >> rb) & 1 == 0 {
+                            self.r[rb] = a.wrapping_add(count * 4);
+                        }
                     } else {
+                        let mut a = a;
                         let mut m = list;
                         while m != 0 {
                             let reg = m.trailing_zeros() as usize;
@@ -1746,5 +1859,37 @@ mod tests {
 
         let (res, _) = cpu.call(thm_fn | 1, &[12, 50], &[], 0xA200_0000, 100).unwrap();
         assert_eq!(res, 48);
+    }
+
+    #[test]
+    fn branchless_cond_lut_matches_arm_spec() {
+        let mut cpu = Cpu::new();
+        for bits in 0u8..16 {
+            cpu.n = (bits >> 3) & 1 != 0;
+            cpu.z = (bits >> 2) & 1 != 0;
+            cpu.c = (bits >> 1) & 1 != 0;
+            cpu.v = bits & 1 != 0;
+            let expected = [
+                cpu.z,
+                !cpu.z,
+                cpu.c,
+                !cpu.c,
+                cpu.n,
+                !cpu.n,
+                cpu.v,
+                !cpu.v,
+                cpu.c && !cpu.z,
+                !cpu.c || cpu.z,
+                cpu.n == cpu.v,
+                cpu.n != cpu.v,
+                !cpu.z && (cpu.n == cpu.v),
+                cpu.z || (cpu.n != cpu.v),
+                true,
+                false,
+            ];
+            for (cond, &exp) in expected.iter().enumerate() {
+                assert_eq!(cpu.cond_ok(cond as u32), exp, "cond={cond:#x} bits={bits:#x}");
+            }
+        }
     }
 }

@@ -20,7 +20,7 @@ _Static_assert(ICON_LABEL_L == 1u << 10 && ICON_LABEL_QS == 6u << 10, "label id 
 #define PX_BOLD0 14u /* [PX_BOLD0, PX_BOLD1): 1 px heavier strokes; smaller text would close its counters */
 #define PX_BOLD1 24u
 #define LEN_MAX  48u
-#define TILE_MAX (110u * 70u)
+#define TILE_MAX (112u * 70u)
 #define ARENA    (512u * 1024u)
 #define MAGIC    0x4C41424Cu
 #define CM_BW    2u
@@ -107,7 +107,7 @@ static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint3
         }
         if (ix1 < w) ix1++;
     }
-    static const uint8_t z[112] = { 0 };
+    static const uint8_t z[112] __attribute__((aligned(4))) = { 0 };
     uint32_t oy0 = iy0 > r ? iy0 - r : 0u;
     uint32_t oy1 = iy1 + r < h ? iy1 + r : h;
     uint32_t ox0 = ix0 > r ? ix0 - r : 0u;
@@ -126,24 +126,26 @@ static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint3
         }
         return;
     }
+    uint32_t ms = (w + 3u) & ~3u;
+    uint32_t ax0 = ox0 & ~3u;
     for (uint32_t y = iy0; y < iy1; y++) {
         const uint8_t *tr = t + y * w;
-        uint8_t *mr = m + y * w;
-        uint32_t win = ox0 ? 0u : ((((uint32_t)(tr[0] - 1u) < INK_MAX) << 1) | ((uint32_t)(tr[1] - 1u) < INK_MAX));
-        for (uint32_t x = ox0; x < ox1; x++) {
+        uint8_t *mr = m + y * ms;
+        uint32_t win = ax0 ? 0u : ((((uint32_t)(tr[0] - 1u) < INK_MAX) << 1) | ((uint32_t)(tr[1] - 1u) < INK_MAX));
+        for (uint32_t x = ax0; x < ox1; x++) {
             uint32_t nxt = (x + 2u < w) && ((uint32_t)(tr[x + 2u] - 1u) < INK_MAX);
             win = ((win << 1) | nxt) & 0x1Fu;
             mr[x] = (uint8_t)(win ? ((win & 0x0Eu) ? 3u : 2u) : 0u);
         }
     }
-    uint32_t len = ox1 - ox0;
+    uint32_t len = ox1 - ax0;
     for (uint32_t y = oy0; y < oy1; y++) {
-        uint8_t *tr = t + y * w + ox0;
-        const uint8_t *m0 = (y >= iy0 + 2u && y - 2u < iy1) ? m + (y - 2u) * w + ox0 : z;
-        const uint8_t *m1 = (y >= iy0 + 1u && y - 1u < iy1) ? m + (y - 1u) * w + ox0 : z;
-        const uint8_t *m2 = (y >= iy0 && y < iy1) ? m + y * w + ox0 : z;
-        const uint8_t *m3 = (y + 1u >= iy0 && y + 1u < iy1) ? m + (y + 1u) * w + ox0 : z;
-        const uint8_t *m4 = (y + 2u >= iy0 && y + 2u < iy1) ? m + (y + 2u) * w + ox0 : z;
+        uint8_t *tr = t + y * w + ax0;
+        const uint8_t *m0 = (y >= iy0 + 2u && y - 2u < iy1) ? m + (y - 2u) * ms + ax0 : z;
+        const uint8_t *m1 = (y >= iy0 + 1u && y - 1u < iy1) ? m + (y - 1u) * ms + ax0 : z;
+        const uint8_t *m2 = (y >= iy0 && y < iy1) ? m + y * ms + ax0 : z;
+        const uint8_t *m3 = (y + 1u >= iy0 && y + 1u < iy1) ? m + (y + 1u) * ms + ax0 : z;
+        const uint8_t *m4 = (y + 2u >= iy0 && y + 2u < iy1) ? m + (y + 2u) * ms + ax0 : z;
         labels_outline_r2_row_arm(tr, len, m0, m1, m2, m3, m4);
     }
 }

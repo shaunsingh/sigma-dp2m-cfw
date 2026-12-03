@@ -804,13 +804,182 @@ const LV_KNOTS: u8 = 4;
 const LV_MCAS: u8 = 8;
 const LV_TINT: u8 = 16;
 
+const LV_SEG_SPEC: [(usize, u32); 17] = [
+    (0, 4), (16, 4), (32, 4), (48, 4), (64, 4), (80, 4), (96, 4), (112, 4),
+    (128, 6), (192, 6), (256, 6), (320, 6),
+    (384, 7), (512, 7), (640, 7), (768, 7), (896, 7),
+];
+
+fn stock_lv_x_lin(stock_lv_lut1024: &[u8]) -> [f64; 1024] {
+    let mut x_lin = [0.0f64; 1024];
+    let mut sat_idx = 0usize;
+    let mut found_sat = false;
+    for i in 0..1024 {
+        let f = (stock_lv_lut1024[i] as f64) / 255.0;
+        if !found_sat && f >= 0.999 {
+            sat_idx = i;
+            found_sat = true;
+        }
+        x_lin[i] = if f <= 0.04045 { f / 12.92 } else { ((f + 0.055) / 1.055).powf(2.4) };
+    }
+    if found_sat && sat_idx > 16 {
+        let slope = (x_lin[sat_idx] - x_lin[sat_idx - 16]) / 16.0;
+        for k in (sat_idx + 1)..1024 {
+            x_lin[k] = x_lin[sat_idx] + slope * ((k - sat_idx) as f64);
+        }
+    }
+    x_lin
+}
+
+fn eval_lv_target(lut4096: &[u8; 4096], x_lin: &[f64; 1024], gain: f64) -> [f64; 1024] {
+    let mut target = [0.0f64; 1024];
+    for i in 0..1024 {
+        let pos = x_lin[i] * gain * 2048.0;
+        target[i] = if pos <= 0.0 {
+            lut4096[0] as f64
+        } else if pos >= 4095.0 {
+            lut4096[4095] as f64
+        } else {
+            let i0 = pos.floor() as usize;
+            let frac = pos - (i0 as f64);
+            (lut4096[i0] as f64) * (1.0 - frac) + (lut4096[i0 + 1] as f64) * frac
+        };
+    }
+    target
+}
+
+/// Exact monotonic L-infinity minimax 18-knot fit matching firmware `expand_knots` integer math.
+fn pack_lv_18_knots_minimax(lut4096: &[u8; 4096], stock_lv: &[u8], x_lin: &[f64; 1024], gain: f64) -> [u8; 18] {
+    let baseline = pack_lv_18_knots(lut4096, stock_lv, gain);
+    let target = eval_lv_target(lut4096, x_lin, gain);
+
+    let solve = |tol: f64| -> Option<[u8; 18]> {
+        let mut dp = [f64::INFINITY; 256];
+        let mut parent = [[0u8; 256]; 17];
+        let lo0 = (target[0] - tol).ceil().clamp(0.0, 255.0) as usize;
+        let hi0 = (target[0] + tol).floor().clamp(0.0, 255.0) as usize;
+        if lo0 > hi0 {
+            return None;
+        }
+        dp[lo0..=hi0].fill(0.0);
+        for (seg, &(x0, sh)) in LV_SEG_SPEC.iter().enumerate() {
+            let w = 1usize << sh;
+            let half = 1i32 << (sh - 1);
+            let mut next = [f64::INFINITY; 256];
+            let (nlo, nhi) = if seg + 1 < 17 {
+                let x1 = LV_SEG_SPEC[seg + 1].0;
+                (
+                    (target[x1] - tol).ceil().clamp(0.0, 255.0) as usize,
+                    (target[x1] + tol).floor().clamp(0.0, 255.0) as usize,
+                )
+            } else {
+                (
+                    (target[1023] - tol - 2.0).floor().clamp(0.0, 255.0) as usize,
+                    (target[1023] + tol + 2.0).ceil().clamp(0.0, 255.0) as usize,
+                )
+            };
+            if nlo > nhi {
+                return None;
+            }
+            let mut any = false;
+            for (v0, &base_cost) in dp.iter().enumerate() {
+                if !base_cost.is_finite() {
+                    continue;
+                }
+                let mut v1_lo = nlo.max(v0) as f64;
+                let mut v1_hi = nhi as f64;
+                let v0f = v0 as f64;
+                let wf = w as f64;
+                let mut feasible = v1_lo <= v1_hi;
+                if feasible {
+                    for t in 1..w {
+                        let scale = wf / (t as f64);
+                        let yt = target[x0 + t];
+                        let lo = v0f + (yt - tol - 0.51 - v0f) * scale;
+                        let hi = v0f + (yt + tol + 0.51 - v0f) * scale;
+                        if lo > v1_lo { v1_lo = lo; }
+                        if hi < v1_hi { v1_hi = hi; }
+                        if v1_lo > v1_hi {
+                            feasible = false;
+                            break;
+                        }
+                    }
+                }
+                if !feasible {
+                    continue;
+                }
+                let c_lo = (v1_lo.floor() as i32 - 1).clamp(v0 as i32, 255) as usize;
+                let c_hi = (v1_hi.ceil() as i32 + 1).clamp(0, 255) as usize;
+                let s_lo = c_lo.max(nlo);
+                let s_hi = c_hi.min(nhi);
+                for v1 in s_lo..=s_hi {
+                    let dy = v1 as i32 - v0 as i32;
+                    let mut acc = ((v0 as i32) << sh) + half;
+                    let mut sse = 0.0;
+                    let mut ok = true;
+                    for t in 0..w {
+                        let pred = (acc >> sh) as f64;
+                        acc += dy;
+                        let err = (pred - target[x0 + t]).abs();
+                        if err > tol {
+                            ok = false;
+                            break;
+                        }
+                        sse += err * err;
+                    }
+                    if ok {
+                        let cost = base_cost + sse;
+                        if cost < next[v1] {
+                            next[v1] = cost;
+                            parent[seg][v1] = v0 as u8;
+                            any = true;
+                        }
+                    }
+                }
+            }
+            if !any {
+                return None;
+            }
+            dp = next;
+        }
+        let (mut cur, _) = dp
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.is_finite())
+            .min_by(|a, b| a.1.total_cmp(b.1))?;
+        let mut out = [0u8; 18];
+        out[17] = cur as u8;
+        for seg in (0..17).rev() {
+            cur = parent[seg][cur] as usize;
+            out[seg] = cur as u8;
+        }
+        Some(out)
+    };
+
+    let (mut lo, mut hi) = (1u32, 64u32);
+    let mut best = None;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        if let Some(sol) = solve(mid as f64 * 0.5) {
+            best = Some(sol);
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    best.unwrap_or(baseline)
+}
+
 /// One look per packed mode 9..=230, plus quantized 12-sector MCAS and B&W/DuoTone tints.
 fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, String> {
     let stock_lv = super::read(s3, lv_gamma_va, 1024);
+    let x_lin = stock_lv_x_lin(stock_lv);
     let fp = fp_profiles();
+    debug_assert_eq!(pack.lv_color_curves.len(), 20);
+    debug_assert_eq!(pack.lv_color_cmcm.len(), 20);
     let with = |cmcm: &[i16; 9], curve: &[u8; 4096], extra_flags: u8, aux: u8| -> Look {
         let (m, g) = norm_lv_cmcm(cmcm);
-        (m, pack_lv_18_knots(curve, stock_lv, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
+        (m, pack_lv_18_knots_minimax(curve, stock_lv, &x_lin, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
     };
     let mut out: Vec<Look> = vec![([0; 9], [0; 18], 0, 0); (PACKED_MAX - FILM_MODE0 + 1) as usize];
     let at = |p: u8| (p - FILM_MODE0) as usize;
@@ -848,20 +1017,16 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
         out[at(catalog::packed_mode(fi, 0))] = ([r, g, b, r, g, b, r, g, b], [0; 18], LV_MONO_Q7, 0);
     }
     for (k, (fi, _)) in catalog::films_of(FilmKind::Reversal).enumerate() {
+        let r = &pack.color_recipes[k];
         let mcas_idx = (1 + k) as u8;
-        out[at(catalog::packed_mode(fi, 0))] = with(&pack.lv_color_cmcm[k], &pack.lv_color_curves[k], LV_MCAS, mcas_idx);
+        out[at(catalog::packed_mode(fi, 0))] = with(&r.cmcm_q10, &r.lut_srgb_raw, LV_MCAS, mcas_idx);
     }
     for (k, (fi, _)) in catalog::films_of(FilmKind::Negative).enumerate() {
         for p in 0..8u8 {
             let rec_idx = 4 + k * 8 + p as usize;
+            let r = &pack.color_recipes[rec_idx];
             let mcas_idx = (1 + rec_idx) as u8;
-            let look = if p == pack.neg_default_paper[k] {
-                with(&pack.lv_color_cmcm[4 + k], &pack.lv_color_curves[4 + k], LV_MCAS, mcas_idx)
-            } else {
-                let r = &pack.color_recipes[rec_idx];
-                with(&r.cmcm_q10, &r.lut_srgb_raw, LV_MCAS, mcas_idx)
-            };
-            out[at(catalog::packed_mode(fi, p))] = look;
+            out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &r.lut_srgb_raw, LV_MCAS, mcas_idx);
         }
     }
     for (k, (fi, _)) in catalog::films_of(FilmKind::BwSilver).enumerate() {

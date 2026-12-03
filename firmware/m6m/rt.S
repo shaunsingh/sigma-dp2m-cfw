@@ -288,16 +288,18 @@ arm_fn shift_plane_right, .lv_text.shift_plane_right
     subne   r6, r6, #2
     ands    r12, r4, #3
     bne     .Lspr_unaligned
-    // aligned backwards: 16-byte bursts then 4-byte words
-    cmp     r6, #16
+    // aligned backwards: 32-byte L1 cache-line bursts then 4-byte words
+    cmp     r6, #32
     blo     .Lspr_a4
-    sub     r6, r6, #16
-.Lspr_a16:
-    ldmdb   r4!, {r7, r8, r9, lr}
-    stmdb   r5!, {r7, r8, r9, lr}
-    subs    r6, r6, #16
-    bhs     .Lspr_a16
-    add     r6, r6, #16
+    stmfd   sp!, {r0-r3}
+    sub     r6, r6, #32
+.Lspr_a32:
+    ldmdb   r4!, {r0-r3, r7-r9, lr}
+    stmdb   r5!, {r0-r3, r7-r9, lr}
+    subs    r6, r6, #32
+    bhs     .Lspr_a32
+    add     r6, r6, #32
+    ldmfd   sp!, {r0-r3}
 .Lspr_a4:
     subs    r6, r6, #4
     blo     .Lspr_a4_done

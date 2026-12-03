@@ -8,8 +8,12 @@
 .equ LINE_BUF_ADDR, M_LINE_BUF
 .equ LB_W,          640
 
-.macro arm_fn name, sec=.text.\name
-    .section \sec, "ax", %progbits
+.macro arm_fn name, sec=
+    .ifb \sec
+        .section .text.\name, "ax", %progbits
+    .else
+        .section \sec, "ax", %progbits
+    .endif
     .balign 4
     .globl \name
     .type \name, %function
@@ -23,19 +27,15 @@ arm_fn labels_scan_box_arm
     cmp     r0, #0
     beq     .Lsb_empty
     stmfd   sp!, {r0, r1, r2}       // [sp+0]=rows, [sp+4]=cols, [sp+8]=out
-    // zero cols (640 B = 20 * 32 B ARM946E-S cache-line bursts)
+    // zero cols (640 B = 40 * 16 B stmia bursts)
     mov     r4, #0
     mov     r5, #0
     mov     r6, #0
     mov     r7, #0
-    mov     r8, #0
-    mov     r9, #0
-    mov     r10, #0
-    mov     r11, #0
     mov     r12, r1
-    mov     lr, #(LB_W / 32)
+    mov     lr, #(LB_W / 16)
 .Lsb_zero:
-    stmia   r12!, {r4-r11}
+    stmia   r12!, {r4-r7}
     subs    lr, lr, #1
     bne     .Lsb_zero
 
@@ -101,22 +101,25 @@ arm_fn labels_scan_box_arm
     ldmfd   sp!, {r0, r1, r2}       // r1 = cols, r2 = out
     cmp     lr, #0
     beq     .Lsb_empty
-    // x0: first nonzero byte via ARMv5TE clz (big-endian word)
+    // x0: first nonzero byte via ARMv5TE clz (big-endian word, 0 load-use stall)
+    mov     r3, r1
     mov     r4, #0
 .Lsb_x0:
-    ldr     r5, [r1, r4, lsl #2]
+    ldr     r5, [r3], #4
+    add     r4, r4, #1
     cmp     r5, #0
-    addeq   r4, r4, #1
     beq     .Lsb_x0
+    sub     r4, r4, #1
     clz     r5, r5
     mov     r4, r4, lsl #2
     add     r4, r4, r5, lsr #3      // x0
-    // x1: last nonzero byte via isolate-lowest-bit + clz
-    mov     r6, #(LB_W / 4 - 1)
+    // x1: last nonzero byte via isolate-lowest-bit + clz (0 load-use stall)
+    add     r3, r1, #(LB_W - 4)
+    mov     r6, #(LB_W / 4)
 .Lsb_x1:
-    ldr     r5, [r1, r6, lsl #2]
+    ldr     r5, [r3], #-4
+    sub     r6, r6, #1
     cmp     r5, #0
-    subeq   r6, r6, #1
     beq     .Lsb_x1
     rsb     r7, r5, #0
     and     r5, r5, r7
@@ -142,32 +145,86 @@ arm_fn labels_scan_box_arm
 
 // void labels_outline_r2_row_arm(uint8_t *tr, uint32_t len, const uint8_t *m0, const uint8_t *m1,
 //                                const uint8_t *m2, const uint8_t *m3, const uint8_t *m4)
-// fills transparent pixels in tr[0..len) with OUTLINE (16) if any r=2 5x5-minus-corners mask bit is set
+// 32-bit word SWAR r=2 outline merge (m0..m4 are 4-byte aligned with values in {0, 2, 3})
 arm_fn labels_outline_r2_row_arm
     cmp     r1, #0
     bxeq    lr
-    stmfd   sp!, {r4-r7, lr}
-    add     r12, sp, #20
+    stmfd   sp!, {r4-r11, lr}
+    add     r12, sp, #36
     ldmia   r12, {r4, r5, r6}       // m2, m3, m4
-.Lor_loop:
+    cmp     r1, #4
+    blo     .Lor_tail
+    mov     r8, #1
+    orr     r8, r8, r8, lsl #8
+    orr     r8, r8, r8, lsl #16     // 0x01010101
+    rsb     r9, r8, r8, lsl #7      // 0x7F7F7F7F
+    sub     r1, r1, #4
+.Lor_wloop:
+    ldr     r7,  [r2], #4           // w0
+    ldr     r12, [r6], #4           // w4
+    ldr     r10, [r3], #4           // w1
+    orr     r7, r7, r12             // w0 | w4
+    ldr     r11, [r4], #4           // w2
+    and     r7, r7, r8              // (w0 | w4) & 0x01010101
+    ldr     lr,  [r5], #4           // w3
+    orr     r7, r7, r10             // | w1
+    orr     r7, r7, r11             // | w2
+    orrs    r7, r7, lr              // | w3
+    addeq   r0, r0, #4
+    beq     .Lor_wnext
+    orr     r7, r7, r7, lsr #1
+    and     r7, r7, r8
+    mov     r7, r7, lsl #4          // out_mask: 0x10 per hit byte
+    tst     r0, #3
+    bne     .Lor_unaligned_w
+    ldr     r10, [r0]
+    mov     lr, r8, lsl #7          // 0x80808080 (fills ldr r10)
+    and     r11, r10, r9
+    add     r11, r11, r9
+    orr     r11, r11, r10           // bit 7 = 1 iff byte != 0
+    bic     lr, lr, r11             // bit 7 = 1 iff byte == 0
+    and     lr, r7, lr, lsr #3      // 0x10 iff (hit && byte == 0)
+    orr     r10, r10, lr
+    str     r10, [r0], #4
+    b       .Lor_wnext
+.Lor_unaligned_w:
+    mov     lr, #16
+    mov     r11, #4
+.Lor_ub:
+    tst     r7, #0x10000000
+    beq     1f
+    ldrb    r10, [r0]
+    cmp     r10, #0
+    strbeq  lr, [r0]
+1:  add     r0, r0, #1
+    mov     r7, r7, lsl #8
+    subs    r11, r11, #1
+    bne     .Lor_ub
+.Lor_wnext:
+    subs    r1, r1, #4
+    bhs     .Lor_wloop
+    adds    r1, r1, #4
+    beq     .Lor_done
+.Lor_tail:
     subs    r1, r1, #1
     ldrb    r7, [r0, r1]
-    ldrb    r12, [r2, r1]           // m0 (fills tr load-use)
+    ldrb    r12, [r2, r1]
     cmp     r7, #0
-    bne     .Lor_next
-    ldrb    lr, [r6, r1]            // m4
-    ldrb    r7, [r3, r1]            // m1 (fills m4 load-use)
-    orr     r12, r12, lr            // m0 | m4
-    ldrb    lr, [r4, r1]            // m2
-    and     r12, r12, #1            // (m0 | m4) & 1
-    orr     r12, r12, r7            // | m1
-    ldrb    r7, [r5, r1]            // m3 (fills m2 load-use)
-    orr     r12, r12, lr            // | m2
-    orrs    r12, r12, r7            // | m3
+    bne     .Lor_tnext
+    ldrb    lr, [r6, r1]
+    ldrb    r7, [r3, r1]
+    orr     r12, r12, lr
+    ldrb    lr, [r4, r1]
+    and     r12, r12, #1
+    orr     r12, r12, r7
+    ldrb    r7, [r5, r1]
+    orr     r12, r12, lr
+    orrs    r12, r12, r7
     movne   r7, #16
     strbne  r7, [r0, r1]
-.Lor_next:
+.Lor_tnext:
     cmp     r1, #0
-    bne     .Lor_loop
-    ldmfd   sp!, {r4-r7, pc}
+    bne     .Lor_tail
+.Lor_done:
+    ldmfd   sp!, {r4-r11, pc}
     .size labels_outline_r2_row_arm, . - labels_outline_r2_row_arm

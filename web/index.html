@@ -14,7 +14,7 @@
   html, body {
     margin: 0; width: 100%; height: 100%; overflow: hidden;
     background: var(--bg); color: var(--fg); display: grid; place-items: center; user-select: none;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
   }
   body.dragging::after {
@@ -29,7 +29,6 @@
   #landing {
     position: fixed; inset: 0; z-index: 15; display: none;
     place-content: center; justify-items: center; gap: 10px; pointer-events: none;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   }
   body.need-fw #landing { display: grid; }
   body.need-fw #keys { display: none; }
@@ -88,7 +87,7 @@
   .row[data-code], .row[data-act] { cursor: pointer; }
   .row[data-code]:hover, .row[data-act]:hover { background: var(--border); }
   .row[data-code]:hover kbd, .row[data-act]:hover kbd { color: var(--pink); }
-  kbd { font: inherit; color: var(--bright); text-align: right; white-space: nowrap; }
+  kbd { font: inherit; font-weight: 500; color: var(--bright); text-align: right; white-space: nowrap; }
   .chips { display: inline-flex; justify-content: flex-end; gap: 3px; white-space: nowrap; }
   .chips kbd { cursor: pointer; padding: 0 2px; }
   .chips kbd.on { color: var(--cyan); background: var(--border); }

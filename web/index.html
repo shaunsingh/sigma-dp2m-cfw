@@ -56,7 +56,7 @@
   #keys-hdr:hover kbd { color: var(--pink); }
   #model {
     display: none; margin-left: 6px; padding: 0 4px; font-style: normal;
-    font-family: var(--mono); font-size: 10px; font-weight: 400;
+    font-size: 10px; font-weight: 400;
     background: transparent; color: var(--cyan); border: 1px solid var(--border); border-radius: 0;
   }
   #model.on { display: inline-block; }
@@ -67,6 +67,7 @@
     border: 1px solid var(--border); border-radius: 0;
     background: var(--surface); cursor: pointer; font: inherit; font-size: 11px;
   }
+  .dpad kbd { font-family: var(--mono); font-weight: 400; }
   .qs-bar { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
   .qs-bar button {
     all: unset; display: grid; place-items: center; padding: 4px 0 5px;
@@ -81,7 +82,6 @@
   .qs-bar button[data-qs="3"] { --qs: #fe504f; }
   .qs-bar button.active { background: var(--border); box-shadow: inset 0 -3px 0 var(--qs); }
   .qs-bar button[data-qs="2"].active { --qs: #7fff00; }
-  .qs-bar kbd { font-family: var(--mono); font-weight: 400; }
   .qs-bar button:hover, .dpad button:hover { background: var(--border); }
   .qs-bar button:hover kbd, .dpad button:hover kbd { color: var(--pink); }
   .rows { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; padding: 4px 0; background: var(--blend); }
@@ -94,7 +94,7 @@
   .chips kbd { cursor: pointer; padding: 0 2px; }
   .chips kbd.on { color: var(--cyan); background: var(--border); }
   .chips kbd:hover, .chips kbd.on:hover { color: var(--pink); background: var(--border); }
-  .row span { font-family: var(--mono); color: var(--desc); }
+  .row span { color: var(--desc); }
   #cam-sel {
     display: none; width: 100%; border: 0; border-top: 1px solid var(--border); border-radius: 0;
     padding: 5px 10px; background: var(--surface); color: var(--fg);

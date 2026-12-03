@@ -408,7 +408,7 @@ pub fn write_rgb_png(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid RGB PNG dimensions"));
     }
 
-    fn chunk(out: &mut impl Write, tag: &[u8; 4], data: &[u8]) -> io::Result<()> {
+    fn chunk(out: &mut impl Write, tag: [u8; 4], data: &[u8]) -> io::Result<()> {
         let mut crc = !0u32;
         for &byte in tag.iter().chain(data) {
             crc ^= u32::from(byte);
@@ -417,7 +417,7 @@ pub fn write_rgb_png(
             }
         }
         out.write_all(&(data.len() as u32).to_be_bytes())?;
-        out.write_all(tag)?;
+        out.write_all(&tag)?;
         out.write_all(data)?;
         out.write_all(&(!crc).to_be_bytes())
     }
@@ -561,9 +561,9 @@ pub fn write_rgb_png(
     ihdr[..4].copy_from_slice(&width.to_be_bytes());
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
     ihdr[8..10].copy_from_slice(&[8, 2]);
-    chunk(&mut out, b"IHDR", &ihdr)?;
+    chunk(&mut out, *b"IHDR", &ihdr)?;
     for data in bits.buf.chunks(0x7fff_ffff) {
-        chunk(&mut out, b"IDAT", data)?;
+        chunk(&mut out, *b"IDAT", data)?;
     }
-    chunk(&mut out, b"IEND", &[])
+    chunk(&mut out, *b"IEND", &[])
 }

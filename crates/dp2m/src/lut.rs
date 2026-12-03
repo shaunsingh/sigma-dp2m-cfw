@@ -1,5 +1,5 @@
-//! Zero-dep Adobe/Resolve `.cube` 3D LUT -> DP2M 4,160 B D2ML SD-card binary (`LUT1.BIN`..`LUT8.BIN`).
-//! Fits M5Slave's 17x9x9x3 Q1 YCbCr tetrahedral residual LUT via matrix-free Jacobi-PCG on (A^T W A + 0.05 L^T L).
+//! zero-dep adobe/resolve `.cube` 3D LUT -> dp2m 4,160 B D2ML sd-card binary (`LUT1.BIN`..`LUT8.BIN`)
+//! fits m5slave 17x9x9x3 Q1 YCbCr tetrahedral residual LUT via Jacobi-PCG on (A^T W A + λ_1 L_aniso + λ_0 I)
 
 use std::fs;
 use std::path::Path;
@@ -159,10 +159,17 @@ fn tetra_weights(ycc: [f64; 3]) -> ([usize; 4], [f64; 4]) {
     ([p0, p0 + d1, p0 + d2, p3], [1.0 - a, a - b, b - c, c])
 }
 
-/// Matrix-free weighted SPD system `(A^T W A + 0.05 L^T L)` with exact Jacobi preconditioner.
+// anisotropic membrane + weak tikhonov regularizer matching 2:1 (ΔY=16 vs ΔCb=ΔCr=32) lattice spacing
+const LAMBDA_MEMBRANE: f64 = 0.10;
+const LAMBDA_TIKHONOV: f64 = 0.005;
+const EDGE_W_Y: f64 = 1.0;
+const EDGE_W_C: f64 = 0.25;
+
+// matrix-free weighted spd system (A^T W A + λ_1 L_aniso + λ_0 I) with exact jacobi preconditioner
 struct System {
     rows: Vec<([usize; 4], [f64; 4], f64)>,
-    lap_nbrs: Vec<Vec<usize>>,
+    aniso_nbrs: Vec<Vec<(usize, f64)>>,
+    deg_w: Vec<f64>,
     diag: Vec<f64>,
 }
 
@@ -175,15 +182,24 @@ impl System {
                 (idx, w, sw)
             })
             .collect();
-        let mut lap_nbrs = vec![Vec::new(); N_VERT];
+        let mut aniso_nbrs = vec![Vec::new(); N_VERT];
+        let mut deg_w = vec![0.0f64; N_VERT];
         for iy in 0..NY {
             for icb in 0..NCB {
                 for icr in 0..NCR {
                     let u = (iy * NCB + icb) * NCR + icr;
-                    for (dy, dcb, dcr) in [(-1isize, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
+                    for (dy, dcb, dcr, ew) in [
+                        (-1isize, 0, 0, EDGE_W_Y),
+                        (1, 0, 0, EDGE_W_Y),
+                        (0, -1, 0, EDGE_W_C),
+                        (0, 1, 0, EDGE_W_C),
+                        (0, 0, -1, EDGE_W_C),
+                        (0, 0, 1, EDGE_W_C),
+                    ] {
                         let (ny, ncb, ncr) = (iy as isize + dy, icb as isize + dcb, icr as isize + dcr);
                         if ny >= 0 && ny < NY as isize && ncb >= 0 && ncb < NCB as isize && ncr >= 0 && ncr < NCR as isize {
-                            lap_nbrs[u].push((ny as usize * NCB + ncb as usize) * NCR + ncr as usize);
+                            aniso_nbrs[u].push(((ny as usize * NCB + ncb as usize) * NCR + ncr as usize, ew));
+                            deg_w[u] += ew;
                         }
                     }
                 }
@@ -196,13 +212,12 @@ impl System {
             }
         }
         for u in 0..N_VERT {
-            let deg = lap_nbrs[u].len() as f64;
-            diag[u] += 0.05 * (deg * deg + deg);
+            diag[u] += LAMBDA_MEMBRANE * deg_w[u] + LAMBDA_TIKHONOV;
         }
-        Self { rows, lap_nbrs, diag }
+        Self { rows, aniso_nbrs, deg_w, diag }
     }
 
-    fn apply(&self, x: &[f64], lx: &mut [f64], out: &mut [f64]) {
+    fn apply(&self, x: &[f64], out: &mut [f64]) {
         out.fill(0.0);
         for &(idx, w, sw) in &self.rows {
             let ax = sw * (w[0] * x[idx[0]] + w[1] * x[idx[1]] + w[2] * x[idx[2]] + w[3] * x[idx[3]]);
@@ -211,20 +226,11 @@ impl System {
             }
         }
         for u in 0..N_VERT {
-            let deg = self.lap_nbrs[u].len() as f64;
-            let mut s = deg * x[u];
-            for &v in &self.lap_nbrs[u] {
-                s -= x[v];
+            let mut s = self.deg_w[u] * x[u];
+            for &(v, ew) in &self.aniso_nbrs[u] {
+                s -= ew * x[v];
             }
-            lx[u] = s;
-        }
-        for u in 0..N_VERT {
-            let deg = self.lap_nbrs[u].len() as f64;
-            let mut s = deg * lx[u];
-            for &v in &self.lap_nbrs[u] {
-                s -= lx[v];
-            }
-            out[u] += 0.05 * s;
+            out[u] += LAMBDA_MEMBRANE * s + LAMBDA_TIKHONOV * x[u];
         }
     }
 
@@ -234,13 +240,12 @@ impl System {
         let mut z: Vec<f64> = (0..N_VERT).map(|i| r[i] / self.diag[i]).collect();
         let mut p = z.clone();
         let mut ap = vec![0.0f64; N_VERT];
-        let mut lx = vec![0.0f64; N_VERT];
         let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
         for _ in 0..400 {
             if rz < 1e-18 {
                 break;
             }
-            self.apply(&p, &mut lx, &mut ap);
+            self.apply(&p, &mut ap);
             let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
             if pap <= 0.0 {
                 break;
@@ -546,5 +551,30 @@ mod tests {
         assert!(validate_d2ml_meta(65, 0, 0).is_err());
         assert!(validate_d2ml_meta(28, 3, 0).is_err());
         assert!(validate_d2ml_meta(28, 0, 3).is_err());
+    }
+
+    #[test]
+    fn anisotropic_membrane_prevents_oog_clipping_and_decays_smoothly() {
+        let cross_proc = |[r, g, b]: [f64; 3]| {
+            [
+                (r.powf(0.75) * 1.15 - 0.05 * b).clamp(0.0, 1.0),
+                (g * g * (3.0 - 2.0 * g) * 1.05 + 0.08 * r - 0.04 * b).clamp(0.0, 1.0),
+                (0.12 + 0.78 * b.powf(1.35) + 0.06 * (1.0 - r)).clamp(0.0, 1.0),
+            ]
+        };
+        let cube = synth_cube(17, [0.0; 3], [1.0; 3], cross_proc);
+        let (blob, st) = compile_cube_to_d2ml(&cube, 0, 0, 0, 0, "XPROC");
+        assert!(st.mae < 0.60 && st.gray_mae < 0.40 && st.max_err < 6.0, "cross-proc fit too loose: {st:?}");
+
+        // zero vertices hit +/-126 Q1 (+/-63 LSB) saturation
+        let lut_i8: Vec<i8> = blob[0x10..0x10 + N_VERT * 3].iter().map(|&b| b as i8).collect();
+        let clipped = lut_i8.iter().filter(|&&v| v.unsigned_abs() >= 126).count();
+        assert_eq!(clipped, 0, "unexpected Q1 clipping on cross-process LUT");
+
+        // far out-of-gamut corners (e.g. Y=0, Cb=0, Cr=0 and Y=255, Cb=255, Cr=255) decay below max in-gamut magnitude
+        let corner_lo = (0..3).map(|ch| lut_i8[ch].unsigned_abs()).max().unwrap();
+        let corner_hi = (0..3).map(|ch| lut_i8[(N_VERT - 1) * 3 + ch].unsigned_abs()).max().unwrap();
+        let peak = lut_i8.iter().map(|v| v.unsigned_abs()).max().unwrap();
+        assert!(corner_lo < peak && corner_hi < peak, "corners ({corner_lo}, {corner_hi}) did not decay below peak {peak}");
     }
 }

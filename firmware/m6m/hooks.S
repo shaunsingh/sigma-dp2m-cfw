@@ -342,6 +342,8 @@ fn qs_sel_clamp
     cmp  r0, r5
     blt  1f
     subs r0, r5, #1
+    bge  1f
+    movs r0, #0
 1:  pop  {r1, r2, r3, r4, r5, pc}
     .ltorg
     hook HOOK_BL, M_QS_SEL_SITE, qs_sel_clamp, M_QS_SEL_EXPECT
@@ -406,3 +408,30 @@ fn program_hook
 1:  movs r3, #5
     bx   lr
     hook HOOK_BL, M_PROGRAM_HOOK_SITE, program_hook, 0x2003001A
+
+#ifdef M_AF_LIMIT_UNLOCK
+// stock get_af_near_limit / get_af_far_limit enter with push {lr} (SP % 8 == 4): realign to 8 B before C
+    .section .applet.text.af_near_limit_hook, "ax", %progbits
+    .balign 2
+    .globl af_near_limit_hook
+    .type af_near_limit_hook, %function
+    .thumb_func
+af_near_limit_hook:
+    push {lr}
+    bl   af_near_limit_impl
+    pop  {pc}
+    hook HOOK_CALL, M_AF_NEAR_HOOK, af_near_limit_hook, M_AF_FOCUS_EXPECT
+    hook HOOK_HALF, M_AF_NEAR_HOOK + 4, 0xBD00, 0x2801
+
+    .section .applet.text.af_far_limit_hook, "ax", %progbits
+    .balign 2
+    .globl af_far_limit_hook
+    .type af_far_limit_hook, %function
+    .thumb_func
+af_far_limit_hook:
+    push {lr}
+    bl   af_far_limit_impl
+    pop  {pc}
+    hook HOOK_CALL, M_AF_FAR_HOOK, af_far_limit_hook, M_AF_FOCUS_EXPECT
+    hook HOOK_HALF, M_AF_FAR_HOOK + 4, 0xBD00, 0x0008
+#endif

@@ -30,6 +30,9 @@ static const uint8_t fx_off[FX_N] = {
     NV_CM_EFFECT - NV_COLOR_PAPER,   NV_DUOTONE_PAL - NV_COLOR_PAPER,
     NV_BW_AUTO_ISO_MAX - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
 };
+static const uint8_t fx_max[FX_N] __attribute__((section(".qsmenu.fx"))) = {
+    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 6u, 0x13u,
+};
 _Static_assert(NV_EXTRA_FX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 
 // QS3 & QS4 defaults in stock slot order (0=Down, 1=Left, 2=Right, 3=Up per bank)
@@ -66,6 +69,14 @@ static void fx_reset(void) {
     memset(cs.fx, 0, sizeof cs.fx);
     memset(cs.fx_bak, 0, sizeof cs.fx_bak);
     cs.fx_pad = 0u;
+}
+
+static __attribute__((section(".applet.text"), minsize)) void fx_sanitize(void) {
+    for (uint32_t i = 0; i < 6u; i++) {
+        uint8_t *s = i < 5u ? cs.fx[i] : cs.fx_bak;
+        for (uint32_t j = 0; j < FX_N; j++)
+            if (s[j] > fx_max[j]) s[j] = 0u;
+    }
 }
 
 static APPLET_TEXT void qs_ext_reset(void) {
@@ -289,6 +300,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
         memcpy(cs.qs, old_qs, sizeof cs.qs);
     }
     cs_ready();
+    fx_sanitize();
     qs_ext_sanitize();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

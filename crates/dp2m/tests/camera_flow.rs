@@ -167,7 +167,7 @@ fn film_menu_osd_golden() {
         fnv = fnv.wrapping_mul(0x0000_0100_0000_01b3);
     }
     println!("arm9 OSD FNV1a64 = {fnv:#018x}");
-    assert_eq!(fnv, 0xfa14_df65_f8ff_322d, "Film menu OSD plane differs from the golden hash");
+    assert_eq!(fnv, 0x572f_8b48_1c17_02cf, "Film menu OSD plane differs from the golden hash");
 
     // Closing Menu via 2D DMA rect fill must clear the menu backdrop back to Live View OSD
     let menu_nz = osd.iter().filter(|&&b| b != 0).count();
@@ -184,9 +184,8 @@ fn film_menu_osd_golden() {
 fn film_menu_selects_end_of_full_catalog() {
     let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     cam.press(Key::Menu);
-    cam.press(Key::DialRight);
-    cam.press(Key::DialRight);
-    cam.press(Key::Down); // Color Mode
+    cam.press(Key::DialRight); // Shoot P2 (tab 1)
+    cam.press(Key::Down); // row 0 = Color Mode
     cam.press(Key::Right);
 
     // Standard starts the menu, followed by seven stock modes & 40 custom looks/films
@@ -269,8 +268,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     let footer_nz = osd_tab0[444 * LCD_W..476 * LCD_W].iter().filter(|&&b| b != 0).count();
     assert!(footer_nz > 1_500, "Tab 0 bottom Cancel/Select bar missing: {footer_nz}");
 
-    // Portra 400 is row 27 from Standard (cm 28)
-    cam.press(Key::DialRight);
+    // Portra 400 is row 27 from Standard (cm 28) in Shoot P2 (tab 1) row 0 = Color Mode
     cam.press(Key::DialRight);
     cam.press(Key::Down); // focus row 0 (Color Mode)
     cam.press(Key::Right); // open Color Mode submenu
@@ -281,8 +279,9 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 28, "expected Portra 400");
 
-    // open Print Paper (row 1): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
-    cam.press(Key::Down);
+    // step to Film (tab 2) and open Print Paper (row 0): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
+    cam.press(Key::DialRight);
+    cam.press(Key::Down); // focus row 0 (Print Paper)
     cam.press(Key::Right);
     cam.press(Key::Down); // row 1 = Flat Scan (9)
     cam.press(Key::Ok);
@@ -1504,31 +1503,30 @@ fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
     const NV_CM_EFFECT: u32 = 0xA093_9694;
     const NV_ENGINE: u32 = 0xA093_9689;
 
-    // 1. Film Menu (tab 2) has Film Engine at row 2 (0=Color Mode, 1=Print Paper, 2=Film Engine)
+    // 1. Film Menu (tab 2) has Film Engine at row 1 (0=Print Paper, 1=Film Engine, 2=Grain, 3=Halation, 4=Highlight Diffusion, 5=Fill)
     cam.press(Key::Menu);
     cam.press(Key::DialRight);
     cam.press(Key::DialRight); // Film menu
-    cam.press(Key::Down); // row 0 = Color Mode
-    cam.press(Key::Down); // row 1 = Print Paper
-    cam.press(Key::Down); // row 2 = Film Engine
+    cam.press(Key::Down); // row 0 = Print Paper
+    cam.press(Key::Down); // row 1 = Film Engine
     cam.press(Key::Right);
     cam.press(Key::Down); // 3D Spectral (1)
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(NV_ENGINE), 1, "Film menu row 2 must toggle Film Engine to 3D Spectral (1)");
+    assert_eq!(cam.cpu().r8(NV_ENGINE), 1, "Film menu row 1 must toggle Film Engine to 3D Spectral (1)");
     cam.press(Key::Right);
     cam.press(Key::Up); // back to HW Fast (0)
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_ENGINE), 0);
 
-    // 2. Switch to Vision3 200T (cm 38) and open Shoot P2 -> Picture Settings (Screen 0x43)
+    // 2. Switch to Vision3 200T (cm 38) and open Shoot P2 -> Picture Settings (row 4, Screen 0x43)
     cam.press(Key::Menu);
     cam.set_color_mode(38);
     assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
 
     cam.press(Key::Menu); // re-opens at last tab (Tab 2 = Film)
     cam.press(Key::DialLeft); // Tab 1 = Shoot P2
-    for _ in 0..4 {
-        cam.press(Key::Down); // row 3 = Picture Settings
+    for _ in 0..5 {
+        cam.press(Key::Down); // row 4 = Picture Settings (after Color Mode, WB, Quality, Size)
     }
     cam.press(Key::Right);
     assert_eq!(cam.screen_id(), 0x43, "Picture Settings (Screen 0x43) must open");
@@ -1849,20 +1847,20 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     cam.set_scene_rgba(&scene, LCD_W, 424);
     cam.set_rtc_date(2026, 4, 20);
 
-    // 1. Navigate Setup P2 (page 8: 0x15) -> row 5 = Diffusion (HDF) (0x12D) -> select Strong (3)
-    //    Menu opens focused on tab bar (page 0): 8 Rights -> Setup P2; 6 Downs (enter row 0 + 5 rows) -> row 5
+    // 1. Navigate Film (page 2: MENU_FILM_PAGE) -> row 4 = Highlight Diffusion (0x12D, under Halation) -> select Strong (3)
+    //    Menu opens focused on tab bar (page 0): 2 Rights -> Film; 5 Downs (enter row 0 + 4 rows) -> row 4
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
-    for _ in 0..8 {
+    for _ in 0..2 {
         cam.press(Key::Right);
     }
-    for _ in 0..6 {
+    for _ in 0..5 {
         cam.press(Key::Down);
     }
     if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
         let dir = std::path::Path::new(&dir);
         let _ = std::fs::create_dir_all(dir);
-        write_png(&dir.join("01_setup_p2_diffusion.png"), LCD_W, LCD_H, cam.render_lcd());
+        write_png(&dir.join("01_film_diffusion.png"), LCD_W, LCD_H, cam.render_lcd());
     }
     cam.press(Key::Ok);
     for _ in 0..3 {
@@ -1872,7 +1870,21 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
         write_png(&std::path::Path::new(&dir).join("02_diffusion_submenu.png"), LCD_W, LCD_H, cam.render_lcd());
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Setup P2 -> Diffusion (HDF) must set NV_EXTRA_FX[1:0] = 3");
+    assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Film row 4 -> Highlight Diffusion must set NV_EXTRA_FX[1:0] = 3");
+
+    // 1b. Return to tab bar (Up x 5), advance 6 tabs to Setup P2 (page 8: 0x15), Down x 6 -> row 5 = AEL Button Settings (0x23)
+    for _ in 0..5 {
+        cam.press(Key::Up);
+    }
+    for _ in 0..6 {
+        cam.press(Key::Right);
+    }
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x1B, "Setup P2 row 5 (AEL Button Settings) submenu must open cleanly");
+    cam.press(Key::Left); // close AEL submenu back to Setup P2 row 5
 
     // 2. Return to tab bar (Up x 6), advance to Setup P3 (page 9: 0x16), Down x 6 -> Quartz Date (0x12E) -> YYYY MM DD (2)
     for _ in 0..6 {

@@ -18,7 +18,7 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
 </p>
 
 - Full Merrill lineup support: **DP1 Merrill** (`DP1MV104.bin`), **DP2 Merrill** (`DP2MV105.bin`), and **DP3 Merrill** (`DP3MV102.bin`)
-- 40 built-in color & film modes (dedicated `Film` menu tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+- 40 built-in color & film modes (`Color Mode` at top of `Shoot P2`; paper/engine/grain/halation/highlight diffusion/fill in dedicated `Film` tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
   - Film Engine (`HW (Fast)` / `3D Spectral (Slow, Quality)`), 11-row Print/Darkroom Paper (`Auto`, 8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
   - 5-state Film Grain & Halation (`Off / Auto / Low / Medium / High`), **Highlight Diffusion (GR HDF)** (`Off / 1/8 / 1/4 / 1/2`, color-preserving isotropic optical bloom fused with halation), X3 Fill Light (`Off / +0.5 / +1.0 / -0.5`), and `-1.0..±0.0..+1.0` Color Effect live slider (in `Picture Settings` row 4 & Quick Set)
   - Backported Quattro modes & Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, and `DuoTone` w/ 8 curated palettes) grouped before `True Mono` / optical filter mono & analog film stocks
@@ -38,13 +38,13 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
 
 | Menu Page | Custom / Moved Items |
 | --- | --- |
-| **Film** (page 2) | Color Mode, Print Paper, Film Engine, Film Grain, Halation, X3 Fill Light |
-| **Shoot P2** (`0x0F`) | White Balance, Image Quality, Image Size, Picture Settings (+ row 4 **Color Effect**), Color Space, **AEL Button Settings** (moved from Shoot P4) |
+| **Film** (page 2) | Print Paper, Film Engine, Film Grain, Halation, **Highlight Diffusion** (`Off / 1/8 / 1/4 / 1/2`), X3 Fill Light |
+| **Shoot P2** (`0x0F`) | **Color Mode** (row 0), White Balance, Image Quality, Image Size, Picture Settings (+ row 4 **Color Effect**), Color Space |
 | **Shoot P3** (`0x10`) | ..., **Match LV Mask** |
 | **Shoot P4** (`0x11`) | ..., **Peaking Color** |
 | **Auto ISO** (`0x3D`) | Lower Limit (down to ISO 50), Upper Limit, **Min Shutter** |
 | **Setup P1** (`0x14`) | ..., **Zebra Level**, **Peaking Level** |
-| **Setup P2** (`0x15`) | ..., **Highlight Diffusion** (`Off / 1/8 / 1/4 / 1/2`), Focus Limit (`0.20m` DP1M / `0.28m` DP2M) |
+| **Setup P2** (`0x15`) | ..., **AEL Button Settings** (moved from Shoot P4), Focus Limit (`0.20m` DP1M / `0.28m` DP2M) |
 | **Setup P3** (`0x16`) | ..., **Quartz Date** (`Off / 'YY MM DD / YYYY MM DD / MM DD 'YY / DD MM 'YY`) |
 | **Setup P4** (`0x17`) | ..., **Imager Temp**, **Shutter Count**, **AEL Screenshot**, **DOOM** |
 

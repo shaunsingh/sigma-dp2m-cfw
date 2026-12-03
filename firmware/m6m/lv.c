@@ -289,9 +289,9 @@ HOOK_CALL(M_LV_MONO_SITE, lv_mono_hook, M_LV_MONO_OLD);
 __attribute__((noinline, target("arm")))
 static void lv_cmcm_mul_arm(const int16_t * restrict cm, const uint16_t * restrict rw, uint16_t * restrict out) {
     for (uint32_t j = 0; j < 3u; j++, rw++, out++) {
-        int32_t c0 = (int32_t)((uint32_t)rw[0] << 20) >> 20;
-        int32_t c1 = (int32_t)((uint32_t)rw[3] << 20) >> 20;
-        int32_t c2 = (int32_t)((uint32_t)rw[6] << 20) >> 20;
+        int16_t c0 = (int16_t)((int32_t)((uint32_t)rw[0] << 20) >> 20);
+        int16_t c1 = (int16_t)((int32_t)((uint32_t)rw[3] << 20) >> 20);
+        int16_t c2 = (int16_t)((int32_t)((uint32_t)rw[6] << 20) >> 20);
         const int16_t *r = cm;
         for (uint32_t i = 0; i < 3u; i++, r += 3) {
             int32_t v = (r[0] * c0 + r[1] * c1 + r[2] * c2 + 512) >> 10;

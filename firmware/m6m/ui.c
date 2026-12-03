@@ -861,16 +861,21 @@ static struct {
 
 HOOK_HALF(M_PIC_BG_RECT + 6u, 248u, 192u);
 
-void pic_open_hook(void) {
-    stock_pic_open();
-    if (REG32(M_PIC_STATE + 4u) > 3u) REG32(M_PIC_STATE + 4u) = 0u;
+static MCAS_TEXT __attribute__((minsize, noinline)) void pic_eff_sync(void) {
     uint8_t p = (uint8_t)cm_effect_to_pos(REG8(NV_CM_EFFECT));
     pic_eff.orig = p;
     pic_eff.cur = p;
 }
+
+MCAS_TEXT __attribute__((minsize)) void pic_open_hook(void) {
+    stock_pic_open();
+    if (REG32(M_PIC_STATE + 4u) > 3u) REG32(M_PIC_STATE + 4u) = 0u;
+    pic_eff_sync();
+}
 HOOK_CALL(M_PIC_BASE + 0x18Eu, pic_open_hook, M_PIC_BASE + 0x1A4u);
 
 void pic_draw_hook(void) {
+    if (pic_eff.cur > 10u || pic_eff.orig > 10u) pic_eff_sync();
     uint16_t box[4] = { 12u, 298u, 289u, 56u };
     if (REG32(M_PIC_STATE + 4u) == 3u)
         stock_osd_focus_box(box, 4u);
@@ -890,6 +895,7 @@ void pic_draw_hook(void) {
 HOOK_CALL(M_PIC_BASE + 0x54u, pic_draw_hook, M_OSD_COMMIT_OLD);
 
 void pic_key_hook(uint32_t key) {
+    if (pic_eff.cur > 10u || pic_eff.orig > 10u) pic_eff_sync();
     uint32_t row = REG32(M_PIC_STATE + 4u);
     if (key == 2u) {
         REG32(M_PIC_STATE + 4u) = row ? row - 1u : 3u;
@@ -957,7 +963,7 @@ static MCAS_TEXT void af_custom_bounds(int32_t *near_out, int32_t *far_out) {
 #ifndef DP2M_BOOT_TRACE
 MCAS_TEXT
 #endif
-int32_t af_near_limit_hook(void) {
+int32_t af_near_limit_impl(void) {
     boot_mark(1u);
     if (stock_get_focus_mode() != 1u) return M_AF_MFD_PULSE;
     int32_t near, far;
@@ -965,16 +971,10 @@ int32_t af_near_limit_hook(void) {
     return near;
 }
 
-MCAS_TEXT int32_t af_far_limit_hook(void) {
+MCAS_TEXT int32_t af_far_limit_impl(void) {
     if (stock_get_focus_mode() != 1u) return 0;
     int32_t near, far;
     af_custom_bounds(&near, &far);
     return far;
 }
-
-HOOK_CALL(M_AF_NEAR_HOOK, af_near_limit_hook, M_AF_FOCUS_EXPECT);
-HOOK_HALF(M_AF_NEAR_HOOK + 4u, 0xBD00u, 0x2801u);
-
-HOOK_CALL(M_AF_FAR_HOOK, af_far_limit_hook, M_AF_FOCUS_EXPECT);
-HOOK_HALF(M_AF_FAR_HOOK + 4u, 0xBD00u, 0x0008u);
 #endif

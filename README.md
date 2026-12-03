@@ -1,6 +1,6 @@
 # dp2m-fw
 
-Custom Firmware for Merrill mirrorless series Sigma cameras
+Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 
 <p>
   <sub>Built with</sub>&nbsp;&nbsp;<a href="https://factory.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/factory-lockup-white.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/assets/factory-lockup-black.svg" /><img src="docs/assets/factory-lockup-black.svg" alt="Factory" height="14" align="absmiddle" /></picture></a>
@@ -17,36 +17,21 @@ Custom Firmware for Merrill mirrorless series Sigma cameras
   <img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
 </p>
 
-- Full Merrill lineup support: **DP1 Merrill** (`DP1MV104.bin`), **DP2 Merrill** (`DP2MV105.bin`), and **DP3 Merrill** (`DP3MV102.bin`)
-- 40 built-in color & film modes (`Color Mode` at top of `Shoot P2`; paper/engine/grain/halation/highlight diffusion/fill in dedicated `Film` tab) + custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
-  - Film Engine (`HW (Fast)` / `3D Spectral (Slow, Quality)`), 11-row Print/Darkroom Paper (`Auto`, 8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
-  - 5-state Film Grain & Halation (`Off / Auto / Low / Medium / High`), **Highlight Diffusion (GR HDF)** (`Off / 1/8 / 1/4 / 1/2`, color-preserving isotropic optical bloom fused with halation), X3 Fill Light (`Off / +0.5 / +1.0 / -0.5`), and `-1.0..±0.0..+1.0` Color Effect live slider (in `Picture Settings` row 4 & Quick Set)
-  - Backported Quattro modes & Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, and `DuoTone` w/ 8 curated palettes) grouped before `True Mono` / optical filter mono & analog film stocks
-- **Quartz Date Back** (`Off / 'YY MM DD / YYYY MM DD / MM DD 'YY / DD MM 'YY`): warm amber 7-segment optical LED bloom imprinted on JPEGs (crop-aware across all aspect ratios; skips X3F & Raw Negative)
+- Full Merrill lineup support: DP1 Merrill (`DP1MV104.bin`), DP2 Merrill (`DP2MV105.bin`), & DP3 Merrill (`DP3MV102.bin`)
+- Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+- Physically accurate film simulation (dedicated `Film` menu tab)
+  - HW-accelerated LUTs + 3D spectral processing, print/darkroom paper sim (incl. Flat Scan & Raw Negative), grain, halation, Highlight Diffusion (GR HDF), X3 Fill Light, & `-1.0..+1.0` Color Effect slider
+- Backported Quattro colour modes, Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, `DuoTone` w/ 8 palettes), & monochrome optical filters
+- Quartz Date Back (`Off / 'YY MM DD / YYYY MM DD / MM DD 'YY / DD MM 'YY`, crop-aware amber 7-segment LED imprint on JPEGs)
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Auto ISO Settings (`Screen 0x3D`, 3 rows): Lower limit, Upper limit, & Min Shutter speed
-- Unlocked AF Limit (`Screen 0x1C`) on DP1 Merrill (`0.20m`) & DP2 Merrill (`0.28m`) (native on DP3 Merrill)
-- Live-view & 4-Bank Quick Set enhancements
-  - **4-bank Quick Set (`QS1` Blue / `QS2` Orange / `QS3` Green / `QS4` Red — 16 customizable slots)** w/ dial-only auto-hide for live-preview items (`WB`, `Color Mode`, `Color Effect`, `Contrast`, `Sharpness`, `Saturation`, `Grid/Aspect`, `Print/Darkroom Paper`), a **borderless** right-edge D-pad guide, `1.8 s` idle auto-restore, automatic v2.0 QS & `FX04`→`FX05` NVRAM migration, & live ARGB Grid/Aspect preview
-  - 18 Grid/HUD/Aspect modes (Off, 6 stock grids, 11 HUD/aspect modes): electronic level, aspect masks (`21:9` XPan, `16:9`, `1:1`, `7:6`, `4:3`) w/ corresponding JPEG crops & EXIF dimension sync, focus peaking (configurable color & sensitivity/Auto), zebras (`90%`/`95%`/`100%` IRE & dual Hi+Lo), RGB histogram, & false color (IRE)
+- Min shutter speed for Auto ISO (`Screen 0x3D`) & unlocked AF Limit (`Screen 0x1C`: `0.20m` DP1M / `0.28m` DP2M)
+- Live-view & Quick Set enhancements
+  - 4-bank Quick Set (`QS1..QS4`, 16 customizable slots) w/ dial auto-hide for live-preview items, borderless right-edge D-pad guide, & `1.8 s` idle restore
+  - level, additional grids, & aspect masks (`21:9` XPan, `16:9`, `1:1`, `7:6`, `4:3`) w/ corresponding crops & EXIF dimension sync
+  - focus peaking (configurable color & sensitivity/Auto), zebras (`90%`/`95%`/`100%` IRE & dual Hi+Lo), RGB histogram, false colour
 - Imager temperature readout, shutter count, & AEL screenshot capture (`Setup page 4`)
 - DOOM
-- Multi-model WASM Web Studio (`web/index.html`, via `dp2m sim`) supporting DP1M, DP2M, & DP3M
-
-### Menu Map
-
-| Menu Page | Custom / Moved Items |
-| --- | --- |
-| **Film** (page 2) | Print Paper, Film Engine, Film Grain, Halation, **Highlight Diffusion** (`Off / 1/8 / 1/4 / 1/2`), X3 Fill Light |
-| **Shoot P2** (`0x0F`) | **Color Mode** (row 0), White Balance, Image Quality, Image Size, Picture Settings (+ row 4 **Color Effect**), Color Space |
-| **Shoot P3** (`0x10`) | ..., **Match LV Mask** |
-| **Shoot P4** (`0x11`) | ..., **Peaking Color** |
-| **Auto ISO** (`0x3D`) | Lower Limit (down to ISO 50), Upper Limit, **Min Shutter** |
-| **Setup P1** (`0x14`) | ..., **Zebra Level**, **Peaking Level** |
-| **Setup P2** (`0x15`) | ..., **AEL Button Settings** (moved from Shoot P4), Focus Limit (`0.20m` DP1M / `0.28m` DP2M) |
-| **Setup P3** (`0x16`) | ..., **Quartz Date** (`Off / 'YY MM DD / YYYY MM DD / MM DD 'YY / DD MM 'YY`) |
-| **Setup P4** (`0x17`) | ..., **Imager Temp**, **Shutter Count**, **AEL Screenshot**, **DOOM** |
 
 <p align="center">
   <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
@@ -72,7 +57,7 @@ See `dp2m.example.fnl` for additional configuration
   - (optional) `wasm32-unknown-unknown` for wasm sim
 - LLVM clang & `ld.lld`
 - Host C compiler & `make` for `LuaJIT`
-- Stock Merrill firmware package: `data/DP2MV105.bin` (vendored for DP2M), or pass a stock `DP1MV104.bin` / `DP3MV102.bin` path to `build`
+- Stock Merrill firmware: `data/DP2MV105.bin` (vendored for DP2M), or pass `DP1MV104.bin` / `DP3MV102.bin` to `build`
 
 or `nix develop` if you have nix installed https://docs.determinate.systems/determinate-nix/
 
@@ -80,7 +65,7 @@ or `nix develop` if you have nix installed https://docs.determinate.systems/dete
 
 ```sh
 cp dp2m.example.fnl dp2m.fnl   # optional
-cargo run --release -- build                      # DP2M (default from dp2m.example.fnl)
+cargo run --release -- build                      # DP2M (default)
 cargo run --release -- build path/to/DP1MV104.bin # DP1M -> out/DP1MV200.bin
 cargo run --release -- build path/to/DP3MV102.bin # DP3M -> out/DP3MV200.bin
 ```
@@ -93,7 +78,7 @@ The package name follows `:version` in the configuration. Set `SOURCE_DATE_EPOCH
 
 Features, compiled films, etc. are configured through `dp2m.fnl`
 
-e.x. 
+e.x.
 
 ```clojure
 {:firmware "data/DP2MV105.bin"
@@ -120,7 +105,7 @@ As this is a full fennel program you can use it interactively if you so prefer e
           (values f.slug {:enabled (or (. keep f.kind) false)
                           :paper (if (= f.kind :negative) :kodak-2383)}))
  :m6m {:grids {:zebras false}}}
- ```
+```
 
 ## Install
 
@@ -142,7 +127,7 @@ The `:sd` configuration controls which firmware files `stage` copies.
 
 ### Recovery
 
-If a firmware update or bad setting prevents normal Live View boot, hold **PLAY** while powering on the camera to boot directly into Playback mode. From there, press **MENU** and open **Setup > Firmware Update** to re-flash a stock or custom package (or **Setup > Reset** to clear NVRAM).
+If a bad setting or firmware update prevents Live View boot, hold **PLAY** while powering on to boot straight into Playback, then press **MENU** and open **Setup > Firmware Update** (or **Setup > Reset**).
 
 ## DOOM
 
@@ -182,25 +167,23 @@ Applet looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WA
 
 | Command | Use |
 | --- | --- |
-| `build [pkg.bin] [--boot-trace]` | Build M5 + M6M images & update package (`DP1M`/`DP2M`/`DP3M` auto-detected from package); `--boot-trace` enables opt-in LCD boot-milestone strip |
+| `build [pkg.bin] [--boot-trace]` | Build both firmware images and the update package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
 | `build-doom [--warp]` | Build `DOOM.BIN`; `--warp` starts in E1M1 |
-| `verify [out] [--fw <pkg.bin>]` | Run M6M emulator verification suites (`--suite m6m\|custom\|labels`) |
-| `verify-m5 <Firm.bin\|out>` | Check and emulate the M5 image |
-| `bench [--md <out.md>] [--dp1m\|--dp2m\|--dp3m <pkg.bin>]` | Run static ELF cave audit, ARM9 HUD/UI & FR80 pixel benchmarks, and quality metrics |
+| `verify [out\|Firm.bin]` | Run M6M & M5 firmware checks (`--suite m6m\|custom\|labels\|m5`) |
+| `bench [--md <out.md>]` | Run ELF cave audit, ARM9/FR80 benchmarks, & quality metrics |
 | `stage --to <card>` | Copy selected outputs and verify read-back |
-| `sim [--from <out>] [--port <port>]` | Launch the multi-model WASM Web Studio (`web/index.html`, DP1M/DP2M/DP3M) |
-| `sim-trace [pkg.bin] [--keys ...]` | Run scripted camera steps without a browser (`--ppm`, `--watch-text`) |
-| `re [--fw <pkg.bin>] <subcmd>` | Reverse-engineering helpers (`package`, `dis`, `xrefs`, `callers`, `sid`, `strings`, `menus`, `screens`, `icons`, `nvram`, `liveness`, `text`) |
-| `x3f <file.X3F>` | Inspect X3F sections and dump CAMF metadata (`--dump`, `--all`) |
+| `sim` | Run the browser simulator |
+| `sim-trace` | Run scripted camera steps without a browser |
+| `re <subcmd>` | Reverse-engineering helpers (`dis`, `xrefs`, `callers`, `menus`, `nvram`, `liveness`, ...) |
+| `x3f <file.X3F>` | Inspect X3F sections and dump CAMF metadata |
 | `disasm-fr80 <Firm.bin> <start> <end>` | Disassemble an FR80 virtual-address range |
 | `inspect <file>` | Identify a firmware package, image, or applet |
-| `lut <in.cube> <LUTn.BIN>` | Compile (or `lut inspect`) a `.cube` 3D LUT for the camera |
+| `lut <in.cube> <LUTn.BIN>` | Compile (or `lut inspect`) a `.cube` LUT for the camera |
 
 ```sh
 cargo clippy --release --workspace --all-targets -- -D warnings
 cargo test --release --workspace
 cargo run --release -- verify out
-cargo run --release -- verify-m5 out/Firm.bin
 cargo run --release -- bench
 ```
 

@@ -1,4 +1,4 @@
-//! Merrill firmware containers (DP1M / DP2M / DP3M), ELF/symbol helpers, and PNG output.
+//! Merrill firmware containers (DP1M / DP2M / DP3M), ELF/symbol helpers, and PNG output
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,7 +18,7 @@ pub const SDRAM_END: u32 = 0xB000_0000;
 
 pub const VERSION_FIELDS: [usize; 3] = [0x10, 0x30, 0x40];
 
-/// Spartan-6 FPGA sync word (`0xAA99_5566`) inside S3 (never modified by payload).
+/// Spartan-6 FPGA sync word (`0xAA99_5566`) inside S3 (never modified by payload)
 const FPGA_SYNC_WORD: [u8; 4] = [0xAA, 0x99, 0x55, 0x66];
 const FPGA_SYNC_OFF_DP1M: usize = 0x0017_91F4;
 const FPGA_SYNC_OFF_DP2M: usize = 0x0017_9010;

@@ -436,7 +436,7 @@ impl CodeMap {
     }
 }
 
-/// Collects `(src_va, u32_be_val)` for every halfword-aligned word outside `fpga` pointing into `[BASE, code_end)`.
+/// collects `(src_va, u32_be_val)` for every halfword-aligned word outside `fpga` pointing into `[BASE, code_end)`
 fn code_ptr_words(s3: &[u8], fpga: (u32, u32), code_end: u32) -> Vec<(u32, u32)> {
     let mut out = Vec::with_capacity(65536);
     let mut o = 0usize;

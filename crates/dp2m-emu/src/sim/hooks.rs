@@ -1014,7 +1014,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static S
         c.w16(out, 0x10); // TTS_DMT
         HookAction::Return(Some(0))
     });
-    cpu.stub(sm.get_pri, Some(E_OBJ)); // 0xA0075294 rejects dormant tasks.
+    cpu.stub(sm.get_pri, Some(E_OBJ)); // 0xA0075294 rejects dormant tasks
     // Without a scheduler, release indefinite waits instead of returning success without data.
     for va in [sm.wai_flg, sm.rcv_mbx] {
         cpu.stub(va, Some(E_RLWAI));

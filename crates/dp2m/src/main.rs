@@ -1,20 +1,19 @@
 //! dp2m dual-chip fw toolkit (m6m arm946e-s BE + m5slave fr80 BE)
 
 mod audit;
-mod bench_cmd;
+mod bench;
 mod catalog;
 mod config;
 mod doom;
 mod elf;
-#[cfg(test)]
-mod pbt;
-mod fp_profiles;
-mod fp_profiles_data;
+mod fp;
 mod lut;
 mod m5;
 mod m6m;
 mod pack;
 mod package;
+#[cfg(test)]
+mod pbt;
 
 use std::env;
 use std::fs;
@@ -29,7 +28,7 @@ use pack::FilmPack;
 const USAGE: &str = "usage:
   dp2m build [DP2MV105.bin] [--config dp2m.fnl] [--out <dir>] [--pack <film_pack.bin>] [--skip-verify] [--boot-trace]
   dp2m build-doom [--doomgeneric <dir>] [--config dp2m.fnl] [--out <dir>] [--warp]
-  dp2m verify [out_dir] [--fw <DP2MV105.bin>] [--suite m6m|custom|labels] [--artifacts <dir>] [--quiet]
+  dp2m verify [out_dir|Firm.bin] [--fw <DP2MV105.bin>] [--suite m6m|custom|labels|m5] [--artifacts <dir>] [--quiet]
   dp2m re [--fw <DP2MV105.bin>] [--image <C78FRM.bin>] [--syms <m6m.syms>] <package|dis|xrefs|callers|sid|strings|menus|screens|icons|nvram|liveness|text> ...
   dp2m x3f <file.X3F> [--dump <out.camf>] [--all]
   dp2m lut <input.cube> <LUTn.BIN> [--grain N] [--grain-profile 0|1|2] [--halo N] [--halo-tint 0|1|2] [--tag NAME]
@@ -37,7 +36,6 @@ const USAGE: &str = "usage:
   dp2m stage [--config dp2m.fnl] [--from <out_dir>] [--to <sd_mount>] [--wad <DOOM1.WAD>]
   dp2m sim [--config dp2m.fnl] [--from <out_dir>] [--wad <DOOM1.WAD>] [--port <port>]
   dp2m sim-trace [DP2MVxxx.bin] [--config dp2m.fnl] [--sd NAME=PATH] [--keys k1,k2,...] [--ppm <out.ppm>] [--watch-text]
-  dp2m verify-m5 <Firm.bin|out_dir>
   dp2m bench [--md <out.md>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
   dp2m disasm-fr80 <Firm.bin> <va_start_hex> <va_end_hex>
   dp2m inspect <file.bin>";
@@ -149,7 +147,7 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
             let firm = m5::build_m5(&fw, &pack, &m5_src, &cfg)?;
             if do_verify {
                 let stock_s2 = &fw[model.s2_off()..model.s2_off() + m5::S2_LEN];
-                m5::hillclimb::verify_m5_post_stock_updater(&firm, stock_s2)?;
+                m5::bench::verify_m5_post_stock_updater(&firm, stock_s2)?;
             }
             Ok(firm)
         });
@@ -507,14 +505,43 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     use std::time::Instant;
 
     let a = Args::parse(args, &["--fw", "--suite", "--artifacts"], &["--quiet"])?;
-    let out = a.positional.first().map(PathBuf::from).unwrap_or_else(|| root.join("out"));
+    let target = a.positional.first().map(PathBuf::from).unwrap_or_else(|| root.join("out"));
     let fw = a.path("--fw").unwrap_or_else(|| root.join("data/DP2MV105.bin"));
     let verbose = !a.has("--quiet");
     let suites: Vec<&str> = a.values("--suite").collect();
+    for &s in &suites {
+        if !matches!(s, "m6m" | "custom" | "labels" | "m5") {
+            return Err(format!("unknown suite '{s}' (expected m6m, custom, labels, or m5)"));
+        }
+    }
 
     let t0 = Instant::now();
-    let b = Build::load(&out, &fw)?;
-    let results = run_suites_with_artifacts(&b, &suites, verbose, a.path("--artifacts").as_deref());
+    if target.is_file() {
+        if suites.iter().any(|&s| s != "m5") {
+            return Err("single-file verify only supports Firm.bin (use --suite m5 or pass an output directory)".into());
+        }
+        m5::verify_m5(&read(&target)?)?;
+        println!("== summary ({:.2}s)", t0.elapsed().as_secs_f64());
+        println!("  {:<7} PASS", "m5");
+        return Ok(());
+    }
+
+    let m6m_suites: Vec<&str> = suites.iter().copied().filter(|&s| s != "m5").collect();
+    let run_m6m = suites.is_empty() || !m6m_suites.is_empty();
+    let run_m5 = if suites.is_empty() {
+        target.join("Firm.bin").is_file()
+    } else {
+        suites.contains(&"m5")
+    };
+
+    let results = if run_m6m {
+        let b = Build::load(&target, &fw)?;
+        run_suites_with_artifacts(&b, &m6m_suites, verbose, a.path("--artifacts").as_deref())
+    } else {
+        Vec::new()
+    };
+    let m5_res = run_m5.then(|| read(&target.join("Firm.bin")).and_then(|bytes| m5::verify_m5(&bytes)));
+
     println!("== summary ({:.2}s)", t0.elapsed().as_secs_f64());
     for s in &results {
         let status = if s.skipped { "SKIP" } else if s.failed > 0 { "FAIL" } else { "PASS" };
@@ -523,7 +550,18 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             println!("    FAIL {f}");
         }
     }
-    if results.iter().any(|s| s.failed > 0) {
+    let mut m5_failed = false;
+    if let Some(res) = m5_res {
+        match res {
+            Ok(()) => println!("  {:<7} PASS", "m5"),
+            Err(e) => {
+                m5_failed = true;
+                println!("  {:<7} FAIL", "m5");
+                println!("    FAIL {e}");
+            }
+        }
+    }
+    if results.iter().any(|s| s.failed > 0) || m5_failed {
         return Err("verification failed".into());
     }
     let skipped: Vec<_> = results.iter().filter(|s| s.skipped).map(|s| s.name).collect();
@@ -751,12 +789,7 @@ fn run() -> Result<(), String> {
         Some("stage") => stage(&root, &args[1..]),
         Some("sim") => sim(&root, &args[1..]),
         Some("sim-trace") => sim_trace(&root, &args[1..]),
-        Some("verify-m5") if args.len() == 2 => {
-            let path = Path::new(&args[1]);
-            let firm = if path.is_dir() { path.join("Firm.bin") } else { path.to_path_buf() };
-            m5::verify_m5(&read(&firm)?)
-        }
-        Some("bench") => bench_cmd::bench_cmd(&root, &args[1..]),
+        Some("bench") => bench::run(&root, &args[1..]),
         Some("disasm-fr80") if args.len() == 4 => {
             let buf = read(Path::new(&args[1]))?;
             for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&args[2])?, parse_hex(&args[3])?, m5::DELTA) {

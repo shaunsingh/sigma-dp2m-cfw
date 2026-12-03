@@ -1,8 +1,9 @@
-//! Sigma fp & BF color looks (Powder Blue, Warm Gold, 709 Look, DuoTone #1..#9)
+//! sigma fp & bf color looks (powder blue, warm gold, 709 look, duotone #1..#9)
 
 use std::sync::OnceLock;
 
-use crate::fp_profiles_data as raw;
+mod data;
+use data as raw;
 use crate::lut::fit_ycc_3dlut_q1;
 use crate::pack::rint_even;
 
@@ -196,7 +197,7 @@ fn apply_hsv_lut(rgb: [f64; 3], tbl: &[[f64; 3]; 24], inv: bool) -> [f64; 3] {
     hsv_to_rgb(h2, s2, v2)
 }
 
-/// Evaluate authentic Sigma fp relative-to-Standard transform in sRGB `[0, 1]^3`.
+/// sigma fp relative-to-standard transform in sRGB `[0, 1]^3`
 fn eval_fp_rel_srgb(
     rgb: [f64; 3],
     m_rel: [[f64; 3]; 3],
@@ -233,7 +234,7 @@ fn eval_fp_rel_argb(
     [argb_oetf(lin_a_out[0]), argb_oetf(lin_a_out[1]), argb_oetf(lin_a_out[2])]
 }
 
-/// Upsample 257-pt `[0, 1]` linear curve to 4096-entry `[0, 2.0]` DP2M raw LUT (`2048 = 1.0`), monotonic.
+/// upsample 257-pt `[0, 1]` curve to monotonic 4096-entry `[0, 2.0]` dp2m raw LUT (`2048 = 1.0`)
 fn upsample_257_to_4096(src: &[u8; 257]) -> [u8; 4096] {
     let mut out = [0u8; 4096];
     let mut prev = 0u8;
@@ -249,7 +250,7 @@ fn upsample_257_to_4096(src: &[u8; 257]) -> [u8; 4096] {
     out
 }
 
-/// Upsample 257-pt sRGB LUT directly in float to AdobeRGB (gamma 256/563) 4096-entry LUT (avoids 8-bit double quantization).
+/// upsample 257-pt sRGB LUT in float to AdobeRGB (gamma 256/563) 4096-entry LUT
 fn upsample_257_to_4096_argb(src: &[u8; 257]) -> [u8; 4096] {
     let mut out = [0u8; 4096];
     let mut prev = 0u8;
@@ -266,7 +267,7 @@ fn upsample_257_to_4096_argb(src: &[u8; 257]) -> [u8; 4096] {
     out
 }
 
-/// Transform 12-sector Q10 MCAS from sRGB to AdobeRGB primaries, preserving exact row sum 1024.
+/// transform 12-sector Q10 MCAS from sRGB to AdobeRGB primaries (row sum 1024)
 fn mcas_srgb_to_argb(mck_s: &[i16; 108]) -> [i16; 108] {
     let mut out = [0i16; 108];
     for s in 0..12 {
@@ -453,7 +454,7 @@ mod tests {
         let pb_c = [&raw::FP_CURVE_PB_65; 3];
         let wg_c = [&raw::FP_CURVE_WG_R_65, &raw::FP_CURVE_WG_G_65, &raw::FP_CURVE_WG_B_65];
 
-        // 1. Powder Blue & Warm Gold 3D LUT CC24 accuracy
+        // powder blue & warm gold 3D LUT CC24 accuracy
         let mut pb_sum = 0.0;
         let mut wg_sum = 0.0;
         for c in CC24 {
@@ -469,7 +470,7 @@ mod tests {
         assert!(pb_sum / 24.0 < 4.5, "Powder Blue 3D LUT mean dE = {:.2}", pb_sum / 24.0);
         assert!(wg_sum / 24.0 < 4.5, "Warm Gold 3D LUT mean dE = {:.2}", wg_sum / 24.0);
 
-        // 2. 709 Look preserves neutral gray and matches ITU-R BT.709 OETF
+        // 709 look neutral gray + BT.709 OETF
         let l709 = &p.color[2];
         for row in 0..3 {
             let sum: i32 = (0..3).map(|col| l709.cmcm_q10[row * 3 + col] as i32).sum();
@@ -482,7 +483,7 @@ mod tests {
             assert!((got - oetf).abs() < 0.015, "709 OETF mismatch at x={x}: got={got:.4}, exp={oetf:.4}");
         }
 
-        // 3. Monotonicity & MCAS row-sum invariants across all 11 modes
+        // monotonicity & MCAS row-sum invariants across all 11 modes
         for c in &p.color {
             assert!(c.lut_srgb_raw.windows(2).all(|w| w[0] <= w[1]));
             assert!(c.lut_argb_raw.windows(2).all(|w| w[0] <= w[1]));

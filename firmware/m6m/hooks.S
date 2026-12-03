@@ -49,7 +49,7 @@ fn iso50_clamp_2
     hook HOOK_HALF, M_ISO50_CLAMP2_HALF, 0xB500, 0x0001
     hook HOOK_BL, M_ISO50_CLAMP2_BL, iso50_clamp_2, 0xB5002005
 
-// Auto-ISO lower limit 50 (Sv 4.0 = 0x40000):
+// auto-ISO lower limit 50 (Sv 4.0 = 0x40000):
 // - clamp initial Auto-ISO Sv to [min_sv, max_sv] around 4.0 (identical to stock for min >= ISO 100)
 // - sv_to_iso_idx scans from index 1 (ISO 50) instead of 2 (ISO 100)
 // - ae_commit_solved_iso map table[1] = 1 (stock has 2, clamping ISO 50 -> 100)

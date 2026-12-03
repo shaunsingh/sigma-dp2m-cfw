@@ -622,7 +622,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     let cm_c = COLOR_TEST_MODE;
 
     // paperless flat scan (bit 7, fx b0=0): bypasses ycc engine and leaves frame positive;
-    // raw negative (bit 7, fx b0=1): skips ycc engine when no grain/halo/fill and runs post-stage Bank B inversion
+    // raw negative (bit 7, fx b0=1): skips ycc when no grain/halo/fill, runs post-stage inversion
     let flat_cm = u32::from(PACKED_NEG_FLAT0);
     let no_paper_fast = run_driver(s2, flat_cm, 0x80 | 1, &big, None, false)?;
     if no_paper_fast.call.is_some() {
@@ -665,7 +665,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    // cropped spatial_driver ROI across crop_mode 1..=5 at 4704x3136 (skips discarded bars + isotropic pyramid)
+    // cropped spatial ROI across crop_mode 1..=5 at 4704x3136 (skips discarded bars + isotropic pyramid)
     for crop_v in 1..=5u32 {
         let shot = run_driver(s2, cm_c, (crop_v << 8) | (1 << 5) | (7 << 2) | 1, &big, None, false)?;
         let c = shot.call.ok_or("cropped 4704x3136: no ycc pass")?;
@@ -684,7 +684,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             || c.ctx[16] != u32::from(gw)
             || c.ctx[17] != u32::from(gh)
         {
-            return Err(format!("cropped spatial_driver ROI mismatch for crop={crop_v}: {:?}", c.ctx));
+            return Err(format!("cropped spatial ROI mismatch for crop={crop_v}: {:?}", c.ctx));
         }
     }
 
@@ -741,7 +741,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         runs += r?;
     }
 
-    // TASK-2: adjustable grain/halation levels (Auto/Low/Med/High) + Finding 6 grain_amp==0 fast bypass
+    // adjustable grain/halation levels (Auto/Low/Med/High) + grain_amp==0 fast bypass
     let fx_lvls = &s2[va_off(VA_FX_LEVELS)..va_off(VA_FX_LEVELS) + 8];
     let cm_meta: [u8; 4] = s2[va_off(VA_MODE_META + (cm_c - 9) * 4)..][..4].try_into().unwrap();
     for lvl in 0..4u32 {
@@ -761,7 +761,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             ));
         }
     }
-    // Finding 6: SD-LUT with grain_amp=0 + Auto skips ycc engine; with fill=1 clears ctx.fx b1; Low overrides to fx_lvls[0]
+    // SD-LUT grain_amp=0 + Auto skips ycc; with fill=1 clears ctx.fx b1; Low overrides to fx_lvls[0]
     let mut sd_zero = sd.clone();
     sd_zero[5] = 0;
     let g0_auto = run_driver(s2, 191, (2 << 2) | 1, &img, Some(&sd_zero), true)?;
@@ -779,8 +779,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         return Err(format!("grain Low override on zero-amp stock failed: ctx.fx={} amp={}", g0_low_ctx[7], g0_low_ctx[12]));
     }
 
-    // TASK-1: Color Raw Negative (199) affine round-trip <= 4 LSB, B&W Raw Negative (215) silver ramp,
-    // physical ordering (halation before inversion)
+    // color raw negative (199) affine round-trip <= 4 LSB, B&W raw negative (215) silver ramp,
+    // halation before inversion
     let flat_pos = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | 1, &img, None, true)?;
     if flat_pos.call.is_some() || flat_pos.out.as_ref() != Some(&img) {
         return Err("Flat Scan (199) must stay positive and bypass ycc engine".into());
@@ -854,7 +854,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             return Err(format!("B&W Raw Negative swatch {k}: got ({gy},{gcb},{gcr}) != exp ({exp_y},128,128)"));
         }
     }
-    // Physical ordering: Raw Negative + Halation blooms highlight BEFORE inversion (darker inverted surround)
+    // raw negative + halation blooms highlight before inversion (darker inverted surround)
     let raw_base = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, &img, None, true)?;
     let raw_halo = run_driver(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (5 << 2) | 1, &img, None, true)?;
     let halo_ctx = raw_halo.call.ok_or("Raw Negative + Halation did not invoke ycc engine")?.ctx;
@@ -880,7 +880,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
 fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String> {
     use std::{cell::{Cell, RefCell}, rc::Rc};
 
-    // 1. ipc_unpack + str_cs_set round-trip for strength 0..=15 x bool_bit 0..=1 x cs 1..=2
+    // ipc_unpack + str_cs_set round-trip for strength 0..=15 x bool_bit 0..=1 x cs 1..=2
     for s in 0u32..=15 {
         let exp_s = if s <= 10 { s } else { 0 };
         for b_bit in 0u32..=1 {
@@ -936,7 +936,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // Rust reference helpers matching strength_helper.fr80 exactly
+    // reference helpers matching strength.fr80
     let ref_blend_cmcm = |src: &[i16; 9], s: usize, bw_silver: bool| -> [i16; 9] {
         let a = EFFECT_ALPHA_Q8[s] as i32;
         if bw_silver {
@@ -1017,7 +1017,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         Ok(res)
     };
 
-    // 2a. Stock 1..3 stay stock no-op at all strengths; stock 4..8 blend STOCK_CMCM_Q10 at str != 0
+    // stock 1..3 no-op at all strengths; stock 4..8 blend STOCK_CMCM_Q10 at str != 0
     for cm in 1u32..=3 {
         for s in [0u32, 5, 10] {
             if run_matrix(cm, s)?.is_some() {
@@ -1038,7 +1038,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 2b. Optical mono 14..18 blend Q7 weights toward BT.601 [38, 75, 15]
+    // optical mono 14..18 blend Q7 weights toward BT.601 [38, 75, 15]
     for cm in 14u32..=18 {
         let off = va_off(VA_MONO_TABLE + (cm - 14) * 20);
         let w0_src = i16::from_be_bytes([s2[off + 2], s2[off + 3]]) as i32;
@@ -1056,7 +1056,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 2c. Color film (19, 23), B&W silver (151), Flat Neg color (199) & B&W (215)
+    // color film (19, 23), B&W silver (151), flat neg color (199) & B&W (215)
     for &(cm, bw_silver, base_va, idx) in &[
         (19u32, false, VA_CMCM_TABLE, 19 - 9),
         (23u32, false, VA_CMCM_TABLE, 23 - 9),
@@ -1084,7 +1084,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 3. hook_lutsel: color film sRGB + AdobeRGB, B&W silver, FP/BF modes (220, 223), and Flat Scan (199, 215) bypass
+    // hook_lutsel: color film sRGB + AdobeRGB, B&W silver, FP/BF modes (220, 223), flat scan (199, 215) bypass
     for &(cm, cs_val, base_lut_va) in &[
         (23u32, 1u32, 0x0054_CC94u32),
         (23u32, 2u32, VA_ARGB_STD_LUT),
@@ -1157,7 +1157,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 4. hook_mcas: 12-sector off-diagonal scaling & exact diagonal = 1024 - o0 - o1
+    // hook_mcas: 12-sector off-diagonal scaling & exact diagonal = 1024 - o0 - o1
     for s in [5usize, 10] {
         let cm = 23u32;
         let mut e = Emulator::new(s2, DELTA);
@@ -1209,7 +1209,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 5. spatial_driver pixel-pipeline tests with SCRATCH_STRENGTH seeded
+    // spatial pixel-pipeline tests with SCRATCH_STRENGTH seeded
     let scratch_with_str = |s: u32| -> Vec<u8> {
         let mut buf = vec![0u8; SCRATCH_LEN];
         let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
@@ -1217,7 +1217,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         buf
     };
 
-    // 5a. Stock Sepia (cm=1): str=0 no-op, str=5 (+5) & str=10 (-5) scale Cb/Cr around 128 bit-exact, Y untouched
+    // stock sepia (cm=1): str=0 no-op, str=5 (+5) & str=10 (-5) scale Cb/Cr around 128 bit-exact, Y untouched
     let sep0 = run_driver_with_scratch(s2, 1, 1, img, None, true, Some(&scratch_with_str(0)))?;
     if sep0.call.is_some() || sep0.out.as_ref() != Some(img) {
         return Err("Stock Sepia str=0 must be a clean no-op".into());
@@ -1238,7 +1238,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             }
         }
     }
-    // 5b. Stock B&W (2) & Standard (3) stay no-op even at str=5
+    // stock B&W (2) & Standard (3) stay no-op at str=5
     for cm in [2u32, 3u32] {
         let shot = run_driver_with_scratch(s2, cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
         if shot.call.is_some() || shot.out.as_ref() != Some(img) {
@@ -1246,7 +1246,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 5c. Color film 3D LUT (cm=23, fx=1): -5 < 0 < +5 mean delta from input, SCRATCH_SAK_STR tracks strength
+    // color film 3D LUT (cm=23, fx=1): -5 < 0 < +5 mean delta, SCRATCH_SAK_STR tracks strength
     let mean_diff = |a: &Ycc, b: &Ycc| -> f64 {
         let mut sum = 0u64;
         let mut n = 0u64;
@@ -1276,7 +1276,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         return Err(format!("SCRATCH_SAK_STR after +5 run = {cached_str} != 5"));
     }
 
-    // 5d. SD Custom LUT (cm=191, fx=1): scales with strength too
+    // SD custom LUT (cm=191, fx=1): scales with strength
     let sd_m5 = run_driver_with_scratch(s2, 191, (1 << 2) | 1, img, Some(sd), true, Some(&scratch_with_str(10)))?;
     let sd_0 = run_driver_with_scratch(s2, 191, (1 << 2) | 1, img, Some(sd), true, Some(&scratch_with_str(0)))?;
     let sd_p5 = run_driver_with_scratch(s2, 191, (1 << 2) | 1, img, Some(sd), true, Some(&scratch_with_str(5)))?;
@@ -1289,7 +1289,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         return Err(format!("SD LUT strength not monotonic: d(-5)={sd_dm5:.3} d(0)={sd_d0:.3} d(+5)={sd_dp5:.3}"));
     }
 
-    // 5e. B&W Silver Toner (cm=158, Gold Sepia): scaled toner in SCRATCH_TONER_BUF bit-exact, Y untouched
+    // B&W silver toner (cm=158, Gold Sepia): scaled toner in SCRATCH_TONER_BUF bit-exact, Y untouched
     let bw_cm = 158u32;
     let bw0 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
     let bw_m5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(10)))?;
@@ -1317,7 +1317,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
-    // 5f. Raw Negative (cm=199, p1d=0x80|4|1): neg_inv stays untouched by strength
+    // raw negative (cm=199, p1d=0x80|4|1): neg_inv untouched by strength
     let rn0 = run_driver_with_scratch(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, img, None, true, Some(&scratch_with_str(0)))?;
     let rn_p5 = run_driver_with_scratch(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, img, None, true, Some(&scratch_with_str(5)))?;
     let rn_m5 = run_driver_with_scratch(s2, u32::from(PACKED_NEG_FLAT0), 0x80 | (1 << 2) | 1, img, None, true, Some(&scratch_with_str(10)))?;
@@ -1325,8 +1325,8 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         return Err("Raw Negative neg_inv must stay invariant across color effect strength".into());
     }
 
-    // 5g. Sigma fp/BF modes: Powder Blue (220) & Warm Gold (221) 3D LUT + monotonic strength;
-    //     709 Look (222) HW fast bypass; DuoTone (223..=230) Bank B toner + bit-exact strength scaling
+    // sigma fp/BF: Powder Blue (220) & Warm Gold (221) 3D LUT + monotonic strength;
+    // 709 Look (222) HW fast bypass; DuoTone (223..=230) toner + bit-exact strength scaling
     for fp_cm in [u32::from(PACKED_FP0), u32::from(PACKED_FP0) + 1] {
         let fm5 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(10)))?;
         let f0 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(0)))?;

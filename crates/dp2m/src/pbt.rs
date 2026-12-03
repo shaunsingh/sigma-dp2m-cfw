@@ -1,4 +1,4 @@
-//! lightweight formal methods: deterministic seeded PRNG and shrinking engine (zero external crates)
+//! deterministic seeded PRNG and shrinking engine
 
 const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const DEFAULT_ENV_SEED: u64 = 0xD24D_FA11_2026_0416;

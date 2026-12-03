@@ -1353,7 +1353,7 @@ mod tests {
 
     #[test]
     fn stack_red_zone_traps_enter72_bug_and_allows_work_sram_verts() {
-        // reproduces historical neg_helper bug: enter #72 leaves r15 = r14 - 68, so st r0, @(r14, #-72) writes @(r15, #-4)
+        // reproduces historical neg.fr80 bug: enter #72 leaves r15 = r14 - 68, so st r0, @(r14, #-72) writes @(r15, #-4)
         let buggy_rom = [
             0x0F, 0x12, // enter #72 (0x12 * 4 = 72 -> r14 = sp-4, r15 = sp-72 = r14-68)
             0x3E, 0xE0, // st r0, @(r14, #-72) (-72/4 = -18 = 0xEE -> 0x3E, 0xE0)

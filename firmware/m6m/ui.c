@@ -234,7 +234,7 @@ HOOK_CALL(M_PB_HIRES1_SITE, pb_hires_resize, M_PB_RESIZE_OLD);
 HOOK_CALL(M_PB_HIRES2_SITE, pb_hires_resize, M_PB_RESIZE_OLD);
 
 // maker note: tag 0x3D (11 B, parsed back by playback) "Film NN", tag 0x59 (15 B) the film name; NUL padded,
-// as both buffers are static templates. No stock name is a prefix of "Film", so stock firmware reads it as 0
+// as both buffers are static templates; no stock name prefixes "Film", so stock reads 0
 static const char film_tag[] = "Film ";
 
 void mn_film(uint32_t cm, char *tag3d, char *tag59) {
@@ -299,7 +299,7 @@ APPLET_TEXT void nv_set_quartz_date(uint32_t v) {
     REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 3u) | (v << 2));
 }
 
-// Screen 61 (0x3D, Auto ISO Settings): stock hardcodes 2 rows (Lower/Upper limit) and a 2-row UP/DOWN toggle;
+// screen 61 (0x3D, Auto ISO Settings): stock hardcodes 2 rows (Lower/Upper limit) and a 2-row UP/DOWN toggle;
 // extend draw loop and UP/DOWN cursor wrap to 3 rows (Lower limit, Upper limit, Min Shutter)
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0x00u, 0x2C03u, 0x2C02u); // cmp r4, #3
 HOOK_HALF(M_ISO_AUTO_SCR_BASE + 0xA0u, 0x1E76u, 0x2E00u); // UP: subs r6, r6, #1
@@ -808,7 +808,7 @@ QS_TEXT void qs_draw_hook(void) {
 }
 HOOK_CALL(M_QS_DRAW_HOOK, qs_draw_hook, M_QS_DRAW_EXPECT);
 
-// Custom QS (Screen 0x44): extend bank selector from QS1..QS2 to QS1..QS4
+// custom QS (Screen 0x44): extend bank selector from QS1..QS2 to QS1..QS4
 CQS_TEXT const struct menu_row *cqs_page_table_hook(uint32_t id) {
     (void)id;
     uint32_t bank = REG8(M_CQS_STATE + 1u) & 3u;

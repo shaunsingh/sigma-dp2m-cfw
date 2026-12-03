@@ -1,4 +1,4 @@
-//! hardware-faithful M5 updater simulation & quantitative hillclimbing metrics
+//! m5 updater simulation & capture benchmarks
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,7 +15,7 @@ use super::{
     VA_GRAIN_FAST, VA_GRAIN_FAST_END, VA_SCATTER_FAST, VA_SCATTER_FAST_END, VA_YCC_END, VA_YCC_SUB,
 };
 use crate::catalog::{PACKED_BW0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
-use crate::fp_profiles::fp_profiles;
+use crate::fp::fp_profiles;
 use crate::pack::{
     build_flat_neg_lut_argb, build_flat_neg_lut_srgb, calibrate_lut_dp2m, FilmPack,
 };
@@ -61,7 +61,6 @@ pub struct HalationSeamStats {
     pub cr_max_edge_step_16: u8,
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct HdfSeamStats {
     pub label: &'static str,
@@ -69,6 +68,7 @@ pub struct HdfSeamStats {
     pub y_ratio_16x16: f64,
     pub cb_ratio_16x16: f64,
     pub cr_ratio_16x16: f64,
+    pub y_max_edge_step_16: u8,
     pub max_cb_dev: u8,
     pub max_cr_dev: u8,
 }
@@ -140,7 +140,7 @@ pub fn m5_flash_stats(built_s2: &[u8], stock_s2: &[u8]) -> M5FlashStats {
     }
 }
 
-/// verify a built Firm.bin AFTER running the simulated stock M5Slave updater flash pass
+/// verify built Firm.bin after simulated stock M5Slave updater flash
 pub fn verify_m5_post_stock_updater(built_s2: &[u8], stock_s2: &[u8]) -> Result<M5FlashStats, String> {
     let stats = m5_flash_stats(built_s2, stock_s2);
     if stats.bank_b_diff_bytes != 0 {
@@ -324,8 +324,7 @@ pub fn measure_halation_mcu_discontinuity(firm: &[u8]) -> Result<Vec<HalationSea
     Ok(out)
 }
 
-/// measure 8x8 and 16x16 MCU block-boundary discontinuity + neutral-white chroma fidelity for GR HDF & Halation+HDF
-#[cfg(test)]
+/// measure 8x8 & 16x16 block-boundary discontinuity + neutral-white chroma fidelity for GR HDF & Halation+HDF
 pub fn measure_hdf_mcu_discontinuity(firm: &[u8]) -> Result<Vec<HdfSeamStats>, String> {
     let img = synth_halation_gradient(256, 128);
     let mut out = Vec::new();
@@ -337,7 +336,7 @@ pub fn measure_hdf_mcu_discontinuity(firm: &[u8]) -> Result<Vec<HdfSeamStats>, S
         let shot = run_driver(firm, COLOR_TEST_MODE, p1d, &img, None, true)?;
         let res = shot.out.ok_or("hdf driver did not produce output")?;
         let (y8, _, _, _) = block_edge_ratio(&res.p[0], 256, 128, 8);
-        let (y16, _, _, _) = block_edge_ratio(&res.p[0], 256, 128, 16);
+        let (y16, _, _, y_max16) = block_edge_ratio(&res.p[0], 256, 128, 16);
         let (cb16, _, _, _) = block_edge_ratio(&res.p[1], 128, 128, 8);
         let (cr16, _, _, _) = block_edge_ratio(&res.p[2], 128, 128, 8);
         let max_cb_dev = res.p[1].iter().map(|&v| v.abs_diff(128)).max().unwrap_or(0);
@@ -348,6 +347,7 @@ pub fn measure_hdf_mcu_discontinuity(firm: &[u8]) -> Result<Vec<HdfSeamStats>, S
             y_ratio_16x16: y16,
             cb_ratio_16x16: cb16,
             cr_ratio_16x16: cr16,
+            y_max_edge_step_16: y_max16,
             max_cb_dev,
             max_cr_dev,
         });
@@ -408,7 +408,7 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
     }
 
     // per-routine hotspot profile for fx=6 (HW + Halo + Grain) and fx=7 (3D + Halo + Grain)
-    let mut labels = fr80::assemble_file_labels(&asm_dir.join("ycc_engine.fr80"), VA_YCC_SUB, &HashMap::new())
+    let mut labels = fr80::assemble_file_labels(&asm_dir.join("ycc.fr80"), VA_YCC_SUB, &HashMap::new())
         .map_err(|e| e.to_string())?
         .1;
     labels.insert(0, (VA_YCC_SUB, "<entry>".into()));

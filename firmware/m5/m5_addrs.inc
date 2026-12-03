@@ -41,18 +41,18 @@
 .equ SCRATCH_CLAMP_CENTER,0x000090C0  // SCRATCH_CLAMP_LUT + 384: saturating LUT for [-384..+639] -> [0..255]
 .equ SCRATCH_GRAIN_SCALE, 0x00009340  // 256 B pre-scaled grain envelope (ends 0x9440)
 .equ SCRATCH_BLUR_LINE,   0x00009440  // 256 B: scaled halo LUT in driver, then 1D halo/fill rows in engine (ends 0x9540)
-.equ SCRATCH_HDF_CB_1D,   0x00009540  // 84 B 1D vertically blended HDF Cb row for ycc_engine (ends 0x9594)
-.equ SCRATCH_HDF_CR_1D,   0x00009594  // 84 B 1D vertically blended HDF Cr row for ycc_engine (ends 0x95E8)
+.equ SCRATCH_HDF_CB_1D,   0x00009540  // 84 B 1D vertically blended HDF Cb row for ycc (ends 0x9594)
+.equ SCRATCH_HDF_CR_1D,   0x00009594  // 84 B 1D vertically blended HDF Cr row for ycc (ends 0x95E8)
 .equ SCRATCH_SF_CBCR_1D,  0x000094E4  // 324 B Q1 packed (cb<<16)|cr HDF row for scatter_fast (81x4, ends 0x9628)
 .equ SCRATCH_FAST_FRAME,  0x000096C0  // 1-cycle SRAM local frame (scatter_fast uses -4..-136 = 0x9638..0x96BC; 44 B < T01_SP)
 
-// verified Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
-.equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200, 0 NOR reads/pair!)
-.equ SCRATCH_SAK_CACHE_SRAM, 0x6A010200 // 512 B (64 x 8 B) on-chip Work-SRAM Sakamoto cache (ends 0x6A010400)
+// Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
+.equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200)
+.equ SCRATCH_SAK_CACHE_SRAM, 0x6A010200 // 512 B (64 x 8 B) Work-SRAM Sakamoto cache (ends 0x6A010400)
 .equ SCRATCH_SF_ROW_CACHE, 0x6A010200 // 480 B (6 x 80 B) active grid-row cache for scatter_fast (idle when lut3d==0)
-.equ SCRATCH_C41_WORK,    0x6A010400  // 136 B (17 x 8 B) precomputed C-41 table for ycc_engine (ends 0x6A010488)
-// verified ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 364 B margin)
-.equ SCRATCH_SAK_VERTS_SRAM, 0x6A019D00 // 11,016 B (17x9x9x8) hot Sakamoto vertices (ends 0x6A01C808, 0 SDRAM reads!)
+.equ SCRATCH_C41_WORK,    0x6A010400  // 136 B (17 x 8 B) precomputed C-41 table for ycc (ends 0x6A010488)
+// ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 364 B margin)
+.equ SCRATCH_SAK_VERTS_SRAM, 0x6A019D00 // 11,016 B (17x9x9x8) hot Sakamoto vertices (ends 0x6A01C808)
 
 // SDRAM scratch 0x80100000..0x80113500 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
 .equ SCRATCH_HALO_GRID,   0x80100000
@@ -60,7 +60,7 @@
 .equ SCRATCH_FILL_GRID,   0x80102200
 .equ SCRATCH_SD_LUT,      0x80103500
 .equ SCRATCH_SD_NREAD,    0x80104540
-.equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..5) passed from spatial_driver -> crop_enc
+.equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..5) passed from spatial -> crop_enc
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
 .equ SCRATCH_SD_PATH,     0x80104550
@@ -133,5 +133,5 @@
 .equ VA_QUARTZ_IMPRINT,   0x0074C000  // crop-aware 4:2:2 quartz date back optical imprinter
 .equ VA_QUARTZ_LUT,       0x0074C800  // 256 x 4 B [Y, Cb, Cr, alpha] optical phosphor ramp
 .equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
-.equ VA_GRAIN_FAST,       0x00750E00  // 8x2 SWAR pure-grain & fused fx=6 scatter+grain fast path (0 NOR reads!)
-.equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x1 Q7/Q1 GR HDF fast path (0 NOR reads!)
+.equ VA_GRAIN_FAST,       0x00750E00  // 8x2 SWAR pure-grain & fused fx=6 scatter+grain fast path
+.equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x1 Q7/Q1 GR HDF fast path

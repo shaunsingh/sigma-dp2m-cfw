@@ -1046,7 +1046,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
     }
     r.eq(regs_bad, vec![], "IPC hook keeps live r1 (1.0f) and returns r0 = 0");
 
-    // TASK-7 + TASK-21: ipc_fx23_hook packs NV_CM_EFFECT[7:4] | NV_EXTRA_FX.hdf[2:1] | bool[0]
+    // ipc_fx23_hook packs NV_CM_EFFECT[7:4] | NV_EXTRA_FX.hdf[2:1] | bool[0]
     if let Some(&ce_addr) = addrs.get("cm_effect") {
         let fx23 = s.ipc_fx23_site;
         let diff_addr = addrs.get("diffusion").copied();
@@ -1083,7 +1083,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         r.eq(bad_fx23, vec![], "ipc_fx23_hook packs (NV_CM_EFFECT << 4) | (hdf << 1) | bool into cmd[0x23]");
     }
 
-    // TASK-21: Quartz Date 3-byte LE packing into cmd[0x2E..=0x30] from shutter meta & RTC fallback
+    // Quartz Date 3-byte LE packing into cmd[0x2E..=0x30] from shutter meta & RTC fallback
     if let Some(&qd_addr) = addrs.get("quartz_date") {
         // Verify all 4 cmd 0x20 TX length/checksum sites are patched from 0x2E -> 0x31 (+3 B quartz date)
         let [len_va, csum_va, st_va, tx_va] = s.ipc_cmd20_len_sites;
@@ -1811,7 +1811,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             "dirty .bss (0xFF) before lv_gamma_hook: lv_mono_hook skips garbage lut & inactive MCAS",
         );
         // Case 1: Fresh boot WITHOUT early lv_gamma_hook (warm power cycle with stale magic in .bss):
-        // labels_boot() must clear BOTH gamma.magic and mcas_magic to (0, 0).
+        // labels_boot() must clear both gamma.magic and mcas_magic to (0, 0)
         {
             let mut m_warm = Machine::new(&b.img, 0);
             m_warm.w32(gamma_sym.va(), 0x474D_4131);
@@ -1828,7 +1828,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         }
         // Case 2: Shooting-mode cold boot WITH early lv_gamma_hook + lv_mono_hook BEFORE labels_boot:
         // must pass stock LUT & stock mono mode through without MCAS/custom gamma, and labels_boot
-        // preserves the freshly captured stock gamma.lut while clearing mcas_magic.
+        // preserves the freshly captured stock gamma.lut while clearing mcas_magic
         let kf_stock_cm = if kf.mono != 0 { 2u32 } else { 3u32 };
         m.w8(s.nv_cm, kf.cm as u8);
         r.eq(
@@ -2078,7 +2078,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         }
     }
 
-    // TASK-7: Live View B2Y -5..+5 color mode effect strength interpolation
+    // Live View B2Y -5..+5 color mode effect strength interpolation
     {
         const ALPHA_Q8: [i32; 11] = [256, 282, 307, 333, 358, 384, 218, 179, 141, 102, 64];
         const STOCK_CMCM: [[i32; 9]; 5] = [
@@ -2255,7 +2255,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         m.w8(nv_ce, 0);
     }
 
-    // Rank 5: LV CMCM cache steady-state hits & invalidation across dirty .bss, WB, strength, mode, and hooks
+    // LV CMCM cache steady-state hits & invalidation across dirty .bss, WB, strength, mode, and hooks
     {
         let ccn_live = Rc::new(RefCell::new(ccn));
         {
@@ -3547,7 +3547,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     m.call(b.sym("labels_boot"), &[])?;
     r.eq(m.cpu.r8(prev_grid_addr), 0xFF, "labels_boot resets HUD prev_grid to 0xFF");
 
-    // Rank 3 & 6: sparse row-band clearing leaves zero stale ghost pixels when highlights/edges move or vanish,
+    // sparse row-band clearing leaves zero stale ghost pixels when highlights/edges move or vanish,
     // skips DMA on empty zebra frames, handles dirty .bss cleanly, and uses tight landscape level clear bands
     {
         let mut ms = Machine::new(&b.img, 0);
@@ -4257,7 +4257,7 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     r.check(preview_ok, "qs_draw_hook auto-hides all 8 live-preview items with borderless right-edge guide");
 
-    // 2b. Rank 2: repeated dial turns on the same (bank, slot) skip stock_osd_clear & qs_draw_dpad_bar
+    // 2b. repeated dial turns on the same (bank, slot) skip stock_osd_clear & qs_draw_dpad_bar
     let mut dial_skip_ok = true;
     for id in [0x09u32, 0x32B] {
         m.w32(qs1_up, id);

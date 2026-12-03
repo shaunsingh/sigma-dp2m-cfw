@@ -1,7 +1,7 @@
 //! `DP{1,2,3}MVxxx.bin` package for the stock updater: header + stock bridge M6M + M5 + final M6M
 //!
-//! The running firmware flashes the bridge image (segment 1, header 0x70 bit 0), reboots into it, and the
-//! bridge flashes the M5 (bit 5, follows segment 1) and the final M6M (bit 4, file offset LE u32 @ 0x64).
+//! running firmware flashes bridge (segment 1, header 0x70 bit 0), reboots into it;
+//! bridge flashes M5 (bit 5, after segment 1) and final M6M (bit 4, LE u32 @ 0x64)
 
 use dp2m_emu::image::CameraModel;
 
@@ -52,7 +52,7 @@ pub fn build(stock: &[u8], firm: &[u8], c78: &[u8], cfg: &Config) -> Result<Vec<
     Ok(pkg)
 }
 
-/// `YYYYMMDD` from `SOURCE_DATE_EPOCH` (>= 2000-01-01; ignores Nix's 1980 sentinel) or the clock.
+/// `YYYYMMDD` from `SOURCE_DATE_EPOCH` (>= 2000-01-01; ignores Nix 1980 sentinel) or clock
 fn build_date(epoch: Option<i64>, now: impl FnOnce() -> i64) -> Result<String, String> {
     let secs = epoch.filter(|&s| s >= 946_684_800).unwrap_or_else(now);
     // days since 1970-01-01 -> civil date (Hinnant)

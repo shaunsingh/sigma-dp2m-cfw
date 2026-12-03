@@ -24,7 +24,7 @@ pub struct CubeLut {
     pub title: Option<String>,
     pub domain_min: [f64; 3],
     pub domain_max: [f64; 3],
-    /// Indexed as `((r * size + g) * size + b)`.
+    /// indexed as `((r * size + g) * size + b)`
     pub data: Vec<[f64; 3]>,
 }
 
@@ -129,7 +129,7 @@ impl CubeLut {
     }
 }
 
-/// Sakamoto 6-simplex tetrahedral weights matching M5Slave `ycc_engine.fr80`.
+/// sakamoto 6-simplex tetrahedral weights matching m5slave `ycc.fr80`
 fn tetra_weights(ycc: [f64; 3]) -> ([usize; 4], [f64; 4]) {
     let y = ycc[0].clamp(0.0, 255.0);
     let cb = ycc[1].clamp(0.0, 255.0);
@@ -275,7 +275,7 @@ pub struct FitStats {
     pub gray_mae: f64,
 }
 
-/// Fit a 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) for an RGB->RGB transform.
+/// fit 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) for RGB->RGB transform
 pub(crate) fn fit_ycc_3dlut_q1(eval_rgb: impl Fn([f64; 3]) -> [f64; 3]) -> [u8; N_VERT * 3] {
     const N_GRID: usize = 17;
     const N_GRAY: usize = 65;

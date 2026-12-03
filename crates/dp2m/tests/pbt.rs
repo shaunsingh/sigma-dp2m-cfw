@@ -1,4 +1,4 @@
-//! lightweight FM property-based tests: stateful Camera FSM with shrinking + exhaustive 0x00..0xFF NVRAM fuzzing
+//! property-based tests: stateful camera FSM with shrinking + exhaustive 0x00..0xFF NVRAM fuzzing
 
 mod common;
 

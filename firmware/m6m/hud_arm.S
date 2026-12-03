@@ -186,7 +186,7 @@ arm_fn hud_hist_accum
     add     r3, r3, #1
     str     r3, [r10, r2]
     stmia   sp, {r0, r1, r2}
-    subs    r12, r12, #1            // run == 0 here -> r12 == x_rem!
+    subs    r12, r12, #1            // run == 0 here -> r12 == x_rem
     bne     .Lha_px
 .Lha_next:
     ldr     r0, [sp, #12]
@@ -981,7 +981,7 @@ arm_fn draw_false_color_arm
     eor     r12, r0, r0, lsl #16
     tst     r12, #0xFC000000
     bne     .Lfc_chk_zero
-    // left 16 px are uniform! test right 16 px too
+    // left 16 px uniform; test right 16 px
     cmp     r0, r4
     cmpeq   r0, r5
     cmpeq   r0, r6
@@ -992,7 +992,7 @@ arm_fn draw_false_color_arm
     orr     lr, lr, #0x80000000
     b       .Lfc_m16_unif
 .Lfc_unif32:
-    // all 16 even px share same Y>>2 bin!
+    // all 16 even px share one Y>>2 bin
     mov     r12, r0, lsr #26
     ldr     r0, [r9, r12, lsl #2]
     cmp     r0, #0
@@ -1028,7 +1028,7 @@ arm_fn draw_false_color_arm
     tst     r12, #0xC0000000
     tsteq   r12, #0x0000C000
     bne     .Lfc_h1_reload
-    // first 16 px are all zero! now test second 16-px half (r4..r7) in [44..107]
+    // first 16 px all zero; test second half (r4..r7) in [44..107]
     sub     r12, r4, r10
     sub     r0, r5, r10
     orr     r12, r12, r0
@@ -1039,7 +1039,7 @@ arm_fn draw_false_color_arm
     tst     r12, #0xC0000000
     tsteq   r12, #0x0000C000
     beq     .Lfc_skip32
-    // skip first 16 px, process second 16 px directly from r4..r7 (zero reload!)
+    // skip first 16 px; process second half from r4..r7 without reload
     add     r8, r8, #32
     mov     r0, r4
     mov     r1, r5
@@ -1057,7 +1057,7 @@ arm_fn draw_false_color_arm
     orr     lr, lr, #0x80000000
     b       .Lfc_m16_lut
 .Lfc_h1_mixed:
-    // r0..r3 ALREADY hold first 16 px; rewind r11 by 16 so second half loads words 4..7!
+    // r0..r3 hold first 16 px; rewind r11 by 16 so second half loads words 4..7
     sub     r11, r11, #16
     orr     lr, lr, #0x80000000
 .Lfc_m16_check:
@@ -1088,7 +1088,7 @@ arm_fn draw_false_color_arm
     stmia   r12, {r0-r7}
     b       .Lfc_mdone
 .Lfc_m16_lut:
-    // 8-px LUT lookup using immediate masks #0xFC000000 / #0x0000FC00 (preserves r10!)
+    // 8-px LUT lookup using immediate masks #0xFC000000 / #0x0000FC00 (preserves r10)
     and     r12, r2, #0xFC000000
     ldr     r4, [r9, r12, lsr #24]  // Y[8]
     and     r12, r2, #0x0000FC00

@@ -6,27 +6,6 @@ use std::slice;
 use dp2m_emu::image::CameraModel;
 use dp2m_emu::sim::{Camera, Key};
 
-// model-invariant NVRAM offsets from `StockMap::nv_block` (mirrors `firmware/m6m/dp2m.h`)
-const NV_OFF_COLOR_PAPER: u32 = 0x04;
-const NV_OFF_ENGINE: u32 = 0x05;
-const NV_OFF_FILL: u32 = 0x06;
-const NV_OFF_MINSHUTTER: u32 = 0x07;
-const NV_OFF_PEAKCOL: u32 = 0x08;
-const NV_OFF_GRAIN: u32 = 0x09;
-const NV_OFF_HALATION: u32 = 0x0A;
-const NV_OFF_BW_PAPER: u32 = 0x0B;
-const NV_OFF_LUT_SLOT: u32 = 0x0C;
-const NV_OFF_PEAKSENS: u32 = 0x0D;
-const NV_OFF_ZEBRALVL: u32 = 0x0E;
-const NV_OFF_SAVED_CROP: u32 = 0x0F;
-const NV_OFF_CM_EFFECT: u32 = 0x10;
-const NV_OFF_DUOTONE_PAL: u32 = 0x11;
-const NV_OFF_EXTRA_FX: u32 = 0x13;
-
-const EXTRA_FX_MAX: u8 = 0x13;
-const DIFFUSION_MAX: u32 = 3;
-const QUARTZ_DATE_MAX: u32 = 4;
-
 thread_local! {
     static CAM: RefCell<Option<Camera>> = const { RefCell::new(None) };
 }
@@ -37,41 +16,6 @@ fn model_code(model: CameraModel) -> u32 {
         CameraModel::Dp2m => 2,
         CameraModel::Dp3m => 3,
     }
-}
-
-fn extra_fx_sanitize(raw: u8) -> u8 {
-    if raw <= EXTRA_FX_MAX { raw } else { 0 }
-}
-
-fn pack_diffusion(raw: u8, val: u32) -> u8 {
-    let cur = extra_fx_sanitize(raw);
-    let clamped = val.min(DIFFUSION_MAX) as u8;
-    (cur & 0x1C) | clamped
-}
-
-fn pack_quartz_date(raw: u8, val: u32) -> u8 {
-    let cur = extra_fx_sanitize(raw);
-    let clamped = if val <= QUARTZ_DATE_MAX { val as u8 } else { 0 };
-    (cur & 0x03) | (clamped << 2)
-}
-
-fn nv_get(off: u32, max: u8) -> u32 {
-    CAM.with(|slot| {
-        slot.borrow().as_ref().map_or(0, |c| {
-            let v = c.cpu().r8(c.stock().nv_block + off);
-            if v <= max { u32::from(v) } else { 0 }
-        })
-    })
-}
-
-fn nv_set(off: u32, val: u32, max: u8) {
-    let clamped = if val <= u32::from(max) { val as u8 } else { 0 };
-    CAM.with(|slot| {
-        if let Some(c) = slot.borrow_mut().as_mut() {
-            let va = c.stock().nv_block + off;
-            c.write_u8(va, clamped);
-        }
-    });
 }
 
 #[unsafe(no_mangle)]
@@ -134,13 +78,13 @@ pub unsafe extern "C" fn cam_boot_pkg(pkg_ptr: *const u8, pkg_len: usize) -> u32
     }
 }
 
-/// returns active camera model: 0 = unbooted, 1 = DP1M, 2 = DP2M, 3 = DP3M
+/// 0 = unbooted, 1 = DP1M, 2 = DP2M, 3 = DP3M
 #[unsafe(no_mangle)]
 pub extern "C" fn cam_model() -> u32 {
     CAM.with(|slot| slot.borrow().as_ref().map_or(0, |c| model_code(c.model())))
 }
 
-/// returns active camera NVRAM base virtual address (0 if unbooted)
+/// active NVRAM base virtual address, or 0 if unbooted
 #[unsafe(no_mangle)]
 pub extern "C" fn cam_nv_base() -> u32 {
     CAM.with(|slot| slot.borrow().as_ref().map_or(0, |c| c.stock().nv_block))
@@ -316,188 +260,6 @@ pub extern "C" fn cam_grid_mode() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cam_color_paper() -> u32 {
-    nv_get(NV_OFF_COLOR_PAPER, 10)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_color_paper(val: u32) {
-    nv_set(NV_OFF_COLOR_PAPER, val, 10);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_engine() -> u32 {
-    nv_get(NV_OFF_ENGINE, 1)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_engine(val: u32) {
-    nv_set(NV_OFF_ENGINE, val, 1);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_fill() -> u32 {
-    nv_get(NV_OFF_FILL, 3)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_fill(val: u32) {
-    nv_set(NV_OFF_FILL, val, 3);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_min_shutter() -> u32 {
-    nv_get(NV_OFF_MINSHUTTER, 6)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_min_shutter(val: u32) {
-    nv_set(NV_OFF_MINSHUTTER, val, 6);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_peak_col() -> u32 {
-    nv_get(NV_OFF_PEAKCOL, 3)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_peak_col(val: u32) {
-    nv_set(NV_OFF_PEAKCOL, val, 3);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_grain() -> u32 {
-    nv_get(NV_OFF_GRAIN, 4)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_grain(val: u32) {
-    nv_set(NV_OFF_GRAIN, val, 4);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_halation() -> u32 {
-    nv_get(NV_OFF_HALATION, 4)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_halation(val: u32) {
-    nv_set(NV_OFF_HALATION, val, 4);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_bw_paper() -> u32 {
-    nv_get(NV_OFF_BW_PAPER, 10)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_bw_paper(val: u32) {
-    nv_set(NV_OFF_BW_PAPER, val, 10);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_lut_slot() -> u32 {
-    nv_get(NV_OFF_LUT_SLOT, 8)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_lut_slot(val: u32) {
-    nv_set(NV_OFF_LUT_SLOT, val, 8);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_peak_sens() -> u32 {
-    nv_get(NV_OFF_PEAKSENS, 3)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_peak_sens(val: u32) {
-    nv_set(NV_OFF_PEAKSENS, val, 3);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_zebra_lvl() -> u32 {
-    nv_get(NV_OFF_ZEBRALVL, 3)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_zebra_lvl(val: u32) {
-    nv_set(NV_OFF_ZEBRALVL, val, 3);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_saved_crop() -> u32 {
-    nv_get(NV_OFF_SAVED_CROP, 1)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_saved_crop(val: u32) {
-    nv_set(NV_OFF_SAVED_CROP, val, 1);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_cm_effect() -> u32 {
-    nv_get(NV_OFF_CM_EFFECT, 10)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_cm_effect(val: u32) {
-    nv_set(NV_OFF_CM_EFFECT, val, 10);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_duotone_pal() -> u32 {
-    nv_get(NV_OFF_DUOTONE_PAL, 8)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_duotone_pal(val: u32) {
-    nv_set(NV_OFF_DUOTONE_PAL, val, 8);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_diffusion() -> u32 {
-    CAM.with(|slot| {
-        slot.borrow().as_ref().map_or(0, |c| {
-            let raw = c.cpu().r8(c.stock().nv_block + NV_OFF_EXTRA_FX);
-            u32::from(extra_fx_sanitize(raw) & 3)
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_diffusion(val: u32) {
-    CAM.with(|slot| {
-        if let Some(c) = slot.borrow_mut().as_mut() {
-            let va = c.stock().nv_block + NV_OFF_EXTRA_FX;
-            let next = pack_diffusion(c.cpu().r8(va), val);
-            c.write_u8(va, next);
-        }
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_quartz_date() -> u32 {
-    CAM.with(|slot| {
-        slot.borrow().as_ref().map_or(0, |c| {
-            let raw = c.cpu().r8(c.stock().nv_block + NV_OFF_EXTRA_FX);
-            u32::from((extra_fx_sanitize(raw) >> 2) & 7)
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_set_quartz_date(val: u32) {
-    CAM.with(|slot| {
-        if let Some(c) = slot.borrow_mut().as_mut() {
-            let va = c.stock().nv_block + NV_OFF_EXTRA_FX;
-            let next = pack_quartz_date(c.cpu().r8(va), val);
-            c.write_u8(va, next);
-        }
-    });
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn cam_in_playback() -> u32 {
     CAM.with(|slot| slot.borrow().as_ref().is_some_and(Camera::in_playback) as u32)
 }
@@ -527,38 +289,7 @@ pub extern "C" fn cam_last_p1d() -> u32 {
     })
 }
 
-/// packs last capture dimensions as `(width << 16) | height`
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_last_capture_dims() -> u32 {
-    CAM.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|c| c.with_last_capture(|cap| (u32::from(cap.width) << 16) | u32::from(cap.height)))
-            .unwrap_or(0)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_last_capture_iso() -> u32 {
-    CAM.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|c| c.with_last_capture(|cap| u32::from(cap.iso)))
-            .unwrap_or(0)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cam_last_capture_m5_insns() -> u32 {
-    CAM.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|c| c.with_last_capture(|cap| cap.m5_insns.min(u32::MAX as u64) as u32))
-            .unwrap_or(0)
-    })
-}
-
-/// copies the last capture's `640x424` RGBA8888 preview buffer into `dst..+cap` and returns bytes copied
+/// copies last capture RGBA8888 into `dst..+cap` and returns bytes copied
 ///
 /// # Safety
 /// `dst..+cap` must be a valid writable byte buffer in linear memory
@@ -626,37 +357,6 @@ mod tests {
     }
 
     #[test]
-    fn extra_fx_bitfield_packing_matches_firmware() {
-        // valid domain: diffusion 0..=3 in bits[1:0], quartz date 0..=4 in bits[4:2]
-        assert_eq!(extra_fx_sanitize(0x00), 0x00);
-        assert_eq!(extra_fx_sanitize(0x13), 0x13);
-        assert_eq!(extra_fx_sanitize(0x14), 0x00);
-        assert_eq!(extra_fx_sanitize(0xFF), 0x00);
-
-        let mut raw = 0u8;
-        raw = pack_diffusion(raw, 2);
-        assert_eq!(raw & 3, 2);
-        assert_eq!((raw >> 2) & 7, 0);
-
-        raw = pack_quartz_date(raw, 4);
-        assert_eq!(raw, (4 << 2) | 2);
-        assert_eq!(raw & 3, 2);
-        assert_eq!((raw >> 2) & 7, 4);
-
-        // changing diffusion preserves quartz date; out-of-range diffusion clamps to 3
-        raw = pack_diffusion(raw, 9);
-        assert_eq!(raw, 0x13);
-
-        // out-of-range quartz date resets to 0 while preserving diffusion
-        raw = pack_quartz_date(raw, 5);
-        assert_eq!(raw, 3);
-
-        // corrupt initial byte sanitizes before packing
-        assert_eq!(pack_diffusion(0xFE, 1), 1);
-        assert_eq!(pack_quartz_date(0xFE, 3), 3 << 2);
-    }
-
-    #[test]
     fn unbooted_exports_return_safe_defaults() {
         CAM.with(|slot| *slot.borrow_mut() = None);
 
@@ -671,58 +371,21 @@ mod tests {
         assert_eq!(cam_color_mode(), 0);
         assert_eq!(cam_expo_mode(), 0);
         assert_eq!(cam_grid_mode(), 0);
-        assert_eq!(cam_color_paper(), 0);
-        assert_eq!(cam_engine(), 0);
-        assert_eq!(cam_fill(), 0);
-        assert_eq!(cam_min_shutter(), 0);
-        assert_eq!(cam_peak_col(), 0);
-        assert_eq!(cam_grain(), 0);
-        assert_eq!(cam_halation(), 0);
-        assert_eq!(cam_bw_paper(), 0);
-        assert_eq!(cam_lut_slot(), 0);
-        assert_eq!(cam_peak_sens(), 0);
-        assert_eq!(cam_zebra_lvl(), 0);
-        assert_eq!(cam_saved_crop(), 0);
-        assert_eq!(cam_cm_effect(), 0);
-        assert_eq!(cam_duotone_pal(), 0);
-        assert_eq!(cam_diffusion(), 0);
-        assert_eq!(cam_quartz_date(), 0);
         assert_eq!(cam_in_playback(), 0);
         assert_eq!(cam_capture_count(), 0);
         assert_eq!(cam_last_packed_cm(), 0);
         assert_eq!(cam_last_p1d(), 0);
-        assert_eq!(cam_last_capture_dims(), 0);
-        assert_eq!(cam_last_capture_iso(), 0);
-        assert_eq!(cam_last_capture_m5_insns(), 0);
         assert_eq!(cam_r8(0xA000_0000), 0);
         assert_eq!(cam_r32(0xA000_0000), 0);
 
-        // mutating exports are no-ops before boot
         cam_tilt(10, 64);
         cam_set_rtc_date(2026, 12, 2);
         cam_flush_nvram();
         cam_clear_sd_files();
         cam_set_cm(9);
         cam_set_grid(7);
-        cam_set_color_paper(1);
-        cam_set_engine(1);
-        cam_set_fill(2);
-        cam_set_min_shutter(3);
-        cam_set_peak_col(1);
-        cam_set_grain(2);
-        cam_set_halation(3);
-        cam_set_bw_paper(4);
-        cam_set_lut_slot(1);
-        cam_set_peak_sens(2);
-        cam_set_zebra_lvl(3);
-        cam_set_saved_crop(1);
-        cam_set_cm_effect(5);
-        cam_set_duotone_pal(2);
-        cam_set_diffusion(2);
-        cam_set_quartz_date(1);
         cam_w8(0xA000_0000, 1);
 
-        // invalid boot & buffer pointers return 0 safely
         let junk = [0u8; 64];
         let mut out = [0u8; 16];
         unsafe {

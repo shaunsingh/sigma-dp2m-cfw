@@ -168,7 +168,7 @@ void slot_save(uint32_t i) {
         fx_capture(cs.fx[i]);
     }
 }
-HOOK_CALL(M_SLOT_SAVE_SITE, slot_save, M_SLOT_SAVE_OLD); // Custom Mode Setting "Yes"
+HOOK_CALL(M_SLOT_SAVE_SITE, slot_save, M_SLOT_SAVE_OLD); // custom mode setting "Yes"
 
 // slot compare reads the slot relative to `NVRAM + 0x194`: `cmp r0,#3; bhs` -> bl slot_ptr; r0 -= 0x194
 HOOK_BL(M_SLOT_PTR_SITE, slot_ptr, M_SLOT_PTR_EXPECT);
@@ -260,7 +260,7 @@ HOOK_HALF(M_MODE_SCR_BASE + 0x19Eu, 0x280A, 0x2808); // cursor search on open
 HOOK_HALF(M_MODE_SCR_BASE + 0x000u, 0x2082, 0x2005);
 HOOK_HALF(M_MODE_SCR_BASE + 0x002u, 0x0080, 0x01C0);
 
-// Custom Mode Setting screen (31): 5 slots in 120 px cells from x = 20 (stock 3 x 188 px from 36)
+// custom mode setting screen (31): 5 slots in 120 px cells from x = 20 (stock 3 x 188 px from 36)
 static const uint16_t custom_icons[5] __attribute__((aligned(4))) = {
     0xB4, 0xB5, 0xB6, LABEL(ICON_LABEL_MODE, SID_F1), LABEL(ICON_LABEL_MODE, SID_F2),
 };

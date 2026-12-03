@@ -67,7 +67,7 @@ fn native_m6m_verify_all_suites() {
         }
         check_labels_png(&std::fs::read(artifacts.join("labels.png")).expect("read label contact sheet"));
 
-        // A default CLI verification must not exit successfully when a suite could not run.
+        // default CLI verification must fail when a suite is skipped
         let syms_path = out.join("m6m/m6m.syms");
         let syms = std::fs::read_to_string(&syms_path).expect("read symbols");
         let mut removed = false;
@@ -225,7 +225,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Menu);
             assert_eq!(cam.screen_id(), 0x15);
 
-            // TASK-7 + TASK-9 on DP1M & DP3M: Powder Blue (14) at strength 0 vs +5 + DuoTone #8 Cyanotype (17, pal 7)
+            // Powder Blue (14) at strength 0 vs +5 + DuoTone #8 Cyanotype (17, pal 7) on DP1M & DP3M
             cam.cpu_mut().w8(nv_engine, 1);
             cam.cpu_mut().w8(nv_grain, 0);
             cam.cpu_mut().w8(nv_halation, 0);

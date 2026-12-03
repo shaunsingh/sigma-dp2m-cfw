@@ -3,937 +3,144 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Merrill Studio</title>
+<title>DP2M</title>
 <style>
   :root {
-    --bg: #070709;
-    --panel: #101115;
-    --panel-2: #171920;
-    --border: rgba(255, 255, 255, 0.10);
-    --border-hi: rgba(255, 255, 255, 0.22);
-    --text: #ececf0;
-    --muted: #8e9099;
-    --dim: #5e606a;
-    --accent: #f08a24;
-    --qs1: #3b82f6;
-    --qs2: #f97316;
-    --qs3: #22c55e;
-    --qs4: #ef4444;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --bg: #161616; --surface: #262626; --border: #393939; --muted: #525252;
+    --text2: #dde1e6; --text: #f2f4f8; --blue: #78a9ff; --cyan: #3ddbd9; --purple: #be95ff;
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0;
-    width: 100%;
-    height: 100%;
-    background: var(--bg);
-    color: var(--text);
-    overflow: hidden;
-    font-family: var(--mono);
-    user-select: none;
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    display: grid; place-items: center; user-select: none;
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
   }
-  #app {
-    display: flex;
-    width: 100%;
-    height: 100%;
-  }
-  #stage {
-    position: relative;
-    flex: 1 1 auto;
-    min-width: 0;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    background: radial-gradient(circle at center, #121318 0%, #050507 80%);
-    padding: 44px 12px 34px;
-  }
-  #topbar {
-    position: absolute;
-    top: 8px;
-    left: 12px;
-    right: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    z-index: 5;
-    pointer-events: none;
-  }
-  .bar-group {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    pointer-events: auto;
-    flex-wrap: wrap;
-  }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border-radius: 5px;
-    background: rgba(16, 17, 21, 0.86);
-    border: 1px solid var(--border);
-    font-size: 11px;
-    color: var(--muted);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-  }
-  .pill strong { color: var(--text); font-weight: 600; }
-  .pill.model-dp1m strong { color: #60a5fa; }
-  .pill.model-dp2m strong { color: #f59e0b; }
-  .pill.model-dp3m strong { color: #34d399; }
-  .btn {
-    appearance: none;
-    background: rgba(22, 24, 30, 0.92);
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    color: var(--text);
-    font: inherit;
-    font-size: 11px;
-    padding: 4px 9px;
-    cursor: pointer;
-    transition: border-color 0.12s, background 0.12s, color 0.12s;
-  }
-  .btn:hover:not(:disabled) {
-    border-color: var(--border-hi);
-    background: #222530;
-  }
-  .btn:active:not(:disabled) { transform: translateY(1px); }
-  .btn:disabled { opacity: 0.42; cursor: default; }
-  .btn.accent {
-    background: rgba(240, 138, 36, 0.18);
-    border-color: rgba(240, 138, 36, 0.55);
-    color: #ffd09b;
-  }
-  .btn.accent:hover:not(:disabled) {
-    background: rgba(240, 138, 36, 0.30);
-    border-color: var(--accent);
-  }
-  #lcd-wrap {
-    position: relative;
-    display: grid;
-    place-items: center;
-    max-width: 100%;
-    max-height: 100%;
-    aspect-ratio: 4 / 3;
-    width: min(100%, calc((100vh - 78px) * 4 / 3));
-    height: auto;
-    border-radius: 6px;
-    overflow: hidden;
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
-    background: #000;
+  body.dragging::after {
+    content: ""; position: fixed; inset: 8px; z-index: 20;
+    border: 1px dashed var(--blue); pointer-events: none;
   }
   #lcd {
-    width: 100%;
-    height: 100%;
-    image-rendering: pixelated;
-    display: block;
-    outline: none;
+    width: min(100vw, calc(100vh * 4 / 3)); height: min(100vh, calc(100vw * 3 / 4));
+    aspect-ratio: 4 / 3; image-rendering: pixelated; display: block;
+    background: #000; border: 1px solid var(--border); outline: none;
   }
-  #empty-state {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 24px;
-    text-align: center;
-    background: rgba(8, 9, 12, 0.92);
-    color: var(--muted);
-    font-size: 12px;
+  #keys {
+    position: fixed; right: 12px; bottom: 12px; z-index: 10;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 2px;
+    padding: 7px 9px; color: var(--text2); font-size: 11px; line-height: 1.45;
   }
-  #empty-state.hidden { display: none; }
-  #empty-state h2 {
-    margin: 0;
-    font-size: 15px;
-    color: var(--text);
-    letter-spacing: 0.04em;
+  #keys.collapsed .rows { display: none; }
+  #keys-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    cursor: pointer; color: var(--text); font-size: 10px;
+    letter-spacing: 0.08em; text-transform: uppercase;
   }
-  #empty-state p {
-    margin: 0;
-    max-width: 440px;
-    line-height: 1.5;
+  #keys:not(.collapsed) #keys-hdr {
+    margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid var(--border);
   }
-  #drop-hint {
-    position: absolute;
-    inset: 10px;
-    border: 2px dashed var(--accent);
-    border-radius: 8px;
-    background: rgba(16, 17, 21, 0.84);
-    display: none;
-    place-items: center;
-    color: #ffd09b;
-    font-size: 13px;
-    letter-spacing: 0.03em;
-    z-index: 20;
-    pointer-events: none;
+  #model {
+    display: none; margin-left: 6px; padding: 0 4px; font-style: normal;
+    border: 1px solid var(--border); border-radius: 1px; color: var(--cyan);
   }
-  body.dragover #drop-hint { display: grid; }
-  #statusline {
-    position: absolute;
-    bottom: 8px;
-    left: 12px;
-    right: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 10px;
-    color: var(--dim);
-    pointer-events: none;
-  }
-  #toast {
-    color: #ffd09b;
-    opacity: 0;
-    transition: opacity 0.2s;
-  }
-  #toast.show { opacity: 1; }
-
-  #studio {
-    width: 344px;
-    flex: 0 0 344px;
-    height: 100%;
-    background: var(--panel);
-    border-left: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  #studio.collapsed { display: none; }
-  #studio-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    border-bottom: 1px solid var(--border);
-    background: #0c0d10;
-  }
-  .tab {
-    appearance: none;
-    background: transparent;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    color: var(--muted);
-    font: inherit;
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    padding: 10px 6px;
-    cursor: pointer;
-  }
-  .tab:hover { color: var(--text); }
-  .tab.active {
-    color: var(--text);
-    border-bottom-color: var(--accent);
-    background: var(--panel);
-  }
-  #studio-body {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .pane { display: none; flex-direction: column; gap: 12px; }
-  .pane.active { display: flex; }
-  .sec {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .sec-hdr {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 10px;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .field-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .field-row strong { color: var(--text); font-weight: 500; }
-  .grid-2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-  select, input[type="date"] {
-    width: 100%;
-    background: #0b0c10;
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 5px 7px;
-    font: inherit;
-    font-size: 11px;
-    outline: none;
-  }
-  select:focus, input[type="date"]:focus { border-color: var(--accent); }
-  select:disabled, input:disabled { opacity: 0.45; cursor: default; }
-  input[type="range"] {
-    width: 100%;
-    accent-color: var(--accent);
-    margin: 2px 0;
-  }
-  .seg {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    gap: 4px;
-  }
-  .seg button {
-    appearance: none;
-    background: #0b0c10;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    color: var(--muted);
-    font: inherit;
-    font-size: 10px;
-    padding: 5px 4px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .seg button:hover:not(:disabled) { color: var(--text); border-color: var(--border-hi); }
-  .seg button.active {
-    background: rgba(240, 138, 36, 0.20);
-    border-color: var(--accent);
-    color: #ffd09b;
-  }
-  .qs-banks {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 5px;
-  }
-  .qs-chip {
-    text-align: center;
-    padding: 5px 4px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 600;
-    border: 1px solid var(--border);
-    background: #0b0c10;
-    cursor: pointer;
-  }
-  .qs-chip.b0 { color: var(--qs1); border-color: rgba(59, 130, 246, 0.45); }
-  .qs-chip.b1 { color: var(--qs2); border-color: rgba(249, 115, 22, 0.45); }
-  .qs-chip.b2 { color: var(--qs3); border-color: rgba(34, 197, 94, 0.45); }
-  .qs-chip.b3 { color: var(--qs4); border-color: rgba(239, 68, 68, 0.45); }
-  .pad-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 5px;
-  }
-  .dpad {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 5px;
-  }
-  .dpad .spacer { visibility: hidden; }
-  .kv {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    column-gap: 10px;
-    row-gap: 3px;
-    font-size: 11px;
-  }
-  .kv span { color: var(--muted); }
-  .kv code {
-    color: var(--text);
-    text-align: right;
-    font-family: inherit;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .menu-ref {
-    font-size: 10px;
-    line-height: 1.5;
-    color: var(--muted);
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-  .menu-ref b { color: var(--text); font-weight: 600; }
-  .keys-list {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    column-gap: 10px;
-    row-gap: 3px;
-    font-size: 10px;
-    color: var(--muted);
-  }
-  .keys-list kbd {
-    color: var(--text);
-    font: inherit;
-    text-align: right;
-  }
-  @media (max-width: 960px) {
-    #studio {
-      position: fixed;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      z-index: 30;
-      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.7);
-    }
-  }
+  #model.on { display: inline-block; }
+  .rows { display: grid; grid-template-columns: auto auto; column-gap: 10px; row-gap: 2px; }
+  .row { display: contents; cursor: pointer; }
+  .row:hover kbd { color: var(--blue); }
+  .row:hover span { color: var(--text); }
+  kbd { font: inherit; color: var(--text); text-align: right; white-space: nowrap; }
+  #keys-hdr kbd { color: var(--purple); }
+  .sep { grid-column: 1 / -1; height: 1px; margin: 3px 0; background: var(--border); }
+  .note { grid-column: 1 / -1; color: var(--muted); font-size: 10px; margin-top: 2px; }
+  .note.accent { color: var(--blue); }
 </style>
 </head>
 <body>
-<div id="app">
-  <main id="stage">
-    <header id="topbar">
-      <div class="bar-group">
-        <div id="model-pill" class="pill"><strong id="model-name">Merrill</strong><span id="model-spec">waiting for firmware</span></div>
-        <div class="pill"><span id="screen-pill">IDLE</span> · <strong id="expo-pill">--</strong></div>
-      </div>
-      <div class="bar-group">
-        <button id="btn-shoot" class="btn accent" type="button" title="Shutter (Space)" disabled>Shutter</button>
-        <button id="btn-qs" class="btn" type="button" title="Quick Set QS1-QS4 (Q)" disabled>QS</button>
-        <button id="btn-menu" class="btn" type="button" title="Menu (M / Esc)" disabled>Menu</button>
-        <button id="btn-play" class="btn" type="button" title="Playback (P)" disabled>Play</button>
-        <button id="btn-load" class="btn" type="button" title="Load firmware, scene image, LUT, or DOOM WAD">Load</button>
-        <button id="btn-toggle" class="btn" type="button" title="Toggle Studio panel (? / H)">Studio</button>
-      </div>
-    </header>
-
-    <div id="lcd-wrap">
-      <canvas id="lcd" width="640" height="480" tabindex="0"></canvas>
-      <div id="empty-state">
-        <h2>Sigma Merrill v2.1 Web Studio</h2>
-        <p id="empty-msg">Drop a DP1M, DP2M, or DP3M updater package (<code>DP1MV*.bin</code> / <code>DP2MV*.bin</code> / <code>DP3MV*.bin</code>) or split images (<code>C77/C78/C79FRM.bin</code> + <code>Firm.bin</code>).</p>
-        <button id="btn-empty-load" class="btn accent" type="button">Select Firmware Files</button>
-      </div>
-      <div id="drop-hint">Drop DP1M/DP2M/DP3M firmware, image, D2ML LUT, DOOM.BIN, or .WAD</div>
-    </div>
-
-    <footer id="statusline">
-      <span id="status-summary">Drop firmware, image, LUT, DOOM.BIN, or .WAD · ? toggles Studio</span>
-      <span id="toast" role="status" aria-live="polite"></span>
-    </footer>
-  </main>
-
-  <aside id="studio" aria-label="v2.1 Studio">
-    <nav id="studio-tabs" role="tablist">
-      <button class="tab active" data-tab="film" role="tab" aria-selected="true" type="button">Film</button>
-      <button class="tab" data-tab="hud" role="tab" aria-selected="false" type="button">HUD &amp; Date</button>
-      <button class="tab" data-tab="ctrl" role="tab" aria-selected="false" type="button">Controls</button>
-    </nav>
-
-    <div id="studio-body">
-      <section class="pane active" data-pane="film">
-        <div class="sec">
-          <div class="sec-hdr"><span>Color &amp; Film Stock</span><span id="cm-id-lbl">CM --</span></div>
-          <div class="field">
-            <select id="sel-cm" aria-label="Color Mode"></select>
-          </div>
-          <div class="field">
-            <div class="field-row"><span>Color Effect</span><strong id="eff-val">0.0</strong></div>
-            <input id="rng-eff" type="range" min="0" max="10" step="1" value="5" aria-label="Color Mode Effect">
-          </div>
-          <div class="field">
-            <div class="field-row"><span id="paper-lbl">Print / Darkroom Paper</span><span id="paper-kind-lbl"></span></div>
-            <select id="sel-paper" aria-label="Paper, Palette, or LUT Slot"></select>
-          </div>
-        </div>
-
-        <div class="sec">
-          <div class="sec-hdr"><span>M5 Film Engine &amp; Optical FX</span><span>v2.1</span></div>
-          <div class="field">
-            <div class="field-row"><span>Film Engine</span></div>
-            <div class="seg" id="seg-engine">
-              <button type="button" data-val="0">HW Fast</button>
-              <button type="button" data-val="1">3D Spectral</button>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-row"><span>Film Grain</span></div>
-              <select id="sel-grain" aria-label="Film Grain">
-                <option value="0">Off</option>
-                <option value="1">Auto</option>
-                <option value="2">Low</option>
-                <option value="3">Medium</option>
-                <option value="4">High</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-row"><span>Halation</span></div>
-              <select id="sel-halation" aria-label="Halation">
-                <option value="0">Off</option>
-                <option value="1">Auto</option>
-                <option value="2">Low</option>
-                <option value="3">Medium</option>
-                <option value="4">High</option>
-              </select>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-row"><span>Highlight Diffusion</span></div>
-              <select id="sel-diffusion" aria-label="Highlight Diffusion">
-                <option value="0">Off</option>
-                <option value="1">1/8 (Subtle)</option>
-                <option value="2">1/4 (Medium)</option>
-                <option value="3">1/2 (Strong)</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-row"><span>X3 Fill Light</span></div>
-              <select id="sel-fill" aria-label="X3 Fill Light">
-                <option value="0">Off</option>
-                <option value="1">+0.5 (Subtle)</option>
-                <option value="2">+1.0 (HDR)</option>
-                <option value="3">-0.5 (Contrast)</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="pane" data-pane="hud">
-        <div class="sec">
-          <div class="sec-hdr"><span>Live View HUD &amp; Aspect Masks</span><span id="grid-id-lbl">Grid --</span></div>
-          <div class="field">
-            <select id="sel-grid" aria-label="Grid and HUD Mode"></select>
-          </div>
-          <div class="field">
-            <div class="field-row"><span>Match LV Mask (Saved Crop)</span></div>
-            <div class="seg" id="seg-crop">
-              <button type="button" data-val="0">Full Frame</button>
-              <button type="button" data-val="1">Crop to Mask</button>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-row"><span>Peaking Color</span></div>
-              <select id="sel-peak-col" aria-label="Peaking Color">
-                <option value="0">Red</option>
-                <option value="1">Yellow</option>
-                <option value="2">White</option>
-                <option value="3">Black</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-row"><span>Peaking Level</span></div>
-              <select id="sel-peak-sens" aria-label="Peaking Sensitivity">
-                <option value="0">Medium</option>
-                <option value="1">High (Fine)</option>
-                <option value="2">Low (Strong)</option>
-                <option value="3">Auto (MF High)</option>
-              </select>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-row"><span>Zebra Level</span></div>
-              <select id="sel-zebra-lvl" aria-label="Zebra Level">
-                <option value="0">95% IRE</option>
-                <option value="1">90% (Safe)</option>
-                <option value="2">100% (Clip)</option>
-                <option value="3">Dual (Hi+Lo)</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-row"><span>Auto ISO Min Tv</span></div>
-              <select id="sel-min-shutter" aria-label="Auto ISO Min Shutter"></select>
-            </div>
-          </div>
-          <div class="field">
-            <div class="field-row">
-              <span>Electronic Level Tilt</span>
-              <div>
-                <strong id="tilt-val">0</strong>
-                <button id="btn-tilt-zero" class="btn" type="button" style="padding:1px 6px;margin-left:4px;">Center</button>
-              </div>
-            </div>
-            <input id="rng-tilt" type="range" min="-120" max="120" step="2" value="0" aria-label="Electronic Level Tilt">
-          </div>
-        </div>
-
-        <div class="sec">
-          <div class="sec-hdr"><span>Quartz Date Back</span><span>Setup P3</span></div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-row"><span>Imprint Format</span></div>
-              <select id="sel-qdate" aria-label="Quartz Date Format">
-                <option value="0">Off</option>
-                <option value="1">'YY MM DD</option>
-                <option value="2">YYYY MM DD</option>
-                <option value="3">MM DD 'YY</option>
-                <option value="4">DD MM 'YY</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-row"><span>Simulated RTC</span></div>
-              <input id="inp-rtc" type="date" aria-label="Simulated Camera RTC Date">
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="pane" data-pane="ctrl">
-        <div class="sec">
-          <div class="sec-hdr"><span>4-Bank Quick Set</span><span>1.8s Auto-Restore</span></div>
-          <div class="qs-banks">
-            <button class="qs-chip b0" type="button" data-qs="1" title="Open QS / cycle banks (Q)">QS1</button>
-            <button class="qs-chip b1" type="button" data-qs="1" title="Cycle to next QS bank (Q)">QS2</button>
-            <button class="qs-chip b2" type="button" data-qs="1" title="Cycle to next QS bank (Q)">QS3</button>
-            <button class="qs-chip b3" type="button" data-qs="1" title="Cycle to next QS bank (Q)">QS4</button>
-          </div>
-        </div>
-
-        <div class="sec">
-          <div class="sec-hdr"><span>Camera Controls</span><span>Click or Keyboard</span></div>
-          <div class="pad-grid">
-            <button class="btn accent" type="button" data-code="0xFE">Shutter</button>
-            <button class="btn" type="button" data-code="0x07">DISP</button>
-            <button class="btn" type="button" data-code="0x0C">PLAY</button>
-            <button class="btn" type="button" data-code="0x09">QS</button>
-            <button class="btn" type="button" data-code="0x06">MENU</button>
-            <button class="btn" type="button" data-code="0x0A">MODE</button>
-            <button class="btn" type="button" data-code="0x08">AEL</button>
-            <button class="btn" type="button" data-code="0x20">Dial -</button>
-            <button class="btn" type="button" data-code="0x40">Dial +</button>
-          </div>
-          <div class="dpad">
-            <span class="spacer"></span>
-            <button class="btn" type="button" data-code="0x02">&#8593;</button>
-            <span class="spacer"></span>
-            <button class="btn" type="button" data-code="0x04">&#8592;</button>
-            <button class="btn" type="button" data-code="0x01">OK</button>
-            <button class="btn" type="button" data-code="0x05">&#8594;</button>
-            <span class="spacer"></span>
-            <button class="btn" type="button" data-code="0x03">&#8595;</button>
-            <span class="spacer"></span>
-          </div>
-          <div class="grid-2">
-            <button id="btn-save-cap" class="btn" type="button" disabled>Save Capture PNG</button>
-            <button id="btn-save-lcd" class="btn" type="button" disabled>Save LCD PNG</button>
-          </div>
-        </div>
-
-        <div class="sec">
-          <div class="sec-hdr"><span>Live Telemetry</span><span id="nv-base-lbl">NV --</span></div>
-          <div class="kv">
-            <span>Camera</span><code id="tel-model">--</code>
-            <span>Screen / Expo</span><code id="tel-scr">--</code>
-            <span>Color / Packed</span><code id="tel-cm">--</code>
-            <span>P1D / Captures</span><code id="tel-cap">--</code>
-            <span>Last Frame</span><code id="tel-frame">--</code>
-          </div>
-        </div>
-
-        <div class="sec">
-          <div class="sec-hdr"><span>v2.1 Menu Map &amp; Shortcuts</span><span>DP1M / DP2M / DP3M</span></div>
-          <div class="menu-ref">
-            <div><b>Shoot P2</b> Color Mode (top)</div>
-            <div><b>Film</b> Paper, Engine, Grain, Halation, Highlight Diffusion, X3 Fill Light</div>
-            <div><b>Setup P1</b> Zebra Level, Peaking Level</div>
-            <div><b>Setup P2</b> AEL Button Settings</div>
-            <div><b>Setup P3</b> Quartz Date</div>
-            <div><b>Setup P4</b> Imager Temp, Shutter Count, AEL Screenshot, DOOM</div>
-          </div>
-          <div class="keys-list">
-            <kbd>Space</kbd><span>Shutter</span>
-            <kbd>I / V</kbd><span>DISP · View</span>
-            <kbd>Q / M / O</kbd><span>QS1–QS4 / MENU / MODE</span>
-            <kbd>P / L / Enter</kbd><span>PLAY / AEL / OK</span>
-            <kbd>WASD / Arrows</kbd><span>D-Pad</span>
-            <kbd>[ ] / Wheel</kbd><span>Command Dial</span>
-            <kbd>, . /</kbd><span>Level Tilt / Center</span>
-            <kbd>? / H</kbd><span>Toggle Studio Panel</span>
-          </div>
-        </div>
-      </section>
-    </div>
-  </aside>
-</div>
-<input id="file-picker" type="file" multiple hidden>
+<canvas id="lcd" width="640" height="480" tabindex="0"></canvas>
+<aside id="keys" aria-label="Controls">
+  <div id="keys-hdr" title="Toggle controls (?)">
+    <span>Controls<em id="model"></em></span><kbd>?</kbd>
+  </div>
+  <div class="rows">
+    <div class="row" data-code="0xFE"><kbd>Space</kbd><span>Shutter</span></div>
+    <div class="row" data-code="0x07"><kbd>I / V</kbd><span>DISP · View</span></div>
+    <div class="row" data-code="0x0C"><kbd>P</kbd><span>PLAY &#9654;</span></div>
+    <div class="row" data-code="0x09"><kbd>Q</kbd><span>QS Menu</span></div>
+    <div class="row" data-code="0x06"><kbd>M / Esc</kbd><span>MENU</span></div>
+    <div class="row" data-code="0x0A"><kbd>O</kbd><span>MODE</span></div>
+    <div class="row" data-code="0x08"><kbd>L</kbd><span>AEL</span></div>
+    <div class="row" data-code="0x01"><kbd>Enter</kbd><span>OK</span></div>
+    <div class="row"><kbd>&#8592;&#8593;&#8595;&#8594;</kbd><span>D-Pad / WASD</span></div>
+    <div class="row"><kbd>[ ]</kbd><span>Dial / Zoom</span></div>
+    <div class="row"><kbd>, . /</kbd><span>Level Tilt</span></div>
+    <div class="sep"></div>
+    <div id="note" class="note">Drop image, LUT, DOOM.BIN, .WAD, or firmware</div>
+  </div>
+</aside>
 <script>
 (() => {
   const W = 640, H = 480, LV_H = 424, BYTES = W * H * 4;
-  const C78_LEN = 0x00820000;
-  const M5_MIN_LEN = 0x007C4080;
-
-  const MODELS = {
-    1: { id: 'DP1M', full: 'SIGMA DP1 Merrill', spec: '19mm f/2.8 · AF 0.20m', autoTv: 'Auto (1/30s)', cls: 'model-dp1m' },
-    2: { id: 'DP2M', full: 'SIGMA DP2 Merrill', spec: '30mm f/2.8 · AF 0.28m', autoTv: 'Auto (1/50s)', cls: 'model-dp2m' },
-    3: { id: 'DP3M', full: 'SIGMA DP3 Merrill', spec: '50mm f/2.8 Macro', autoTv: 'Auto (1/80s)', cls: 'model-dp3m' },
-  };
-
-  const EXPO_NAMES = {
-    0: 'M', 1: 'S', 2: 'A', 3: 'P', 4: 'Movie',
-    5: 'C1', 6: 'C2', 7: 'C3', 9: 'F1', 10: 'F2',
-  };
-
-  const SCREEN_NAMES = {
-    0x15: 'LV', 0x16: 'LV-SUB', 0x17: 'MODE', 0x19: 'PLAY',
-    0x1A: 'QS', 0x1B: 'MENU', 0x21: 'DOOM', 0x3D: 'AUTO-ISO',
-    0x43: 'PIC', 0x44: 'CQS',
-  };
-
-  // mirrors stock modes 1..8 and `crates/dp2m/src/catalog.rs` FILMS (9..48)
-  const CM_GROUPS = [
-    {
-      label: 'Stock (1–8)',
-      items: [
-        [3, 'Standard', 'none'], [4, 'Vivid', 'none'], [5, 'Neutral', 'none'],
-        [6, 'Portrait', 'none'], [7, 'Landscape', 'none'], [8, 'FOV Classic Blue', 'none'],
-        [1, 'Sepia', 'none'], [2, 'Monochrome', 'none'],
-      ],
-    },
-    {
-      label: 'Quattro & Sigma fp / BF (9–17)',
-      items: [
-        [9, 'FOV Classic Yellow', 'none'], [10, 'Cinema', 'none'], [11, 'Sunset Red', 'none'],
-        [12, 'Forest Green', 'none'], [13, 'Teal & Orange', 'none'],
-        [14, 'Powder Blue', 'none'], [15, 'Warm Gold', 'none'], [16, '709 Look', 'none'],
-        [17, 'DuoTone', 'duotone'],
-      ],
-    },
-    {
-      label: 'Optical Filter Mono (18–22)',
-      items: [
-        [18, 'True Mono', 'none'], [19, 'Mono Yellow #8', 'none'], [20, 'Mono Orange #21', 'none'],
-        [21, 'Mono Red #25', 'none'], [22, 'Mono Green #11', 'none'],
-      ],
-    },
-    {
-      label: 'Color Reversal / Slide (23–26)',
-      items: [
-        [23, 'Velvia 100', 'none'], [24, 'Provia 100F', 'none'],
-        [25, 'Ektachrome 100', 'none'], [26, 'Kodachrome 64', 'none'],
-      ],
-    },
-    {
-      label: 'Color Negative (27–42)',
-      items: [
-        [27, 'Portra 160', 'color'], [28, 'Portra 400', 'color'], [29, 'Portra 800', 'color'],
-        [30, 'Portra 800 +1', 'color'], [31, 'Portra 800 +2', 'color'], [32, 'Gold 200', 'color'],
-        [33, 'UltraMax 400', 'color'], [34, 'Ektar 100', 'color'], [35, 'Verita 200D', 'color'],
-        [36, 'Vision3 50D', 'color'], [37, 'Vision3 250D', 'color'], [38, 'Vision3 200T', 'color'],
-        [39, 'Vision3 500T', 'color'], [40, 'Pro 400H', 'color'], [41, 'Superia X-TRA', 'color'],
-        [42, 'Fujicolor C200', 'color'],
-      ],
-    },
-    {
-      label: 'B&W Silver Negative (43–47)',
-      items: [
-        [43, 'Kodak Tri-X 400', 'bw'], [44, 'Ilford HP5 Plus', 'bw'],
-        [45, 'Fuji Acros 100', 'bw'], [46, 'Kodak T-Max 100', 'bw'],
-        [47, 'Rollei Retro 80S', 'bw'],
-      ],
-    },
-    {
-      label: 'Custom 3D LUT (48)',
-      items: [[48, 'SD Custom LUT', 'lut']],
-    },
-  ];
-
-  const CM_BY_ID = new Map();
-  for (const grp of CM_GROUPS) {
-    for (const [id, name, paperKind] of grp.items) CM_BY_ID.set(id, { id, name, paperKind });
-  }
-
-  const PAPER_OPTS = {
-    color: [
-      [0, 'Auto'], [1, 'Endura Premier'], [2, 'Ektacolor Edge'], [3, 'Supra Endura'],
-      [4, 'Portra Endura'], [5, 'Crystal Archive'], [6, 'Kodak 2383'],
-      [7, 'Kodak 2393'], [8, 'Ultra Endura'], [9, 'Flat Scan'], [10, 'Raw Negative'],
-    ],
-    bw: [
-      [0, 'Auto'], [1, 'Neutral Fiber'], [2, 'Selenium Tone'], [3, 'Warmtone Fiber'],
-      [4, 'Platinum Cool'], [5, 'Grade 4 Punch'], [6, 'Grade 1 Soft'],
-      [7, 'Split Sepia'], [8, 'Lith Print'], [9, 'Flat Scan'], [10, 'Raw Negative'],
-    ],
-    duotone: [
-      [0, 'Auto'], [1, '#1 Navy/Orange'], [2, '#2 Forest/Amber'], [3, '#3 Violet/Yellow'],
-      [4, '#4 Teal/Yellow'], [5, '#5 Teal/Mint'], [6, '#6 Crimson/Aqua'],
-      [7, '#8 Cyanotype'], [8, '#9 Midnight/Pink'],
-    ],
-    lut: [
-      [0, 'Auto'], [1, 'LUT1.BIN'], [2, 'LUT2.BIN'], [3, 'LUT3.BIN'], [4, 'LUT4.BIN'],
-      [5, 'LUT5.BIN'], [6, 'LUT6.BIN'], [7, 'LUT7.BIN'], [8, 'LUT8.BIN'],
-    ],
-  };
-
-  // slider index 0..10 -> NV_CM_EFFECT value & label
-  const EFF_SLIDER_TO_NV = [10, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5];
-  const EFF_LABELS = ['-1.0', '-0.8', '-0.6', '-0.4', '-0.2', '0.0', '+0.2', '+0.4', '+0.6', '+0.8', '+1.0'];
-
-  const GRID_MODES = [
-    [0, 'Off'], [1, 'White 4-Div'], [2, 'Black 4-Div'], [3, 'White 9-Div'],
-    [4, 'Black 9-Div'], [5, 'White 16-Div'], [6, 'Black 16-Div'],
-    [7, 'Electronic Level'], [8, '21:9 XPan + Level'], [9, '16:9 Cinema + Level'],
-    [10, '1:1 Square + Level'], [11, 'Focus Peaking'], [12, 'Peaking + Level'],
-    [13, 'Zebras'], [14, 'RGB Hist + Level'], [15, '7:6 + Level'],
-    [16, '4:3 + Level'], [17, 'False Color (IRE)'],
-  ];
+  const C78_LEN = 0x00820000, M5_MIN_LEN = 0x007C4080, PKG_MIN_LEN = 0x01800000;
+  const MODELS = ['', 'DP1M', 'DP2M', 'DP3M'];
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('lcd'), keysEl = $('keys'), modelEl = $('model'), noteEl = $('note');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const imgData = ctx.createImageData(W, H);
 
   const KEY_MAP = {
     Enter: 0x01,
-    ArrowUp: 0x02, KeyW: 0x02,
-    ArrowDown: 0x03, KeyS: 0x03,
-    ArrowLeft: 0x04, KeyA: 0x04,
-    ArrowRight: 0x05, KeyD: 0x05,
-    KeyM: 0x06, Escape: 0x06,
-    KeyI: 0x07, KeyV: 0x07, Tab: 0x07,
-    KeyL: 0x08,
-    KeyQ: 0x09,
-    KeyO: 0x0A,
-    KeyP: 0x0C, Backspace: 0x0C,
-    BracketLeft: 0x20, Minus: 0x20,
-    BracketRight: 0x40, Equal: 0x40,
+    ArrowUp: 0x02, KeyW: 0x02, ArrowDown: 0x03, KeyS: 0x03,
+    ArrowLeft: 0x04, KeyA: 0x04, ArrowRight: 0x05, KeyD: 0x05,
+    KeyM: 0x06, Escape: 0x06, KeyI: 0x07, KeyV: 0x07, Tab: 0x07,
+    KeyL: 0x08, KeyQ: 0x09, KeyO: 0x0A, KeyP: 0x0C, Backspace: 0x0C,
+    BracketLeft: 0x20, Minus: 0x20, BracketRight: 0x40, Equal: 0x40,
     Space: 0xFE,
   };
 
-  const el = (id) => document.getElementById(id);
-  const canvas = el('lcd');
-  const ctx = canvas.getContext('2d', { alpha: false });
-  const imgData = ctx.createImageData(W, H);
-  const studioEl = el('studio');
-  const emptyState = el('empty-state');
-  const emptyMsg = el('empty-msg');
-  const toastEl = el('toast');
-  const filePicker = el('file-picker');
+  let ex = null, ready = false, tiltX = 0, tiltY = 64;
+  let pendingM6m = null, pendingFirm = null, dragDepth = 0, lastTs = 0;
 
-  let ex = null;
-  let ready = false;
-  let tiltX = 0, tiltY = 64;
-  let pendingM6m = null;
-  let pendingFirm = null;
-  let toastTimer = 0;
-  let lastFrameTs = 0;
-  let qsAccumMs = 0;
-  let currentPaperKind = null;
+  $('keys-hdr').addEventListener('click', () => { keysEl.classList.toggle('collapsed'); canvas.focus(); });
+  keysEl.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-code]');
+    if (!row || !ready) return;
+    ex.cam_press(Number(row.dataset.code));
+    draw();
+    canvas.focus();
+  });
 
-  function showToast(msg) {
-    toastEl.textContent = msg;
-    toastEl.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  function setNote(msg, accent = false) {
+    noteEl.textContent = msg;
+    noteEl.classList.toggle('accent', accent);
   }
 
-  function populateStaticSelects() {
-    const cmSel = el('sel-cm');
-    cmSel.innerHTML = '';
-    for (const grp of CM_GROUPS) {
-      const og = document.createElement('optgroup');
-      og.label = grp.label;
-      for (const [id, name] of grp.items) {
-        const opt = document.createElement('option');
-        opt.value = String(id);
-        opt.textContent = name;
-        og.appendChild(opt);
-      }
-      cmSel.appendChild(og);
-    }
-
-    const gridSel = el('sel-grid');
-    gridSel.innerHTML = '';
-    for (const [id, name] of GRID_MODES) {
-      const opt = document.createElement('option');
-      opt.value = String(id);
-      opt.textContent = name;
-      gridSel.appendChild(opt);
-    }
-
-    populateMinShutter('Auto (1/50s)');
-  }
-
-  function populateMinShutter(autoLabel) {
-    const sel = el('sel-min-shutter');
-    const cur = sel.value || '0';
-    const items = [autoLabel, '1/15s (Slow)', '1/30s', '1/60s', '1/125s', '1/250s', '1/500s (Fast)'];
-    sel.innerHTML = '';
-    items.forEach((label, idx) => {
-      const opt = document.createElement('option');
-      opt.value = String(idx);
-      opt.textContent = label;
-      sel.appendChild(opt);
-    });
-    sel.value = cur;
-  }
-
-  function setPaperSelectForKind(kind) {
-    const sel = el('sel-paper');
-    const opts = PAPER_OPTS[kind];
-    if (kind !== currentPaperKind) {
-      currentPaperKind = kind;
-      const lbl = el('paper-lbl');
-      const kindLbl = el('paper-kind-lbl');
-      sel.innerHTML = '';
-      if (!opts) {
-        lbl.textContent = 'Print / Darkroom Paper';
-        kindLbl.textContent = 'N/A';
-        const opt = document.createElement('option');
-        opt.value = '0';
-        opt.textContent = 'N/A for selected mode';
-        sel.appendChild(opt);
-      } else {
-        lbl.textContent = kind === 'duotone' ? 'DuoTone Palette'
-          : kind === 'lut' ? 'SD 3D LUT Slot'
-          : kind === 'bw' ? 'Darkroom Paper / Toner'
-          : 'Print Paper / Scan';
-        kindLbl.textContent = kind === 'duotone' ? '8 palettes'
-          : kind === 'lut' ? 'D:\\LUT1..8'
-          : 'Paper / Flat / Raw';
-        for (const [val, text] of opts) {
-          const opt = document.createElement('option');
-          opt.value = String(val);
-          opt.textContent = text;
-          sel.appendChild(opt);
-        }
-      }
-    }
-    sel.disabled = !ready || !opts;
-  }
-
-  function syncRtcFromInput() {
-    if (!ready) return;
-    const v = el('inp-rtc').value;
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-    if (!m) return;
-    ex.cam_set_rtc_date(Number(m[1]), Number(m[2]), Number(m[3]));
-  }
-
-  function initRtcInput() {
+  function syncRtc() {
     const d = new Date();
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    el('inp-rtc').value = `${yyyy}-${mm}-${dd}`;
+    ex.cam_set_rtc_date(d.getFullYear(), d.getMonth() + 1, d.getDate());
   }
 
   function draw() {
     if (!ready) return;
     const ptr = ex.cam_render();
     if (!ptr) return;
-    const view = new Uint8ClampedArray(ex.memory.buffer, ptr, BYTES);
-    imgData.data.set(view);
+    imgData.data.set(new Uint8ClampedArray(ex.memory.buffer, ptr, BYTES));
     ctx.putImageData(imgData, 0, 0);
+  }
+
+  function onBooted() {
+    ready = true;
+    pendingM6m = pendingFirm = null;
+    syncRtc();
+    const name = MODELS[ex.cam_model()] || '';
+    if (name) {
+      modelEl.textContent = name;
+      modelEl.classList.add('on');
+      document.title = name;
+    }
+    setNote('Drop image, LUT, DOOM.BIN, .WAD, or firmware');
+    draw();
+    canvas.focus();
   }
 
   function withBuf(bytes, fn) {
@@ -947,630 +154,209 @@
     }
   }
 
-  function setSegmented(id, val) {
-    const root = el(id);
-    for (const btn of root.querySelectorAll('button')) {
-      btn.classList.toggle('active', Number(btn.dataset.val) === val);
-    }
-  }
-
-  function syncUi() {
-    const enabled = ready;
-    for (const id of ['btn-shoot', 'btn-qs', 'btn-menu', 'btn-play', 'btn-save-lcd']) {
-      el(id).disabled = !enabled;
-    }
-    for (const ctrl of studioEl.querySelectorAll('select, input, button')) {
-      if (ctrl.id === 'btn-save-cap') continue;
-      if (ctrl.classList.contains('tab')) continue;
-      ctrl.disabled = !enabled;
-    }
-    emptyState.classList.toggle('hidden', enabled);
-
-    if (!enabled) {
-      el('btn-save-cap').disabled = true;
-      return;
-    }
-
-    const modelId = ex.cam_model();
-    const mInfo = MODELS[modelId] || { id: 'MERRILL', full: 'Sigma Merrill', spec: '', autoTv: 'Auto (1/50s)', cls: '' };
-    document.title = `${mInfo.id} Studio`;
-    const pill = el('model-pill');
-    pill.className = `pill ${mInfo.cls}`;
-    el('model-name').textContent = mInfo.id;
-    el('model-spec').textContent = mInfo.spec;
-    populateMinShutter(mInfo.autoTv);
-
-    const scr = ex.cam_screen_id();
-    const cm = ex.cam_color_mode();
-    const expo = ex.cam_expo_mode();
-    const grid = ex.cam_grid_mode();
-    const caps = ex.cam_capture_count();
-    const packed = ex.cam_last_packed_cm();
-    const p1d = ex.cam_last_p1d();
-    const dims = ex.cam_last_capture_dims();
-    const capW = (dims >>> 16) & 0xFFFF;
-    const capH = dims & 0xFFFF;
-    const iso = ex.cam_last_capture_iso();
-    const m5Insns = ex.cam_last_capture_m5_insns();
-
-    el('screen-pill').textContent = SCREEN_NAMES[scr] || `0x${scr.toString(16).toUpperCase()}`;
-    el('expo-pill').textContent = EXPO_NAMES[expo] || `E${expo}`;
-    el('btn-save-cap').disabled = caps === 0;
-
-    const cmInfo = CM_BY_ID.get(cm);
-    el('cm-id-lbl').textContent = `CM ${cm}`;
-    if (cmInfo) el('sel-cm').value = String(cm);
-    setPaperSelectForKind(cmInfo ? cmInfo.paperKind : 'none');
-
-    if (cmInfo && cmInfo.paperKind === 'color') el('sel-paper').value = String(ex.cam_color_paper());
-    else if (cmInfo && cmInfo.paperKind === 'bw') el('sel-paper').value = String(ex.cam_bw_paper());
-    else if (cmInfo && cmInfo.paperKind === 'duotone') el('sel-paper').value = String(ex.cam_duotone_pal());
-    else if (cmInfo && cmInfo.paperKind === 'lut') el('sel-paper').value = String(ex.cam_lut_slot());
-
-    const nvEff = ex.cam_cm_effect();
-    const effIdx = EFF_SLIDER_TO_NV.indexOf(nvEff);
-    const safeEffIdx = effIdx >= 0 ? effIdx : 5;
-    el('rng-eff').value = String(safeEffIdx);
-    el('eff-val').textContent = EFF_LABELS[safeEffIdx];
-
-    setSegmented('seg-engine', ex.cam_engine());
-    el('sel-grain').value = String(ex.cam_grain());
-    el('sel-halation').value = String(ex.cam_halation());
-    el('sel-diffusion').value = String(ex.cam_diffusion());
-    el('sel-fill').value = String(ex.cam_fill());
-
-    el('grid-id-lbl').textContent = `Grid ${grid}`;
-    el('sel-grid').value = String(grid);
-    setSegmented('seg-crop', ex.cam_saved_crop());
-    el('sel-peak-col').value = String(ex.cam_peak_col());
-    el('sel-peak-sens').value = String(ex.cam_peak_sens());
-    el('sel-zebra-lvl').value = String(ex.cam_zebra_lvl());
-    el('sel-min-shutter').value = String(ex.cam_min_shutter());
-    el('sel-qdate').value = String(ex.cam_quartz_date());
-    el('rng-tilt').value = String(tiltX);
-    el('tilt-val').textContent = String(tiltX);
-
-    const nvBase = ex.cam_nv_base();
-    el('nv-base-lbl').textContent = nvBase ? `0x${nvBase.toString(16).toUpperCase()}` : 'NV --';
-    el('tel-model').textContent = mInfo.full;
-    el('tel-scr').textContent = `0x${scr.toString(16).toUpperCase()} (${SCREEN_NAMES[scr] || '?'}) · ${EXPO_NAMES[expo] || expo}`;
-    el('tel-cm').textContent = `${cmInfo ? cmInfo.name : cm} · P${packed}`;
-    el('tel-cap').textContent = `0x${p1d.toString(16).padStart(2, '0').toUpperCase()} · ${caps} shot${caps === 1 ? '' : 's'}`;
-    el('tel-frame').textContent = caps > 0
-      ? `${capW}x${capH} · ISO ${iso} · ${(m5Insns / 1e6).toFixed(2)}M`
-      : 'no captures yet';
-
-    const gridName = (GRID_MODES.find(([id]) => id === grid) || [0, 'Off'])[1];
-    el('status-summary').textContent = `${mInfo.id} · ${cmInfo ? cmInfo.name : `CM ${cm}`} · ${gridName} · ${caps} capture${caps === 1 ? '' : 's'}`;
-  }
-
-  function refresh() {
-    draw();
-    syncUi();
-  }
-
-  function pressKey(code) {
-    if (!ready) return 0;
-    const n = ex.cam_press(code);
-    refresh();
-    return n;
-  }
-
-  function afterBoot(sourceLabel) {
-    ready = true;
-    qsAccumMs = 0;
-    syncRtcFromInput();
-    ex.cam_tilt(tiltX, tiltY);
-    refresh();
-    const mInfo = MODELS[ex.cam_model()];
-    showToast(`Booted ${mInfo ? mInfo.full : 'Merrill'} (${sourceLabel})`);
-    canvas.focus();
-  }
-
-  function bootSplit(m6m, firm, label) {
-    const p1 = ex.wasm_alloc(m6m.length);
-    const p2 = ex.wasm_alloc(firm.length);
-    if (!p1 || !p2) {
-      if (p1) ex.wasm_free(p1, m6m.length);
-      if (p2) ex.wasm_free(p2, firm.length);
-      return false;
-    }
-    try {
-      new Uint8Array(ex.memory.buffer, p1, m6m.length).set(m6m);
-      new Uint8Array(ex.memory.buffer, p2, firm.length).set(firm);
-      if (ex.cam_boot_split(p1, m6m.length, p2, firm.length) === 1) {
-        pendingM6m = m6m;
-        pendingFirm = firm;
-        afterBoot(label);
-        return true;
-      }
-      return false;
-    } finally {
-      ex.wasm_free(p1, m6m.length);
-      ex.wasm_free(p2, firm.length);
-    }
-  }
-
-  function bootPackage(pkg, label) {
-    const ok = withBuf(pkg, (ptr, len) => ex.cam_boot_pkg(ptr, len)) === 1;
-    if (ok) afterBoot(label);
+  function bootSplit(m6m, firm) {
+    const ok = withBuf(m6m, (p1, l1) => withBuf(firm, (p2, l2) => ex.cam_boot_split(p1, l1, p2, l2))) === 1;
+    if (ok) onBooted();
     return ok;
   }
 
-  function asciiPrefix(buf, len) {
-    let s = '';
-    const n = Math.min(len, buf.length);
-    for (let i = 0; i < n; i++) s += String.fromCharCode(buf[i]);
-    return s;
+  function bootPkg(pkg) {
+    const ok = withBuf(pkg, (p, l) => ex.cam_boot_pkg(p, l)) === 1;
+    if (ok) onBooted();
+    return ok;
   }
 
   function mountSdFile(name, bytes) {
     const nb = new TextEncoder().encode(name);
-    const np = ex.wasm_alloc(nb.length);
-    const dp = ex.wasm_alloc(bytes.length);
-    if (!np || !dp) {
-      if (np) ex.wasm_free(np, nb.length);
-      if (dp) ex.wasm_free(dp, bytes.length);
-      return 0;
-    }
-    try {
-      new Uint8Array(ex.memory.buffer, np, nb.length).set(nb);
-      new Uint8Array(ex.memory.buffer, dp, bytes.length).set(bytes);
-      return ex.cam_mount_sd_file(np, nb.length, dp, bytes.length);
-    } finally {
-      ex.wasm_free(np, nb.length);
-      ex.wasm_free(dp, bytes.length);
-    }
+    return withBuf(nb, (np, nl) => withBuf(bytes, (dp, dl) => ex.cam_mount_sd_file(np, nl, dp, dl)));
+  }
+
+  function ascii(buf, n) {
+    let s = '';
+    for (let i = 0; i < n && i < buf.length; i++) s += String.fromCharCode(buf[i]);
+    return s;
   }
 
   async function loadImageFile(file) {
     const bmp = await createImageBitmap(file);
     const off = document.createElement('canvas');
-    off.width = W;
-    off.height = LV_H;
+    off.width = W; off.height = LV_H;
     const octx = off.getContext('2d');
-    const sAspect = bmp.width / bmp.height;
-    const dAspect = W / LV_H;
+    const sAspect = bmp.width / bmp.height, dAspect = W / LV_H;
     let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
-    if (sAspect > dAspect) {
-      sw = bmp.height * dAspect;
-      sx = (bmp.width - sw) * 0.5;
-    } else {
-      sh = bmp.width / dAspect;
-      sy = (bmp.height - sh) * 0.5;
-    }
+    if (sAspect > dAspect) { sw = bmp.height * dAspect; sx = (bmp.width - sw) * 0.5; }
+    else { sh = bmp.width / dAspect; sy = (bmp.height - sh) * 0.5; }
     octx.drawImage(bmp, sx, sy, sw, sh, 0, 0, W, LV_H);
     bmp.close();
-    const rgba = octx.getImageData(0, 0, W, LV_H).data;
-    withBuf(rgba, (ptr) => ex.cam_set_scene(ptr, W, LV_H));
-    refresh();
-    showToast(`Loaded scene: ${file.name}`);
-  }
-
-  async function handleFiles(fileList) {
-    if (!ex || !fileList || !fileList.length) return;
-    for (const file of fileList) {
-      if (file.type.startsWith('image/')) {
-        if (!ready) {
-          showToast('Boot firmware before loading a scene image');
-          continue;
-        }
-        await loadImageFile(file);
-        continue;
-      }
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const magic16 = asciiPrefix(buf, 16);
-      const magic12 = magic16.slice(0, 12);
-      const magic8 = magic16.slice(0, 8);
-      const magic4 = magic16.slice(0, 4);
-
-      if (magic12 === 'SIGMA.CODP1M' || magic12 === 'SIGMA.CODP2M' || magic12 === 'SIGMA.CODP3M') {
-        if (!bootPackage(buf, file.name)) showToast(`Failed to boot ${file.name}`);
-      } else if (magic8 === 'FUJITSU!' && buf.length === C78_LEN) {
-        pendingM6m = buf;
-        if (pendingFirm) {
-          if (!bootSplit(pendingM6m, pendingFirm, `${file.name} + Firm.bin`)) showToast(`Failed to boot ${file.name}`);
-        } else {
-          showToast(`Loaded ${file.name} — drop Firm.bin to boot`);
-          emptyMsg.textContent = `Loaded ${file.name} (${(buf.length / 1048576).toFixed(1)} MB). Now drop or select Firm.bin to boot.`;
-        }
-      } else if (magic16 === 'SIGMA.CODSLRSD15' && buf.length >= M5_MIN_LEN) {
-        pendingFirm = buf;
-        if (pendingM6m) {
-          if (!bootSplit(pendingM6m, pendingFirm, `M6M + ${file.name}`)) showToast(`Failed to boot with ${file.name}`);
-        } else {
-          showToast(`Loaded ${file.name} — drop C77/C78/C79FRM.bin to boot`);
-          emptyMsg.textContent = `Loaded ${file.name}. Now drop or select C77FRM.bin (DP1M), C78FRM.bin (DP2M), or C79FRM.bin (DP3M).`;
-        }
-      } else if (magic4 === 'D2ML') {
-        if (!ready) { showToast('Boot firmware before loading LUT'); continue; }
-        const m = file.name.match(/([1-8])/);
-        const slot = m ? Number(m[1]) : 1;
-        if (withBuf(buf, (ptr, len) => ex.cam_set_sd_lut(slot, ptr, len))) {
-          refresh();
-          showToast(`Mounted ${file.name} into LUT${slot}.BIN`);
-        } else {
-          showToast(`Invalid LUT file: ${file.name}`);
-        }
-      } else if (magic4 === 'D2AP') {
-        if (!ready) { showToast('Boot firmware before loading DOOM.BIN'); continue; }
-        if (mountSdFile('DOOM.BIN', buf)) showToast('Mounted DOOM.BIN');
-      } else if (magic4 === 'IWAD' || magic4 === 'PWAD' || /\.wad$/i.test(file.name)) {
-        if (!ready) { showToast('Boot firmware before loading WAD'); continue; }
-        const upper = file.name.toUpperCase();
-        if (mountSdFile(upper, buf)) showToast(`Mounted ${upper}`);
-      } else {
-        showToast(`Unrecognized file: ${file.name}`);
-      }
-    }
-  }
-
-  function exportCapturePng() {
-    if (!ready || ex.cam_capture_count() === 0) return false;
-    const capBytes = W * LV_H * 4;
-    const ptr = ex.wasm_alloc(capBytes);
-    if (!ptr) return false;
-    try {
-      const n = ex.cam_copy_last_capture_rgba(ptr, capBytes);
-      if (n < capBytes) return false;
-      const off = document.createElement('canvas');
-      off.width = W;
-      off.height = LV_H;
-      const octx = off.getContext('2d');
-      const id = octx.createImageData(W, LV_H);
-      id.data.set(new Uint8ClampedArray(ex.memory.buffer, ptr, capBytes));
-      octx.putImageData(id, 0, 0);
-      const mInfo = MODELS[ex.cam_model()];
-      const a = document.createElement('a');
-      a.download = `${(mInfo ? mInfo.id : 'merrill').toLowerCase()}-capture-${ex.cam_capture_count()}.png`;
-      a.href = off.toDataURL('image/png');
-      a.click();
-      return true;
-    } finally {
-      ex.wasm_free(ptr, capBytes);
-    }
-  }
-
-  function exportLcdPng() {
-    if (!ready) return false;
-    const mInfo = MODELS[ex.cam_model()];
-    const a = document.createElement('a');
-    a.download = `${(mInfo ? mInfo.id : 'merrill').toLowerCase()}-lcd.png`;
-    a.href = canvas.toDataURL('image/png');
-    a.click();
-    return true;
-  }
-
-  // wire tabs & controls
-  for (const tab of document.querySelectorAll('.tab')) {
-    tab.addEventListener('click', () => {
-      const target = tab.dataset.tab;
-      for (const t of document.querySelectorAll('.tab')) {
-        const active = t === tab;
-        t.classList.toggle('active', active);
-        t.setAttribute('aria-selected', String(active));
-      }
-      for (const p of document.querySelectorAll('.pane')) {
-        p.classList.toggle('active', p.dataset.pane === target);
-      }
-    });
-  }
-
-  el('btn-toggle').addEventListener('click', () => {
-    studioEl.classList.toggle('collapsed');
-    canvas.focus();
-  });
-  el('btn-shoot').addEventListener('click', () => { pressKey(0xFE); canvas.focus(); });
-  el('btn-qs').addEventListener('click', () => { pressKey(0x09); canvas.focus(); });
-  el('btn-menu').addEventListener('click', () => { pressKey(0x06); canvas.focus(); });
-  el('btn-play').addEventListener('click', () => { pressKey(0x0C); canvas.focus(); });
-  el('btn-load').addEventListener('click', () => filePicker.click());
-  el('btn-empty-load').addEventListener('click', () => filePicker.click());
-  el('btn-save-cap').addEventListener('click', () => { if (exportCapturePng()) showToast('Saved developed capture PNG'); });
-  el('btn-save-lcd').addEventListener('click', () => { if (exportLcdPng()) showToast('Saved LCD PNG'); });
-
-  filePicker.addEventListener('change', async () => {
-    if (filePicker.files && filePicker.files.length) {
-      await handleFiles(filePicker.files);
-      filePicker.value = '';
-    }
-  });
-
-  studioEl.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-code]');
-    if (btn && ready) {
-      pressKey(Number(btn.dataset.code));
-      canvas.focus();
-      return;
-    }
-    const qsChip = e.target.closest('[data-qs]');
-    if (qsChip && ready) {
-      pressKey(0x09);
-      canvas.focus();
-    }
-  });
-
-  el('sel-cm').addEventListener('change', (e) => {
-    if (!ready) return;
-    ex.cam_set_cm(Number(e.target.value));
-    refresh();
-  });
-  el('rng-eff').addEventListener('input', (e) => {
-    if (!ready) return;
-    const idx = Number(e.target.value);
-    el('eff-val').textContent = EFF_LABELS[idx] || '0.0';
-    ex.cam_set_cm_effect(EFF_SLIDER_TO_NV[idx] ?? 0);
-    refresh();
-  });
-  el('sel-paper').addEventListener('change', (e) => {
-    if (!ready) return;
-    const v = Number(e.target.value);
-    if (currentPaperKind === 'color') ex.cam_set_color_paper(v);
-    else if (currentPaperKind === 'bw') ex.cam_set_bw_paper(v);
-    else if (currentPaperKind === 'duotone') ex.cam_set_duotone_pal(v);
-    else if (currentPaperKind === 'lut') ex.cam_set_lut_slot(v);
-    refresh();
-  });
-  el('seg-engine').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-val]');
-    if (!b || !ready) return;
-    ex.cam_set_engine(Number(b.dataset.val));
-    refresh();
-  });
-  el('sel-grain').addEventListener('change', (e) => { if (ready) { ex.cam_set_grain(Number(e.target.value)); refresh(); } });
-  el('sel-halation').addEventListener('change', (e) => { if (ready) { ex.cam_set_halation(Number(e.target.value)); refresh(); } });
-  el('sel-diffusion').addEventListener('change', (e) => { if (ready) { ex.cam_set_diffusion(Number(e.target.value)); refresh(); } });
-  el('sel-fill').addEventListener('change', (e) => { if (ready) { ex.cam_set_fill(Number(e.target.value)); refresh(); } });
-
-  el('sel-grid').addEventListener('change', (e) => { if (ready) { ex.cam_set_grid(Number(e.target.value)); refresh(); } });
-  el('seg-crop').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-val]');
-    if (!b || !ready) return;
-    ex.cam_set_saved_crop(Number(b.dataset.val));
-    refresh();
-  });
-  el('sel-peak-col').addEventListener('change', (e) => { if (ready) { ex.cam_set_peak_col(Number(e.target.value)); refresh(); } });
-  el('sel-peak-sens').addEventListener('change', (e) => { if (ready) { ex.cam_set_peak_sens(Number(e.target.value)); refresh(); } });
-  el('sel-zebra-lvl').addEventListener('change', (e) => { if (ready) { ex.cam_set_zebra_lvl(Number(e.target.value)); refresh(); } });
-  el('sel-min-shutter').addEventListener('change', (e) => { if (ready) { ex.cam_set_min_shutter(Number(e.target.value)); refresh(); } });
-  el('sel-qdate').addEventListener('change', (e) => { if (ready) { ex.cam_set_quartz_date(Number(e.target.value)); refresh(); } });
-  el('inp-rtc').addEventListener('change', () => { syncRtcFromInput(); showToast(`RTC date set to ${el('inp-rtc').value}`); });
-
-  el('rng-tilt').addEventListener('input', (e) => {
-    if (!ready) return;
-    tiltX = Number(e.target.value);
-    el('tilt-val').textContent = String(tiltX);
-    ex.cam_tilt(tiltX, tiltY);
+    withBuf(octx.getImageData(0, 0, W, LV_H).data, (ptr) => ex.cam_set_scene(ptr, W, LV_H));
     draw();
-  });
-  el('btn-tilt-zero').addEventListener('click', () => {
-    if (!ready) return;
-    tiltX = 0; tiltY = 64;
-    ex.cam_tilt(0, 64);
-    refresh();
-  });
+  }
 
-  function isFormElement(target) {
-    return target instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName);
+  async function fetchBytes(url) {
+    try {
+      const res = await fetch(url);
+      return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+    } catch {
+      return null;
+    }
   }
 
   window.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || isFormElement(e.target)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if ((e.code === 'Slash' && e.shiftKey) || e.code === 'KeyH') {
       e.preventDefault();
-      studioEl.classList.toggle('collapsed');
+      keysEl.classList.toggle('collapsed');
       return;
     }
     if (!ready) return;
-    if (e.code === 'Comma') {
+    if (e.code === 'Comma' || e.code === 'Period' || e.code === 'Slash') {
       e.preventDefault();
-      tiltX = Math.max(-120, tiltX - 4);
+      if (e.code === 'Comma') tiltX = Math.max(-120, tiltX - 4);
+      else if (e.code === 'Period') tiltX = Math.min(120, tiltX + 4);
+      else { tiltX = 0; tiltY = 64; }
       ex.cam_tilt(tiltX, tiltY);
-      refresh();
-      return;
-    }
-    if (e.code === 'Period') {
-      e.preventDefault();
-      tiltX = Math.min(120, tiltX + 4);
-      ex.cam_tilt(tiltX, tiltY);
-      refresh();
-      return;
-    }
-    if (e.code === 'Slash') {
-      e.preventDefault();
-      tiltX = 0; tiltY = 64;
-      ex.cam_tilt(0, 64);
-      refresh();
+      draw();
       return;
     }
     const code = KEY_MAP[e.code];
     if (code !== undefined) {
       e.preventDefault();
-      pressKey(code);
+      ex.cam_press(code);
+      draw();
     }
   });
 
   canvas.addEventListener('wheel', (e) => {
     if (!ready || e.deltaY === 0) return;
     e.preventDefault();
-    pressKey(e.deltaY > 0 ? 0x40 : 0x20);
+    ex.cam_press(e.deltaY > 0 ? 0x40 : 0x20);
+    draw();
   }, { passive: false });
 
-  let dragDepth = 0;
-  window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dragover'); });
+  window.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    if (++dragDepth === 1) document.body.classList.add('dragging');
+  });
   window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragover'); } });
+  window.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); }
+  });
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     dragDepth = 0;
-    document.body.classList.remove('dragover');
-    if (e.dataTransfer && e.dataTransfer.files.length) await handleFiles(e.dataTransfer.files);
+    document.body.classList.remove('dragging');
+    if (!ex || !e.dataTransfer || !e.dataTransfer.files.length) return;
+    for (const file of e.dataTransfer.files) {
+      if (file.type.startsWith('image/')) {
+        if (ready) await loadImageFile(file);
+        continue;
+      }
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const m16 = ascii(buf, 16), m8 = m16.slice(0, 8), m4 = m16.slice(0, 4);
+      if (buf.length > PKG_MIN_LEN && m4 === 'SIGM') {
+        bootPkg(buf);
+      } else if (m8 === 'FUJITSU!' && buf.length === C78_LEN) {
+        pendingM6m = buf;
+        if (pendingFirm) bootSplit(pendingM6m, pendingFirm);
+        else setNote('Loaded ' + file.name + ' · drop Firm.bin', true);
+      } else if (m16 === 'SIGMA.CODSLRSD15' && buf.length >= M5_MIN_LEN) {
+        pendingFirm = buf;
+        if (pendingM6m) bootSplit(pendingM6m, pendingFirm);
+        else setNote('Loaded ' + file.name + ' · drop C77/C78/C79FRM.bin', true);
+      } else if (!ready) {
+        continue;
+      } else if (m4 === 'D2ML') {
+        const m = file.name.match(/([1-8])/);
+        withBuf(buf, (ptr, len) => ex.cam_set_sd_lut(m ? Number(m[1]) : 1, ptr, len));
+        draw();
+      } else if (m4 === 'D2AP') {
+        mountSdFile('DOOM.BIN', buf);
+      } else if (m4 === 'IWAD' || m4 === 'PWAD' || /\.wad$/i.test(file.name)) {
+        mountSdFile(file.name.toUpperCase(), buf);
+      }
+    }
   });
 
   function loop(ts) {
-    const dt = lastFrameTs ? Math.min(250, Math.max(0, ts - lastFrameTs)) : 16;
-    lastFrameTs = ts;
     if (ready) {
-      let dirty = ex.cam_tick() === 1;
-      // advance virtual clock on SCREEN_QS so 1.8s dial-only preview auto-restores
-      if (ex.cam_screen_id() === 0x1A) {
-        qsAccumMs += dt;
-        if (qsAccumMs >= 100) {
-          const step = Math.floor(qsAccumMs);
-          qsAccumMs -= step;
-          if (ex.cam_advance_ms(step) > 0) dirty = true;
-        }
-      } else {
-        qsAccumMs = 0;
+      let dirty = ex.cam_tick() !== 0;
+      if (ex.cam_screen_id() === 0x1A && lastTs) {
+        const dt = Math.min(250, Math.max(0, Math.round(ts - lastTs)));
+        if (dt > 0 && ex.cam_advance_ms(dt) > 0) dirty = true;
       }
       if (dirty) draw();
     }
+    lastTs = ts;
     requestAnimationFrame(loop);
   }
 
-  async function tryFetchBytes(url) {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) return null;
-      return new Uint8Array(await res.arrayBuffer());
-    } catch {
-      return null;
-    }
-  }
-
-  async function autoBoot() {
-    const params = new URLSearchParams(window.location.search);
-    const pkgUrl = params.get('pkg');
-    if (pkgUrl) {
-      const pkg = await tryFetchBytes(pkgUrl);
-      if (pkg && bootPackage(pkg, pkgUrl)) return true;
-    }
-
-    const firmUrl = params.get('firm') || 'Firm.bin';
-    const m6mCandidates = params.get('m6m')
-      ? [params.get('m6m')]
-      : ['C78FRM.bin', 'C77FRM.bin', 'C79FRM.bin'];
-
-    const firm = await tryFetchBytes(firmUrl);
-    if (firm) {
-      pendingFirm = firm;
-      for (const m6mUrl of m6mCandidates) {
-        const m6m = await tryFetchBytes(m6mUrl);
-        if (m6m && bootSplit(m6m, firm, `${m6mUrl} + ${firmUrl}`)) return true;
-      }
-    }
-    return false;
-  }
-
-  async function loadWasm(url) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
-    if (WebAssembly.instantiateStreaming && (res.headers.get('content-type') || '').includes('application/wasm')) {
-      return WebAssembly.instantiateStreaming(res, {});
-    }
-    return WebAssembly.instantiate(await res.arrayBuffer(), {});
-  }
-
   async function boot() {
-    populateStaticSelects();
-    initRtcInput();
-
-    const { instance } = await loadWasm('dp2m_web.wasm');
+    const { instance } = await WebAssembly.instantiateStreaming(fetch('dp2m_web.wasm'), {});
     ex = instance.exports;
 
-    await autoBoot();
+    const q = new URLSearchParams(location.search);
+    const pkgUrl = q.get('pkg');
+    if (pkgUrl) {
+      const pkg = await fetchBytes(pkgUrl);
+      if (pkg) bootPkg(pkg);
+    } else {
+      const m6mParam = q.get('m6m');
+      const [m6m0, firm] = await Promise.all([
+        fetchBytes(m6mParam || 'C78FRM.bin'),
+        fetchBytes(q.get('firm') || 'Firm.bin'),
+      ]);
+      if (firm) {
+        let m6m = m6m0;
+        if (!m6m && !m6mParam) {
+          for (const alt of ['C77FRM.bin', 'C79FRM.bin']) {
+            m6m = await fetchBytes(alt);
+            if (m6m) break;
+          }
+        }
+        if (m6m) bootSplit(m6m, firm);
+      }
+    }
 
     if (ready) {
-      const [doom, wad] = await Promise.all([tryFetchBytes('DOOM.BIN'), tryFetchBytes('DOOM1.WAD')]);
+      const [doom, wad] = await Promise.all([fetchBytes('DOOM.BIN'), fetchBytes('DOOM1.WAD')]);
       if (doom) mountSdFile('DOOM.BIN', doom);
       if (wad) mountSdFile('DOOM1.WAD', wad);
+    } else {
+      setNote('Drop DP1M/DP2M/DP3M pkg or C7xFRM.bin + Firm.bin', true);
     }
 
     window.dp2m = {
-      press(code) { const n = ex.cam_press(code); refresh(); return n; },
-      shoot() { const n = ex.cam_press(0xFE); refresh(); return n; },
-      tilt(ax, ay = 64) { tiltX = ax; tiltY = ay; ex.cam_tilt(ax, ay); refresh(); },
-      advanceMs(ms) { const n = ex.cam_advance_ms(ms >>> 0); refresh(); return n; },
-      setRtcDate(y, m, d) { ex.cam_set_rtc_date(y, m, d); },
-      setColorMode(cm) { ex.cam_set_cm(cm); refresh(); },
-      setGridMode(g) { ex.cam_set_grid(g); refresh(); },
-      setColorPaper(v) { ex.cam_set_color_paper(v); refresh(); },
-      setBwPaper(v) { ex.cam_set_bw_paper(v); refresh(); },
-      setLutSlot(v) { ex.cam_set_lut_slot(v); refresh(); },
-      setDuotonePal(v) { ex.cam_set_duotone_pal(v); refresh(); },
-      setCmEffect(v) { ex.cam_set_cm_effect(v); refresh(); },
-      setEngine(v) { ex.cam_set_engine(v); refresh(); },
-      setGrain(v) { ex.cam_set_grain(v); refresh(); },
-      setHalation(v) { ex.cam_set_halation(v); refresh(); },
-      setDiffusion(v) { ex.cam_set_diffusion(v); refresh(); },
-      setQuartzDate(v) { ex.cam_set_quartz_date(v); refresh(); },
-      setFill(v) { ex.cam_set_fill(v); refresh(); },
-      setMinShutter(v) { ex.cam_set_min_shutter(v); refresh(); },
-      setPeakCol(v) { ex.cam_set_peak_col(v); refresh(); },
-      setPeakSens(v) { ex.cam_set_peak_sens(v); refresh(); },
-      setZebraLvl(v) { ex.cam_set_zebra_lvl(v); refresh(); },
-      setSavedCrop(v) { ex.cam_set_saved_crop(v); refresh(); },
-      flushNvram() { ex.cam_flush_nvram(); },
-      clearSdFiles() { ex.cam_clear_sd_files(); },
-      exportCapturePng,
-      exportLcdPng,
-      model() {
-        const m = MODELS[ex.cam_model()];
-        return m ? m.id : null;
-      },
+      press(code) { const n = ex.cam_press(code); draw(); return n; },
+      shoot() { const n = ex.cam_press(0xFE); draw(); return n; },
+      tilt(ax, ay = 64) { tiltX = ax; tiltY = ay; ex.cam_tilt(ax, ay); draw(); },
+      advanceMs(ms) { const n = ex.cam_advance_ms(ms >>> 0); draw(); return n; },
+      setRtcDate(y, m, d) { ex.cam_set_rtc_date(y, m, d); draw(); },
+      setColorMode(cm) { ex.cam_set_cm(cm); draw(); },
+      setGridMode(g) { ex.cam_set_grid(g); draw(); },
       state() {
-        const dims = ex.cam_last_capture_dims();
         return {
           ready,
-          model: (MODELS[ex.cam_model()] || {}).id || null,
-          nvBase: ex.cam_nv_base() >>> 0,
+          model: MODELS[ex.cam_model()] || null,
           screenId: ex.cam_screen_id(),
           colorMode: ex.cam_color_mode(),
           expoMode: ex.cam_expo_mode(),
           gridMode: ex.cam_grid_mode(),
-          colorPaper: ex.cam_color_paper(),
-          bwPaper: ex.cam_bw_paper(),
-          lutSlot: ex.cam_lut_slot(),
-          duotonePal: ex.cam_duotone_pal(),
-          cmEffect: ex.cam_cm_effect(),
-          engine: ex.cam_engine(),
-          grain: ex.cam_grain(),
-          halation: ex.cam_halation(),
-          diffusion: ex.cam_diffusion(),
-          quartzDate: ex.cam_quartz_date(),
-          fill: ex.cam_fill(),
-          minShutter: ex.cam_min_shutter(),
-          peakCol: ex.cam_peak_col(),
-          peakSens: ex.cam_peak_sens(),
-          zebraLvl: ex.cam_zebra_lvl(),
-          savedCrop: ex.cam_saved_crop(),
           inPlayback: ex.cam_in_playback() === 1,
           captures: ex.cam_capture_count(),
           lastPackedCm: ex.cam_last_packed_cm(),
           lastP1d: ex.cam_last_p1d(),
-          lastCaptureWidth: (dims >>> 16) & 0xFFFF,
-          lastCaptureHeight: dims & 0xFFFF,
-          lastCaptureIso: ex.cam_last_capture_iso(),
-          lastCaptureM5Insns: ex.cam_last_capture_m5_insns(),
         };
       },
       r8: (va) => ex.cam_r8(va >>> 0),
       r32: (va) => ex.cam_r32(va >>> 0) >>> 0,
-      w8: (va, v) => { ex.cam_w8(va >>> 0, v & 0xFF); refresh(); },
+      w8: (va, v) => { ex.cam_w8(va >>> 0, v & 0xFF); draw(); },
     };
 
-    syncUi();
-    if (ready) {
-      canvas.focus();
-      draw();
-    }
     requestAnimationFrame(loop);
   }
 
-  boot().catch((err) => {
-    console.error(err);
-    emptyMsg.textContent = `Failed to initialize WebAssembly module: ${err.message || err}`;
-  });
+  boot().catch(console.error);
 })();
 </script>
 </body>

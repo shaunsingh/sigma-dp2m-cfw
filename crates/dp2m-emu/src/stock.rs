@@ -1,4 +1,4 @@
-//! Stock S3 virtual addresses for DP1M v1.04, DP2M v1.05, and DP3M v1.02 M6M.
+//! stock S3 virtual addresses for DP1M v1.04, DP2M v1.05, and DP3M v1.02 M6M
 
 use crate::image::CameraModel;
 

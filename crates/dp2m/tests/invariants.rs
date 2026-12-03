@@ -1,7 +1,7 @@
-//! phase 2 pareto formal & property-based invariants:
-//! 1. exhaustive 4x6 quartz date x aspect crop matrix + boundary calendar dates
-//! 2. extreme combined-fx m5 capture fuzz pbt (0 nor/pair + wraparound bounds)
-//! 3. fx04 -> fx05 5-slot nor migration & torn-flash cold-boot fuzz pbt
+//! end-to-end firmware invariants:
+//! 1. 4x6 quartz date x aspect crop matrix & boundary calendar dates
+//! 2. combined-fx m5 capture fuzz (0 nor/pair + wraparound bounds)
+//! 3. fx04 -> fx05 5-slot nor migration & torn-flash cold-boot fuzz
 
 mod common;
 
@@ -113,7 +113,7 @@ struct M5Job {
     quartz: u32,
 }
 
-/// run m5 spatial_driver directly on a 4:2:2 planar ycbcr frame with sdram & plane sentinel guards
+/// run m5 spatial.fr80 directly on a 4:2:2 planar ycbcr frame with sdram & plane sentinel guards
 fn run_m5_spatial(firm: &[u8], frame: &YccPlanes<'_>, job: M5Job) -> Result<M5RunOut, String> {
     let (w, h) = (frame.w, frame.h);
     let M5Job { cm, p1d, strength, quartz } = job;
@@ -210,7 +210,7 @@ fn run_m5_spatial(firm: &[u8], frame: &YccPlanes<'_>, job: M5Job) -> Result<M5Ru
     };
     e.run(drv_va, MAX_STEPS)?;
     if ycc_err.get() {
-        return Err(format!("ycc_engine trapped or unbalanced stack (cm={cm} p1d={p1d:#x})"));
+        return Err(format!("ycc.fr80 trapped or unbalanced stack (cm={cm} p1d={p1d:#x})"));
     }
     if tail.get() != Some((args, M5_EMU_SP, fr80::RETURN)) {
         return Err(format!("unbalanced tail call into HW JPEG (cm={cm} p1d={p1d:#x})"));
@@ -270,7 +270,7 @@ fn unpack_m5_ipc(firm: &[u8], cmd: &[u8; 0x31]) -> Result<(u32, u32, u32, u32), 
 }
 
 #[test]
-fn pareto_quartz_date_4x6_crop_matrix_and_boundary_dates() {
+fn quartz_date_4x6_crop_matrix_and_boundary_dates() {
     let img = built_dp2m();
     let mut cam = Camera::from_package(&img.pkg).expect("boot dp2m");
     let nv = cam.stock().nv_block;
@@ -304,7 +304,7 @@ fn pareto_quartz_date_4x6_crop_matrix_and_boundary_dates() {
         (2099, 12, 31), // max century boundary
     ];
 
-    // jpeg s (1632x1088) is in VA_CROP_SIZES so spatial_driver exercises the exact hardware crop lookup
+    // jpeg s (1632x1088) is in VA_CROP_SIZES so spatial.fr80 exercises the exact hardware crop lookup
     let (sw, sh) = (1632u32, 1088u32);
     let base_y = vec![24u8; (sw * sh) as usize];
     let base_c = vec![128u8; ((sw / 2) * sh) as usize];
@@ -560,12 +560,12 @@ fn make_extreme_ycc(scene: ExtremeScene, w: u32, h: u32) -> (Vec<u8>, Vec<u8>, V
 }
 
 #[test]
-fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
+fn extreme_combined_fx_m5_capture_fuzz() {
     let img = built_dp2m();
     let mut rng = Rng::from_env(0xE17E_F022);
 
     // 1. neutral gray + neutral white highlight under standalone gr hdf (1/8, 1/4, 1/2):
-    //    must keep chroma strictly near-neutral and perform exact 0 nor reads inside ycc_engine
+    //    must keep chroma strictly near-neutral and perform exact 0 nor reads inside ycc.fr80
     let (gw, gh) = (128u32, 64u32);
     let (gy, gcb, gcr) = make_extreme_ycc(ExtremeScene::NeutralGraySpot, gw, gh);
     let gframe = YccPlanes { w: gw, h: gh, y: &gy, cb: &gcb, cr: &gcr };
@@ -573,8 +573,8 @@ fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
         let p1d = (hdf_lvl << 19) | 1;
         let out = run_m5_spatial(&img.firm, &gframe, M5Job { cm: 3, p1d, strength: 0, quartz: 0 })
             .unwrap_or_else(|e| panic!("neutral hdf={hdf_lvl}: {e}"));
-        assert!(out.ycc_ran, "neutral hdf={hdf_lvl}: ycc_engine must run");
-        assert_eq!(out.ycc_mem[1], 0, "neutral hdf={hdf_lvl}: expected 0 NOR reads in ycc_engine");
+        assert!(out.ycc_ran, "neutral hdf={hdf_lvl}: ycc.fr80 must run");
+        assert_eq!(out.ycc_mem[1], 0, "neutral hdf={hdf_lvl}: expected 0 NOR reads in ycc.fr80");
         assert!(
             out.cb.iter().all(|&v| v.abs_diff(128) <= 3) && out.cr.iter().all(|&v| v.abs_diff(128) <= 3),
             "neutral hdf={hdf_lvl}: chroma drifted from neutral"
@@ -600,8 +600,8 @@ fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
         let o1 = run_m5_spatial(&img.firm, &f1, job).expect("64x32 combined");
         let o2 = run_m5_spatial(&img.firm, &f2, job).expect("128x64 combined");
         assert!(o1.ycc_ran && o2.ycc_ran);
-        assert_eq!(o1.ycc_mem[1], 0, "expected 0 NOR accesses in ycc_engine (64x32), got {}", o1.ycc_mem[1]);
-        assert_eq!(o2.ycc_mem[1], 0, "expected 0 NOR accesses in ycc_engine (128x64), got {}", o2.ycc_mem[1]);
+        assert_eq!(o1.ycc_mem[1], 0, "expected 0 NOR accesses in ycc.fr80 (64x32), got {}", o1.ycc_mem[1]);
+        assert_eq!(o2.ycc_mem[1], 0, "expected 0 NOR accesses in ycc.fr80 (128x64), got {}", o2.ycc_mem[1]);
     }
 
     // 3. randomized combined-fx fuzz pbt across extreme synthetic scenes (64 trials)
@@ -649,11 +649,11 @@ fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
                 )
             });
 
-        // strict 0 nor accesses inside ycc_engine across all modes (clamp & grain tables pre-staged in cpu sram)
+        // strict 0 nor accesses inside ycc.fr80 across all modes (clamp & grain tables pre-staged in cpu sram)
         if out.ycc_ran {
             assert_eq!(
                 out.ycc_mem[1], 0,
-                "trial {trial}: ycc_engine NOR accesses {} != 0 (cm={cm} p1d={p1d:#x})",
+                "trial {trial}: ycc.fr80 NOR accesses {} != 0 (cm={cm} p1d={p1d:#x})",
                 out.ycc_mem[1]
             );
         }
@@ -756,7 +756,7 @@ fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
 }
 
 #[test]
-fn pareto_fx04_to_fx05_5slot_nor_migration_and_torn_flash_pbt() {
+fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
     // nor bank 0 offsets for struct cs at NOR_REC = 0x400 (firmware/m6m/custom.c)
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_MAGIC: usize = 0x51C;

@@ -220,7 +220,7 @@ sbm_lp:
     st      r10, @-r15
     st      r11, @-r15
 
-    // step 1: expand 256 x u16 counts into exact 4096 B monotone LUT at SCRATCH_LUT1D_BUF (0 LSB error, hard 4096 B cap)
+    // expand 256 x u16 counts into 4096 B monotone LUT at SCRATCH_LUT1D_BUF (hard 4096 B cap)
     ldi:32  #SCRATCH_LUT1D_BUF, r8
     mov     r4, r6
     mov     r8, r7
@@ -465,7 +465,7 @@ sse_commit:
 
 sse_stage_sram:
     // stage 11,016 B vertices into ephemeral stage[4] Work SRAM (0x6A019D00..0x6A01C807, T06 SP >= 0x6A01C974)
-    // and clear 512 B hot Work-SRAM Sakamoto cache (0x6A010200..0x6A0103FF) every shot!
+    // and clear 512 B Work-SRAM Sakamoto cache (0x6A010200..0x6A0103FF)
     ldi:32  #SCRATCH_SAK_VERTS, r4
     ldi:32  #SCRATCH_SAK_VERTS_SRAM, r5
     ldi:20  #11016, r13
@@ -491,7 +491,7 @@ sse_done:
     ld      @r15+, r7
     ret:d
     ld      @r15+, r6
-// stage 256 x (i8 dCb, i8 dCr) B&W toner pairs into Work SRAM SCRATCH_TONER_BUF (always copies at str=0 for 0 NOR/pair!)
+// stage 256 x (i8 dCb, i8 dCr) B&W toner pairs into Work SRAM SCRATCH_TONER_BUF
 // in: r4 = src toner VA -> out: r0 = SCRATCH_TONER_BUF
 .section str_blend_toner
     ldi:32  #SCRATCH_TONER_BUF, r0

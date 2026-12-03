@@ -1,4 +1,4 @@
-/* Shared DP2M standalone binary applet ABI ("D2AP" v1, loaded at 0xA1CC0000) */
+/* standalone binary applet ABI ("D2AP" v1, loaded at 0xA1CC0000) */
 #ifndef DP2M_APP_H
 #define DP2M_APP_H
 
@@ -16,7 +16,7 @@ enum {
     DP2M_APP_SHUTDOWN = 2u, /* close files + release all heap blocks */
 };
 
-/* Held button bitmask in dp2m_input_snapshot.held_mask */
+/* held button bitmask in dp2m_input_snapshot.held_mask */
 #define DP2M_BTN_OK      (1u << 0)
 #define DP2M_BTN_UP      (1u << 1)
 #define DP2M_BTN_DOWN    (1u << 2)
@@ -31,10 +31,8 @@ enum {
 #define DP2M_BTN_PLAY    (1u << 11)
 #define DP2M_BTN_SHUTTER (1u << 12)
 
-/* Shutter release switches, from the stock release task (0xA001FEB0). It arms interrupts 0x27 (S1,
- * half-press) and 0x28 (S2, full press); their handlers (0xA001FB70/0xA001FB94, 0xA001FBF0/0xA001FC0E)
- * hold DP2M_RLS_STATE[0] (S1) and [1] (S2) at 1 while the switch is closed. The task picks the edge
- * to arm from bits 3 (S1) and 2 (S2) of DP2M_RLS_PORT, which read 0 while the switch is closed. */
+/* shutter switches (stock release task 0xA001FEB0): IRQ 0x27/0x28 handlers hold
+ * DP2M_RLS_STATE[0..1] (S1/S2) at 1 while closed; DP2M_RLS_PORT bits 3/2 read 0 while closed */
 #ifndef DP2M_RLS_STATE
 #define DP2M_RLS_STATE   0xA07AF398u
 #endif

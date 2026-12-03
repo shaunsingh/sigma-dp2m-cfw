@@ -1,4 +1,4 @@
-//! Standalone SD-loaded `DOOM.BIN` (`D2AP` v1 @ `0xA1CC0000`) builder for Sigma DP2 Merrill.
+//! standalone SD-loaded DOOM.BIN (D2AP v1 @ 0xA1CC0000) builder
 
 use std::env;
 use std::fs;

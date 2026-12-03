@@ -27,21 +27,57 @@ jobs:
           target: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y clang lld mold
+      - uses: actions/cache@v4
+        with:
+          path: data/ref
+          key: stock-merrill-fw-88e756cc49e0-03a69e7c995f
+      - name: Fetch stock DP1M & DP3M firmware
+        run: |
+          set -euo pipefail
+          mkdir -p data/ref
+          fetch_checked() {
+            local file="$1" url="$2" sha="$3"
+            if [ ! -f "$file" ] || ! printf '%s  %s\n' "$sha" "$file" | sha256sum -c - >/dev/null 2>&1; then
+              curl -fsSL "$url" -o "$file"
+            fi
+            printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+          }
+          fetch_checked data/ref/DP1MV104.bin \
+            https://www.sigma-global.com/en/support/download/DP1MV104.bin \
+            88e756cc49e0311fc6b5d76676daeee15ae4ce6a96db4fdb0d7f994bba465dbc
+          fetch_checked data/ref/DP3MV102.bin \
+            https://www.sigma-global.com/en/support/download/DP3MV102.bin \
+            03a69e7c995f357b8721675ff6ebb1195ef51ff068ebbf1eb0bc6d4d7b2cd477
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo build --release -p dp2m-web --target wasm32-unknown-unknown
-      - name: Build firmware
+      - name: Build firmware (DP1M, DP2M, DP3M)
         run: |
           set -euo pipefail
-          mkdir -p out
+          mkdir -p out/dp1m out/dp2m out/dp3m out/release
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          cargo run --release -p dp2m -- build --out out | tee out/build-summary.txt
-          (cd out && sha256sum DP2MV*.bin Firm.bin C78FRM.bin > SHA256SUMS.txt)
-      - run: cargo test --release --workspace
-      - name: Verify M6M and M5 images
+          {
+            cargo run --release -p dp2m -- build data/ref/DP1MV104.bin --out out/dp1m
+            cargo run --release -p dp2m -- build data/DP2MV105.bin --out out/dp2m
+            cargo run --release -p dp2m -- build data/ref/DP3MV102.bin --out out/dp3m
+          } | tee out/build-summary.txt
+          cp out/dp1m/DP1MV*.bin out/dp2m/DP2MV*.bin out/dp3m/DP3MV*.bin out/release/
+          (cd out/release && sha256sum DP1MV*.bin DP2MV*.bin DP3MV*.bin > SHA256SUMS.txt)
+      - name: Run workspace tests
+        env:
+          DP1M_FW: data/ref/DP1MV104.bin
+          DP3M_FW: data/ref/DP3MV102.bin
+        run: cargo test --release --workspace
+      - name: Verify DP1M, DP2M, and DP3M images
         run: |
           set -euo pipefail
-          cargo run --release -p dp2m -- verify out --quiet | tee out/verify-summary.txt
-          cargo run --release -p dp2m -- verify-m5 out/Firm.bin | tee -a out/verify-summary.txt
+          {
+            echo "--- DP1M ---"
+            cargo run --release -p dp2m -- verify out/dp1m --fw data/ref/DP1MV104.bin --quiet
+            echo "--- DP2M ---"
+            cargo run --release -p dp2m -- verify out/dp2m --fw data/DP2MV105.bin --quiet
+            echo "--- DP3M ---"
+            cargo run --release -p dp2m -- verify out/dp3m --fw data/ref/DP3MV102.bin --quiet
+          } | tee out/verify-summary.txt
       - name: Write job summary
         if: always() && hashFiles('out/build-summary.txt') != ''
         run: |
@@ -56,10 +92,10 @@ jobs:
               cat out/verify-summary.txt
               echo '```'
             fi
-            if [ -f out/SHA256SUMS.txt ]; then
+            if [ -f out/release/SHA256SUMS.txt ]; then
               echo "### SHA-256"
               echo '```text'
-              cat out/SHA256SUMS.txt
+              cat out/release/SHA256SUMS.txt
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -68,10 +104,10 @@ jobs:
           name: firmware
           if-no-files-found: error
           path: |
-            out/DP2MV*.bin
-            out/Firm.bin
-            out/C78FRM.bin
-            out/SHA256SUMS.txt
+            out/release/DP1MV*.bin
+            out/release/DP2MV*.bin
+            out/release/DP3MV*.bin
+            out/release/SHA256SUMS.txt
             out/build-summary.txt
             out/verify-summary.txt
 
@@ -99,20 +135,49 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
 
-          pkg_files=(release-assets/DP2MV*.bin)
-          if [ "${#pkg_files[@]}" -ne 1 ]; then
-            echo "expected 1 DP2MV*.bin package, found ${#pkg_files[@]}" >&2
+          pkg_dir="release-assets/release"
+          [ -d "$pkg_dir" ] || pkg_dir="release-assets"
+
+          dp1_files=("${pkg_dir}"/DP1MV*.bin)
+          dp2_files=("${pkg_dir}"/DP2MV*.bin)
+          dp3_files=("${pkg_dir}"/DP3MV*.bin)
+          if [ "${#dp1_files[@]}" -ne 1 ] || [ "${#dp2_files[@]}" -ne 1 ] || [ "${#dp3_files[@]}" -ne 1 ]; then
+            echo "expected 1 package each for DP1M/DP2M/DP3M, found ${#dp1_files[@]}/${#dp2_files[@]}/${#dp3_files[@]}" >&2
             exit 1
           fi
-          pkg_path="${pkg_files[0]}"
-          pkg_name="$(basename "$pkg_path")"
+          dp1_path="${dp1_files[0]}"
+          dp2_path="${dp2_files[0]}"
+          dp3_path="${dp3_files[0]}"
           short_sha="$(git rev-parse --short HEAD)"
           assets=(
-            "$pkg_path"
-            "release-assets/Firm.bin"
-            "release-assets/C78FRM.bin"
-            "release-assets/SHA256SUMS.txt"
+            "$dp1_path"
+            "$dp2_path"
+            "$dp3_path"
+            "${pkg_dir}/SHA256SUMS.txt"
           )
+
+          prune_stale_assets() {
+            local tag="$1"
+            local keep_names=(
+              "$(basename "$dp1_path")"
+              "$(basename "$dp2_path")"
+              "$(basename "$dp3_path")"
+              "SHA256SUMS.txt"
+            )
+            for old in $(gh release view "$tag" --json assets --jq '.assets[].name' || true); do
+              case "$old" in
+                DP1MV*.bin|DP2MV*.bin|DP3MV*.bin|Firm.bin|C77FRM.bin|C78FRM.bin|C79FRM.bin)
+                  local keep=0
+                  for k in "${keep_names[@]}"; do
+                    if [ "$old" = "$k" ]; then keep=1; break; fi
+                  done
+                  if [ "$keep" -eq 0 ]; then
+                    gh release delete-asset "$tag" "$old" --yes
+                  fi
+                  ;;
+              esac
+            done
+          }
 
           write_common_notes() {
             cat <<EOF
@@ -126,7 +191,7 @@ jobs:
           ### SHA-256
 
           \`\`\`text
-          $(cat release-assets/SHA256SUMS.txt)
+          $(cat "${pkg_dir}/SHA256SUMS.txt")
           \`\`\`
           EOF
           }
@@ -139,6 +204,7 @@ jobs:
               write_common_notes
             } > release-notes.md
             if gh release view "$tag" >/dev/null 2>&1; then
+              prune_stale_assets "$tag"
               gh release upload "$tag" "${assets[@]}" --clobber
               gh release edit "$tag" --title "$tag" --notes-file release-notes.md --latest
             else
@@ -148,13 +214,17 @@ jobs:
                 --latest
             fi
           else
-            tag="latest"
+            tag="main-${short_sha}"
             head_sha="$(git rev-parse HEAD)"
-            prev_latest="$(git rev-parse --verify -q "refs/tags/${tag}" || true)"
+            prev_tag="$(git describe --tags --abbrev=0 --match 'main-*' --match 'v*' --match 'latest' "${head_sha}^" 2>/dev/null || true)"
             base_sha=""
-            if [ -n "$prev_latest" ] && [ "$prev_latest" != "$head_sha" ] && git merge-base --is-ancestor "$prev_latest" HEAD; then
-              base_sha="$prev_latest"
-            elif [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null && [ "${EVENT_BEFORE}" != "$head_sha" ] && git merge-base --is-ancestor "${EVENT_BEFORE}" HEAD; then
+            if [ -n "$prev_tag" ]; then
+              prev_commit="$(git rev-parse "${prev_tag}^{commit}" 2>/dev/null || true)"
+              if [ -n "$prev_commit" ] && [ "$prev_commit" != "$head_sha" ] && git merge-base --is-ancestor "$prev_commit" HEAD; then
+                base_sha="$prev_commit"
+              fi
+            fi
+            if [ -z "$base_sha" ] && [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null && [ "${EVENT_BEFORE}" != "$head_sha" ] && git merge-base --is-ancestor "${EVENT_BEFORE}" HEAD; then
               base_sha="${EVENT_BEFORE}"
             fi
 
@@ -182,16 +252,12 @@ jobs:
             git push -f origin "refs/tags/${tag}"
 
             if gh release view "$tag" >/dev/null 2>&1; then
-              for old in $(gh release view "$tag" --json assets --jq '.assets[].name' | grep '^DP2MV.*\.bin$' || true); do
-                if [ "$old" != "$pkg_name" ]; then
-                  gh release delete-asset "$tag" "$old" --yes
-                fi
-              done
+              prune_stale_assets "$tag"
               gh release upload "$tag" "${assets[@]}" --clobber
-              gh release edit "$tag" --title "Latest (${short_sha})" --notes-file release-notes.md --prerelease
+              gh release edit "$tag" --title "main (${short_sha})" --notes-file release-notes.md --prerelease
             else
               gh release create "$tag" "${assets[@]}" \
-                --title "Latest (${short_sha})" \
+                --title "main (${short_sha})" \
                 --notes-file release-notes.md \
                 --prerelease
             fi

@@ -1,4 +1,4 @@
-//! Per-camera M6M address specs and generated `model.h`, `model_stock.S`, `regions.ld`.
+//! per-camera M6M address specs and generated `model.h`, `model_stock.S`, `regions.ld`
 
 use std::fmt::Write;
 
@@ -1208,7 +1208,7 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // All 8 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all 8 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
             sorted.sort_by_key(|r| r.1);
             for (name, lo, hi) in &sorted {
@@ -1251,7 +1251,7 @@ mod tests {
             }
         }
 
-        // Randomized valid Fennel dp2m.fnl configs
+        // randomized valid Fennel dp2m.fnl configs
         let mut rng = Rng::new(0xF344_E100_9876_5432u64);
         for trial in 0..24 {
             let mut films_str = String::from("{");
@@ -1296,7 +1296,7 @@ mod tests {
             }
         }
 
-        // Adversarial invalid Fennel configs must be rejected
+        // invalid Fennel configs must be rejected
         for (tag, bad) in [
             ("unknown_film", "{:films {:not-a-real-film true}}"),
             ("wrong_paper", "{:films {:portra-400 {:enabled true :paper :selenium-tone}}}"),

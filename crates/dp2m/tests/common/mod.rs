@@ -11,9 +11,7 @@ impl Drop for BuildDir {
     }
 }
 
-/// Build firmware once into a private temporary directory via the matching `dp2m`
-/// binary (`dp2m.example.fnl`, pinned `SOURCE_DATE_EPOCH`), pass `(out_dir, repo_root)`
-/// to `f`, and delete the temporary artifacts before returning (or on unwind).
+/// build firmware once into a private temp dir via `dp2m` (`dp2m.example.fnl`, pinned `SOURCE_DATE_EPOCH`)
 pub fn with_fresh_build<T>(f: impl FnOnce(&Path, &Path) -> T) -> T {
     with_fresh_build_for(None, f)
 }
@@ -29,8 +27,7 @@ pub fn with_fresh_build_for<T>(fw: Option<&Path>, f: impl FnOnce(&Path, &Path) -
         std::process::id()
     )));
     std::fs::create_dir(&out.0).expect("create private test build directory");
-    // Cargo supplies the matching builder executable. Never consume a user's out/
-    // or local dp2m.fnl: integration suites and golden hashes target dp2m.example.fnl.
+    // never consume a user's out/ or local dp2m.fnl; tests target dp2m.example.fnl
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dp2m"));
     cmd.current_dir(&root).arg("build");
     if let Some(fw) = fw {

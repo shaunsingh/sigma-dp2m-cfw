@@ -236,7 +236,7 @@ str_done:
 ptrs_ok:
     st_ctx  0, r0 ; st_ctx 4, r1 ; st_ctx 8, r2
 
-    // restrict pyramid + ycc_engine ROI to the active crop rect so discarded bars are never processed
+    // restrict pyramid + ycc ROI to active crop rect so discarded bars are skipped
     ldi:8   #0, r0 ; st r0, @(r14, #-36)
     ldi:32  #SCRATCH_CROP_MODE, r12 ; ld @r12, r2
     cmp     #0, r2 ; beq crop_roi_done
@@ -484,7 +484,7 @@ run_passes:
     ld_ctx  36, r4 ; cmp #0, r4 ; beq rp_call
     ldi:32  #VA_STR_SAK_EXPAND, r12 ; call @r12
 rp_call:
-    // copy 1 KB VA_CLAMP_LUT -> CPU SRAM SCRATCH_CLAMP_LUT once per frame (0 NOR reads in pixel engine!)
+    // stage 1 KB VA_CLAMP_LUT -> CPU SRAM SCRATCH_CLAMP_LUT once per frame
     ldi:32  #VA_CLAMP_LUT, r0
     ldi:32  #SCRATCH_CLAMP_LUT, r1
     ldi:20  #1024, r13
@@ -492,7 +492,7 @@ sd_clcp:
     add2    #-4, r13
     ld      @(r13, r0), r2 ; st r2, @(r13, r1)
     cmp     #0, r13 ; bgt sd_clcp
-    // pre-scale SCRATCH_GRAIN_SCALE[0..255] once per frame when grain active (0 NOR reads inside ycc_engine!)
+    // pre-scale SCRATCH_GRAIN_SCALE[0..255] once per frame when grain active
     ld_ctx  28, r0 ; ldi:8 #2, r1 ; and r1, r0 ; beq sd_call_ycc
     ld_ctx  44, r3 ; cmp #0, r3 ; beq sd_call_ycc
     ld_ctx  48, r2

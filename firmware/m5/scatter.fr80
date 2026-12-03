@@ -1,4 +1,4 @@
-// isotropic highlight scatter helpers (halation core fix + GR HDF Option B-Lean + standalone fast path)
+// isotropic highlight scatter & grain fast paths (blur, GR HDF pyramid, halation/HDF 8x1, grain 8x2)
 
 .include "m5_addrs.inc"
 .equ SCRATCH_HALO_1D_R0, SCRATCH_BLUR_LINE
@@ -7,11 +7,8 @@
 
 .equ SCRATCH_HALO_1D, SCRATCH_BLUR_LINE
 
-// ---------------------------------------------------------------------------
-// .section blur_121 @ VA_SCATTER_BLUR121
-// in-place separable [1, 2, 1]/4 binomial gaussian (zero multiplies, exact round-toward-128 when bias!=0)
+// blur_121 @ VA_SCATTER_BLUR121: in-place separable [1,2,1]/4 binomial gaussian (0 muls, sym128 when bias!=0)
 // in: r4=grid VA, r5=gw, r6=gh, r7=passes, r8=bias_mode (0=unbiased, 1=sym128); preserves r8..r11,r14,r15,RP
-// ---------------------------------------------------------------------------
 .section blur_121
     st      r8, @-r15
     st      r9, @-r15
@@ -98,11 +95,8 @@ b121_done:
     ld      @r15+, r8
     ret
 
-// ---------------------------------------------------------------------------
-// .section blur_5tap_sym @ VA_SCATTER_BLUR5SYM
-// in-place 5-tap separable box blur: bias_mode=0 -> (sum*51)>>8, bias_mode=1 -> (sum*51+256)>>8 (exact fixed point at 128)
+// blur_5tap_sym @ VA_SCATTER_BLUR5SYM: in-place 5-tap separable box blur (bias_mode=0: (sum*51+128)>>8, 1: +256 fixed-point 128)
 // in: r4=grid VA, r5=gw, r6=gh, r7=passes, r8=bias_mode; preserves r8..r11,r14,r15,RP
-// ---------------------------------------------------------------------------
 .section blur_5tap_sym
     st      r8, @-r15
     st      r9, @-r15
@@ -194,11 +188,8 @@ b5s_done:
     ld      @r15+, r8
     ret
 
-// ---------------------------------------------------------------------------
-// .section hdf_pyr @ VA_SCATTER_HDF_PYR
-// 80x53 Option B-Lean YCbCr GR HDF pyramid (3x3 peak_rgb argmax + optional halation pre-fusion + optional fill + 3-plane isotropic blur)
+// hdf_pyr @ VA_SCATTER_HDF_PYR: 80x53 YCbCr GR HDF pyramid (3x3 peak_rgb + optional halation pre-fusion + fill + 3-plane blur)
 // in: r4=&ctx, r5=hdf_gain (1..255), r6=halo_gain (0..255), r7=fill_flag (0..3)
-// ---------------------------------------------------------------------------
 .section hdf_pyr
     st      r8, @-r15
     st      r9, @-r15
@@ -499,7 +490,7 @@ hpb_bld:
     ld      @r15+, RP
     ret
 
-// ---------------------------------------------------------------------------
+// scatter_fast @ VA_SCATTER_FAST: 8x1 Q6 halation & 8x1 Q7/Q1 GR HDF fast path
 .section scatter_fast
     st      r8, @-r15
     st      r9, @-r15
@@ -509,7 +500,7 @@ hpb_bld:
     st      RP, @-r15
 
     mov     r4, r12
-    // validate W>=8, W%8==0, H>=1, and 4B-aligned Cb/Cr/c_str BEFORE touching SCRATCH_FAST_FRAME!
+    // validate W>=8, W%8==0, H>=1, and 4B-aligned Cb/Cr/c_str before touching SCRATCH_FAST_FRAME
     ldi:8   #12, r13 ; ld @(r13, r12), r0
     cmp     #8, r0 ; blt.far sf_fail
     ldi:8   #7, r1 ; and r0, r1 ; bne.far sf_fail
@@ -549,9 +540,7 @@ sf_h_ok:
     ldi:8   #0, r0 ; st r0, @(r14, #-52) // y = 0
     ld      @(r14, #-40), r0 ; cmp #0, r0 ; bne.far sf_hdf_init
 
-    // =======================================================================
-    // HALATION 8x1 Q6 PER-PIXEL PATH (exact Q6 slope, 32-bit Cb/Cr, additive RGB)
-    // =======================================================================
+    // halation 8x1 Q6 per-pixel path (exact Q6 slope, 32-bit Cb/Cr, additive RGB)
 sf_row_lp:
     ld      @(r14, #-52), r0
     ld      @(r14, #-16), r1
@@ -610,10 +599,10 @@ sf_halo_lp:
     ld      @(r14, #-96), r4
     mov     r4, r0 ; or r7, r0 ; beq.far sf_h_skip
 
-    // tint: 1=mono (skip Cb/Cr), 2=amber (-dy/2, +dy), 0=crimson (-dy/2, +1.25*dy); strictly additive RGB!
+    // tint: 1=mono (skip Cb/Cr), 2=amber (-dy/2, +dy), 0=crimson (-dy/2, +1.25*dy)
     ld      @(r14, #-28), r0
     cmp     #1, r0 ; beq.far sf_h_skip
-    // shared dcb_p = (s_p + 1) >> 2 for BOTH crimson and amber (0..63, guaranteed <= 127)
+    // shared dcb_p = (s_p + 1) >> 2 for crimson and amber (0..63)
     ldi:32  #0x00010001, r6
     ldi:32  #0x003F003F, r5
     mov     r4, r1 ; add r6, r1 ; lsr #2, r1 ; and r5, r1
@@ -621,7 +610,7 @@ sf_halo_lp:
     st      r0, @(r14, #-96)       // dcb_word
     ld      @(r14, #-28), r0 ; cmp #2, r0 ; beq sf_h_amber
 
-    // crimson: dcr_p = (5*s_p + 4) >> 3 (1.25*dy, smooth every-integer 4:2:2, authentic cinema red-orange)
+    // crimson: dcr_p = (5*s_p + 4) >> 3 (+1.25*dy)
     ldi:32  #0x00040004, r6
     ld      @(r14, #-136), r5      // 0x00FF00FF
     mov     r4, r1 ; lsl #2, r1 ; add r4, r1 ; add r6, r1 ; lsr #3, r1 ; and r5, r1
@@ -675,10 +664,7 @@ sf_row_next:
     st      r0, @(r14, #-52)
     jmp.far sf_row_lp
 
-    // =======================================================================
-    // GR HDF / PRE-FUSED 8x1 EXACT Q7 LUMA + FUSED Q1 CHROMA PATH
-    // Work-SRAM row cache (0x6A01_0200, 480 B) + single-call 8px Q7 luma + SWAR Cb/Cr
-    // =======================================================================
+    // GR HDF / pre-fused 8x1 Q7 luma + fused Q1 chroma (Work-SRAM row cache @ 0x6A01_0200, 480 B)
 sf_hdf_init:
     ld      @(r14, #-44), r0 ; lsl #1, r0 ; st r0, @(r14, #-44) // step8 = 2*step2 (8px step)
 sf_hdf_row_lp:
@@ -745,9 +731,9 @@ sf_hy_eq:
     mov     r2, r0 ; or r1, r0
     ldi:8   #8, r12 ; cmp r12, r0 ; blt sf_hdf_zero_skip
 
-    // neutral-white row: skip vc interp completely!
+    // neutral-white row: skip vc interp
     ld      @(r14, #-72), r12 ; cmp #0, r12 ; beq sf_hdf_neut
-    // keep ha in r2 and hc in r3 across vc interp (0 SRAM spill!)
+    // keep ha in r2 and hc in r3 across vc interp
     mov     r1, r3
     ldi:20  #SCRATCH_SF_CBCR_1D, r12
     lsl     #1, r4 ; mov r4, r13
@@ -760,7 +746,7 @@ sf_hy_eq:
     ld      @(r14, #-108), r1 ; and r7, r1
 sf_hc_eq:
     st      r1, @(r14, #-96)       // vc_cbcr
-    // single-call 8px exact Q7 luma -> r6 = [ih0, ih1, ih2, ih3], advances r8 += 4!
+    // 8px Q7 luma -> r6 = [ih0, ih1, ih2, ih3], advances r8 += 4
     call:d  sf_hdf_8px
     mov     r3, r1                 // r1 = hc, r2 = ha
     ld      @(r14, #-68), r0       // va_cbcr
@@ -860,7 +846,7 @@ sf_halo_4px:
     mov     r4, r12 ; lsr #8, r12 ; extub r12 ; muluh r2, r12 ; add r1, r2
     mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
     // dy3
-    extub   r4 ; muluh r2, r4 ; ld @(r14, #-132), r2 // overlap 1-cycle SRAM mask load with muluh!
+    extub   r4 ; muluh r2, r4 ; ld @(r14, #-132), r2 // overlap SRAM mask load with muluh
     mov     MDL, r4 ; add r6, r4 ; lsr #15, r4
     or      r12, r4 ; or r7, r4
     beq     sfh4_zero
@@ -901,7 +887,7 @@ sfc2_ret:
     ret
 
 // fused vblend Cb & Cr from Work-SRAM cache -> Q1 packed (cb<<16)|cr in SCRATCH_SF_CBCR_1D (+ sentinel)
-// returns r1 = OR of (packed ^ 0x01000100) (0 iff row is 100% neutral-white!)
+// returns r1 = OR of (packed ^ 0x01000100) (0 iff row is neutral-white)
 sf_vblend_cbcr_q1:
     ldi:32  #SCRATCH_SF_ROW_CACHE + 160, r3 // Cb_row0 (Cb_row1 = r3+80, Cr_row0 = r3+160, Cr_row1 = r3+240)
     ldi:20  #SCRATCH_SF_CBCR_1D, r9
@@ -913,7 +899,7 @@ sf_vblend_cbcr_q1:
     ld      @(r14, #-112), r8      // 0x01000100
 sfvbc_lp:
     add2    #-1, r7
-    // Cb Q1 (0..510, neutral 256); sub sets Z=1 when c0==c1 while delay slot shifts r2<<1 for both paths!
+    // Cb Q1 (0..510, neutral 256); sub sets Z when c0==c1, delay slot shifts r2<<1 for both paths
     mov     r7, r13 ; ldub @(r13, r3), r2
     add     r0, r13 ; ldub @(r13, r3), r12
     sub     r2, r12 ; beq:d sfvbc_cbe
@@ -937,15 +923,15 @@ sfvbc_cre:
     ld      @(r13, r9), r2 ; add #4, r13
     ret:d
     st      r2, @(r13, r9)
-// 8-pixel exact Q7 HDF block (single call, zero hb/hc spills!): in r8=Y_ptr, r2=ha(Q4), r1=hc(Q4)
+// 8-pixel Q7 HDF block: in r8=Y_ptr, r2=ha(Q4), r1=hc(Q4)
 // returns r6 = [ih0, ih1, ih2, ih3] (inv_even>>1 in 0..127); preserves r8..r11, r14
 sfh8_z0:
     mov     r1, r7 ; lsl #2, r7 ; add r7, r2
     bra:d   sfh8_hi
     ldi:8   #0, r3
 sf_hdf_8px:
-    // hoist r6=16384 and r13=0x80808080 across both 4px halves; cold clamp & zero paths out-of-line!
-    sub     r2, r1                 // r1 = exact Q7 dh = hc - ha (8 steps reach hc<<3!)
+    // hoist r6=16384 and r13=0x80808080 across both halves; cold clamp/zero out-of-line
+    sub     r2, r1                 // r1 = Q7 dh = hc - ha (8 steps reach hc<<3)
     lsl     #3, r2                 // r2 = ha << 3 (Q7, 0..32640)
     ldi:20  #16384, r6
     ld      @(r14, #-132), r13     // 0x80808080 live across both halves on hot path
@@ -973,7 +959,7 @@ sfh8_inv0:
     lsr     #8, r4 ; extub r4 ; lsr #1, r4 ; or r4, r3
     lsl2    #16, r3
 sfh8_hi:
-    // second 4 pixels (Y4..7) -> r6 = r3 | [0, 0, ih2, ih3]; advances r8 += 4!
+    // second 4 pixels (Y4..7) -> r6 = r3 | [0, 0, ih2, ih3]; advances r8 += 4
     add     #4, r8 ; ld @r8, r0
     ldi:8   #0xFF, r4 ; extsb r4 ; eor r0, r4
     beq     sfh8_z1
@@ -1019,11 +1005,11 @@ sfh8_cl1:
     bra:d   sfh8_inv1
     st      r7, @r8
 
-// fused 8x1 (4-pair) Cb+Cr scatter: 1 mul/pair, 0 per-byte sub, 0 sign-flag overhead!
+// fused 8x1 (4-pair) Cb+Cr scatter: 1 mul/pair
 // in: r0=va, r1=vc (packed Q1 (cb<<16)|cr), r6=[ih0,ih1,ih2,ih3] (0..127), r9=Cb_ptr, r10=Cr_ptr
 .macro sfac_apply_plane p_reg, ptr_reg, neg_lbl, slow_lbl, done_lbl
     cmp     r6, \p_reg ; beq \done_lbl
-    // all 4 dc >= 0 iff ((p & 0x80808080) ^ 0x80808080) & (p - ih) == 0 (since ih & 0x80808080 == 0!)
+    // all 4 dc >= 0 iff ((p & 0x80808080) ^ 0x80808080) & (p - ih) == 0 (ih & 0x80808080 == 0)
     mov     \p_reg, r7 ; sub r6, r7
     mov     \p_reg, r2 ; and r0, r2 ; eor r0, r2 ; and r7, r2 ; bne \neg_lbl
     ld      @\ptr_reg, r1
@@ -1069,7 +1055,7 @@ sfh8_cl1:
 .endm
 
 sfac_const:
-    // constant-chroma 8px block (va == vc): fast neutral check, zero midpoint math!
+    // constant-chroma 8px block (va == vc)
     ld      @(r14, #-112), r4      // 0x01000100
     cmp     r4, r0 ; beq sfac_early_ret
     ld      @(r14, #-116), r7      // 0x00800080
@@ -1084,7 +1070,7 @@ sfac_early_ret:
     ret
 sfac_nz:
     cmp     r0, r1 ; beq sfac_const
-    // va != vc => guaranteed non-neutral (0 neutral-check overhead on gradient blocks!)
+    // va != vc => non-neutral
     // compute both vb & v3 while r3 = 0x00010001 and r12 = 0x01FF01FF are live
     ld      @(r14, #-124), r3      // 0x00010001
     ld      @(r14, #-108), r12     // 0x01FF01FF
@@ -1146,7 +1132,7 @@ sfq_s:
     lsr     #1, r1
     ret
 
-// ---------------------------------------------------------------------------
+// grain_fast @ VA_GRAIN_FAST: 8x2 SWAR pure-grain & fused fx=6 scatter+grain fast path
 .section grain_fast
     st      r8, @-r15
     st      r9, @-r15
@@ -1167,7 +1153,7 @@ sfq_s:
     ldi:8   #4, r13 ; ld @(r13, r12), r1 ; or r1, r0
     ldi:8   #8, r13 ; ld @(r13, r12), r1 ; or r1, r0
     ldi:8   #3, r1 ; and r1, r0 ; bne.far gf_fail
-    // if r5 != 0 (fx=6): fused single-pass 8x2 Halation+Grain when ctx[88]==0 & gw>=2 & gh>=2, else 2-pass HDF+Grain!
+    // r5 != 0 (fx=6): fused single-pass 8x2 halation+grain when ctx[88]==0 & gw>=2 & gh>=2, else 2-pass HDF+grain
     cmp     #0, r5 ; beq gf_no_scat
     ldi:8   #88, r13 ; ld @(r13, r12), r0 ; cmp #0, r0 ; bne gf_2pass_hdf
     ldi:8   #64, r13 ; ld @(r13, r12), r0 ; cmp #2, r0 ; blt gf_2pass_hdf
@@ -1255,7 +1241,7 @@ gf_row_lp:
     ld      @(r14, #-8), r0 ; add r8, r0 ; st r0, @(r14, #-40) // Y_end
 
 gf_tile_lp:
-    // load Row-0 left Y word once: also provides Y00 for scale lookup!
+    // load row-0 left Y word once (also provides Y00 for scale lookup)
     ld      @r8, r5
     ldi:20  #SCRATCH_GRAIN_SCALE, r12
     mov     r5, r13 ; lsr2 #24, r13
@@ -1263,7 +1249,7 @@ gf_tile_lp:
     ldi:8   #15, r0
     cmp     #0, r11 ; beq.far gf_tile_skip
 
-    // r3 = packed 16-bit bias (1040 - 15 * scale) -> exact 0-DC rounded >> 5!
+    // r3 = packed 16-bit bias (1040 - 15 * scale) -> 0-DC rounded >> 5
     muluh   r11, r0 ; mov MDL, r0
     ldi:20  #1040, r3 ; sub r0, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
 
@@ -1286,17 +1272,17 @@ gf_tile_lp:
     // advance r8 by +4 (total +8)
     add     #4, r8
 
-    // 1-mul SWAR independent C-41 chroma via precomputed SCRATCH_C41_TAB (0 extra muls!)
+    // 1-mul SWAR independent C-41 chroma via SCRATCH_C41_TAB
     ld      @(r14, #-24), r1 ; cmp #0, r1 ; beq.far gf_skip_c
     add     #2, r11 ; lsr #2, r11
     cmp     #2, r11 ; blt.far gf_skip_c
     ldi:20  #SCRATCH_C41_TAB, r12
     mov     r11, r13 ; lsl #3, r13
-    ld      @(r13, r12), r7        // r7 = r_word (preserved by gf_c_word!)
+    ld      @(r13, r12), r7        // r7 = r_word (preserved by gf_c_word)
     add     #4, r13
     ld      @(r13, r12), r3        // r3 = base_word
 
-    // Cb Row 0 (low nibbles) & Cb Row 1 (high nibbles) — 1 mul each!
+    // Cb row 0 (low nibbles) & Cb row 1 (high nibbles)
     mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
     mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
     mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
@@ -1306,7 +1292,7 @@ gf_tile_lp:
     ld      @(r14, #-20), r12 ; add r9, r12
     gf_c_word r12, gfc1s, gfc1d
 
-    // Cr Row 0 (low nibbles) & Cr Row 1 (high nibbles) — 1 mul each!
+    // Cr row 0 (low nibbles) & Cr row 1 (high nibbles)
     mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
     mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
     mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
@@ -1368,7 +1354,7 @@ gf_c_inreg:
     ret:d
     add     r0, r1
 
-// pure-register 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020) — 0 NOR reads, 0 SDRAM reads
+// pure-register 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020)
 gf_y_clamp_reg:
     mov     r1, r5 ; add r4, r5
     st      r12, @-r15
@@ -1406,10 +1392,7 @@ gfc_l0d:
     ld      @r15+, r12
     ret
 
-// ---------------------------------------------------------------------------
-// Fused Single-Pass 8x2 fx=6 (exact Q6 Halation + 0-DC Grain + 1-mul SWAR C-41)
-// Two rows per strip: 1x scale/bias + 1x C-41 lookup + 1x SDRAM read/write!
-// ---------------------------------------------------------------------------
+// fused single-pass 8x2 fx=6 (Q6 halation + 0-DC grain + 1-mul SWAR C-41)
 fg_halo_grain:
     ldi:20  #SCRATCH_FAST_FRAME, r14
     mov     r8, r12
@@ -1488,15 +1471,14 @@ fgh_tile_lp:
     st      r2, @(r14, #-152) ; st r1, @(r14, #-156)
     ld      @(r14, #-148), r3 ; st r1, @(r14, #-148) // r3=ha1, carry hc1 -> ha1
     st      r3, @(r14, #-160)      // save ha1 (old)
-    // restore old ha0? wait: we overwrote -64! save old ha0 BEFORE overwriting!
     or      r2, r3 ; or r1, r3
     ld      @(r14, #-104), r0 ; or r3, r0
     ldi:8   #32, r6 ; cmp r6, r0 ; blt.far fgh_no_halo
 
-    // --- Fused 8x2 Halation + Grain (4 Y words + 4 Cb/Cr words, 1x scale & 1x grain-reg setup!) ---
+    // fused 8x2 halation + grain (4 Y words + 4 Cb/Cr words)
     st      r11, @(r14, #-136)     // save x_acc
 
-    // Pass A (in-register): load all 4 Y words ONCE, apply exact Q6 Halation, save halated words & h_sum4
+    // pass A: load 4 Y words, apply Q6 halation, save halated words & h_sum4
     ld      @r8, r0
     ld      @(r14, #-168), r2 ; ld @(r14, #-80), r1
     call    gf_halo_4px_inreg ; st r0, @(r14, #-88) ; st r7, @(r14, #-96)
@@ -1513,7 +1495,7 @@ fgh_tile_lp:
     call    gf_halo_4px_inreg ; st r0, @(r14, #-104) ; mov r7, r2
     ld      @(r14, #-96), r1 ; call gf_pack4 ; st r0, @(r14, #-84) // Row-1 h_sum4
 
-    // Pass B (in-register): 1x scale lookup + 1x constant load, grain all 4 Y words & store ONCE!
+    // pass B: 1x scale lookup, grain 4 Y words & store
     ld      @(r14, #-88), r5       // halated Row-0 L
     ldi:20  #SCRATCH_GRAIN_SCALE, r12
     mov     r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r11
@@ -1538,7 +1520,7 @@ fgh_y_nograin:
     ld      @(r14, #-104), r0 ; ldi:8 #4, r13 ; st r0, @(r13, r12)
 fgh_y_done:
 
-    // Fused Cb & Cr for Row 0 and Row 1 (1x C-41 table lookup, 1x SDRAM load+store per word, 0 stack pushes!)
+    // fused Cb & Cr for row 0 and row 1 (1x C-41 lookup, 1x load+store per word)
     ldi:8   #0, r11
     ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fgh_sc_set
     ld      @(r14, #-96), r0 ; add #2, r0 ; lsr #2, r0 ; cmp #2, r0 ; blt fgh_sc_set
@@ -1555,7 +1537,7 @@ fgh_c_nosc:
     ld      @(r14, #-72), r6       // halo_tint (1 = neutral)
     cmp     #1, r6 ; beq fgh_c_neut_8x2
 
-    // Colored tint (Amber/Crimson): skip all 4 C words only if h0==0 && h1==0 && s_c==0
+    // colored tint (amber/crimson): skip 4 C words if h0==0 && h1==0 && s_c==0
     ld      @(r14, #-80), r0 ; ld @(r14, #-84), r1 ; or r1, r0 ; or r11, r0 ; beq.far fgh_halo_end
     // generate 1 PRNG word for Cb Row0/Row1 if s_c != 0
     cmp     #0, r11 ; beq fgh_cb0
@@ -1579,7 +1561,7 @@ fgh_halo_end:
     bra     fgh_tile_next
 
 fgh_no_halo:
-    // --- Pure 8x2 grain fast path (zero halo overhead, 1x constant loads, 1x scale & C-41!) ---
+    // pure 8x2 grain fast path
     ld      @r8, r5
     ldi:20  #SCRATCH_GRAIN_SCALE, r12
     mov     r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r0
@@ -1590,7 +1572,7 @@ fgh_no_halo:
     ldi:20  #1040, r3 ; sub r1, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
     ld      @(r14, #-68), r2
     ld      @(r14, #-112), r4 ; ld @(r14, #-108), r6 ; ld @(r14, #-48), r7
-    // 4 Y words with r2,r3,r4,r6,r7,r11 ALL live in registers!
+    // 4 Y words with r2,r3,r4,r6,r7,r11 live in registers
     call    gf_grain_4px_reg ; st r1, @r8
     ldi:8   #4, r13 ; ld @(r13, r8), r5
     call    gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r8)
@@ -1627,9 +1609,9 @@ fgh_done:
     ldi:8   #1, r0
     bra.far gf_exit
 
-// --- helpers shared by grain_fast & fg_halo_grain ---
+// helpers shared by grain_fast & fg_halo_grain
 
-// precompute SCRATCH_C41_TAB[0..16] (SCRATCH_GRAIN_SCALE pre-scaled once by spatial_driver)
+// precompute SCRATCH_C41_TAB[0..16] (SCRATCH_GRAIN_SCALE pre-scaled once in spatial)
 gf_pre_tables:
     ldi:20  #SCRATCH_C41_TAB, r5
     ldi:32  #0x01010101, r4
@@ -1674,7 +1656,7 @@ gf_xorshift_step:
     ret:d
     st      r2, @(r14, #-68)
 
-// pure C-41 8x2 (4 Cb/Cr words, leaf on hot path = 0 SDRAM stack pushes!)
+// pure C-41 8x2 (4 Cb/Cr words, leaf on hot path)
 gf_c41_8x2_only:
     ld      @(r14, #-108), r6 ; ld @(r14, #-112), r4
     ld      @(r14, #-96), r7 ; ld @(r14, #-100), r3
@@ -1716,7 +1698,7 @@ fgc3s:
     ret:d
     st      r1, @r12
 
-// fused single-load/store Cb word (leaf on hot path = 0 SDRAM stack pushes!): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
+// fused single-load/store Cb word (leaf on hot path): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
 gf_fused_cb_word:
     ld      @(r14, #-132), r11
     mov     r0, r1 ; or r11, r1 ; beq gfcw_ret
@@ -1753,7 +1735,7 @@ gfcb_st:
 gfcw_ret:
     ret
 
-// fused single-load/store Cr word (leaf on hot path = 0 SDRAM stack pushes!): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
+// fused single-load/store Cr word (leaf on hot path): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
 gf_fused_cr_word:
     ld      @(r14, #-132), r11
     mov     r0, r1 ; or r11, r1 ; beq gfcw_ret

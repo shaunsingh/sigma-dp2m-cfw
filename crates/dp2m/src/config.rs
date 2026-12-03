@@ -19,7 +19,7 @@ pub struct Config {
     pub out_dir: Option<PathBuf>,
     pub pack: Option<PathBuf>,
     pub verify: bool,
-    /// `major.minor` shown by the stock updater & "Current version"; must be >= 1.05.
+    /// `major.minor` shown by stock updater & "Current version"; must be >= 1.05
     pub version: String,
     pub films: BTreeMap<String, FilmCfg>,
     pub m5: M5Cfg,
@@ -89,7 +89,7 @@ pub struct M6mCfg {
     pub doom: bool,
     pub peaking_threshold: u32,
     pub zebra_threshold: u8,
-    /// APEX Tv Q16 for Auto(stock), 1/15 .. 1/500.
+    /// APEX Tv Q16 for Auto(stock), 1/15 .. 1/500
     pub min_shutter_q16: [u32; 7],
     pub grids: BTreeMap<String, bool>,
     /// opt-in CLI-only (--boot-trace): never active in default builds
@@ -101,9 +101,9 @@ pub struct M6mCfg {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct SdCfg {
     pub mount: Option<PathBuf>,
-    /// Copy `DP2MVxxx.bin` (stock updater path).
+    /// copy `DP2MVxxx.bin` (stock updater path)
     pub package: bool,
-    /// Copy loose `Firm.bin` / `C78FRM.bin` (debug updater path, no version check).
+    /// copy loose `Firm.bin` / `C78FRM.bin` (debug updater path, no version check)
     pub firm: bool,
     pub c78: bool,
 }
@@ -176,7 +176,7 @@ impl Default for SdCfg {
 }
 
 impl SdLutCfg {
-    /// D2ML header order: grain_amp, grain_profile, halo_gain, halo_tint.
+    /// D2ML header order: grain_amp, grain_profile, halo_gain, halo_tint
     pub fn meta(&self) -> [u8; 4] {
         [self.grain.min(64), self.grain_profile as u8, self.halo, self.halo_tint as u8]
     }
@@ -207,7 +207,7 @@ impl Config {
         self.m6m.grids.get(slug).copied().unwrap_or(true)
     }
 
-    /// `(major, minor)` as parsed by the stock updater (`strtoul` on both halves).
+    /// `(major, minor)` as parsed by stock updater (`strtoul` on both halves)
     pub fn version_pair(&self) -> Result<(u8, u8), String> {
         self.version_pair_min((1, 2))
     }
@@ -284,7 +284,7 @@ impl Config {
     }
 }
 
-/// `dp2m` global: the catalog, so configs can be computed (`(icollect [_ f (ipairs dp2m.films)] ...)`).
+/// `dp2m` global catalog for computed configs (`(icollect [_ f (ipairs dp2m.films)] ...)`)
 fn catalog_table(lua: &Lua) -> mlua::Result<Table> {
     let papers = |list: &[Paper]| {
         lua.create_sequence_from(list.iter().map(|p| lua.create_table_from([("slug", p.slug), ("label", p.label)]).unwrap()))

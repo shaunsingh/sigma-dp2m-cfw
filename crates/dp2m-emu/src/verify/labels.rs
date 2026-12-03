@@ -186,7 +186,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         *g = rng as u8;
     }
     m.wr(bss.0, &garbage);
-    // TASK-18: before labels_boot() runs, label_icon() must refuse to render even if cache retained LABEL_MAGIC
+    // before labels_boot() runs, label_icon() must refuse to render even if cache retained LABEL_MAGIC
     if b.syms.contains_key("labels_boot") {
         let cache = b.sym("cache");
         m.w32(cache, LABEL_MAGIC);
@@ -561,7 +561,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
 
     // No-match values (out-of-range NVRAM and disabled catalog film absent from m_9) leave
-    // menu_sel returning n; clamp strip scroll to n-8 with 8 tiles, no null call, no highlight.
+    // menu_sel returning n; clamp strip scroll to n-8 with 8 tiles, no null call, no highlight
     let disabled_cm = b.catalog.films.iter().map(|f| f.cm).find(|cm| !values.contains(cm));
     for (tag, bad_cm) in [
         ("corrupt NVRAM", 0x63u32),
@@ -618,7 +618,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         );
     }
 
-    // QS slot icon path stays stock on no-match: zero terminator yields icon 0 -> no blit.
+    // QS slot icon path stays stock on no-match: zero terminator yields icon 0 -> no blit
     m.load_nv_defaults();
     m.w16(s.qs_state + 4, 0);
     let slot0_xy = (m.u16(s.qs_state + 0x5C) as u32, m.u16(s.qs_state + 0x5E) as u32);

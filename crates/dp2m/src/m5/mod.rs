@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-pub mod hillclimb;
+pub mod bench;
 pub mod quartz;
 mod verify;
 pub use verify::verify_m5;
@@ -16,7 +16,7 @@ use crate::catalog::{
     PACKED_NEG_FLAT0, PACKED_SD0,
 };
 use crate::config::Config;
-use crate::fp_profiles::fp_profiles;
+use crate::fp::fp_profiles;
 use crate::pack::{
     build_argb_std_lut, build_flat_neg_cmcm, build_flat_neg_lut_argb, build_flat_neg_lut_srgb, build_mcas_struct,
     build_neg_affine_q8, calibrate_lut_dp2m, rint_even, FilmPack,
@@ -66,7 +66,7 @@ pub(crate) fn unpack_lut1d_512(packed: &[u8]) -> [u8; 4096] {
     out
 }
 
-// DP2 Quattro 2.03 in-camera CMCM entry 10 (DP2QV203.BIN file offset 0x4796B0), Q16 rounded to Q10.
+// DP2 Quattro 2.03 CMCM entry 10 (DP2QV203.BIN @ 0x4796B0), Q16 -> Q10
 pub(crate) const DP2Q_TEAL_ORANGE_CMCM_Q10: [i16; 9] = [1092, 59, -127, 257, 392, 375, -17, -43, 1084];
 
 // Q8 color mode effect alpha indexed by raw NVRAM enum: 0=0 (1.0x), 1..5=+1..+5 (1.1x..1.5x), 6..10=-1..-5 (0.85x..0.25x)
@@ -291,13 +291,13 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("hdf_opt_lut", VA_HDF_OPT_LUT, 256),
         ("hdf_levels", VA_HDF_LEVELS, 4),
         ("ipc_unpack_ext", VA_IPC_UNPK_EXT, (VA_SCATTER_BLUR121 - VA_IPC_UNPK_EXT) as usize),
-        ("scatter_helper", VA_SCATTER_BLUR121, (VA_QUARTZ_IMPRINT - VA_SCATTER_BLUR121) as usize),
+        ("scatter", VA_SCATTER_BLUR121, (VA_QUARTZ_IMPRINT - VA_SCATTER_BLUR121) as usize),
         ("quartz_imprint", VA_QUARTZ_IMPRINT, (VA_QUARTZ_LUT - VA_QUARTZ_IMPRINT) as usize),
         ("quartz_lut", VA_QUARTZ_LUT, 1024),
         ("quartz_glyphs", VA_QUARTZ_GLYPHS, quartz::QUARTZ_GLYPH_COUNT * quartz::QUARTZ_GLYPH_W * quartz::QUARTZ_GLYPH_H),
         ("grain_fast", VA_GRAIN_FAST, (VA_GRAIN_FAST_END - VA_GRAIN_FAST) as usize),
         ("scatter_fast", VA_SCATTER_FAST, (VA_SCATTER_FAST_END - VA_SCATTER_FAST) as usize),
-        ("ycc_engine", VA_YCC_SUB, (VA_YCC_END - VA_YCC_SUB) as usize),
+        ("ycc", VA_YCC_SUB, (VA_YCC_END - VA_YCC_SUB) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -327,7 +327,7 @@ fn check_stock_instructions(buf: &[u8]) -> Result<(), String> {
 
 fn scale_meta(mut meta: [u8; 4], cfg: &Config) -> [u8; 4] {
     let (g, h) = (cfg.m5.grain_scale, cfg.m5.halo_scale);
-    // Unconditional: grain_amp > 64 breaks the engine's per-lane grain bias (1024 - 15 * scale >= 0).
+    // grain_amp > 64 underflows per-lane grain bias (1024 - 15 * scale >= 0)
     meta[0] = rint_even((meta[0] as f64) * g).clamp(0.0, 64.0) as u8;
     if (h - 1.0).abs() > 1e-9 {
         meta[2] = rint_even((meta[2] as f64) * h).clamp(0.0, 255.0) as u8;
@@ -412,16 +412,16 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     ]);
     let crop = assemble_sections(&asm_dir.join("hook_crop.fr80"), &crop_vas, &empty)
         .map_err(|e| format!("hook_crop.fr80: {}", e))?;
-    let ycc_code = assemble_file(&asm_dir.join("ycc_engine.fr80"), VA_YCC_SUB, &empty)
-        .map_err(|e| format!("ycc_engine.fr80: {}", e))?;
-    let drv_code = assemble_file(&asm_dir.join("spatial_driver.fr80"), VA_SPATIAL_DRV, &empty)
-        .map_err(|e| format!("spatial_driver.fr80: {}", e))?;
+    let ycc_code = assemble_file(&asm_dir.join("ycc.fr80"), VA_YCC_SUB, &empty)
+        .map_err(|e| format!("ycc.fr80: {}", e))?;
+    let drv_code = assemble_file(&asm_dir.join("spatial.fr80"), VA_SPATIAL_DRV, &empty)
+        .map_err(|e| format!("spatial.fr80: {}", e))?;
     let neg_vas = HashMap::from([
         ("neg_meta".into(), VA_NEG_META_SUB),
         ("neg_inv".into(), VA_NEG_INV_SUB),
     ]);
-    let neg = assemble_sections(&asm_dir.join("neg_helper.fr80"), &neg_vas, &empty)
-        .map_err(|e| format!("neg_helper.fr80: {}", e))?;
+    let neg = assemble_sections(&asm_dir.join("neg.fr80"), &neg_vas, &empty)
+        .map_err(|e| format!("neg.fr80: {}", e))?;
     let str_vas = HashMap::from([
         ("str_cs_set".into(), VA_STR_CS_SET),
         ("str_blend_cmcm".into(), VA_STR_BLEND_CMCM),
@@ -433,8 +433,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("str_sepia_scale".into(), VA_STR_SEPIA_SCALE),
         ("str_fp_spatial".into(), VA_STR_FP_SPATIAL),
     ]);
-    let str_code = assemble_sections(&asm_dir.join("strength_helper.fr80"), &str_vas, &empty)
-        .map_err(|e| format!("strength_helper.fr80: {}", e))?;
+    let str_code = assemble_sections(&asm_dir.join("strength.fr80"), &str_vas, &empty)
+        .map_err(|e| format!("strength.fr80: {}", e))?;
     let scatter_vas = HashMap::from([
         ("blur_121".into(), VA_SCATTER_BLUR121),
         ("blur_5tap_sym".into(), VA_SCATTER_BLUR5SYM),
@@ -442,10 +442,10 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("scatter_fast".into(), VA_SCATTER_FAST),
         ("grain_fast".into(), VA_GRAIN_FAST),
     ]);
-    let scatter_code = assemble_sections(&asm_dir.join("scatter_helper.fr80"), &scatter_vas, &empty)
-        .map_err(|e| format!("scatter_helper.fr80: {}", e))?;
-    let quartz_code = assemble_file(&asm_dir.join("quartz_date.fr80"), VA_QUARTZ_IMPRINT, &empty)
-        .map_err(|e| format!("quartz_date.fr80: {}", e))?;
+    let scatter_code = assemble_sections(&asm_dir.join("scatter.fr80"), &scatter_vas, &empty)
+        .map_err(|e| format!("scatter.fr80: {}", e))?;
+    let quartz_code = assemble_file(&asm_dir.join("quartz.fr80"), VA_QUARTZ_IMPRINT, &empty)
+        .map_err(|e| format!("quartz.fr80: {}", e))?;
 
     let placements: &[(&str, u32, u32, &[u8])] = &[
         ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, &mat_code),
@@ -454,30 +454,30 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, misc.get("cs_set").ok_or("hook_ipc_exif.fr80: missing cs_set section")?),
         ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, misc.get("cs_exf").ok_or("hook_ipc_exif.fr80: missing cs_exf section")?),
         ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
-        ("ycc_engine", VA_YCC_SUB, VA_YCC_END, &ycc_code),
-        ("spatial_driver", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, &drv_code),
+        ("ycc", VA_YCC_SUB, VA_YCC_END, &ycc_code),
+        ("spatial", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, &drv_code),
         ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, crop.get("crop_lookup").ok_or("hook_crop.fr80: missing crop_lookup section")?),
         ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, crop.get("crop_enc").ok_or("hook_crop.fr80: missing crop_enc section")?),
         ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, crop.get("crop_prev").ok_or("hook_crop.fr80: missing crop_prev section")?),
         ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, misc.get("exif_cs").ok_or("hook_ipc_exif.fr80: missing exif_cs section")?),
-        ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, neg.get("neg_meta").ok_or("neg_helper.fr80: missing neg_meta section")?),
-        ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, neg.get("neg_inv").ok_or("neg_helper.fr80: missing neg_inv section")?),
-        ("str_cs_set", VA_STR_CS_SET, VA_STR_BLEND_CMCM, str_code.get("str_cs_set").ok_or("strength_helper.fr80: missing str_cs_set")?),
-        ("str_blend_cmcm", VA_STR_BLEND_CMCM, VA_STR_BLEND_MONO, str_code.get("str_blend_cmcm").ok_or("strength_helper.fr80: missing str_blend_cmcm")?),
-        ("str_blend_mono", VA_STR_BLEND_MONO, VA_STR_BLEND_LUT1D, str_code.get("str_blend_mono").ok_or("strength_helper.fr80: missing str_blend_mono")?),
-        ("str_blend_lut1d", VA_STR_BLEND_LUT1D, VA_STR_BLEND_MCAS, str_code.get("str_blend_lut1d").ok_or("strength_helper.fr80: missing str_blend_lut1d")?),
-        ("str_blend_mcas", VA_STR_BLEND_MCAS, VA_STR_SAK_EXPAND, str_code.get("str_blend_mcas").ok_or("strength_helper.fr80: missing str_blend_mcas")?),
-        ("str_sak_expand", VA_STR_SAK_EXPAND, VA_STR_BLEND_TONER, str_code.get("str_sak_expand").ok_or("strength_helper.fr80: missing str_sak_expand")?),
-        ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, str_code.get("str_blend_toner").ok_or("strength_helper.fr80: missing str_blend_toner")?),
-        ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, str_code.get("str_sepia_scale").ok_or("strength_helper.fr80: missing str_sepia_scale")?),
-        ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, str_code.get("str_fp_spatial").ok_or("strength_helper.fr80: missing str_fp_spatial")?),
+        ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, neg.get("neg_meta").ok_or("neg.fr80: missing neg_meta section")?),
+        ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, neg.get("neg_inv").ok_or("neg.fr80: missing neg_inv section")?),
+        ("str_cs_set", VA_STR_CS_SET, VA_STR_BLEND_CMCM, str_code.get("str_cs_set").ok_or("strength.fr80: missing str_cs_set")?),
+        ("str_blend_cmcm", VA_STR_BLEND_CMCM, VA_STR_BLEND_MONO, str_code.get("str_blend_cmcm").ok_or("strength.fr80: missing str_blend_cmcm")?),
+        ("str_blend_mono", VA_STR_BLEND_MONO, VA_STR_BLEND_LUT1D, str_code.get("str_blend_mono").ok_or("strength.fr80: missing str_blend_mono")?),
+        ("str_blend_lut1d", VA_STR_BLEND_LUT1D, VA_STR_BLEND_MCAS, str_code.get("str_blend_lut1d").ok_or("strength.fr80: missing str_blend_lut1d")?),
+        ("str_blend_mcas", VA_STR_BLEND_MCAS, VA_STR_SAK_EXPAND, str_code.get("str_blend_mcas").ok_or("strength.fr80: missing str_blend_mcas")?),
+        ("str_sak_expand", VA_STR_SAK_EXPAND, VA_STR_BLEND_TONER, str_code.get("str_sak_expand").ok_or("strength.fr80: missing str_sak_expand")?),
+        ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, str_code.get("str_blend_toner").ok_or("strength.fr80: missing str_blend_toner")?),
+        ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, str_code.get("str_sepia_scale").ok_or("strength.fr80: missing str_sepia_scale")?),
+        ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, str_code.get("str_fp_spatial").ok_or("strength.fr80: missing str_fp_spatial")?),
         ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, misc.get("ipc_unpack_ext").ok_or("hook_ipc_exif.fr80: missing ipc_unpack_ext")?),
-        ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, scatter_code.get("blur_121").ok_or("scatter_helper.fr80: missing blur_121")?),
-        ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, scatter_code.get("blur_5tap_sym").ok_or("scatter_helper.fr80: missing blur_5tap_sym")?),
-        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, scatter_code.get("hdf_pyr").ok_or("scatter_helper.fr80: missing hdf_pyr")?),
+        ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, scatter_code.get("blur_121").ok_or("scatter.fr80: missing blur_121")?),
+        ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, scatter_code.get("blur_5tap_sym").ok_or("scatter.fr80: missing blur_5tap_sym")?),
+        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, scatter_code.get("hdf_pyr").ok_or("scatter.fr80: missing hdf_pyr")?),
         ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, &quartz_code),
-        ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, scatter_code.get("grain_fast").ok_or("scatter_helper.fr80: missing grain_fast")?),
-        ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, scatter_code.get("scatter_fast").ok_or("scatter_helper.fr80: missing scatter_fast")?),
+        ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, scatter_code.get("grain_fast").ok_or("scatter.fr80: missing grain_fast")?),
+        ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, scatter_code.get("scatter_fast").ok_or("scatter.fr80: missing scatter_fast")?),
     ];
     for &(name, va, limit, code) in placements {
         if va < VA_BANK_A_START || limit > VA_NOR_END {
@@ -490,7 +490,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc_engine={}B, spatial_driver={}B, neg_helper={}B, str_helper={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc={}B, spatial={}B, neg={}B, strength={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),

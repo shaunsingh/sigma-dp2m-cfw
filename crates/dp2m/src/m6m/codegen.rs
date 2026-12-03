@@ -13,7 +13,7 @@ use crate::catalog::{
     PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
 };
 use crate::config::Config;
-use crate::fp_profiles::fp_profiles;
+use crate::fp::fp_profiles;
 use crate::pack::{
     build_flat_neg_cmcm, build_flat_neg_lut_srgb, bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots, pack_lv_mcas_q7,
     FilmPack,
@@ -44,7 +44,7 @@ const ICON_LABEL_MODE: u32 = 0x1000;
 const ICON_LABEL_WIDGET: u32 = 0x1400;
 const ICON_LABEL_QS: u32 = 0x1800;
 
-// Stock ISO 50 row metadata: unused row id 0x157 (outside 0xA004B650's 0x159..0x16B loop) + stock ISO 50 icons
+// stock ISO 50 row metadata: unused row id 0x157 (outside 0xA004B650's 0x159..0x16B loop) + stock ISO 50 icons
 const ISO50_ROW_ID: u32 = 0x0157;
 const ISO50_ICON_W1: u32 = 0x0100_012B; // enabled | 110x70 QS "ISO 50"
 const ISO50_ICON_W2: u32 = 0x0070_0175; // 89x24 OSD "ISO 50" << 16 | 54x42 strip/menu "ISO 50"
@@ -764,7 +764,7 @@ fn nv_set(nv: &str) -> &'static str {
     }
 }
 
-/// `[packed base, paper class, (off_base << 4) | auto_paper, mono]` per film.
+/// `[packed base, paper class, (off_base << 4) | auto_paper, mono]` per film
 fn film_infos(pack: &FilmPack, cfg: &Config) -> Vec<[u8; 4]> {
     FILMS
         .iter()

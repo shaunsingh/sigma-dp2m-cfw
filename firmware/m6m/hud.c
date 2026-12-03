@@ -422,7 +422,7 @@ static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
     uint32_t on = color[pcol];
     uint32_t sens = REG8(NV_PEAKSENS);
     if (sens > 3u) sens = 0u;
-    if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* Auto: High during 4x/8x MF Magnify, Med at 1x */
+    if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* auto: high in 4x/8x MF magnify, med at 1x */
     uint32_t thresh = sens == 1u ? 24u : sens == 2u ? 72u : PEAKING_THRESH;
     return draw_peaking_arm(Y, on | on << 16, thresh);
 }

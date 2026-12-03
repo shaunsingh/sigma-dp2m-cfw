@@ -1,5 +1,5 @@
-//! Emulated cost of M6M live-view overlays, labels and screens.
-//! `cargo test --release --offline -p dp2m m6m_bench -- --ignored --nocapture` (needs `dp2m build` first).
+//! emulated cost of M6M live-view overlays, labels and screens
+//! `cargo test --release --offline -p dp2m m6m_bench -- --ignored --nocapture` (needs `dp2m build` first)
 
 use std::path::PathBuf;
 use std::time::Instant;

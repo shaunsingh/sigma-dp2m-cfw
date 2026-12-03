@@ -14,7 +14,7 @@
     ld      @(r13, r12), \dst
 .endm
 
-// full 4x2 anisotropic 0.5-cell coherence: ALL 7 other Y in [Y00-7,Y00+8] + ALL 3 Cb/Cr in [C00-15,C00+16]
+// 4x2 anisotropic 0.5-cell coherence: 7 other Y in [Y00-7,Y00+8] + 3 Cb/Cr in [C00-15,C00+16]
 // leaves r0=Y0, r4=Y_mid, r6=Cb_mid, r7=Cb0(u16), r3=Cr_mid, r12=Cr0(u16); preserves r8..r11
 .macro check_4x2_coherence edge_lbl
     ld      @(r14, #-64), r13
@@ -319,7 +319,7 @@ pf_skip:
     cmp     r1, r0 ; blt.far pf_row_loop
     bra     fast_path_ret
 
-    // path S: pure scatter (halo/HDF=1, aligned=1, no lut3d/toner/fill/grain) -> smooth 8-bit 4x2 Bank A fast path
+    // path S: pure scatter (halo/HDF=1, aligned=1, no lut3d/toner/fill/grain) -> scatter_fast
 chk_path_scatter:
     ldi:8   #0x48, r2 ; cmp r2, r1 ; bne chk_path_grain
     ld      @(r14, #-4), r4
@@ -394,7 +394,7 @@ gys1:
 
     // path B: general (toner / fill / halo / grain)
 gen_entry:
-    // precompute SCRATCH_C41_WORK[0..16] when grain & color_dye active (SCRATCH_GRAIN_SCALE pre-scaled in spatial_driver)
+    // precompute SCRATCH_C41_WORK[0..16] when grain & color_dye active (SCRATCH_GRAIN_SCALE pre-scaled in spatial)
     ld      @(r14, #-72), r0 ; ldi:8 #48, r1 ; and r1, r0 ; cmp r1, r0 ; bne g_pre_done
     ldi:32  #SCRATCH_C41_WORK, r5
     ld      @(r14, #-160), r4
@@ -474,13 +474,13 @@ col_loop:
 t_no_fill:
     cmp     #0, r7 ; beq grids_no_halo
     ldub    @(r13, r7), r6 ; add #1, r13 ; ldub @(r13, r7), r1
-    // zero-halo tile early-out (skips multiply + HDF chroma interpolation on dark tiles!)
+    // zero-halo tile early-out (skips multiply + HDF chroma interp on dark tiles)
     mov     r6, r0 ; or r1, r0 ; cmp #2, r0 ; blt t_zero_halo
     cmp     r6, r1 ; beq t_flat_halo
     sub     r6, r1 ; mulh r2, r1 ; mov MDL, r1 ; asr #8, r1 ; add r1, r6
 t_flat_halo:
     st      r6, @(r14, #-136)
-    // load flags once into r5; HDF (b7=0x80) interpolates Cb/Cr and limits fast tile to h<127; halation allows h<170 (0.75*h<=127)!
+    // HDF (b7=0x80) interpolates Cb/Cr and limits fast tile to h<127; halation allows h<170 (0.75*h<=127)
     ld      @(r14, #-72), r5 ; ldi:8 #0x80, r1 ; and r5, r1 ; beq t_halo_chk
     add2    #-1, r13 ; ldi:8 #128, r3
     ldi:20  #SCRATCH_HDF_CB_1D, r7
@@ -675,7 +675,7 @@ ftg_luma_done:
     bra     ftg_done
 
 ftg_c41:
-    // 1-mul SWAR 4-byte independent C-41 chroma via precomputed Work-SRAM SCRATCH_C41_WORK (0 extra muls!)
+    // 1-mul SWAR 4-byte independent C-41 chroma via Work-SRAM SCRATCH_C41_WORK
     mov     r11, r7 ; add #2, r7 ; lsr #2, r7
     cmp     #2, r7 ; blt ftg_c41_none
     mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
@@ -722,7 +722,7 @@ ftg_c41_ch:
     ld      @(r14, #-160), r5 ; mul r5, r12 ; mov MDL, r12
     bra     ftgc_sub
 ftgc_zero_d:
-    ld      @(r14, #-168), r12                 // 0x20202020 (0 muls when dC == 0!)
+    ld      @(r14, #-168), r12                 // 0x20202020
 ftgc_sub:
     mov     r1, r5 ; sub r12, r5
     mov     r5, r13 ; lsl #1, r13 ; and r5, r13
@@ -759,7 +759,7 @@ swar_word_sub:
     ret
 
 // in: r4=Y, r6=Cb, r7=Cr (or r1=0x01YYCbCr at sak_probe)
-// out: Z=1 (HIT) -> r2=packed val; Z=0 (MISS) -> r2=slot_ptr (in Work SRAM, 0 SDRAM!); clobbers ONLY r2,r13
+// out: Z=1 (hit) -> r2=packed val; Z=0 (miss) -> r2=Work-SRAM slot_ptr; clobbers r2,r13
 sak_probe_r467:
     ldi:20  #0x100, r1 ; or r4, r1 ; lsl #8, r1 ; or r6, r1 ; lsl #8, r1 ; or r7, r1
 sak_probe:
@@ -771,7 +771,7 @@ sp_miss:
     ret
 
 // in: r4=Y, r6=Cb, r7=Cr, r2=tagged Work-SRAM cache slot; preserves r8,r9,r10
-// reads 11,016 B vertices from on-chip stage[4] Work SRAM SCRATCH_SAK_VERTS_SRAM (0 SDRAM reads!)
+// reads 11,016 B vertices from stage[4] Work SRAM SCRATCH_SAK_VERTS_SRAM
 // out: r6[31:16]=dY (i16), r6[15:0]=dCb (i16), r0=dCr (i32), r2=packed val
 sak_eval_slot:
     st      r2, @(r14, #-148)
@@ -841,7 +841,7 @@ sak_dot:
     mov     r0, r6 ; asr2 #22, r6 ; lsl2 #16, r6
     extuh   r0 ; lsr #6, r0 ; ldi:8 #64, r1 ; sub r1, r0 ; extuh r0 ; or r0, r6
 
-    // Cr channel (0..255 x 0..32): 16x16 muluh (3 cycles vs 5 cycles mul -> saves 8 cycles/eval!)
+    // Cr channel (0..255 x 0..32): 16x16 muluh (3 cycles vs 5-cycle mul)
     add     #4, r13
     ldi:32  #32 - 4096, r0
     ld      @(r13, r3), r1 ; muluh r12, r1 ; mov MDL, r1 ; add r1, r0
@@ -868,7 +868,7 @@ tile_halo_no3d:
     lsr     #8, r1 ; extub r1 ; sub r1, r3 ; or r3, r2
     lsr     #5, r2 ; bne slow_no_coh_go
     st      r11, @(r14, #-12)
-    // inline Halation deltas when non-HDF (zero call/pack/table overhead!)
+    // inline halation deltas when non-HDF
     ldi:8   #0x80, r0 ; and r5, r0 ; bne thn_hdf
     ldi:8   #255, r2 ; sub r4, r2
     mul     r2, r6 ; mov MDL, r6 ; lsr #9, r6 // dY (0..127)
@@ -881,7 +881,7 @@ tile_halo_no3d:
 thn_go:
     ldi:8   #16, r1 ; and r5, r1 ; beq thn_nograin
     st      r0, @(r14, #-52) ; st r2, @(r14, #-48) ; st r6, @(r14, #-44)
-    // compute SWAR r4 = (32 - dY) * 0x01010101 and jump directly into ftg_scale_lk with clamped Y00!
+    // compute SWAR r4 = (32 - dY) * 0x01010101 and jump to ftg_scale_lk with clamped Y00
     ldi:20  #SCRATCH_CLAMP_CENTER, r3 ; mov r4, r13 ; add r6, r13 ; ldub @(r13, r3), r0 ; mov r0, r13
     ldi:8   #32, r4 ; sub r6, r4
     mov     r4, r1 ; add2 #-1, r1 ; ldi:8 #64, r0 ; cmp r0, r1 ; bhs thn_g_slow
@@ -918,7 +918,7 @@ pair_loop:
 pl_3d:
     call.far sak_probe_r467 ; bne pl_miss
 pl_apply_val:
-    // r2 = (dCr<<24)|((dY&0xFF)<<16)|(dCb&0xFFFF), r4=Y0, r5[7:0]=Y1, r6=Cb, r7=Cr, r11 LIVE!
+    // r2 = (dCr<<24)|((dY&0xFF)<<16)|(dCb&0xFFFF), r4=Y0, r5[7:0]=Y1, r6=Cb, r7=Cr, r11 live
     mov     r2, r0 ; asr2 #24, r0 ; add r0, r7
     mov     r2, r0 ; extsh r0 ; add r0, r6
     lsl     #8, r2 ; asr2 #24, r2
@@ -1177,7 +1177,7 @@ ah_pack:
     mov     r7, r0
     ret
 
-// in: r6[31:16]=dY, r6[15:0]=dCb, r0=dCr; updates 4x2 tile at r8/r9/r10 & advances them (leaf on fast path = 0 SDRAM pushes!)
+// in: r6[31:16]=dY, r6[15:0]=dCb, r0=dCr; updates 4x2 tile at r8/r9/r10 & advances (leaf on fast path)
 apply_4x2_regs:
     mov     r0, r7
     mov     r6, r5 ; extsh r5
@@ -1192,7 +1192,7 @@ a4_skip_y:
     add     #4, r8
     bra     ac4_body
 
-// in: r5=dCb, r7=dCr; updates 4x2 Cb/Cr at r9/r10 & advances them (leaf on fast path = 0 SDRAM stack pushes!)
+// in: r5=dCb, r7=dCr; updates 4x2 Cb/Cr at r9/r10 & advances (leaf on fast path)
 apply_chroma_4x2:
     ld      @(r14, #-164), r3      // 0x80808080
 ac4_body:
@@ -1323,7 +1323,7 @@ ed_clamp_2px:
 ec2_ret:
     ret
 
-// path T body: 8px (4-pair) 32-bit widened Cb/Cr B&W toner with coherent SWAR fast path (0 NOR/pair!)
+// path T body: 8px (4-pair) 32-bit widened Cb/Cr B&W toner with coherent SWAR fast path
 path_toner_go:
     ld      @(r14, #-80), r4
     ldi:20  #SCRATCH_CLAMP_CENTER, r3
@@ -1349,7 +1349,7 @@ tcol_loop4:
     lsr     #8, r0 ; extub r0 ; lsl #1, r0 ; mov r0, r13 ; lduh @(r13, r4), r9
     mov     r2, r13 ; lsr2 #24, r13 ; lsl #1, r13 ; lduh @(r13, r4), r10
     lsr     #8, r2 ; extub r2 ; lsl #1, r2 ; mov r2, r13 ; lduh @(r13, r4), r11
-    // coherent fast path: if all 4 toner entries match (t0==t1==t2==t3), SWAR 4B Cb + 4B Cr (0 clamp-LUT reads!)
+    // coherent fast path: if all 4 toner entries match, SWAR 4B Cb + 4B Cr
     mov     r1, r2 ; eor r9, r2 ; mov r1, r0 ; eor r10, r0 ; or r0, r2
     mov     r1, r0 ; eor r11, r0 ; or r0, r2 ; bne t4_mixed
     cmp     #0, r1 ; beq t4_next

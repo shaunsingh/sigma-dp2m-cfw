@@ -118,7 +118,7 @@ fn full_dual_cpu_camera_flow() {
     assert_ne!(px(292, 193), 0, "stock center AF bracket at (292, 193) must remain intact");
     cam.set_color_mode(23);
 
-    // 6. Full Dual-CPU Shutter Capture (M6M ipc_pack + mn_film -> M5Slave FR80 spatial_driver + ycc_engine)
+    // 6. full dual-CPU shutter capture (M6M ipc_pack + mn_film -> M5Slave FR80 spatial + ycc)
     let insns = cam.press(Key::Shutter);
     assert!(insns > 500_000, "expected real FR80 pyramid + YCC engine execution, got {insns}");
     assert!(cam.in_playback());
@@ -1653,7 +1653,7 @@ fn lv_perf_qs_dial_visual_equivalence_and_hud_sparse_clear() {
     let pkg = pkg_bytes();
     let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
 
-    // 1. QS dial turns (Rank 2): rapid multi-detent dial turns must produce byte-for-byte
+    // 1. QS dial turns: rapid multi-detent dial turns must produce byte-for-byte
     //    identical 640x480 OSD output to a fresh overview -> single dial turn landing on the same value
     cam.press(Key::Qs);
     cam.press(Key::Qs); // QS2 (Down = Color Mode)
@@ -1698,7 +1698,7 @@ fn lv_perf_qs_dial_visual_equivalence_and_hud_sparse_clear() {
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
 
-    // 2. Sparse row-band HUD clearing (Rank 3): moving & vanishing highlights/edges leave 0 ghost pixels
+    // 2. sparse row-band HUD clearing: moving & vanishing highlights/edges leave 0 ghost pixels
     let make_scene = |row_range: Option<std::ops::Range<usize>>, col_range: std::ops::Range<usize>, val: u8| {
         let mut rgba = vec![80u8; LCD_W * 424 * 4];
         for y in 0..424usize {

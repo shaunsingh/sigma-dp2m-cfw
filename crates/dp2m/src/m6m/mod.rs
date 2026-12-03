@@ -20,7 +20,7 @@ pub const C78_LEN: usize = 0x0082_0000;
 const S3_IN_C78: usize = 0x0002_0000;
 const VA_BASE: u32 = 0xA000_0000;
 
-/// S3 image (`C7xFRM.bin[0x20000..]`) addressed by VA.
+/// S3 image (`C7xFRM.bin[0x20000..]`) addressed by VA
 pub type S3 = [u8];
 
 const UPDATER_BANNER_ORIG: &[(&[u8], &[u8])] = &[
@@ -62,7 +62,7 @@ fn thumb_bl(src: u32, dst: u32) -> Result<[u8; 4], String> {
     Ok((0xF000_F800 | (((d >> 12) as u32 & 0x7FF) << 16) | ((d >> 1) as u32 & 0x7FF)).to_be_bytes())
 }
 
-/// Callee of a Thumb BL/BLX pair (BLX targets are word aligned ARM).
+/// callee of a Thumb BL/BLX pair (BLX targets are word-aligned ARM)
 fn thumb_call_target(src: u32, w: u32) -> Option<u32> {
     let (hi, lo) = (w >> 16, w & 0xFFFF);
     if hi & 0xF800 != 0xF000 || !matches!(lo & 0xF800, 0xF800 | 0xE800) {

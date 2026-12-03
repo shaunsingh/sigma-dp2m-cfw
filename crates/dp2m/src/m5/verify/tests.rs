@@ -73,7 +73,7 @@ fn effect_alpha_and_sak_strength_cache_invariants() {
 #[test]
 fn pack_swar_signed_deltas() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let (_, labels) = fr80::assemble_file_labels(&root.join("firmware/m5/ycc_engine.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap();
+    let (_, labels) = fr80::assemble_file_labels(&root.join("firmware/m5/ycc.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap();
     let entry = labels.iter().find(|(_, name)| name == "pack_swar").unwrap().0;
     for delta in -127i32..=127 {
         let mut e = Emulator::new(&FIRM, DELTA);
@@ -186,12 +186,12 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
 fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
     let img = Ycc { w: 64, h: 32, p: [vec![128; 64 * 32], vec![128; 32 * 32], vec![128; 32 * 32]] };
 
-    // Valid baseline at max documented grain_amp = 64.
+    // baseline at max grain_amp = 64
     let mut sd_max = vec![0u8; D2ML_LEN];
     sd_max[..16].copy_from_slice(b"D2ML\x01\x40\x00\x00\x00maxamp\0");
     let baseline = run_driver(&FIRM, 191, (3 << 2) | 1, &img, Some(&sd_max), true).unwrap();
 
-    // Out-of-range grain_amp (70 crosses 1024 - 15*scale < 0; 255 is max u8) must clamp to 64 at load time.
+    // out-of-range grain_amp (70 crosses 1024 - 15*scale < 0; 255) clamps to 64 on load
     for bad_amp in [70u8, 255u8] {
         let mut sd_bad = sd_max.clone();
         sd_bad[5] = bad_amp;
@@ -201,7 +201,7 @@ fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
         assert_eq!(shot.out.as_ref().unwrap().p, baseline.out.as_ref().unwrap().p, "grain_amp={bad_amp} output diverged from clamped 64");
     }
 
-    // Invalid grain_profile (> 2) must reject the SD header without leaving ctx+48 (grain_amp) clobbered.
+    // invalid grain_profile (> 2) rejects SD header without clobbering ctx+48 (grain_amp)
     let mut sd_bad_prof = sd_max.clone();
     sd_bad_prof[5] = 55;
     sd_bad_prof[6] = 9;
@@ -214,7 +214,7 @@ fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
 #[test]
 fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
     let sample = Ycc::synth(64, 32);
-    // Exercise all four ycc_engine dispatch paths: Path A (3D), Path T (B&W toner), Path F (fill), Path B (general).
+    // exercise all four ycc dispatch paths: Path A (3D), Path T (B&W toner), Path F (fill), Path B (general)
     let cases = [
         ("path_a_3d", COLOR_TEST_MODE, (1 << 2) | 1),
         ("path_t_toner", BW_TEST_MODE, 1),
@@ -227,7 +227,7 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
             let sentinel = Ycc { w: 16, h: 8, p: [vec![0x5A; 16 * 8], vec![0x6B; 8 * 8], vec![0x7C; 8 * 8]] };
             let (mut e, planes, si) = emu_job(&FIRM, &sentinel);
             e.sdram[si].data.copy_from_slice(&call.scratch);
-            // Set V=true on entry to verify entry guard does not rely on stale V after `and`.
+            // set V=true on entry so entry guard cannot rely on stale V after `and`
             e.flags = (false, false, true, false);
             let hdr = [IMG_VA[0], IMG_VA[1], IMG_VA[2], w, h, 16, 8];
             for (i, v) in hdr.into_iter().chain(call.ctx[7..].iter().copied()).enumerate() {
@@ -253,7 +253,7 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
 fn ycc_bench() {
     let refs = std::env::var_os("DP2M_REF_ASM").map(|d| {
         let mut r = FIRM.clone();
-        for (f, va) in [("ycc_engine.fr80", VA_YCC_SUB), ("spatial_driver.fr80", VA_SPATIAL_DRV)] {
+        for (f, va) in [("ycc.fr80", VA_YCC_SUB), ("spatial.fr80", VA_SPATIAL_DRV)] {
             let code = assemble_file(&Path::new(&d).join(f), va, &HashMap::new()).unwrap();
             r[va_off(va)..][..code.len()].copy_from_slice(&code);
         }
@@ -262,7 +262,7 @@ fn ycc_bench() {
     let prof = std::env::var_os("DP2M_PROF").is_some();
     let exact = std::env::var_os("DP2M_REF_EXACT").is_some();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut labels = fr80::assemble_file_labels(&root.join("firmware/m5/ycc_engine.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap().1;
+    let mut labels = fr80::assemble_file_labels(&root.join("firmware/m5/ycc.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap().1;
     labels.insert(0, (VA_YCC_SUB, "<entry>".into()));
     let groups = [("color", COLOR_TEST_MODE, 0), ("color fill=1", COLOR_TEST_MODE, 1), ("color fill=2", COLOR_TEST_MODE, 2), ("color fill=3", COLOR_TEST_MODE, 3), ("B&W toner", BW_TEST_MODE, 0), ("B&W fill=2", BW_TEST_MODE, 2)];
     let mut sizes = vec![("mixed".to_string(), Ycc::synth(256, 128), Ycc::synth(256, 128)), ("strip".to_string(), Ycc::synth(FULL_W, 8), Ycc::synth(FULL_W, FULL_H))];
@@ -371,7 +371,7 @@ fn ycc_bench() {
         }
     }
 }
-// Deterministic SplitMix64 PRNG for reproducible property-based / randomized invariant suites
+// deterministic splitmix64 PRNG for randomized invariant tests
 struct Rng(u64);
 impl Rng {
     fn new(seed: u64) -> Self { Self(seed) }
@@ -396,10 +396,10 @@ fn prop_color_effect_invariants() {
     let ui_order = [10usize, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5];
     let mut rng = Rng::new(0xD200_2101_CAFE_BABEu64);
 
-    // Stock CCMatrix (Q7 signed 12-bit)
+    // stock CCMatrix (Q7 signed 12-bit)
     let cc_real: [i32; 9] = [210, -70, -12, -32, 184, -24, -10, -56, 194];
 
-    // Helper: run hook_matrix in FR80 for (cm, strength)
+    // run hook_matrix in FR80 for (cm, strength)
     let run_matrix = |cm: u32, strength: u32| -> Option<[i32; 9]> {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -427,7 +427,7 @@ fn prop_color_effect_invariants() {
         *got.borrow()
     };
 
-    // Helper: run hook_lutsel in FR80 for (cm, cs, strength), returning 4096-byte LUT
+    // run hook_lutsel in FR80 for (cm, cs, strength) -> 4096-byte LUT
     let run_lut1d = |cm: u32, cs: u32, strength: u32| -> Vec<u8> {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -445,7 +445,7 @@ fn prop_color_effect_invariants() {
         (0..4096u32).map(|i| e.r8(ptr + i)).collect()
     };
 
-    // Helper: run hook_mcas in FR80 for (cm, cs, strength), returning 12x9 Q10 i16 sector weights
+    // run hook_mcas in FR80 for (cm, cs, strength) -> 12x9 Q10 i16 sector weights
     let run_mcas = |cm: u32, cs: u32, strength: u32| -> Option<[i16; 108]> {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -517,11 +517,11 @@ fn prop_color_effect_invariants() {
             let mut prev_dist = 0u64;
             for &s in &ui_order {
                 let lut = run_lut1d(cm, cs, s as u32);
-                // Exact identity at strength 0
+                // identity at strength 0
                 if s == 0 {
                     assert_eq!(lut, lut_zero);
                 }
-                // Monotone non-decreasing across all 4096 entries
+                // monotone non-decreasing across all 4096 entries
                 for i in 0..4095 {
                     assert!(
                         lut[i] <= lut[i + 1],
@@ -530,7 +530,7 @@ fn prop_color_effect_invariants() {
                         lut[i + 1]
                     );
                 }
-                // DuoTone +1..+5 keeps luma curve identical to 0
+                // duotone +1..+5 keeps luma curve identical to 0
                 if is_duotone && (1..=5).contains(&s) {
                     assert_eq!(lut, lut_zero, "duotone cm={cm} cs={cs} s={s} must keep luma curve at 1.0x");
                 }
@@ -626,7 +626,7 @@ fn prop_raw_negative_and_flat_scan_invariants() {
         }
     }
 
-    // Helper: run VA_NEG_INV_SUB in FR80 on a YCbCr frame (r5 = packed_cm: 215 B&W, 199 C-41)
+    // run VA_NEG_INV_SUB in FR80 on a YCbCr frame (r5 = packed_cm: 215 B&W, 199 C-41)
     let run_neg_inv = |img: &Ycc, is_bw: bool| -> Ycc {
         let (mut e, planes, _) = emu_job(s2, img);
         e.w32(EMU_CTX, IMG_VA[0]);
@@ -814,7 +814,7 @@ fn prop_m5_nor_and_bank_b_invariants_all_models() {
         let s2_off = model.s2_off();
         let stock_s2 = &fw[s2_off..s2_off + S2_LEN];
 
-        // Stock Bank A must be strictly zero-filled
+        // stock Bank A must be zero-filled
         assert!(
             stock_s2[va_off(VA_BANK_A_START)..va_off(VA_NOR_END)].iter().all(|&b| b == 0),
             "{name}: stock Bank A not zero"
@@ -856,7 +856,7 @@ fn m5_stock_updater_flash_pass_all_models() {
         let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
         let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
             .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
-        let stats = crate::m5::hillclimb::verify_m5_post_stock_updater(&built, stock_s2)
+        let stats = crate::m5::bench::verify_m5_post_stock_updater(&built, stock_s2)
             .unwrap_or_else(|e| panic!("{name}: post-stock-updater M5 verify failed: {e}"));
         assert_eq!(stats.bank_b_diff_bytes, 0, "{name}: Bank B must have 0 modified bytes");
         assert_eq!(stats.updater_keep_diff_bytes, 0, "{name}: updater-preserved region must be untouched");
@@ -872,7 +872,7 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
     let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
     let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
 
-    let lut_err = crate::m5::hillclimb::measure_lut1d_packing_error(stock_s2, &pack);
+    let lut_err = crate::m5::bench::measure_lut1d_packing_error(stock_s2, &pack);
     assert!(lut_err.lut_count >= 350, "expected full recipe coverage, got {}", lut_err.lut_count);
     assert_eq!(
         lut_err.max_lsb_err, 0,
@@ -882,12 +882,12 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
     );
     assert_eq!(lut_err.rms_lsb_err, 0.0, "512 B lossless 1D LUT RMS error must be 0.0, got {:.4}", lut_err.rms_lsb_err);
 
-    let seams = crate::m5::hillclimb::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
+    let seams = crate::m5::bench::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
     assert_eq!(seams.len(), 2);
     for s in &seams {
         assert!(s.y_ratio_8x8.is_finite() && s.y_ratio_16x16.is_finite(), "{}: non-finite Y ratio", s.label);
         assert!(s.cr_ratio_8x8.is_finite() && s.cr_ratio_16x16.is_finite(), "{}: non-finite Cr ratio", s.label);
-        // isotropic 2x[1,2,1]/4 Gaussian + per-pair 8-bit lerp regression guard (was 2.72x/2.97x Cr 8x8 before)
+        // isotropic 2x[1,2,1]/4 gaussian + 8x1 Q6 lerp seam bounds
         assert!(s.y_ratio_8x8 < 1.06, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
         assert!(s.cr_ratio_8x8 < 1.10, "{}: Cr 8x8 seam regressed to {:.3}x", s.label, s.cr_ratio_8x8);
         assert!(s.cr_ratio_16x16 < 1.10, "{}: Cr 16x16 seam regressed to {:.3}x", s.label, s.cr_ratio_16x16);
@@ -947,7 +947,7 @@ fn gr_hdf_neutral_white_colored_neon_and_prefused_halation() {
     assert!(both_cr > 134, "pre-fused Halation+HDF must carry warm crimson Cr halo, got Cr={both_cr}");
 
     // 5. smooth highlight gradient seam invariants (8x1 Q7 luma + fused Q1 chroma)
-    let hdf_seams = hillclimb::measure_hdf_mcu_discontinuity(&FIRM).expect("hdf seam measure");
+    let hdf_seams = bench::measure_hdf_mcu_discontinuity(&FIRM).expect("hdf seam measure");
     assert_eq!(hdf_seams.len(), 3);
     for s in &hdf_seams {
         assert!(s.y_ratio_8x8 <= 1.04, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
@@ -977,8 +977,8 @@ fn gr_hdf_neutral_white_colored_neon_and_prefused_halation() {
         }
         for x in 72..112 {
             edge.p[0][(y * ow + x) as usize] = 255;
-            edge.p[1][(y * (ow / 2) + x / 2) as usize] = 8;   // strong -Cb on right (crosses neutral!)
-            edge.p[2][(y * (ow / 2) + x / 2) as usize] = 248; // strong +Cr on right (crosses neutral!)
+            edge.p[1][(y * (ow / 2) + x / 2) as usize] = 8;   // strong -Cb on right (crosses neutral)
+            edge.p[2][(y * (ow / 2) + x / 2) as usize] = 248; // strong +Cr on right (crosses neutral)
         }
     }
     let out_edge = run_driver(&FIRM, 3, (3 << 19) | (3 << 13) | (4 << 2) | 1, &edge, None, true).unwrap().out.unwrap();
@@ -1142,7 +1142,7 @@ fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
 #[test]
 fn grain_fast_swar_saturation_and_scatter_grain_fx6() {
     let (w, h) = (64u32, 32u32);
-    // 1. pure grain (fx=2 -> VA_GRAIN_FAST 8x2 SWAR) on Y=0, Y=128, Y=255: no byte-lane wrap/carry!
+    // pure grain (fx=2 -> VA_GRAIN_FAST 8x2 SWAR) on Y=0, 128, 255: no byte-lane wrap/carry
     for &(y_in, label) in &[(0u8, "black"), (128u8, "midgrey"), (255u8, "white")] {
         let img = Ycc {
             w,
@@ -1163,7 +1163,7 @@ fn grain_fast_swar_saturation_and_scatter_grain_fx6() {
         assert!(out.p[2].iter().all(|&v| (80..=176).contains(&v)), "{label}: Cr wrapped out of band");
     }
 
-    // 2. fx=6 (Film + Halo + Grain -> Bank A VA_SCATTER_FAST + VA_GRAIN_FAST): blooms Cr AND adds grain
+    // fx=6 (film + halo + grain -> VA_GRAIN_FAST): blooms Cr and adds grain
     let mut spot = Ycc {
         w: 128,
         h: 64,
@@ -1303,7 +1303,7 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
     assert!(g_mem[0] as f64 / pairs <= 2.2, "Grain SDRAM/pair too high: {:.2}", g_mem[0] as f64 / pairs);
 }
 
-/// exact integer Sakamoto tetrahedral reference matching ycc_engine.fr80:sak_eval_slot
+/// exact integer sakamoto tetrahedral reference matching ycc.fr80:sak_eval_slot
 fn sakamoto_ref_deltas(verts: &[u8], y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
     let fx = (i32::from(y) << 1) & 31;
     let fy = i32::from(cb) & 31;
@@ -1413,14 +1413,14 @@ fn path_a_pure_3d_lut_matches_scalar_reference_bit_exact() {
     }
     for r in (0..32usize).step_by(2) {
         for x in (1..32usize).step_by(4) {
-            edge_img.p[0][r * 32 + x] = 200; // odd pixel Y01 differs by +180 -> MUST fail 4x2 & 4x1 coherence!
+            edge_img.p[0][r * 32 + x] = 200; // odd Y01 differs by +180 -> must fail 4x2 & 4x1 coherence
         }
     }
     let ed_drv = run_driver(&FIRM, COLOR_TEST_MODE, (1 << 2) | 1, &edge_img, None, false).unwrap();
     let ed_call = ed_drv.call.as_ref().expect("edge driver must invoke ycc_engine");
     let (ed_out, _, ed_mem) = run_engine(&FIRM, ed_call, &edge_img, None).unwrap();
     assert_eq!(ed_mem[1], 0, "Path A edge tile must perform 0 NOR accesses");
-    // row 1 (constant Y=24) must receive Sakamoto(24, 160, 100), NOT Sakamoto(20, 160, 100) from row 0!
+    // row 1 (Y=24) must receive Sakamoto(24, 160, 100), not Sakamoto(20, 160, 100) from row 0
     let (dy1, dcb1, dcr1) = sakamoto_ref_deltas(&ed_call.sak_verts_sram, 24, 160, 100);
     assert_eq!(ed_out.p[0][32], (24 + dy1).clamp(0, 255) as u8);
     assert_eq!(ed_out.p[1][16], (160 + dcb1).clamp(0, 255) as u8);
@@ -1487,7 +1487,7 @@ fn red_neon_halation_triggers_without_skin_false_positive_or_seams() {
         assert!(ring_y > 36, "{label}: pure red neon failed to emit Y halation glow (ring_y={ring_y})");
     }
 
-    // 2. fair sunlit skin tone (R=235, G=190, B=165 -> Y=200, Cb=108, Cr=152): must NOT trigger halation even at High
+    // fair sunlit skin tone (R=235, G=190, B=165 -> Y=200, Cb=108, Cr=152): must not trigger halation at High
     let skin = Ycc {
         w,
         h,
@@ -1497,7 +1497,7 @@ fn red_neon_halation_triggers_without_skin_false_positive_or_seams() {
     assert_eq!(skin_out.p, skin.p, "sunlit skin tone (Y=200, Cr=152) must not trigger halation");
 
     // 3. smooth neutral gradient halation seam ratio must remain <= 1.04x on Y 8x8/16x16 & Cr 8x8 (< 1.10x Cr 16x16)
-    let seams = hillclimb::measure_halation_mcu_discontinuity(&FIRM).unwrap();
+    let seams = bench::measure_halation_mcu_discontinuity(&FIRM).unwrap();
     for s in &seams {
         assert!(
             s.y_ratio_8x8 <= 1.04 && s.y_ratio_16x16 <= 1.04 && s.cr_ratio_8x8 <= 1.04 && s.cr_ratio_16x16 < 1.10,

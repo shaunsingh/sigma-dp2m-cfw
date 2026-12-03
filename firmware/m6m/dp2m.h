@@ -143,7 +143,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define REG16(a) (*(volatile uint16_t *)(a))
 #define REG32(a) (*(volatile uint32_t *)(a))
 
-/* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 is reserved (zero defaults); +0x13 unused */
+/* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 reserved (zero defaults) */
 #define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */

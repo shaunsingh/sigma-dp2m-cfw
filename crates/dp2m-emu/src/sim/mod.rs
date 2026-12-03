@@ -1,4 +1,4 @@
-//! Dual-CPU Sigma DP1/DP2/DP3 Merrill firmware simulator (`arm9` M6M + `fr80` M5Slave).
+//! dual-CPU Sigma DP1/DP2/DP3 Merrill firmware simulator (`arm9` M6M + `fr80` M5Slave)
 //!
 //! The host drives selected `C77/C78/C79FRM.bin` (ARM9) and `Firm.bin` (FR80) routines
 //! and supplies virtual peripherals, capture fixtures and playback buffers.
@@ -266,7 +266,7 @@ impl Camera {
     }
 
     /// Cold-boots from a package with optional persisted NOR snapshot, dirty payload `.bss` (`0xA5`),
-    /// and an optional early `lv_config` (`lv_gamma_hook`) call before `ui_init` (`labels_boot`).
+    /// and an optional early `lv_config` (`lv_gamma_hook`) call before `ui_init` (`labels_boot`)
     pub fn from_package_cold_boot(
         pkg: &[u8],
         nor: Option<&[u8; 0x800]>,
@@ -276,7 +276,7 @@ impl Camera {
         Self::from_package_cold_boot_fill(pkg, nor, dirty_bss.then_some(0xA5), early_lv_gamma)
     }
 
-    /// Cold-boots from a package with an arbitrary dirty `.bss` fill byte (`0x00..=0xFF`).
+    /// cold-boots from a package with an arbitrary dirty `.bss` fill byte (`0x00..=0xFF`)
     pub fn from_package_cold_boot_fill(
         pkg: &[u8],
         nor: Option<&[u8; 0x800]>,
@@ -287,7 +287,7 @@ impl Camera {
     }
 
     /// Cold-boots with dirty `.bss` plus explicit SDRAM `(va, u32)` pre-boot patches
-    /// (e.g. retained `cache.magic` / `gamma.boot_magic` / `gamma.mcas_magic` across a warm power cycle).
+    /// (e.g. retained `cache.magic` / `gamma.boot_magic` / `gamma.mcas_magic` across a warm power cycle)
     pub fn from_package_cold_boot_custom(
         pkg: &[u8],
         nor: Option<&[u8; 0x800]>,
@@ -625,13 +625,13 @@ impl Camera {
         false
     }
 
-    /// Persists the current in-RAM NVRAM block to virtual NOR flash (same as stock `nv_flush`).
+    /// persists the current in-RAM NVRAM block to virtual NOR flash (same as stock `nv_flush`)
     pub fn flush_nvram(&mut self) {
         self.call_thumb(self.model.stock().nv_flush, &[]);
     }
 
     /// Advances virtual wall-clock time by `ms` milliseconds, runs the periodic main-loop
-    /// `sw28_guard` hook (which polls QS idle auto-restore), and drains any posted UI events.
+    /// `sw28_guard` hook (which polls QS idle auto-restore), and drains any posted UI events
     pub fn advance_ms(&mut self, ms: u64) -> u64 {
         {
             let mut st = self.hw.borrow_mut();

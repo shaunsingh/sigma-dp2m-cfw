@@ -51,7 +51,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | VA | Content |
 | --- | --- |
 | `0x005D0000..0x005D03C0` | hook stubs (table in 2.4) |
-| `0x005D1500` | spatial driver (`firmware/m5/spatial_driver.fr80`, `2,314` B) |
+| `0x005D1500` | spatial driver (`firmware/m5/spatial.fr80`, `2,314` B) |
 | `0x005D2000` / `0x005D2100` | halation LUT / grain envelopes |
 | `0x005D2400` / `0x005D2800` / `0x005D2900` | per-mode meta (222 entries, modes `9..230`) / mono table / MCAS identity |
 | `0x005D2B00` / `0x005D2B10` / `0x005D2C00` | SD LUT path template / FX level table (`VA_FX_LEVELS`, 8 B) / clamp LUT |
@@ -63,14 +63,14 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | `0x00629000` | 40 B&W toners (`151..190`) |
 | `0x0062E000` / `0x006B4000` | 132 sRGB / 132 AdobeRGB 3D LUTs (`LUT3D_STRIDE = 0x1028`) |
 | `0x0073A000..0x0073FE00` | paperless negative helpers (`neg_meta`, `neg_inv`, Q8 C-41 orange-mask affine), 21 flat-neg CMCMs & lossless `512 B` sRGB/AdobeRGB 1D LUTs (`199..219`) |
-| `0x0073FE00..0x00741C00` | Color Effect `-1.0..+1.0` tables (`VA_STR_ALPHA_Q8`, `VA_STOCK_CMCM_Q10`, uncompressed `VA_ARGB_STD_LUT`) & `strength_helper.fr80` (`1,770` B) |
+| `0x0073FE00..0x00741C00` | Color Effect `-1.0..+1.0` tables (`VA_STR_ALPHA_Q8`, `VA_STOCK_CMCM_Q10`, uncompressed `VA_ARGB_STD_LUT`) & `strength.fr80` (`1,770` B) |
 | `0x00742000..0x0074AC00` | Sigma fp/BF + DuoTone tables (`220..230`: CMCM, MCAS sRGB/AdobeRGB, 8 toners, 3D LUTs sRGB/AdobeRGB, lossless `512 B` 1D LUTs sRGB/AdobeRGB) |
 | `0x0074AC00..0x0074AE00` | GR HDF highlight curve (`VA_HDF_OPT_LUT`, 256 B), HDF levels (`VA_HDF_LEVELS`, 4 B: `[0, 72, 148, 255]`), extended IPC unpack (`VA_IPC_UNPK_EXT`) |
-| `0x0074AE00..0x0074C000` | unified isotropic scatter pyramid kernels (`firmware/m5/scatter_helper.fr80`, `7,636` B total incl. `VA_SCATTER_FAST`: `VA_SCATTER_BLUR121`, `VA_SCATTER_BLUR5SYM`, `VA_SCATTER_HDF_PYR`) |
-| `0x0074C000..0x00750E00` | Quartz Date Back imprinter (`firmware/m5/quartz_date.fr80`, `1,206` B @ `VA_QUARTZ_IMPRINT`), 256×4 B amber phosphor ramp (`VA_QUARTZ_LUT` @ `0x0074C800`), 11×32×48 pre-bloomed 7-segment glyphs (`VA_QUARTZ_GLYPHS` @ `0x0074CC00`, `16,896` B) |
+| `0x0074AE00..0x0074C000` | unified isotropic scatter pyramid kernels (`firmware/m5/scatter.fr80`, `7,636` B total incl. `VA_SCATTER_FAST`: `VA_SCATTER_BLUR121`, `VA_SCATTER_BLUR5SYM`, `VA_SCATTER_HDF_PYR`) |
+| `0x0074C000..0x00750E00` | Quartz Date Back imprinter (`firmware/m5/quartz.fr80`, `1,206` B @ `VA_QUARTZ_IMPRINT`), 256×4 B amber phosphor ramp (`VA_QUARTZ_LUT` @ `0x0074C800`), 11×32×48 pre-bloomed 7-segment glyphs (`VA_QUARTZ_GLYPHS` @ `0x0074CC00`, `16,896` B) |
 | `0x00750E00..0x00752000` | pure-grain & HW Halo+Grain SWAR fast paths (`VA_GRAIN_FAST`, `0.00` NOR reads/pair) |
 | `0x00752000..0x00753000` | 8×1 Q7/Q1 Halation & GR HDF SWAR fast path (`VA_SCATTER_FAST`, `0.00` NOR reads/pair) |
-| `0x00753000..0x00755000` | YCC engine (`firmware/m5/ycc_engine.fr80`, `5,700` B @ `VA_YCC_SUB`) |
+| `0x00753000..0x00755000` | YCC engine (`firmware/m5/ycc.fr80`, `5,700` B @ `VA_YCC_SUB`) |
 
 ### 2.3 On-Chip SRAM & SDRAM Map (Audited Across `Firm.bin` DP1M/DP2M/DP3M)
 
@@ -78,9 +78,9 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 
 | Range | Size | Latency | Usage & Safety Bounds |
 | --- | --- | --- | --- |
-| `0x00008F40..0x000096BF` | `1,920 B` | **1 cycle** (CPU-local SRAM) | Inside permanently exited boot task `T01` stack (`0x8F3C..0x96EB`). Holds hot LUTs & frame state: `SCRATCH_CLAMP_LUT` (`0x8F40`, 1,024 B), `SCRATCH_GRAIN_SCALE` (`0x9340`, 256 B), `SCRATCH_BLUR_LINE` (`0x9440`, 256 B), `SCRATCH_HDF_CB_1D` (`0x9540`, 84 B), `SCRATCH_HDF_CR_1D` (`0x9594`, 84 B), `SCRATCH_SF_CBCR_1D` (`0x94E4`, 324 B), `SCRATCH_FAST_FRAME` (`0x9614..0x96BF`, 172 B `ycc_engine` / `0x9638..0x96BF`, 136 B `scatter_fast`). Not DMA-accessible |
+| `0x00008F40..0x000096BF` | `1,920 B` | **1 cycle** (CPU-local SRAM) | Inside permanently exited boot task `T01` stack (`0x8F3C..0x96EB`). Holds hot LUTs & frame state: `SCRATCH_CLAMP_LUT` (`0x8F40`, 1,024 B), `SCRATCH_GRAIN_SCALE` (`0x9340`, 256 B), `SCRATCH_BLUR_LINE` (`0x9440`, 256 B), `SCRATCH_HDF_CB_1D` (`0x9540`, 84 B), `SCRATCH_HDF_CR_1D` (`0x9594`, 84 B), `SCRATCH_SF_CBCR_1D` (`0x94E4`, 324 B), `SCRATCH_FAST_FRAME` (`0x9614..0x96BF`, 172 B `ycc.fr80` / `0x9638..0x96BF`, 136 B `scatter_fast`). Not DMA-accessible |
 | `0x6A010000..0x6A0104D7` | `1,240 B` | ~2–4 cycles (Work SRAM) | Persistent idle NOR-flasher Work SRAM (safe outside firmware update; `0x6A0104D8..0x6A0107FF` IS used at runtime — do not touch). Hosts `SCRATCH_TONER_BUF` (`0x6A010000`, 512 B), `SCRATCH_SAK_CACHE_SRAM` (`0x6A010200`, 512 B) / `SCRATCH_SF_ROW_CACHE` (`0x6A010200`, 480 B), & `SCRATCH_C41_WORK` (`0x6A010400`, 136 B) |
-| `0x6A019D00..0x6A01C807` | `11,016 B` | ~2–4 cycles (Work SRAM) | **Ephemeral `stage[4]`-only safe window** inside `T06` stack (`0x6A019C64..0x6A01C807`). Hardware IRQs & `INT #0x40` syscalls switch `CCR.S=0` to SDRAM `SSP` (`0x800F4C60`); strictly after `stage[2]` (`0x540E28`, worst-case `SP = 0x6A01A858`) & `MDF_W_close` return, `ycc_engine` keeps `T06` `SP >= 0x6A01C974` (364 B margin) and stages `SCRATCH_SAK_VERTS_SRAM` (`17×9×9×8 = 11,016 B`, `0` SDRAM vertex reads) here per shot. **Never** store cross-shot state above `0x6A01A857` |
+| `0x6A019D00..0x6A01C807` | `11,016 B` | ~2–4 cycles (Work SRAM) | **Ephemeral `stage[4]`-only safe window** inside `T06` stack (`0x6A019C64..0x6A01C807`). Hardware IRQs & `INT #0x40` syscalls switch `CCR.S=0` to SDRAM `SSP` (`0x800F4C60`); strictly after `stage[2]` (`0x540E28`, worst-case `SP = 0x6A01A858`) & `MDF_W_close` return, `ycc.fr80` keeps `T06` `SP >= 0x6A01C974` (364 B margin) and stages `SCRATCH_SAK_VERTS_SRAM` (`17×9×9×8 = 11,016 B`, `0` SDRAM vertex reads) here per shot. **Never** store cross-shot state above `0x6A01A857` |
 
 **Main SDRAM** (uncached for CPU data reads/writes because `DCHCR = 0x00`):
 
@@ -111,7 +111,7 @@ Concurrency & buffer constraints (from stock `Firm.bin` static analysis):
 | `0x004E2862` | `0x004DCC48` (IPC cmd 0x20) | `0x005D0340` | `firmware/m5/hook_ipc_exif.fr80` |
 | `0x005147C4` | `0x00512E30` (JPEG EXIF CS & dim) | `0x005D4C80` | `firmware/m5/hook_ipc_exif.fr80` |
 | `0x00514680` | inline 22 B (X3F EXIF CS) | inline | `crates/dp2m/src/m5/mod.rs` |
-| `0x004D738E` | `0x004D3E82` (HW JPEG enc) | `0x005D1500` | `firmware/m5/spatial_driver.fr80` |
+| `0x004D738E` | `0x004D3E82` (HW JPEG enc) | `0x005D1500` | `firmware/m5/spatial.fr80` |
 | `0x004D4120` | `0x004D8496` (HW JPEG run / crop) | `0x005D4A40` | `firmware/m5/hook_crop.fr80` |
 | `0x004D73D2` | `0x004D38AA` (640×480 prev bars) | `0x005D4B40` | `firmware/m5/hook_crop.fr80` |
 
@@ -145,7 +145,7 @@ Additional verified stock M5Slave addresses:
 - **Stock 8.53 s capture pipeline clock & wait audit** (ROM-verified across DP1M/DP2M/DP3M):
   - **M5Slave clocks (`0x00482C58`, `0x50000004..0x5000000A`, `0x0488..0x048A = 0x0F`)**: already at 100% hardware-minimum dividers — **FR80 CPU `132.0 MHz`**, **Bus / Image / DSP / Periph `66.0 MHz`**, **SD `49.5 MHz`**, **ADC `18.86 MHz`**.
   - **Wait-state & RTOS delay audit**: `0` `dly_tsk` calls in M5 `T06` stages `0..4` (100% HW-IRQ driven by `B2Y`, `RAW_COMP`, `JPEG`, `RCH/XCH`); `0` bogus `OS_dly_tsk` calls in M6M capture, SLBus, FS, or SDIO (`DMA=ON`, `CO_SD_WAIT_POLL=1`). Dark frame (`StillCap_GetDFrameType @ 0xA003BAA2`) already skips dark exposure on normal daylight shots `< 45°C`. M6M SDIO UHS-I is enabled at boot (`gSD0_UHS_Enable=1`), while board clock setter `0xA011738A` caps SDR50 at `72 MHz` rather than `100 MHz`.
-- **Physical DP2M stopwatch benchmarks & FR80 bus metrics** (`14.8 MP` JPEG L, shutter click → green LED off; because FR80 D-cache is permanently OFF, wall time on real silicon is governed by uncached **SDRAM transactions/pair**, not raw instruction count; run `cargo run --release -- bench` for the full scoreboard):
+- **Physical DP2M stopwatch benchmarks & FR80 bus metrics** (`14.8 MP` JPEG L, shutter click → green LED off; because FR80 D-cache is permanently OFF, wall time on real silicon is governed by uncached **SDRAM transactions/pair**, not raw instruction count; run `cargo run --release -- bench` for the full benchmark report):
 
 | Mode / Fast Path | Physical DP2M (14.8 MP L) | Uncached SDRAM / pair | NOR / pair | Notes |
 | --- | --- | --- | --- | --- |
@@ -321,10 +321,10 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - bits `[3:1]`: active aspect crop enum (`0` none, `1=21:9`, `2=16:9`, `3=1:1`, `4=7:6`, `5=4:3`) when `NV_SAVED_CROP == 1` & the active LV grid is an aspect mask (`8, 9, 10, 15, 16`)
   - bits `[5:4]`: `grain_lvl` (`0` = Auto per-stock, `1..3` = Low/Medium/High override from `VA_FX_LEVELS[1..3]`)
   - bits `[7:6]`: `halo_lvl` (`0` = Auto per-stock, `1..3` = Low/Medium/High override from `VA_FX_LEVELS[5..7]`)
-  - M5Slave `ipc_unpack` stores `(cmd[0x0C] >> 1) & 0x7F` shifted left 8 into `slot+0x14C` (`[10:8]=crop`, `[12:11]=grain_lvl`, `[14:13]=halo_lvl`). `spatial_driver` passes `crop` via `SCRATCH_CROP_MODE` (`0x80104544`) to `crop_enc` (`0x4D4120` → `0x5D4A40`) to crop the hardware JPEG `jcfg` width/height & plane pointers while keeping stock strides, & `crop_prev` (`0x4D73D2` → `0x5D4B40`) mattes the 640×480 preview. On M6M, `jpg_save1_hook` / `jpg_save2_hook` (`0xA01434D6` / `0xA01434E0` in `firmware/m6m/ui.c`) parse the encoded JPEG SOF0 header & sync `meta+4/+6` (`job+0x1C/+0x1E`) before `0xA0148036` writes EXIF `PixelXDimension`/`PixelYDimension` (leaving X3F untouched); M5 `exif_cs` (`0x5147C4` → `0x5D4C80`) also masks `slot+0x14C` & updates its SD15-era EXIF struct
+  - M5Slave `ipc_unpack` stores `(cmd[0x0C] >> 1) & 0x7F` shifted left 8 into `slot+0x14C` (`[10:8]=crop`, `[12:11]=grain_lvl`, `[14:13]=halo_lvl`). `spatial.fr80` passes `crop` via `SCRATCH_CROP_MODE` (`0x80104544`) to `crop_enc` (`0x4D4120` → `0x5D4A40`) to crop the hardware JPEG `jcfg` width/height & plane pointers while keeping stock strides, & `crop_prev` (`0x4D73D2` → `0x5D4B40`) mattes the 640×480 preview. On M6M, `jpg_save1_hook` / `jpg_save2_hook` (`0xA01434D6` / `0xA01434E0` in `firmware/m6m/ui.c`) parse the encoded JPEG SOF0 header & sync `meta+4/+6` (`job+0x1C/+0x1E`) before `0xA0148036` writes EXIF `PixelXDimension`/`PixelYDimension` (leaving X3F untouched); M5 `exif_cs` (`0x5147C4` → `0x5D4C80`) also masks `slot+0x14C` & updates its SD15-era EXIF struct
 
 - `cmd[0x23]` (`M_IPC_FX23_SITE` -> `ipc_fx23_hook`): packs `(strength << 4) | (hdf_lvl << 1) | (stock_flag & 1)` (`NV_CM_EFFECT` clamped `<= 10`; `hdf_lvl` = `NV_EXTRA_FX[1:0]` when `NV_EXTRA_FX <= 0x13`). M5Slave `VA_IPC_UNPK_EXT` masks bit 0 back into `job+0x15`, stores `strength` (`0..10`) into `slot+0x14C[18:15]` (mirrored to `SCRATCH_STRENGTH` `0x80104548` by `str_cs_set`), and stores `hdf_lvl` (`0..3`) into `slot+0x14C[20:19]`
-- `cmd[0x2E..0x30]` (UART TX length extended `0x2E -> 0x31` via `hooks.S`, checksum at `sp+0x33`): 3-byte little-endian packed 19-bit Quartz Date (`bits[2:0]=fmt 1..4`, `bits[9:3]=yy_off 0..99`, `bits[13:10]=mm 1..12`, `bits[18:14]=dd 1..31`; `0` = Off). `VA_IPC_UNPK_EXT` validates all fields (rejecting stock `0x2E`-byte packets or invalid dates to `0`) and stores the word in `SCRATCH_QUARTZ_DATE` (`0x8010454C`) for `VA_QUARTZ_IMPRINT` (`quartz_date.fr80`, skipped on X3F & Raw Negative)
+- `cmd[0x2E..0x30]` (UART TX length extended `0x2E -> 0x31` via `hooks.S`, checksum at `sp+0x33`): 3-byte little-endian packed 19-bit Quartz Date (`bits[2:0]=fmt 1..4`, `bits[9:3]=yy_off 0..99`, `bits[13:10]=mm 1..12`, `bits[18:14]=dd 1..31`; `0` = Off). `VA_IPC_UNPK_EXT` validates all fields (rejecting stock `0x2E`-byte packets or invalid dates to `0`) and stores the word in `SCRATCH_QUARTZ_DATE` (`0x8010454C`) for `VA_QUARTZ_IMPRINT` (`quartz.fr80`, skipped on X3F & Raw Negative)
 
 The packed mode follows `packed_mode` in `crates/dp2m/src/catalog.rs` (film order defines the on-camera mode ids `9 + index`) & `packed_cm` in `firmware/m6m/ui.c`
 
@@ -335,7 +335,6 @@ The packed mode follows `packed_mode` in `crates/dp2m/src/catalog.rs` (film orde
 ```sh
 cargo test --release --workspace
 cargo run --release -- verify out
-cargo run --release -- verify-m5 out/Firm.bin
 ```
 
 The builder also checks protected stock regions, hook sites, payload bounds, & the M5 checksum on every build

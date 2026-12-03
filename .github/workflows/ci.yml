@@ -225,9 +225,11 @@ jobs:
                 --latest
             fi
           else
-            tag="main-${short_sha}"
+            utc_iso="$(date -u +%Y-%m-%d)"
+            tag="nightly-${utc_iso//-/}-$(printf '%04d' "${GITHUB_RUN_NUMBER}")-${short_sha}"
+            title="${utc_iso} (${short_sha})"
             head_sha="$(git rev-parse HEAD)"
-            prev_tag="$(git describe --tags --abbrev=0 --match 'main-*' --match 'v*' --match 'latest' "${head_sha}^" 2>/dev/null || true)"
+            prev_tag="$(git describe --tags --abbrev=0 --match 'nightly-*' --match 'main-*' --match 'v*' --match 'latest' "${head_sha}^" 2>/dev/null || true)"
             base_sha=""
             if [ -n "$prev_tag" ]; then
               prev_commit="$(git rev-parse "${prev_tag}^{commit}" 2>/dev/null || true)"
@@ -259,18 +261,26 @@ jobs:
               write_common_notes
             } > release-notes.md
 
-            git tag -f "$tag" HEAD
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                tag -fa "$tag" -m "$tag" HEAD
             git push -f origin "refs/tags/${tag}"
+
+            if [ -n "$(git tag -l 'v*')" ]; then
+              rel_flag="--prerelease"
+            else
+              rel_flag="--latest"
+            fi
 
             if gh release view "$tag" >/dev/null 2>&1; then
               prune_stale_assets "$tag"
               gh release upload "$tag" "${assets[@]}" --clobber
-              gh release edit "$tag" --title "main (${short_sha})" --notes-file release-notes.md --prerelease
+              gh release edit "$tag" --title "$title" --notes-file release-notes.md "$rel_flag"
             else
               gh release create "$tag" "${assets[@]}" \
-                --title "main (${short_sha})" \
+                --title "$title" \
                 --notes-file release-notes.md \
-                --prerelease
+                "$rel_flag"
             fi
           fi
 

@@ -14,33 +14,46 @@
     ld      @(r13, r12), \dst
 .endm
 
-// full 4x2 signed range coherence: ALL 7 other Y + 3 other Cb + 3 other Cr in [X00-15, X00+16] (0 edge bleed!)
-// leaves r0=Y0, r4=Y00, r6=Cb00, r7=Cb0(u16), r3=Cr00, r12=Cr0(u16)
+// full 4x2 anisotropic 0.5-cell coherence: ALL 7 other Y in [Y00-7,Y00+8] + ALL 3 Cb/Cr in [C00-15,C00+16]
+// leaves r0=Y0, r4=Y_mid, r6=Cb_mid, r7=Cb0(u16), r3=Cr_mid, r12=Cr0(u16); preserves r8..r11
 .macro check_4x2_coherence edge_lbl
     ld      @(r14, #-64), r13
     ld      @r8, r0
     ld      @(r13, r8), r5
     mov     r0, r4 ; lsr2 #24, r4
-    ldi:8   #16, r3 ; add r4, r3
-    mov     r0, r1 ; lsr #8, r1 ; extub r1 ; mov r3, r2 ; sub r1, r2
-    mov     r5, r1 ; lsr2 #24, r1 ; mov r3, r6 ; sub r1, r6 ; or r6, r2
-    mov     r5, r1 ; lsr #8, r1 ; extub r1 ; sub r1, r3 ; or r3, r2
+    mov     r4, r3 ; add #8, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    ld      @(r14, #-156), r6
+    mov     r0, r1 ; and r6, r1 ; mov r3, r2 ; sub r1, r2
+    mov     r0, r1 ; lsr #8, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
+    mov     r5, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
+    mov     r5, r1 ; lsr #8, r1 ; and r6, r1 ; sub r1, r3 ; or r3, r2
+    lsl     #1, r2                             // scale Y [-7,+8] -> [-15,+16] mask (0xFFE0FFE0)
+    extub   r5 ; add r5, r4 ; lsr #1, r4       // r4 = Y_mid = (Y00 + Y13) >> 1
 
     ld      @(r14, #-68), r13
-    lduh    @r9, r7 ; mov r7, r6 ; lsr #8, r6
-    ldi:8   #16, r3 ; add r6, r3
-    mov     r7, r1 ; extub r1 ; mov r3, r12 ; sub r1, r12 ; or r12, r2
-    lduh    @(r13, r9), r1 ; mov r1, r12 ; lsr #8, r12 ; mov r3, r5 ; sub r12, r5 ; or r5, r2
-    extub   r1 ; sub r1, r3 ; or r3, r2
+    lduh    @r9, r7
+    lduh    @(r13, r9), r5
+    mov     r7, r1 ; lsl2 #16, r1 ; or r1, r5
+    mov     r7, r3 ; lsr #8, r3 ; ldi:8 #16, r1 ; add r1, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    mov     r5, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
+    mov     r5, r1 ; lsr #8, r1 ; and r6, r1 ; sub r1, r3 ; or r3, r2
+    extub   r5 ; st r5, @(r14, #-28)           // save Cb11 for Cb_mid
 
-    lduh    @r10, r12 ; mov r12, r3 ; lsr #8, r3
-    ldi:8   #16, r5 ; add r3, r5
-    mov     r12, r1 ; extub r1 ; mov r5, r13 ; sub r1, r13 ; or r13, r2
-    ld      @(r14, #-68), r13 ; lduh @(r13, r10), r1
-    mov     r1, r13 ; lsr #8, r13 ; sub r13, r5 ; or r5, r2
-    extub   r1 ; ldi:8 #16, r13 ; add r3, r13 ; sub r1, r13 ; or r13, r2
+    ld      @(r14, #-68), r13
+    lduh    @r10, r12
+    lduh    @(r13, r10), r5
+    mov     r12, r1 ; lsl2 #16, r1 ; or r1, r5
+    mov     r12, r3 ; lsr #8, r3
+    mov     r5, r1 ; and r6, r1
+    lsr     #8, r5 ; and r6, r5
+    mov     r3, r6 ; ldi:8 #16, r13 ; add r13, r6 ; mov r6, r13 ; lsl2 #16, r13 ; or r13, r6
+    mov     r6, r13 ; sub r1, r13 ; or r13, r2
+    sub     r5, r6 ; or r6, r2
+    extub   r1 ; add r1, r3 ; lsr #1, r3       // r3 = Cr_mid = (Cr00 + Cr11) >> 1
+    mov     r7, r6 ; lsr #8, r6 ; ld @(r14, #-28), r1 ; add r1, r6 ; lsr #1, r6 // r6 = Cb_mid
 
-    lsr     #5, r2
+    ld      @(r14, #-172), r1
+    and     r1, r2
     bne     \edge_lbl
 .endm
 // 4 bytes += broadcast delta, saturating, in one word (|d| <= 127; r3 = 0x80808080, r4 = |d| x 0x01010101, r6 = sign mask)
@@ -81,6 +94,8 @@
     ldi:32  #0x01010101, r0 ; st r0, @(r14, #-160)
     ldi:32  #0x80808080, r0 ; st r0, @(r14, #-164)
     ldi:32  #0x20202020, r0 ; st r0, @(r14, #-168)
+    ldi:32  #0x00FF00FF, r0 ; st r0, @(r14, #-156)
+    ldi:32  #0xFFE0FFE0, r0 ; st r0, @(r14, #-172)
     mov     r4, r12
 
     ldi:8   #12, r13 ; ld @(r13, r12), r0 ; ldi:8 #0xFC, r1 ; extsb r1 ; and r1, r0 ; st r0, @(r14, #-56)
@@ -173,34 +188,42 @@ frow_loop:
     ldi:8   #8, r13 ; ld @(r13, r12), r0 ; add r0, r10
 
 fcol_loop:
-    // load Y0(r0), Y1(r5), Cb01(r7), Cr01(r12) once; full 4x2 coherence check (all 8 Y + 4 Cb + 4 Cr, 0 edge bleed!)
+    // load Y0(r0), Y1(r5), Cb01(r7), Cr01(@(r14,#-32)) once; 0.5-cell coherence: Y [-7,+8], Cb/Cr [-15,+16] (all 16 px)
     ld      @(r14, #-64), r13
     ld      @r8, r0
     ld      @(r13, r8), r5
     mov     r0, r4 ; lsr2 #24, r4
-    ldi:8   #16, r3 ; add r4, r3
-    mov     r0, r1 ; lsr #8, r1 ; extub r1 ; mov r3, r2 ; sub r1, r2
-    mov     r5, r1 ; lsr2 #24, r1 ; mov r3, r6 ; sub r1, r6 ; or r6, r2
-    mov     r5, r1 ; lsr #8, r1 ; extub r1 ; sub r1, r3 ; or r3, r2
+    mov     r4, r3 ; add #8, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    ld      @(r14, #-156), r6
+    mov     r0, r1 ; and r6, r1 ; mov r3, r2 ; sub r1, r2
+    mov     r0, r1 ; lsr #8, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
+    mov     r5, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
+    mov     r5, r1 ; lsr #8, r1 ; and r6, r1 ; sub r1, r3 ; or r3, r2
+    lsl     #1, r2
 
     ld      @(r14, #-68), r13
-    lduh    @r9, r7 ; mov r7, r6 ; lsr #8, r6
-    ldi:8   #16, r3 ; add r6, r3
-    mov     r7, r1 ; extub r1 ; mov r3, r12 ; sub r1, r12 ; or r12, r2
-    lduh    @(r13, r9), r1 ; lsl2 #16, r7 ; or r1, r7
-    mov     r1, r12 ; lsr #8, r12 ; mov r3, r13 ; sub r12, r13 ; or r13, r2
-    extub   r1 ; sub r1, r3 ; or r3, r2
+    lduh    @r9, r7 ; lsl2 #16, r7 ; lduh @(r13, r9), r1 ; or r1, r7
+    mov     r7, r3 ; lsr2 #24, r3 ; ldi:8 #16, r1 ; add r1, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    mov     r7, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
+    mov     r7, r1 ; lsr #8, r1 ; and r6, r1 ; sub r1, r3 ; or r3, r2
 
     ld      @(r14, #-68), r13
-    lduh    @r10, r12 ; mov r12, r3 ; lsr #8, r3
-    ldi:8   #16, r1 ; add r3, r1
-    mov     r12, r13 ; extub r13 ; sub r13, r1 ; or r1, r2
-    ld      @(r14, #-68), r13 ; lduh @(r13, r10), r1 ; lsl2 #16, r12 ; or r1, r12
-    mov     r1, r13 ; lsr #8, r13 ; ldi:8 #16, r1 ; add r3, r1 ; sub r13, r1 ; or r1, r2
-    mov     r12, r1 ; extub r1 ; ldi:8 #16, r13 ; add r3, r13 ; sub r1, r13 ; or r13, r2
+    lduh    @r10, r12 ; lsl2 #16, r12 ; lduh @(r13, r10), r1 ; or r1, r12
+    // spill Cr01 into 1-cycle CPU SRAM before any .far calls (prevents r12 clobber)
+    st      r12, @(r14, #-32)
+    mov     r12, r3 ; lsr2 #24, r3
+    mov     r12, r13 ; lsr #8, r13 ; and r6, r13
+    mov     r12, r1 ; and r6, r1
+    mov     r3, r6 ; ldi:8 #16, r12 ; add r12, r6 ; mov r6, r12 ; lsl2 #16, r12 ; or r12, r6
+    mov     r6, r12 ; sub r1, r12 ; or r12, r2
+    sub     r13, r6 ; or r6, r2
 
-    lsr     #5, r2 ; bne f_edge_tile
-    // exact (Y00, Cb00, Cr00) cache tag: r1 = 0x01000000 | (Y00<<16) | (Cb00<<8) | Cr00
+    ld      @(r14, #-172), r1 ; and r1, r2 ; bne f_edge_tile
+    // tile-midpoint Sakamoto evaluation: halves smooth-gradient stepping and removes 4x2 phase shift
+    mov     r5, r1 ; extub r1 ; add r1, r4 ; lsr #1, r4
+    mov     r7, r6 ; lsr2 #24, r6 ; mov r7, r1 ; extub r1 ; add r1, r6 ; lsr #1, r6
+    ld      @(r14, #-32), r1 ; extub r1 ; add r1, r3 ; lsr #1, r3
+    // exact (Y_mid, Cb_mid, Cr_mid) cache tag: r1 = 0x01000000 | (Y<<16) | (Cb<<8) | Cr
     ldi:20  #0x100, r1 ; or r4, r1 ; lsl #8, r1 ; or r6, r1 ; lsl #8, r1 ; or r3, r1
     ld      @(r14, #-120), r2
     cmp     r2, r1 ; bne fa_1miss
@@ -222,7 +245,7 @@ fa_skip_cb:
     add     #2, r9
 
     mov     r5, r4 ; asr2 #24, r4 ; beq fa_skip_cr
-    mov     r12, r0 ; call.far swar_signed_sub
+    ld      @(r14, #-32), r0 ; call.far swar_signed_sub
     sth     r0, @(r13, r10) ; lsr2 #16, r0 ; sth r0, @r10
 fa_skip_cr:
     add     #2, r10
@@ -243,18 +266,18 @@ fa_1miss:
 fa_sak_miss:
     st      r1, @r2
     st      r0, @(r14, #-20) ; st r5, @(r14, #-24)
-    st      r7, @(r14, #-28) ; st r12, @(r14, #-32)
+    st      r7, @(r14, #-28)
     mov     r3, r7
     call.far sak_eval_slot
     st      r2, @(r14, #-124)
     ld      @(r14, #-12), r11
     ld      @(r14, #-20), r0 ; ld @(r14, #-24), r5
-    ld      @(r14, #-28), r7 ; ld @(r14, #-32), r12
+    ld      @(r14, #-28), r7
     bra     fa_apply_val
 
 f_edge_tile:
     mov     r7, r6 ; lsr2 #16, r6
-    mov     r12, r7 ; lsr2 #16, r7
+    ld      @(r14, #-32), r7 ; lsr2 #16, r7
     call.far edge_tile_2rows_regs
     ld      @(r14, #-12), r11
     bra     fa_next
@@ -371,19 +394,8 @@ gys1:
 
     // path B: general (toner / fill / halo / grain)
 gen_entry:
-    ld      @(r14, #-72), r0 ; ldi:8 #16, r1 ; and r1, r0
-    beq     g_pre_done
-    ld      @(r14, #-84), r3
-    ld      @(r14, #-88), r2
-    ldi:20  #SCRATCH_GRAIN_SCALE, r5
-    ldi:20  #256, r13
-g_pre_lp:
-    add2    #-1, r13
-    ldub    @(r13, r3), r0 ; muluh r2, r0 ; mov MDL, r0 ; lsr #8, r0
-    cmp     #0, r13 ; bgt:d g_pre_lp
-    stb     r0, @(r13, r5)
-    // precompute SCRATCH_C41_WORK[0..16] when color_dye active (eliminates 3 muls/tile in ftg_c41!)
-    ld      @(r14, #-72), r0 ; ldi:8 #32, r1 ; and r1, r0 ; beq g_pre_done
+    // precompute SCRATCH_C41_WORK[0..16] when grain & color_dye active (SCRATCH_GRAIN_SCALE pre-scaled in spatial_driver)
+    ld      @(r14, #-72), r0 ; ldi:8 #48, r1 ; and r1, r0 ; cmp r1, r0 ; bne g_pre_done
     ldi:32  #SCRATCH_C41_WORK, r5
     ld      @(r14, #-160), r4
     ldi:8   #0, r2
@@ -1231,13 +1243,16 @@ edge_tile_2rows_regs:
     ldi:8   #0, r11
 ed_row_go:
     mov     r0, r4 ; lsr2 #24, r4
-    ldi:8   #16, r2 ; add r4, r2
-    mov     r0, r5 ; lsr #8, r5 ; extub r5 ; sub r5, r2
+    mov     r4, r3 ; add #8, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
+    ld      @(r14, #-156), r5
+    mov     r0, r1 ; and r5, r1 ; mov r3, r2 ; sub r1, r2
+    mov     r0, r1 ; lsr #8, r1 ; and r5, r1 ; sub r1, r3 ; or r3, r2
+    lsl     #1, r2
     mov     r6, r1 ; lsr #8, r1 ; extub r6
     ldi:8   #16, r3 ; add r1, r3 ; sub r6, r3 ; or r3, r2 ; mov r1, r6
     mov     r7, r1 ; lsr #8, r1 ; extub r7
     ldi:8   #16, r3 ; add r1, r3 ; sub r7, r3 ; or r3, r2 ; mov r1, r7
-    lsr     #5, r2 ; bne ed_row_split
+    ld      @(r14, #-172), r1 ; and r1, r2 ; bne ed_row_split
 
     call.far sak_probe_r467 ; beq ed_r_rdy
     st      r1, @r2
@@ -1290,7 +1305,7 @@ ed_row_next:
     ld      @(r14, #-64), r1 ; add r1, r8
     ld      @(r14, #-68), r1 ; add r1, r9 ; add r1, r10
     ld      @r8, r0 ; lduh @r9, r6 ; lduh @r10, r7
-    bra     ed_row_go
+    jmp.far ed_row_go
 ed_done:
     ld      @(r14, #-64), r1 ; sub r1, r8 ; add #4, r8
     ld      @(r14, #-68), r1 ; sub r1, r9 ; add #2, r9

@@ -600,12 +600,8 @@ fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
         let o1 = run_m5_spatial(&img.firm, &f1, job).expect("64x32 combined");
         let o2 = run_m5_spatial(&img.firm, &f2, job).expect("128x64 combined");
         assert!(o1.ycc_ran && o2.ycc_ran);
-        assert_eq!(
-            o1.ycc_mem[1], o2.ycc_mem[1],
-            "NOR reads inside ycc_engine must be O(1) across 4x pixel count (0.00 marginal NOR/pair): 64x32={}, 128x64={}",
-            o1.ycc_mem[1], o2.ycc_mem[1]
-        );
-        assert!(o2.ycc_mem[1] <= 256, "expected <= 256 one-time grain_env NOR preload bytes, got {}", o2.ycc_mem[1]);
+        assert_eq!(o1.ycc_mem[1], 0, "expected 0 NOR accesses in ycc_engine (64x32), got {}", o1.ycc_mem[1]);
+        assert_eq!(o2.ycc_mem[1], 0, "expected 0 NOR accesses in ycc_engine (128x64), got {}", o2.ycc_mem[1]);
     }
 
     // 3. randomized combined-fx fuzz pbt across extreme synthetic scenes (64 trials)
@@ -653,23 +649,11 @@ fn pareto_extreme_combined_fx_m5_capture_fuzz_pbt() {
                 )
             });
 
-        // zero per-pair nor reads inside ycc_engine:
-        // - non-grain paths perform exact 0 nor reads
-        // - general engine (fx=7 / fill / 3d+grain) reads grain_env once (<= 256 B, 0.00 marginal nor/pair)
-        // - note: grain_fast (fx=2/6 without 3d/fill) currently has a known r12 clobber via call.far gf_y_clamp_reg
-        //   on near-0/255 row-1 pixels (counted as nor stores in emu.mem[1]); bound separately until fixed in firmware
+        // strict 0 nor accesses inside ycc_engine across all modes (clamp & grain tables pre-staged in cpu sram)
         if out.ycc_ran {
-            let grain_fast_path = grain_on != 0 && use_3d == 0 && fill == 0 && !(151..=190).contains(&cm) && cm < 223;
-            let max_nor = if grain_on == 0 {
-                0
-            } else if grain_fast_path {
-                256 + u64::from((fw * fh) / 4)
-            } else {
-                256
-            };
-            assert!(
-                out.ycc_mem[1] <= max_nor,
-                "trial {trial}: ycc_engine NOR accesses {} exceeded {max_nor} (cm={cm} p1d={p1d:#x})",
+            assert_eq!(
+                out.ycc_mem[1], 0,
+                "trial {trial}: ycc_engine NOR accesses {} != 0 (cm={cm} p1d={p1d:#x})",
                 out.ycc_mem[1]
             );
         }

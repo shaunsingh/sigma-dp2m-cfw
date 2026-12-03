@@ -142,6 +142,8 @@ impl SparseMem {
 
 pub const CPU_SRAM_BASE: u32 = 0x0000_8000;
 pub const CPU_SRAM_LEN: usize = 0x4000;
+pub const NOR_FLASH_BASE: u32 = 0x0040_0000;
+pub const NOR_FLASH_END: u32 = 0x0080_0000;
 pub const WORK_SRAM_BASE: u32 = 0x6A01_0000;
 pub const WORK_SRAM_LEN: usize = 0x2_0000;
 pub const SFR_TMR0: u32 = 0x0000_004A;
@@ -510,6 +512,12 @@ impl<'a> Emulator<'a> {
     #[cold]
     #[inline(never)]
     fn write_sparse_emu<const N: usize>(&mut self, addr: u32, bytes: [u8; N], pc: u32) -> Result<(), String> {
+        if addr < NOR_FLASH_END && addr.saturating_add(N as u32) > NOR_FLASH_BASE {
+            return Err(format!(
+                "FR80 illegal {}B write to NOR Flash @ 0x{:08X} (pc=0x{:06X}): NOR ROM (0x{:08X}..0x{:08X}) is read-only",
+                N, addr, pc, NOR_FLASH_BASE, NOR_FLASH_END
+            ));
+        }
         if let Some(v) = dchcr_overlap_byte(addr, bytes) {
             if v != 0 {
                 return Err(format!(
@@ -1281,6 +1289,35 @@ mod tests {
         e.r[2] = 0x0000_03E0;
         e.run(0, 8).unwrap();
         assert_eq!(e.dchcr, 0);
+    }
+
+    #[test]
+    fn nor_flash_write_traps_immediately() {
+        // stb, sth, st (direct and @(r13, r2) indexed) targeting NOR Flash (0x0040_0000..0x0080_0000) must trap
+        let cases: [([u8; 4], u32); 7] = [
+            ([0x16, 0x21, 0x97, 0x20], NOR_FLASH_BASE),          // stb at NOR start
+            ([0x16, 0x21, 0x97, 0x20], NOR_FLASH_END - 1),       // stb at NOR last byte
+            ([0x15, 0x21, 0x97, 0x20], NOR_FLASH_END - 2),       // sth at NOR last halfword
+            ([0x15, 0x21, 0x97, 0x20], 0x0075_1A2A),             // sth inside M5 code region
+            ([0x14, 0x21, 0x97, 0x20], 0x0075_1A2A),             // st reproducing historical grain_fast r12 clobber
+            ([0x14, 0x21, 0x97, 0x20], NOR_FLASH_END - 4),       // st at NOR last word
+            ([0x10, 0x21, 0x97, 0x20], NOR_FLASH_BASE),          // st r1, @(r13, r2) indexed into NOR
+        ];
+        for (rom, addr) in cases {
+            let mut e = Emulator::new(&rom, 0);
+            e.r[1] = 0xDEAD_BEEF;
+            e.r[2] = addr;
+            let err = e.run(0, 8).unwrap_err();
+            assert!(err.contains("NOR Flash"), "expected NOR Flash trap for {addr:#010x}: {err}");
+        }
+        // writes just outside NOR Flash (0x003F_FFFC and 0x0080_0000) do not trigger NOR trap
+        for addr in [NOR_FLASH_BASE - 4, NOR_FLASH_END] {
+            let rom = [0x14, 0x21, 0x97, 0x20];
+            let mut e = Emulator::new(&rom, 0);
+            e.r[1] = 0x1234_5678;
+            e.r[2] = addr;
+            e.run(0, 8).unwrap();
+        }
     }
 
     #[test]

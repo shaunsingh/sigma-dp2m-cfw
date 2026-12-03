@@ -416,8 +416,14 @@ hp_tap1:
     mov     r1, r13 ; ldub @(r13, r9), r2  // Cb
     ldub    @(r13, r10), r3                // Cr
     add     r0, r11                        // y_sum += Y
-    cmp     r7, r0 ; ble hpt_ym ; mov r0, r7
+    // halation trigger: max(Y, min(255, Y + 2 * max(0, Cr - 160))) -> red neon halates, skin (Cr<=160) stays clean
+    mov     r0, r12
+    ldi:8   #160, r13 ; cmp r13, r3 ; ble hpt_ym
+    mov     r3, r1 ; sub r13, r1 ; lsl #1, r1 ; add r1, r12
+    ldi:8   #255, r13 ; cmp r13, r12 ; ble hpt_ym ; mov r13, r12
 hpt_ym:
+    cmp     r7, r12 ; ble hpt_ym2 ; mov r12, r7
+hpt_ym2:
     // dcb = Cb - 128, dcr = Cr - 128; shift-add BT.601 peak_rgb = max(Y, R, G, B)
     ldi:8   #128, r13
     mov     r2, r1 ; sub r13, r1           // dcb
@@ -1068,6 +1074,7 @@ sfq_s:
     jmp.far fg_halo_grain
 gf_2pass_hdf:
     ldi:32  #VA_SCATTER_FAST, r12 ; call @r12
+    cmp     #0, r0 ; beq.far gf_fail
 gf_no_scat:
     ldi:20  #SCRATCH_FAST_FRAME, r14
     mov     r8, r12
@@ -1122,7 +1129,7 @@ gf_no_scat:
     bra:d   \done_lbl
     st      r1, @\ptr_reg
 \slow_lbl:
-    call.far gf_y_clamp_reg
+    call    gf_y_clamp_reg
     st      r1, @\ptr_reg
 \done_lbl:
 .endm
@@ -1138,7 +1145,7 @@ gf_no_scat:
     bra:d   \done_lbl
     st      r1, @\ptr_reg
 \slow_lbl:
-    call.far gf_y_clamp_reg
+    call    gf_y_clamp_reg
     st      r1, @\ptr_reg
 \done_lbl:
 .endm
@@ -1236,6 +1243,67 @@ gf_exit:
     ld      @r15+, r9
     ret:d
     ld      @r15+, r8
+
+// placed mid-section so every caller uses strict 2-byte call/bne without .far r12 clobber
+// in-register triangular grain: in r5=Y_word, r2=PRNG, r3=g_bias, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF, r11=scale
+// out: r1=clamped Y_word, r2=updated PRNG; preserves r3,r4,r6,r7,r8..r12
+gf_grain_4px_reg:
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    mov     r2, r0 ; and r6, r0
+    mov     r2, r1 ; lsr #4, r1 ; and r6, r1
+    add     r1, r0
+    mov     r0, r1 ; and r7, r1
+    sub     r1, r0 ; lsr #8, r0
+    mul     r11, r1 ; mov MDL, r1 ; add r3, r1 ; lsr #5, r1 ; and r7, r1
+    mul     r11, r0 ; mov MDL, r0 ; add r3, r0 ; lsr #5, r0 ; and r7, r0 ; lsl #8, r0
+    or      r1, r0
+gf_c_inreg:
+    mov     r5, r1 ; sub r4, r1
+    ld      @(r14, #-44), r13
+    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
+    and     r13, r5 ; bne gf_y_clamp_reg
+    ret:d
+    add     r0, r1
+
+// pure-register 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020) — 0 NOR reads, 0 SDRAM reads
+gf_y_clamp_reg:
+    mov     r1, r5 ; add r4, r5
+    st      r12, @-r15
+    st      r3, @-r15
+    ldi:8   #32, r3
+    ldi:8   #255, r12
+    mov     r5, r13 ; lsr2 #24, r13 ; mov r0, r1 ; lsr2 #24, r1 ; add r13, r1 ; sub r3, r1
+    cmp     #0, r1 ; bge gfc_l3h ; ldi:8 #0, r1
+gfc_l3h:
+    cmp     r12, r1 ; ble gfc_l3d ; mov r12, r1
+gfc_l3d:
+    lsl     #8, r1 ; mov r1, r13
+    mov     r5, r1 ; lsr2 #16, r1 ; extub r1 ; mov r0, r12 ; lsr2 #16, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
+    ldi:8   #255, r12
+    cmp     #0, r1 ; bge gfc_l2h ; ldi:8 #0, r1
+gfc_l2h:
+    cmp     r12, r1 ; ble gfc_l2d ; mov r12, r1
+gfc_l2d:
+    or      r1, r13 ; lsl #8, r13
+    mov     r5, r1 ; lsr #8, r1 ; extub r1 ; mov r0, r12 ; lsr #8, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
+    ldi:8   #255, r12
+    cmp     #0, r1 ; bge gfc_l1h ; ldi:8 #0, r1
+gfc_l1h:
+    cmp     r12, r1 ; ble gfc_l1d ; mov r12, r1
+gfc_l1d:
+    or      r1, r13 ; lsl #8, r13
+    mov     r5, r1 ; extub r1 ; mov r0, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
+    ldi:8   #255, r12
+    cmp     #0, r1 ; bge gfc_l0h ; ldi:8 #0, r1
+gfc_l0h:
+    cmp     r12, r1 ; ble gfc_l0d ; mov r12, r1
+gfc_l0d:
+    or      r13, r1
+    ld      @r15+, r3
+    ld      @r15+, r12
+    ret
 
 // ---------------------------------------------------------------------------
 // Fused Single-Pass 8x2 fx=6 (exact Q6 Halation + 0-DC Grain + 1-mul SWAR C-41)
@@ -1460,18 +1528,8 @@ fgh_done:
 
 // --- helpers shared by grain_fast & fg_halo_grain ---
 
-// pre-scale SCRATCH_GRAIN_SCALE[0..255] and precompute SCRATCH_C41_TAB[0..16]
+// precompute SCRATCH_C41_TAB[0..16] (SCRATCH_GRAIN_SCALE pre-scaled once by spatial_driver)
 gf_pre_tables:
-    ld      @(r14, #-4), r12
-    ldi:8   #44, r13 ; ld @(r13, r12), r3
-    ldi:8   #48, r13 ; ld @(r13, r12), r2
-    ldi:20  #SCRATCH_GRAIN_SCALE, r5
-    ldi:20  #256, r13
-gfpt_g:
-    add2    #-1, r13
-    ldub    @(r13, r3), r0 ; muluh r2, r0 ; mov MDL, r0 ; lsr #8, r0
-    cmp     #0, r13 ; bgt:d gfpt_g
-    stb     r0, @(r13, r5)
     ldi:20  #SCRATCH_C41_TAB, r5
     ldi:32  #0x01010101, r4
     ldi:8   #0, r2
@@ -1527,14 +1585,14 @@ gf_c41_8x2_only:
     ld      @r9, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc0s
     add     r0, r1 ; st r1, @r9 ; bra fgc0d
 fgc0s:
-    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r9
+    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r9
 fgc0d:
     mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
     ld      @(r14, #-20), r12 ; add r9, r12
     ld      @r12, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc1s
     add     r0, r1 ; st r1, @r12 ; bra fgc1d
 fgc1s:
-    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r12
+    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r12
 fgc1d:
     mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
     mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
@@ -1544,7 +1602,7 @@ fgc1d:
     ld      @r10, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc2s
     add     r0, r1 ; st r1, @r10 ; bra fgc2d
 fgc2s:
-    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r10
+    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r10
 fgc2d:
     mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
     ld      @(r14, #-20), r12 ; add r10, r12
@@ -1553,7 +1611,7 @@ fgc2d:
     ret:d
     st      r1, @r12
 fgc3s:
-    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP
     ret:d
     st      r1, @r12
 
@@ -1585,7 +1643,7 @@ gfcb_lo:
     ret:d
     st      r1, @r12
 gfcb_cl:
-    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP
     ret:d
     st      r1, @r12
 gfcb_st:
@@ -1627,7 +1685,7 @@ gfcr_lo:
     ret:d
     st      r1, @r12
 gfcr_cl:
-    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP
     ret:d
     st      r1, @r12
 gfcr_st:
@@ -1648,28 +1706,6 @@ gf_init_seed:
     ldi:8   #1, r1
     ret:d
     or      r1, r2
-
-// in-register triangular grain: in r5=Y_word, r2=PRNG, r3=g_bias, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF, r11=scale
-// out: r1=clamped Y_word, r2=updated PRNG; preserves r3,r4,r6,r7,r8..r11
-gf_grain_4px_reg:
-    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
-    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
-    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
-    mov     r2, r0 ; and r6, r0
-    mov     r2, r1 ; lsr #4, r1 ; and r6, r1
-    add     r1, r0
-    mov     r0, r1 ; and r7, r1
-    sub     r1, r0 ; lsr #8, r0
-    mul     r11, r1 ; mov MDL, r1 ; add r3, r1 ; lsr #5, r1 ; and r7, r1
-    mul     r11, r0 ; mov MDL, r0 ; add r3, r0 ; lsr #5, r0 ; and r7, r0 ; lsl #8, r0
-    or      r1, r0
-gf_c_inreg:
-    mov     r5, r1 ; sub r4, r1
-    ld      @(r14, #-44), r13
-    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
-    and     r13, r5 ; bne.far gf_y_clamp_reg
-    ret:d
-    add     r0, r1
 
 // in-register exact Q6 Halation for 4 Y px: in r0=[Y0..Y3], r2=ha(Q4), r1=hb(Q4) -> r0=halated, r7=[0,dy0+dy1,0,dy2+dy3]
 gf_halo_4px_inreg:
@@ -1756,42 +1792,4 @@ gfq_lp:
 gfq_s:
     lsr     #1, r3 ; cmp #0, r3 ; bgt:d gfq_lp
     lsr     #1, r1
-    ret
-
-// pure-register 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020) — 0 NOR reads, 0 SDRAM reads!
-gf_y_clamp_reg:
-    mov     r1, r5 ; add r4, r5
-    st      r12, @-r15
-    st      r3, @-r15
-    ldi:8   #32, r3
-    ldi:8   #255, r12
-    mov     r5, r13 ; lsr2 #24, r13 ; mov r0, r1 ; lsr2 #24, r1 ; add r13, r1 ; sub r3, r1
-    cmp     #0, r1 ; bge gfc_l3h ; ldi:8 #0, r1
-gfc_l3h:
-    cmp     r12, r1 ; ble gfc_l3d ; mov r12, r1
-gfc_l3d:
-    lsl     #8, r1 ; mov r1, r13
-    mov     r5, r1 ; lsr2 #16, r1 ; extub r1 ; mov r0, r12 ; lsr2 #16, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
-    ldi:8   #255, r12
-    cmp     #0, r1 ; bge gfc_l2h ; ldi:8 #0, r1
-gfc_l2h:
-    cmp     r12, r1 ; ble gfc_l2d ; mov r12, r1
-gfc_l2d:
-    or      r1, r13 ; lsl #8, r13
-    mov     r5, r1 ; lsr #8, r1 ; extub r1 ; mov r0, r12 ; lsr #8, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
-    ldi:8   #255, r12
-    cmp     #0, r1 ; bge gfc_l1h ; ldi:8 #0, r1
-gfc_l1h:
-    cmp     r12, r1 ; ble gfc_l1d ; mov r12, r1
-gfc_l1d:
-    or      r1, r13 ; lsl #8, r13
-    mov     r5, r1 ; extub r1 ; mov r0, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
-    ldi:8   #255, r12
-    cmp     #0, r1 ; bge gfc_l0h ; ldi:8 #0, r1
-gfc_l0h:
-    cmp     r12, r1 ; ble gfc_l0d ; mov r12, r1
-gfc_l0d:
-    or      r13, r1
-    ld      @r15+, r3
-    ld      @r15+, r12
     ret

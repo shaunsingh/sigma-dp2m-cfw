@@ -220,21 +220,28 @@ sbm_lp:
     st      r10, @-r15
     st      r11, @-r15
 
-    // step 1: expand 256 x u16 counts into exact 4096 B monotone LUT at SCRATCH_LUT1D_BUF (0 LSB error)
+    // step 1: expand 256 x u16 counts into exact 4096 B monotone LUT at SCRATCH_LUT1D_BUF (0 LSB error, hard 4096 B cap)
     ldi:32  #SCRATCH_LUT1D_BUF, r8
     mov     r4, r6
     mov     r8, r7
+    ldi:20  #4096, r10
     ldi:8   #0, r1
     ldi:20  #256, r9
 sbl_val:
     lduh    @r6, r0 ; add #2, r6
+    cmp     r10, r0 ; bls sbl_cnt_ok
+    mov     r10, r0
+sbl_cnt_ok:
     cmp     #0, r0 ; beq sbl_vnext
+    sub     r0, r10
 sbl_fill:
     stb     r1, @r7 ; add #1, r7
     add2    #-1, r0 ; bne sbl_fill
+    cmp     #0, r10 ; beq sbl_vdone
 sbl_vnext:
     add     #1, r1
     add2    #-1, r9 ; bne sbl_val
+sbl_vdone:
 
     mov     r8, r4                      // r4 = SCRATCH_LUT1D_BUF (source & return ptr)
 

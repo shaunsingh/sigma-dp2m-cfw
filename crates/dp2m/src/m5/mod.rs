@@ -35,11 +35,16 @@ const LUT1D_PACKED_STRIDE: usize = 512;
 
 /// pack monotone 4096-entry 1D tone LUT losslessly into 512 B: 256 x big-endian u16 value counts
 pub(crate) fn pack_lut1d_512(lut: &[u8]) -> [u8; LUT1D_PACKED_STRIDE] {
+    assert!(lut.len() >= 4096, "pack_lut1d_512: expected >= 4096 entries, got {}", lut.len());
     let mut counts = [0u16; 256];
-    let mut cur = 0u8;
-    for &v in &lut[..4096] {
-        cur = cur.max(v);
-        counts[cur as usize] += 1;
+    let mut prev = 0u8;
+    for (i, &v) in lut[..4096].iter().enumerate() {
+        assert!(
+            v >= prev,
+            "pack_lut1d_512: non-monotonic 1D LUT at index {i} ({prev} -> {v}); run-length packing requires non-decreasing curves"
+        );
+        prev = v;
+        counts[v as usize] += 1;
     }
     let mut out = [0u8; LUT1D_PACKED_STRIDE];
     for (v, &c) in counts.iter().enumerate() {

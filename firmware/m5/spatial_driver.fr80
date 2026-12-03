@@ -311,7 +311,7 @@ pyr_dispatch:
 pyr_no_hdf:
     ld      @(r14, #-44), r6
     mov     r3, r12 ; lsr #1, r12 ; st r12, @(r14, #-48)
-    ld      @(r14, #-32), r0 ; cmp #0, r0 ; beq pyr_fill_only
+    ld      @(r14, #-32), r0 ; cmp #0, r0 ; beq.far pyr_fill_only
 
     // reuse SCRATCH_BLUR_LINE (256 B) as scaled halo optical LUT during pyramid build
     ldi:32  #VA_HALO_OPT_LUT, r5
@@ -323,72 +323,97 @@ ph_lut_lp:
     stb     r1, @(r13, r12)
     cmp     #0, r13 ; bgt ph_lut_lp
 
-    ld      @(r14, #-28), r0 ; cmp #0, r0 ; beq pyr_halo_only
+    // halation trigger: max(Y, min(255, Y + 2 * max(0, Cr - 160))) -> red neon halates, skin (Cr<=160) stays clean
+.macro halo_cr_max cr_ptr, skip_lbl, max_lbl
+    ldub    @(r13, \cr_ptr), r12
+    ldi:8   #160, r13 ; cmp r13, r12 ; ble \skip_lbl
+    sub     r13, r12 ; lsl #1, r12 ; add r12, r1
+    ldi:8   #255, r13 ; cmp r13, r1 ; ble \skip_lbl ; mov r13, r1
+\skip_lbl:
+    cmp     r0, r1 ; ble \max_lbl ; mov r1, r0
+\max_lbl:
+.endm
 
-    // both halation & fill: r12=scaled halo LUT, r6=pdx/2, r10=r11+pdx/2, r9=HALO_CORE-HALO_GRID
+    ld_ctx  8, r0 ; st r0, @(r14, #-52)
+    mov     r11, r0 ; lsr #1, r0 ; st r0, @(r14, #-56)
+    ld      @(r14, #-28), r0 ; cmp #0, r0 ; beq.far pyr_halo_only
+
+    // both halation & fill: r6=pdx/2, r9=Cr_cell, r10=r11+pdx/2, @(r14,#-52)=Cr_row, @(r14,#-56)=c_half
     st      r6, @(r14, #-164)
     st      r9, @(r14, #-168)
     st      r10, @(r14, #-172)
     ld      @(r14, #-48), r6
     mov     r11, r10 ; add r6, r10
-    ldi:20  #SCRATCH_HALO_CORE - SCRATCH_HALO_GRID, r9
     ldi:32  #SCRATCH_HALO_GRID, r8
     ldi:8   #0, r4
 pyr_by:
     ld      @(r14, #-40), r7
     ld      @(r14, #-168), r5
+    ld      @(r14, #-52), r9
 pyr_bx:
-    ldub    @r5, r0 ; mov r0, r2
+    ldub    @r5, r1 ; mov r1, r2 ; ldi:8 #0, r0
+    ldi:8   #0, r13 ; halo_cr_max r9, pbc0, pbm0
     mov     r6, r13 ; ldub @(r13, r5), r1 ; add r1, r2
-    cmp     r0, r1 ; ble pbm1 ; mov r1, r0
-pbm1:
+    lsr     #1, r13 ; halo_cr_max r9, pbc1, pbm1
     mov     r10, r13 ; ldub @(r13, r5), r1 ; add r1, r2
-    cmp     r0, r1 ; ble pbm2 ; mov r1, r0
-pbm2:
+    mov     r6, r13 ; lsr #1, r13 ; ld @(r14, #-56), r12 ; add r12, r13 ; halo_cr_max r9, pbc2, pbm2
     mov     r11, r13 ; ldub @(r13, r5), r1 ; add r1, r2
-    cmp     r0, r1 ; ble pbm3 ; mov r1, r0
-pbm3:
+    ld      @(r14, #-56), r13 ; halo_cr_max r9, pbc3, pbm3
     lsr     #2, r2
     ldi:20  #SCRATCH_FILL_GRID - SCRATCH_HALO_GRID, r13 ; stb r2, @(r13, r8)
     add     r2, r4
 
+    ldi:20  #SCRATCH_BLUR_LINE, r12
     mov     r0, r13 ; ldub @(r13, r12), r0
     stb     r0, @r8
-    mov     r9, r13 ; stb r0, @(r13, r8)
+    ldi:20  #SCRATCH_HALO_CORE - SCRATCH_HALO_GRID, r13 ; stb r0, @(r13, r8)
 
     add     #1, r8
     add     r3, r5
-    add2    #-1, r7 ; cmp #0, r7 ; bgt pyr_bx
+    add     r6, r9
+    add2    #-1, r7 ; cmp #0, r7 ; bgt.far pyr_bx
     ld      @(r14, #-168), r0 ; ld @(r14, #-172), r1 ; add r1, r0 ; st r0, @(r14, #-168)
-    ld      @(r14, #-164), r0 ; add2 #-1, r0 ; st r0, @(r14, #-164) ; cmp #0, r0 ; bgt pyr_by
+    ld      @(r14, #-52), r0 ; lsr #1, r1 ; add r1, r0 ; st r0, @(r14, #-52)
+    ld      @(r14, #-164), r0 ; add2 #-1, r0 ; st r0, @(r14, #-164) ; cmp #0, r0 ; bgt.far pyr_by
     jmp.far finish_ym
 
 pyr_halo_only:
-    // r12=scaled halo LUT, r2=pdx/2, r4=r11+pdx/2
+    // r2=pdx/2, r4=r11+pdx/2, r6=Cr_cell, r10=c_half, @(r14,#-52)=Cr_row, @(r14,#-168)=Y_row
+    st      r6, @(r14, #-164)
+    st      r9, @(r14, #-168)
+    st      r10, @(r14, #-172)
     ldi:32  #SCRATCH_HALO_GRID, r8
     ld      @(r14, #-48), r2
     mov     r11, r4 ; add r2, r4
+    ld      @(r14, #-56), r10
 pyr_hy:
     ld      @(r14, #-40), r7
-    mov     r9, r5
+    ld      @(r14, #-168), r5
+    ld      @(r14, #-52), r6
 pyr_hx:
-    ldub    @r5, r0
-    mov     r2, r13 ; ldub @(r13, r5), r1 ; cmp r0, r1 ; ble phm1 ; mov r1, r0
-phm1:
-    mov     r4, r13 ; ldub @(r13, r5), r1 ; cmp r0, r1 ; ble phm2 ; mov r1, r0
-phm2:
-    mov     r11, r13 ; ldub @(r13, r5), r1 ; cmp r0, r1 ; ble phm3 ; mov r1, r0
-phm3:
+    ldub    @r5, r1 ; ldi:8 #0, r0
+    ldi:8   #0, r13 ; halo_cr_max r6, phc0, phm0
+    mov     r2, r13 ; ldub @(r13, r5), r1
+    lsr     #1, r13 ; halo_cr_max r6, phc1, phm1
+    mov     r4, r13 ; ldub @(r13, r5), r1
+    mov     r2, r13 ; lsr #1, r13 ; add r10, r13 ; halo_cr_max r6, phc2, phm2
+    mov     r11, r13 ; ldub @(r13, r5), r1
+    mov     r10, r13 ; halo_cr_max r6, phc3, phm3
+    ldi:20  #SCRATCH_BLUR_LINE, r12
     mov     r0, r13 ; ldub @(r13, r12), r0
     stb     r0, @r8
     ldi:20  #SCRATCH_HALO_CORE - SCRATCH_HALO_GRID, r13 ; stb r0, @(r13, r8)
     add     #1, r8
     add     r3, r5
-    add2    #-1, r7 ; cmp #0, r7 ; bgt pyr_hx
-    add     r10, r9 ; add2 #-1, r6 ; cmp #0, r6 ; bgt pyr_hy
+    add     r2, r6
+    add2    #-1, r7 ; cmp #0, r7 ; bgt.far pyr_hx
+    ld      @(r14, #-168), r0 ; ld @(r14, #-172), r1 ; add r1, r0 ; st r0, @(r14, #-168)
+    ld      @(r14, #-52), r0 ; lsr #1, r1 ; add r1, r0 ; st r0, @(r14, #-52)
+    ld      @(r14, #-164), r0 ; add2 #-1, r0 ; st r0, @(r14, #-164) ; cmp #0, r0 ; bgt.far pyr_hy
     bra     do_halo_blur
 
 pyr_fill_only:
+    ld      @(r14, #-48), r12      // reload pdx>>1 (beq.far clobbers r12)
     ldi:32  #SCRATCH_FILL_GRID, r8
     ldi:8   #0, r4
 pyr_fy:
@@ -459,7 +484,7 @@ run_passes:
     ld_ctx  36, r4 ; cmp #0, r4 ; beq rp_call
     ldi:32  #VA_STR_SAK_EXPAND, r12 ; call @r12
 rp_call:
-    // copy 1 KB VA_CLAMP_LUT -> SDRAM SCRATCH_CLAMP_LUT once per frame (0 NOR reads in pixel engine!)
+    // copy 1 KB VA_CLAMP_LUT -> CPU SRAM SCRATCH_CLAMP_LUT once per frame (0 NOR reads in pixel engine!)
     ldi:32  #VA_CLAMP_LUT, r0
     ldi:32  #SCRATCH_CLAMP_LUT, r1
     ldi:20  #1024, r13
@@ -467,6 +492,18 @@ sd_clcp:
     add2    #-4, r13
     ld      @(r13, r0), r2 ; st r2, @(r13, r1)
     cmp     #0, r13 ; bgt sd_clcp
+    // pre-scale SCRATCH_GRAIN_SCALE[0..255] once per frame when grain active (0 NOR reads inside ycc_engine!)
+    ld_ctx  28, r0 ; ldi:8 #2, r1 ; and r1, r0 ; beq sd_call_ycc
+    ld_ctx  44, r3 ; cmp #0, r3 ; beq sd_call_ycc
+    ld_ctx  48, r2
+    ldi:20  #SCRATCH_GRAIN_SCALE, r5
+    ldi:20  #256, r13
+sd_gpre:
+    add2    #-1, r13
+    ldub    @(r13, r3), r0 ; muluh r2, r0 ; mov MDL, r0 ; lsr #8, r0
+    cmp     #0, r13 ; bgt:d sd_gpre
+    stb     r0, @(r13, r5)
+sd_call_ycc:
     mov     r14, r4 ; ldi:8 #160, r0 ; sub r0, r4
     ldi:32  #VA_YCC_SUB, r12 ; call @r12
 chk_raw_neg:

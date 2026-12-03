@@ -1,6 +1,7 @@
 // ARM946E-S (ARMv5TE BE) LV HUD kernels:
 // 32-byte burst fill_argb, zero-stack run-length BT.601 DSP histogram accumulator,
 // const-span + carry-over SWAR peaking, 8-word OR-reject zebras, and 8-word fast-skip false color
+#include "dp2m.h"
 #include "catalog.h"
 
 #if ZEBRA_THRESH < 142 || ZEBRA_THRESH > 255
@@ -10,7 +11,6 @@
     .syntax unified
     .arm
 
-.equ ARGB_FB_ADDR, 0xA21D8C00
 .equ FB_W,         640
 .equ LV_H,         424
 
@@ -282,11 +282,15 @@ arm_fn peaking_pair_slow
     bl      .Lpps_4px               // Row A (y): gx=r6..r8, gy_other=r9..r11, r0=row0, r1=o0a
     add     r0, r0, #0xF00          // row 3: r3
     add     r1, r1, #0xA00          // o0b
-    stmfd   sp!, {r6-r8}
+    mov     r4, r6
+    mov     r5, r7
+    mov     r12, r8
     mov     r6, r9
     mov     r7, r10
     mov     r8, r11
-    ldmfd   sp!, {r9-r11}
+    mov     r9, r4
+    mov     r10, r5
+    mov     r11, r12
     bl      .Lpps_4px               // Row B (y+2): gx=r2, gy_other=r1, r0=row3, r1=o0b
     ldmfd   sp!, {r4-r11, pc}
 .Lpps_4px:
@@ -324,7 +328,7 @@ arm_fn peaking_scan_row_arm
     orr     r12, r12, lr
     tst     r12, #0xFF000000
     bne     .Lpk_blk
-    stmfd   sp!, {r1, r2, r3, r4, r5, r7, r8, r9} // +32 B -> state_tail at [sp, #32]
+    stmfd   sp!, {r1, r2, r3, r4, r5} // +20 B -> state_tail at [sp, #20]
     ldr     r2, [r0, #0x9FC]        // d_ref (0xA00 - 4)
     ldr     r3, [r0, #0xEFC]        // e_ref (0xF00 - 4)
     eor     r12, r2, r2, lsl #16
@@ -332,7 +336,7 @@ arm_fn peaking_scan_row_arm
     orr     r12, r12, lr
     tst     r12, #0xFF000000
     bne     .Lpk_const_abort
-    ldr     r8, [sp, #32]           // state_tail
+    ldr     r8, [sp, #20]           // state_tail
     ldr     r8, [r8, #4]            // thresh
     mov     r12, r10, lsr #24
     subs    r12, r12, r2, lsr #24
@@ -388,8 +392,9 @@ arm_fn peaking_scan_row_arm
     and     r11, r6, r11, lsr #8    // c1
     and     r2,  r6, r2,  lsr #8    // d1
     and     r3,  r6, r3,  lsr #8    // e1
-    ldr     r7, [sp, #20]           // bias
-    ldr     r9, [sp, #28]           // delta
+    ldr     r12, [sp, #20]          // state_tail
+    ldr     r7, [r12, #-12]         // bias
+    ldr     r9, [r12, #-4]          // delta
     add     r4, r10, r7
     sub     r4, r4, r2              // dv0a
     add     r12, r4, r9
@@ -403,7 +408,9 @@ arm_fn peaking_scan_row_arm
     str     r4,  [sp, #12]          // dv0a
     str     r5,  [sp, #16]          // dv0b
 .Lpk_const_abort:
-    ldmfd   sp!, {r1, r2, r3, r4, r5, r7, r8, r9}
+    ldr     r12, [sp, #20]          // state_tail
+    ldmdb   r12, {r7, r8, r9}       // restore bias, smask, delta
+    ldmfd   sp!, {r1, r2, r3, r4, r5}
     cmp     r1, #0
     beq     .Lpk_done
 .Lpk_blk:

@@ -861,13 +861,13 @@ static struct {
 
 HOOK_HALF(M_PIC_BG_RECT + 6u, 248u, 192u);
 
-static MCAS_TEXT __attribute__((minsize, noinline)) void pic_eff_sync(void) {
+static __attribute__((section(".applet.text"), minsize, noinline)) void pic_eff_sync(void) {
     uint8_t p = (uint8_t)cm_effect_to_pos(REG8(NV_CM_EFFECT));
     pic_eff.orig = p;
     pic_eff.cur = p;
 }
 
-MCAS_TEXT __attribute__((minsize)) void pic_open_hook(void) {
+__attribute__((section(".applet.text"), minsize)) void pic_open_hook(void) {
     stock_pic_open();
     if (REG32(M_PIC_STATE + 4u) > 3u) REG32(M_PIC_STATE + 4u) = 0u;
     pic_eff_sync();

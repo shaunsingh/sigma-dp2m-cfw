@@ -23,7 +23,7 @@ void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
 uint32_t *hist_fill_col_arm(uint32_t *col, uint32_t n, uint32_t px);
 void hud_hist_accum(uint32_t *hist_buf, const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr);
 void peaking_pair_slow(const uint8_t *r0, uint32_t *o0a, uint32_t on, uint32_t thresh);
-uint32_t peaking_scan_row_arm(const uint32_t *p, uint32_t c1, uint32_t d1, const uint32_t *state);
+uint32_t peaking_scan_row_arm(const uint32_t *r0, uint32_t *f0a, const uint32_t *state);
 uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh);
 uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase);
 uint32_t draw_false_color_arm(const uint8_t *Y);
@@ -41,7 +41,7 @@ static int plane_ok(uint32_t a) {
 }
 
 // 16-byte aligned zero rects hit the Milbeaut 2D DMA fast path (0xA00B1870) inside stock_fill_rect
-static __attribute__((noinline)) void clear_dma(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+static LV_TEXT __attribute__((noinline)) void clear_dma(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     const uint16_t rect[4] = { x, y, w, h }, zero[4] = { 0, 0, 0, 0 };
     hw_dcache_sync();
     stock_fill_rect(rect, zero);
@@ -81,7 +81,7 @@ static APPLET_TEXT HUD_CTRL void hud_reset_state(void) {
     hud.magic = HUD_TILT_MAGIC;
 }
 
-static HUD_CTRL void hud_ensure(void) {
+static APPLET_TEXT HUD_CTRL void hud_ensure(void) {
     if (hud.magic != HUD_TILT_MAGIC) hud_reset_state();
 }
 
@@ -192,13 +192,11 @@ static HUD_CTRL uint32_t draw_level(uint32_t clear, uint32_t force) {
         if (d >= -8 && d < 8) continue;
         int32_t o = ((d + 2) * t.slope) >> 6;
         o = o < -54 ? -54 : o > 54 ? 54 : o;
-        if (!t.portrait) {
-            uint32_t px = (uint32_t)(320 + d), py = (uint32_t)(211 + o);
-            fill_argb(px, py - 1, 4, 5, 0x0009u); fill_argb(px, py, 4, 3, fg);
-        } else {
-            uint32_t px = (uint32_t)(319 + o), py = (uint32_t)(212 + d);
-            fill_argb(px - 1, py, 5, 4, 0x0009u); fill_argb(px, py, 3, 4, fg);
-        }
+        uint32_t p = t.portrait;
+        uint32_t px = (uint32_t)(p ? 319 + o : 320 + d);
+        uint32_t py = (uint32_t)(p ? 212 + d : 211 + o);
+        fill_argb(px - p, py - (1u - p), 4u + p, 5u - p, 0x0009u);
+        fill_argb(px, py, 4u - p, 3u + p, fg);
     }
     if (clear) flush_level_box(t.portrait, ny0, ny1);
     hud.lvl_port = (uint8_t)t.portrait;
@@ -235,8 +233,8 @@ _Static_assert(HIST_PAD_R >= 45u && HIST_PAD_G >= 34u && HIST_PAD_B >= 57u,
                "hist_buf pad constants below BT.601 unclipped chroma bounds");
 static uint32_t hist_buf[HIST_WORDS] __attribute__((aligned(32)));
 
-__attribute__((noinline))
-static uint32_t sum_u32(const uint32_t *p, uint32_t n)
+static MCAS_TEXT __attribute__((noinline))
+uint32_t sum_u32(const uint32_t *p, uint32_t n)
     __attribute__((enable_if(n >= 1u, "sum_u32 requires compile-time n >= 1"))) {
     uint32_t s = 0;
 #pragma clang loop unroll(disable)
@@ -363,85 +361,53 @@ static HUD_CTRL uint32_t draw_mask(uint32_t m, uint32_t force) {
         /* mask never overlaps the center level clear box; skip 190 KB refill on tilt jitter when intact */
         if (!force && ARGB_FB[0] == bg && ARGB_FB[FB_W * LV_H - 1u] == bg && ARGB_FB[lidx] == line)
             return 0u;
-        if (k->vertical) {
-            fill_argb(0, 0, s, LV_H, bg);        fill_argb(FB_W - s, 0, s, LV_H, bg);
-            fill_argb(s, 0, 1, LV_H, line);      fill_argb(FB_W - s - 1, 0, 1, LV_H, line);
-            hw_dcache_clean();
-            stock_flush_rect(0, 0, (int32_t)(s + 1), LV_H);
-            stock_flush_rect((int32_t)(FB_W - s - 1), 0, FB_W, LV_H);
-        } else {
-            fill_argb(0, 0, FB_W, s, bg);        fill_argb(0, LV_H - s, FB_W, s, bg);
-            fill_argb(0, s, FB_W, 1, line);      fill_argb(0, LV_H - s - 1, FB_W, 1, line);
-            hw_dcache_clean();
-            stock_flush_rect(0, 0, FB_W, (int32_t)(s + 1));
-            stock_flush_rect(0, (int32_t)(LV_H - s - 1), FB_W, LV_H);
-        }
+        uint32_t v = k->vertical;
+        uint32_t w0 = v ? s : FB_W, h0 = v ? LV_H : s;
+        fill_argb(0, 0, w0, h0, bg);
+        fill_argb(v ? FB_W - s : 0, v ? 0 : LV_H - s, w0, h0, bg);
+        fill_argb(v ? s : 0, v ? 0 : s, v ? 1u : FB_W, v ? LV_H : 1u, line);
+        fill_argb(v ? FB_W - s - 1u : 0, v ? 0 : LV_H - s - 1u, v ? 1u : FB_W, v ? LV_H : 1u, line);
+        hw_dcache_clean();
+        stock_flush_rect(0, 0, (int32_t)(v ? s + 1u : FB_W), (int32_t)(v ? LV_H : s + 1u));
+        stock_flush_rect((int32_t)(v ? FB_W - s - 1u : 0), (int32_t)(v ? 0 : LV_H - s - 1u), FB_W, LV_H);
         return 1u;
     }
     return 0u;
 }
 
-static __attribute__((noinline))
-void peak_store(int32_t gx, int32_t gy, uint32_t *o0, const uint32_t *state) {
-    int32_t g = (gx < 0 ? -gx : gx) + (gy < 0 ? -gy : gy);
-    if ((uint32_t)g >= state[6]) {
-        uint32_t on = state[5];
-        o0[0] = on;
-        o0[FB_W / 2u] = on;
-    }
-}
+static uint32_t peak_state[6]; /* rewritten completely on every draw_peaking_arm entry */
 
-static __attribute__((noinline))
-uint32_t peak_left_row(const uint32_t *ru, uint32_t *fo, const uint32_t *state) {
-    const uint32_t *rc = ru + 2u * FB_W / 4u;
-    const uint32_t *rd = ru + 4u * FB_W / 4u;
-    const uint32_t mask = 0x00FF00FFu;
-    uint32_t u0 = mask & (ru[0] >> 8), u1 = mask & (ru[1] >> 8);
-    uint32_t c0 = mask & (rc[0] >> 8), c1 = mask & (rc[1] >> 8);
-    uint32_t d0 = mask & (rd[0] >> 8), d1 = mask & (rd[1] >> 8);
-    peak_store((int32_t)(c0 >> 16)   - (int32_t)(c1 >> 16),   (int32_t)(u0 & 0xFFu) - (int32_t)(d0 & 0xFFu), fo + 1, state);
-    peak_store((int32_t)(c0 & 0xFFu) - (int32_t)(c1 & 0xFFu), (int32_t)(u1 >> 16)   - (int32_t)(d1 >> 16),   fo + 2, state);
-    uint32_t dv0 = u1 + state[2] - d1;
-    return dv0 | (dv0 + state[4]);
+static HUD_CTRL void peaking_init_state(uint32_t *state, uint32_t on, uint32_t thresh) {
+    if (!thresh) thresh = 1u;
+    uint32_t bias = 0u, delta = 0u, sm_fast = 0xFFFFFFFFu, sm_ex = 0xFFFFFFFFu;
+    if (thresh > 2u) {
+        uint32_t b = (thresh - 1u) >> 1;
+        if (b > 255u) b = 255u;
+        uint32_t m = 2u;
+        while (m <= (b << 1)) m <<= 1;
+        uint32_t d = (m - 1u) - (b << 1);
+        uint32_t sf = 0xFFFFu & ~((m >> 1) - 1u);
+        uint32_t se = 0xFFFFu & ~(m - 1u);
+        bias    = (b << 16) | b;
+        delta   = (d << 16) | d;
+        sm_fast = (sf << 16) | sf;
+        sm_ex   = (se << 16) | se;
+    }
+    state[0] = bias; state[1] = sm_fast; state[2] = sm_ex;
+    state[3] = on;   state[4] = thresh;  state[5] = delta;
 }
 
 // per-frame overlays run in ARM mode on a DMA-zeroed ARGB back-buffer; only active edge/zebra pixels write SDRAM
 __attribute__((noinline, target("arm")))
 uint32_t draw_peaking_arm(const uint8_t *Y, uint32_t on, uint32_t thresh) {
     _Static_assert(((LV_H - 4u) / 2u) % 2u == 0u, "peaking row-pair count must be even");
-    if (!thresh) thresh = 1u;
-    /* exact tight SWAR prefilter: |diff| <= b = (thresh - 1) / 2 guarantees |gx| + |gy| < thresh */
-    uint32_t bias, delta, smask;
-    if (thresh <= 2u) {
-        bias = 0u; delta = 0u; smask = 0xFFFFFFFFu;
-    } else {
-        uint32_t b = (thresh - 1u) >> 1;
-        if (b > 255u) b = 255u;
-        uint32_t m = 2u;
-        while (m <= (b << 1)) m <<= 1;
-        uint32_t d = (m - 1u) - (b << 1);
-        uint32_t sm = 0xFFFFu & ~(m - 1u);
-        bias  = (b << 16) | b;
-        delta = (d << 16) | d;
-        smask = (sm << 16) | sm;
-    }
-
+    uint32_t *state = peak_state;
+    peaking_init_state(state, on, thresh);
     const uint32_t *r0 = (const uint32_t *)(const void *)Y;
     uint32_t *f0a = (uint32_t *)(void *)(ARGB_FB + 2u * FB_W);
-    uint32_t state[8] = { 0, 0, bias, smask, delta, on, thresh, 0 };
     uint32_t cur_y0 = 0u, cur_y1 = 0u;
     for (uint32_t y = 2u; y < LV_H - 2u; y += 4u, r0 += 4u * FB_W / 4u, f0a += 4u * FB_W / 2u) {
-        const uint32_t *r1 = r0 + 2u * FB_W / 4u;
-        const uint32_t *r2 = r0 + 4u * FB_W / 4u;
-        uint32_t *f0b = f0a + FB_W;
-        /* left border x = 2, 4 for row A (y) and row B (y+2) */
-        state[0] = peak_left_row(r0, f0a, state);
-        state[1] = peak_left_row(r1, f0b, state);
-        state[7] = (uint32_t)((uintptr_t)(f0a + 3u) + ((FB_W / 4u - 2u) / 2u) * 16u);
-        uint32_t c1 = 0x00FF00FFu & (r1[1] >> 8);
-        uint32_t d1 = 0x00FF00FFu & (r2[1] >> 8);
-        uint32_t hit = peaking_scan_row_arm(r0 + 2, c1, d1, state);
-        if (hit | f0a[1] | f0a[2] | f0b[1] | f0b[2]) {
+        if (peaking_scan_row_arm(r0, f0a, state)) {
             if (!cur_y1) cur_y0 = y;
             cur_y1 = y + 4u;
         }

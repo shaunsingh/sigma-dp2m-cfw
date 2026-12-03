@@ -84,7 +84,7 @@ void doom_boot_reset(void) {
     memset(&app_rt, 0, sizeof(app_rt));
 }
 
-static struct dp2m_app_api app_api_tbl = {
+static struct dp2m_app_api app_api_tbl __attribute__((section(".qsmenu.app_rw"))) = {
     .abi_ver = DP2M_APP_ABI_VER,
     .argb_fb = ARGB_FB,
     .present_argb = app_present_argb,
@@ -187,8 +187,8 @@ static void doom_shutdown_app_if_active(void) {
 }
 
 /* 5x7 glyphs for the missing-file notice; bit 4 is left column */
-static const char notice_chars[] = "ABCDEFHIMNOPRTUWY.";
-static const uint8_t notice_font[sizeof(notice_chars) - 1u][7] = {
+static const char notice_chars[] __attribute__((section(".qsmenu.app"))) = "ABCDEFHIMNOPRTUWY.";
+static const uint8_t notice_font[sizeof(notice_chars) - 1u][7] __attribute__((section(".qsmenu.app"))) = {
     { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, /* A */
     { 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E }, /* B */
     { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E }, /* C */

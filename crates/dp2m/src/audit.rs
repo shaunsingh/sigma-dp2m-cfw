@@ -21,9 +21,17 @@ pub const HOT_HOOK_SYMS: &[&str] = &[
 /// verified FR80 CPU-local SRAM window (dead T01 boot stack)
 pub const M5_CPU_SRAM_MIN: u32 = 0x0000_8F40;
 pub const M5_CPU_SRAM_MAX: u32 = 0x0000_96BF;
-/// verified Milbeaut Work SRAM window (T06 stack bottom margin)
-pub const M5_WORK_SRAM_MIN: u32 = 0x6A01_0000;
-pub const M5_WORK_SRAM_MAX: u32 = 0x6A01_C807;
+/// verified Milbeaut Work SRAM windows (idle NOR-flasher SRAM + ephemeral stage[4] T06 stack margin)
+/// strictly excludes live runtime ISP/T04/T05 hole 0x6A01_04D8..=0x6A01_9C63
+pub const M5_WORK_SRAM_NOR_MIN: u32 = 0x6A01_0000;
+pub const M5_WORK_SRAM_NOR_MAX: u32 = 0x6A01_04D7;
+pub const M5_WORK_SRAM_T06_MIN: u32 = 0x6A01_9C64;
+pub const M5_WORK_SRAM_T06_MAX: u32 = 0x6A01_C807;
+
+fn in_verified_work_sram(val: u32) -> bool {
+    (M5_WORK_SRAM_NOR_MIN..=M5_WORK_SRAM_NOR_MAX).contains(&val)
+        || (M5_WORK_SRAM_T06_MIN..=M5_WORK_SRAM_T06_MAX).contains(&val)
+}
 /// forbidden FR80 D-cache control register (enabling D-cache bricks M5 DMA coherency)
 pub const M5_DCHCR_ADDR: u32 = 0x03E3;
 
@@ -549,9 +557,9 @@ pub fn audit_m5_addrs(src: &str) -> Result<usize, String> {
                     ));
                 }
             } else if in_work_sram_space {
-                if !(M5_WORK_SRAM_MIN..=M5_WORK_SRAM_MAX).contains(&val) {
+                if !in_verified_work_sram(val) {
                     return Err(format!(
-                        "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified Work SRAM {M5_WORK_SRAM_MIN:#010x}..={M5_WORK_SRAM_MAX:#010x}"
+                        "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified Work SRAM ({M5_WORK_SRAM_NOR_MIN:#010x}..={M5_WORK_SRAM_NOR_MAX:#010x} | {M5_WORK_SRAM_T06_MIN:#010x}..={M5_WORK_SRAM_T06_MAX:#010x})"
                     ));
                 }
             } else if !(0x8010_0000..0x8050_E000).contains(&val) {
@@ -563,9 +571,9 @@ pub fn audit_m5_addrs(src: &str) -> Result<usize, String> {
             return Err(format!(
                 "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified CPU SRAM {M5_CPU_SRAM_MIN:#010x}..={M5_CPU_SRAM_MAX:#010x}"
             ));
-        } else if in_work_sram_space && !(M5_WORK_SRAM_MIN..=M5_WORK_SRAM_MAX).contains(&val) {
+        } else if in_work_sram_space && !in_verified_work_sram(val) {
             return Err(format!(
-                "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified Work SRAM {M5_WORK_SRAM_MIN:#010x}..={M5_WORK_SRAM_MAX:#010x}"
+                "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified Work SRAM ({M5_WORK_SRAM_NOR_MIN:#010x}..={M5_WORK_SRAM_NOR_MAX:#010x} | {M5_WORK_SRAM_T06_MIN:#010x}..={M5_WORK_SRAM_T06_MAX:#010x})"
             ));
         }
     }

@@ -125,7 +125,7 @@
 .equ VA_FP_LUTS_SRGB,     0x00748000  // 11 x 512 B packed 1D LUT sRGB (220..=230)
 .equ VA_FP_LUTS_ARGB,     0x00749600  // 11 x 512 B packed 1D LUT AdobeRGB (220..=230)
 .equ VA_HDF_OPT_LUT,      0x0074AC00  // 256 B GR HDF highlight energy curve
-.equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 128, 205, 255]
+.equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 72, 148, 255]
 .equ VA_IPC_UNPK_EXT,     0x0074AD20  // ipc_unpack extension: HDF [20:19] + validated quartz date
 .equ VA_SCATTER_BLUR121,  0x0074AE00  // 2-pass zero-mul [1,2,1]/4 binomial gaussian (bias 0 or 128)
 .equ VA_SCATTER_BLUR5SYM, 0x0074B000  // 5-tap separable box blur with exact neutral-128 rounding

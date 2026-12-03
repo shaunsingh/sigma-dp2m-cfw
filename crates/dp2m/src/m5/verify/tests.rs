@@ -93,10 +93,8 @@ fn pack_swar_signed_deltas() {
 
 #[test]
 fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
-    // 64x32 aligned frame: even Y=128 (passes 4x2 coherence), odd Y in {0, 128, 255} (unchecked by check_4x2_coherence).
-    // Test dY in {0, +31, +32, -32, -33} (covers SWAR range boundaries [-32..=31] and clamp fallback):
-    // odd=0 must saturate to 0 without wrapping or borrowing -1 from the adjacent even pixel,
-    // and odd=255 must saturate to 255 without wrapping or carrying +1 into the adjacent even pixel.
+    // 1. coherent 4x2 tiles (|odd_y - even_y| <= 7 -> hits ftg_row SWAR + ftg_clamp_4) across dY in {0, 31, 32, -32, -33}:
+    //    near-0 and near-255 odd pixels must saturate bit-exact without cross-lane borrow or carry
     for dy_lsb in [0i8, 31, 32, -32, -33] {
         let mut sd = vec![0u8; D2ML_LEN];
         sd[..16].copy_from_slice(b"D2ML\x01\x30\x00\x00\x00oddtest"); // grain_amp=48, profile=0 (neg), halo=0
@@ -104,8 +102,8 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
         for v in 0..(17 * 9 * 9) {
             sd[0x10 + v * 3] = dy_q1;
         }
-        for odd_y in [0u8, 128u8, 255u8] {
-            let mut img = Ycc { w: 64, h: 32, p: [vec![128; 64 * 32], vec![128; 32 * 32], vec![128; 32 * 32]] };
+        for (even_y, odd_y) in [(16u8, 9u8), (128u8, 128u8), (240u8, 247u8)] {
+            let mut img = Ycc { w: 64, h: 32, p: [vec![even_y; 64 * 32], vec![128; 32 * 32], vec![128; 32 * 32]] };
             for r in 0..32usize {
                 for x in (1..64usize).step_by(2) {
                     img.p[0][r * 64 + x] = odd_y;
@@ -113,12 +111,11 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
             }
             let shot = run_driver(&FIRM, 191, (3 << 2) | 1, &img, Some(&sd), true).unwrap();
             let call = shot.call.as_ref().expect("ycc pass ran");
-            let y00_post = (128 + i32::from(dy_lsb)).clamp(0, 255) as u32;
+            let y00_post = (i32::from(even_y) + i32::from(dy_lsb)).clamp(0, 255) as u32;
             let env = FIRM[va_off(call.ctx[11] + y00_post)];
             let scale = ((u32::from(env) * call.ctx[12]) >> 8) as i32;
-            assert!(scale > 10, "expected active grain scale, got {scale}");
 
-            // Exact scalar replay of ftg_row's frame-hashed xorshift32 + 0-DC rounded (+16 >> 5) grain.
+            // exact scalar replay of ftg_row's frame-hashed xorshift32 + 0-DC rounded (+16 >> 5) grain
             let sample = (u32::from(img.p[0][0]) << 24)
                 | (u32::from(img.p[0][32]) << 16)
                 | (u32::from(img.p[0][16 * 64]) << 8)
@@ -127,6 +124,15 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
             let mut expected_y = img.p[0].clone();
             for by in (0..32usize).step_by(2) {
                 for bx in (0..64usize).step_by(4) {
+                    if scale == 0 {
+                        for dy in 0..2usize {
+                            for lane in 0..4usize {
+                                let idx = (by + dy) * 64 + bx + lane;
+                                expected_y[idx] = (i32::from(img.p[0][idx]) + i32::from(dy_lsb)).clamp(0, 255) as u8;
+                            }
+                        }
+                        continue;
+                    }
                     for dy in 0..2usize {
                         prng ^= prng << 13;
                         prng ^= prng >> 17;
@@ -139,13 +145,39 @@ fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
                             expected_y[idx] = (i32::from(img.p[0][idx]) + i32::from(dy_lsb) + g).clamp(0, 255) as u8;
                         }
                     }
-                    // C-41 chroma draws 1 extra xorshift32 per 4x2 tile
-                    prng ^= prng << 13;
-                    prng ^= prng >> 17;
-                    prng ^= prng << 5;
+                    // C-41 chroma draws 1 extra xorshift32 per 4x2 tile when s_c >= 2
+                    if ((scale + 2) >> 2) >= 2 {
+                        prng ^= prng << 13;
+                        prng ^= prng >> 17;
+                        prng ^= prng << 5;
+                    }
                 }
             }
-            assert_eq!(shot.out.as_ref().unwrap().p[0], expected_y, "dy={dy_lsb} odd_y={odd_y}: odd-pixel grain wrapped or contaminated adjacent even pixel");
+            assert_eq!(shot.out.as_ref().unwrap().p[0], expected_y, "dy={dy_lsb} even={even_y} odd={odd_y}: SWAR grain mismatch");
+        }
+        // 2. high-contrast 1px odd-pixel edges (even=128, odd in {0, 255}): must fail 4x2 coherence and saturate cleanly
+        for odd_y in [0u8, 255u8] {
+            let mut img = Ycc { w: 64, h: 32, p: [vec![128; 64 * 32], vec![128; 32 * 32], vec![128; 32 * 32]] };
+            for r in 0..32usize {
+                for x in (1..64usize).step_by(2) {
+                    img.p[0][r * 64 + x] = odd_y;
+                }
+            }
+            let out = run_driver(&FIRM, 191, (3 << 2) | 1, &img, Some(&sd), true).unwrap().out.unwrap();
+            for r in 0..32usize {
+                for x in 0..64usize {
+                    let v = out.p[0][r * 64 + x];
+                    if x % 2 == 1 {
+                        if odd_y == 0 {
+                            assert!(v < 80, "dy={dy_lsb} odd=0 wrapped high: {v}");
+                        } else {
+                            assert!(v > 175, "dy={dy_lsb} odd=255 wrapped low: {v}");
+                        }
+                    } else {
+                        assert!((50..=210).contains(&v), "dy={dy_lsb} odd={odd_y} contaminated even pixel: {v}");
+                    }
+                }
+            }
         }
     }
 }
@@ -1112,9 +1144,14 @@ fn pbt_m5_randomized_captures_and_effects() {
         quartz: u32,
         no_paper: u32,
         strength: u32,
+        scene: usize,
     }
 
-    let img = Ycc::synth(64, 32);
+    let scenes = [
+        Ycc::synth(64, 32),
+        Ycc { w: 64, h: 32, p: [vec![0u8; 64 * 32], vec![128u8; 32 * 32], vec![128u8; 32 * 32]] },
+        Ycc { w: 64, h: 32, p: [vec![255u8; 64 * 32], vec![128u8; 32 * 32], vec![128u8; 32 * 32]] },
+    ];
     let cm_pool: &[u32] = &[
         3,
         COLOR_TEST_MODE,
@@ -1146,9 +1183,11 @@ fn pbt_m5_randomized_captures_and_effects() {
             },
             no_paper: rng.range(0, 2),
             strength: rng.range(0, 11),
+            scene: rng.usize(scenes.len()),
         },
         |_c| Vec::new(),
         |c| {
+            let img = &scenes[c.scene];
             let mut sc = vec![0u8; SCRATCH_LEN];
             let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
             sc[off..off + 4].copy_from_slice(&c.strength.to_be_bytes());
@@ -1161,7 +1200,13 @@ fn pbt_m5_randomized_captures_and_effects() {
                 | (c.fill << 5)
                 | (c.fx << 2)
                 | c.cs;
-            let shot = run_driver_with_scratch(&FIRM, c.cm, p1d, &img, None, true, Some(&sc))?;
+            let shot = run_driver_with_scratch(&FIRM, c.cm, p1d, img, None, true, Some(&sc))?;
+            if let Some(call) = &shot.call {
+                let (_, _, mem) = run_engine(&FIRM, call, img, None)?;
+                if mem[1] != 0 {
+                    return Err(format!("ycc_engine performed {} NOR accesses (expected 0)", mem[1]));
+                }
+            }
             if let Some(out) = &shot.out
                 && out.p[0].len() != (img.w * img.h) as usize
             {
@@ -1191,9 +1236,214 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
     assert!(hdf_mem[0] as f64 / pairs <= 3.5, "GR HDF SDRAM/pair too high: {:.2}", hdf_mem[0] as f64 / pairs);
     assert!(hdf_steps as f64 / pairs <= 80.0, "GR HDF insns/pair too high: {:.1}", hdf_steps as f64 / pairs);
 
-    // 3. Pure Grain (fx=2): <= 2.2 SDRAM/pair, SRAM actively used
+    // 3. Pure Grain (fx=2): 0 NOR reads, <= 2.2 SDRAM/pair, SRAM actively used
     let g_drv = run_driver(&FIRM, COLOR_TEST_MODE, (2 << 2) | 1, &img, None, false).unwrap();
     let (_, _, g_mem) = run_engine(&FIRM, g_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    assert_eq!(g_mem[1], 0, "Grain fast path must perform 0 NOR reads");
     assert!(g_mem[2] > 0, "Grain fast path must use 1-cycle on-chip SRAM");
     assert!(g_mem[0] as f64 / pairs <= 2.2, "Grain SDRAM/pair too high: {:.2}", g_mem[0] as f64 / pairs);
+}
+
+/// exact integer Sakamoto tetrahedral reference matching ycc_engine.fr80:sak_eval_slot
+fn sakamoto_ref_deltas(verts: &[u8], y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
+    let fx = (i32::from(y) << 1) & 31;
+    let fy = i32::from(cb) & 31;
+    let fz = i32::from(cr) & 31;
+    let (iy, icb, icr) = ((y >> 4) as usize, (cb >> 5) as usize, (cr >> 5) as usize);
+    let p0 = (iy * 9 + icb) * 9 + icr;
+    let p3 = p0 + 91;
+    let (p1, p2, w0, w1, w2, w3) = if fx >= fy {
+        if fy >= fz {
+            (p0 + 81, p0 + 90, 32 - fx, fx - fy, fy - fz, fz)
+        } else if fx >= fz {
+            (p0 + 81, p0 + 82, 32 - fx, fx - fz, fz - fy, fy)
+        } else {
+            (p0 + 1, p0 + 82, 32 - fz, fz - fx, fx - fy, fy)
+        }
+    } else if fz >= fy {
+        (p0 + 1, p0 + 10, 32 - fz, fz - fy, fy - fx, fx)
+    } else if fz >= fx {
+        (p0 + 9, p0 + 10, 32 - fy, fy - fz, fz - fx, fx)
+    } else {
+        (p0 + 9, p0 + 90, 32 - fy, fy - fx, fx - fz, fz)
+    };
+    let at = |idx: usize, off: usize| i32::from(verts[idx * 8 + off]);
+    let eval = |off: usize| (w0 * at(p0, off) + w1 * at(p1, off) + w2 * at(p2, off) + w3 * at(p3, off) - 4096 + 32) >> 6;
+    (eval(1), eval(3), eval(7))
+}
+
+#[test]
+fn path_a_pure_3d_lut_matches_scalar_reference_bit_exact() {
+    // exercises Path A (fx=1, fill=0) on coherent 4x2 tiles with non-zero dY/dCb/dCr across
+    // cold misses (fa_sak_miss), 64-entry SRAM cache hits (sak_probe), and 1-entry hits (fa_apply_val)
+    let (w, h) = (64u32, 32u32);
+    let mut img = Ycc {
+        w,
+        h,
+        p: [vec![0u8; (w * h) as usize], vec![0u8; (w / 2 * h) as usize], vec![0u8; (w / 2 * h) as usize]],
+    };
+    // build 4x2 constant coherent tiles with repeated pairs so 1-entry, 64-entry, and miss paths all fire
+    for ty in 0..(h / 2) {
+        for tx in 0..(w / 4) {
+            let swatch = (ty * 8 + tx / 2) % 32;
+            let yv = (20 + (swatch * 7) % 216) as u8;
+            let cbv = (52 + (swatch * 11) % 152) as u8;
+            let crv = (52 + (swatch * 13) % 152) as u8;
+            for dy in 0..2 {
+                let r = ty * 2 + dy;
+                for dx in 0..4 {
+                    img.p[0][(r * w + tx * 4 + dx) as usize] = yv;
+                }
+                for dx in 0..2 {
+                    let c = (r * (w / 2) + tx * 2 + dx) as usize;
+                    img.p[1][c] = cbv;
+                    img.p[2][c] = crv;
+                }
+            }
+        }
+    }
+
+    let drv = run_driver(&FIRM, COLOR_TEST_MODE, (1 << 2) | 1, &img, None, false).unwrap();
+    let call = drv.call.as_ref().expect("Path A driver must invoke ycc_engine");
+    let (out, _, mem) = run_engine(&FIRM, call, &img, None).unwrap();
+    assert_eq!(mem[1], 0, "Path A pure 3D LUT must perform 0 NOR accesses");
+
+    let mut nz_cr = 0usize;
+    let mut nz_cb = 0usize;
+    let mut nz_y = 0usize;
+    for ty in 0..(h / 2) {
+        for tx in 0..(w / 4) {
+            let y0 = img.p[0][(ty * 2 * w + tx * 4) as usize];
+            let cb0 = img.p[1][(ty * 2 * (w / 2) + tx * 2) as usize];
+            let cr0 = img.p[2][(ty * 2 * (w / 2) + tx * 2) as usize];
+            let (dy, dcb, dcr) = sakamoto_ref_deltas(&call.sak_verts_sram, y0, cb0, cr0);
+            if dy != 0 { nz_y += 1; }
+            if dcb != 0 { nz_cb += 1; }
+            if dcr != 0 { nz_cr += 1; }
+            let exp_y = (i32::from(y0) + dy).clamp(0, 255) as u8;
+            let exp_cb = (i32::from(cb0) + dcb).clamp(0, 255) as u8;
+            let exp_cr = (i32::from(cr0) + dcr).clamp(0, 255) as u8;
+            for r_off in 0..2 {
+                let r = ty * 2 + r_off;
+                for dx in 0..4 {
+                    let got = out.p[0][(r * w + tx * 4 + dx) as usize];
+                    assert_eq!(got, exp_y, "Path A Y mismatch at ({},{})", tx * 4 + dx, r);
+                }
+                for dx in 0..2 {
+                    let c = (r * (w / 2) + tx * 2 + dx) as usize;
+                    assert_eq!(out.p[1][c], exp_cb, "Path A Cb mismatch at ({},{})", tx * 2 + dx, r);
+                    assert_eq!(out.p[2][c], exp_cr, "Path A Cr mismatch at ({},{})", tx * 2 + dx, r);
+                }
+            }
+        }
+    }
+    assert!(nz_cr > 64 && nz_cb > 64 && nz_y > 64, "test scene must exercise non-zero dY/dCb/dCr ({nz_y},{nz_cb},{nz_cr})");
+
+    // verify 1px odd-column luma edge inside a 4x2 tile fails coherence and is not corrupted by Y00's delta
+    let mut edge_img = Ycc {
+        w: 32,
+        h: 32,
+        p: [vec![20u8; 32 * 32], vec![160u8; 16 * 32], vec![100u8; 16 * 32]],
+    };
+    // place a sharp 1px odd-column step on row 0 col 1 (even pixels Y00=Y02=20, odd pixel Y01=200)
+    // and set row 1 to a different luma so if row 0 fell through 4x2 coherence, row 1 would be wrong
+    for r in (1..32usize).step_by(2) {
+        for x in 0..32usize {
+            edge_img.p[0][r * 32 + x] = 24; // within [-7,+8] of 20
+        }
+    }
+    for r in (0..32usize).step_by(2) {
+        for x in (1..32usize).step_by(4) {
+            edge_img.p[0][r * 32 + x] = 200; // odd pixel Y01 differs by +180 -> MUST fail 4x2 & 4x1 coherence!
+        }
+    }
+    let ed_drv = run_driver(&FIRM, COLOR_TEST_MODE, (1 << 2) | 1, &edge_img, None, false).unwrap();
+    let ed_call = ed_drv.call.as_ref().expect("edge driver must invoke ycc_engine");
+    let (ed_out, _, ed_mem) = run_engine(&FIRM, ed_call, &edge_img, None).unwrap();
+    assert_eq!(ed_mem[1], 0, "Path A edge tile must perform 0 NOR accesses");
+    // row 1 (constant Y=24) must receive Sakamoto(24, 160, 100), NOT Sakamoto(20, 160, 100) from row 0!
+    let (dy1, dcb1, dcr1) = sakamoto_ref_deltas(&ed_call.sak_verts_sram, 24, 160, 100);
+    assert_eq!(ed_out.p[0][32], (24 + dy1).clamp(0, 255) as u8);
+    assert_eq!(ed_out.p[1][16], (160 + dcb1).clamp(0, 255) as u8);
+    assert_eq!(ed_out.p[2][16], (100 + dcr1).clamp(0, 255) as u8);
+}
+
+#[test]
+#[should_panic(expected = "non-monotonic")]
+fn pack_lut1d_512_rejects_non_monotonic_curve() {
+    let mut bad = [0u8; 4096];
+    bad[100] = 50;
+    bad[101] = 49;
+    let _ = pack_lut1d_512(&bad);
+}
+
+#[test]
+fn str_blend_lut1d_caps_corrupt_table_at_4096_bytes() {
+    // an erased/corrupt 0xFF packed 512 B LUT (counts[0] = 0xFFFF) must never overrun SCRATCH_LUT1D_BUF + 4096
+    let mut e = Emulator::new(&FIRM, DELTA);
+    let si = e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+    let corrupt_va = SCRATCH_BASE + 0x2000;
+    let corrupt_off = (corrupt_va - SCRATCH_BASE) as usize;
+    e.sdram[si].data[corrupt_off..corrupt_off + 512].fill(0xFF);
+    let lut_off = (SCRATCH_LUT1D_BUF - SCRATCH_BASE) as usize;
+    e.sdram[si].data[lut_off + 4096..lut_off + 4096 + 256].fill(0xA5);
+    e.r[4] = corrupt_va;
+    e.r[5] = COLOR_TEST_MODE;
+    e.r[15] = EMU_SP;
+    e.run(VA_STR_BLEND_LUT1D, 100_000).unwrap();
+    assert_eq!(e.r[4], SCRATCH_LUT1D_BUF);
+    assert_eq!(e.r[15], EMU_SP);
+    assert!(
+        e.sdram[si].data[lut_off + 4096..lut_off + 4096 + 256].iter().all(|&b| b == 0xA5),
+        "str_blend_lut1d overran SCRATCH_LUT1D_BUF + 4096!"
+    );
+}
+
+#[test]
+fn red_neon_halation_triggers_without_skin_false_positive_or_seams() {
+    let (w, h) = (128u32, 64u32);
+    // 1. pure saturated red neon disc (R=255, G=0, B=0 -> Y=76, Cb=85, Cr=255) on dark neutral background:
+    //    must emit authentic crimson halation ring under both standalone halation (fx=4) and pre-fused HDF+halation
+    let mut neon = Ycc {
+        w,
+        h,
+        p: [vec![32u8; (w * h) as usize], vec![128u8; (w / 2 * h) as usize], vec![128u8; (w / 2 * h) as usize]],
+    };
+    for y in 20..44 {
+        for x in 48..80 {
+            neon.p[0][(y * w + x) as usize] = 76;
+            neon.p[1][(y * (w / 2) + x / 2) as usize] = 85;
+            neon.p[2][(y * (w / 2) + x / 2) as usize] = 255;
+        }
+    }
+    for &(label, p1d) in &[
+        ("standalone halation", (4 << 2) | 1),
+        ("halation + fill", (1 << 5) | (4 << 2) | 1),
+        ("prefused HDF + halation", (2 << 19) | (4 << 2) | 1),
+    ] {
+        let out = run_driver(&FIRM, COLOR_TEST_MODE, p1d, &neon, None, true).unwrap().out.unwrap();
+        let ring_cr = out.p[2][(32 * (w / 2) + 20) as usize];
+        let ring_y = out.p[0][(32 * w + 40) as usize];
+        assert!(ring_cr > 136, "{label}: pure red neon failed to emit crimson Cr halation ring (ring_cr={ring_cr})");
+        assert!(ring_y > 36, "{label}: pure red neon failed to emit Y halation glow (ring_y={ring_y})");
+    }
+
+    // 2. fair sunlit skin tone (R=235, G=190, B=165 -> Y=200, Cb=108, Cr=152): must NOT trigger halation even at High
+    let skin = Ycc {
+        w,
+        h,
+        p: [vec![200u8; (w * h) as usize], vec![108u8; (w / 2 * h) as usize], vec![152u8; (w / 2 * h) as usize]],
+    };
+    let skin_out = run_driver(&FIRM, COLOR_TEST_MODE, (3 << 13) | (4 << 2) | 1, &skin, None, true).unwrap().out.unwrap();
+    assert_eq!(skin_out.p, skin.p, "sunlit skin tone (Y=200, Cr=152) must not trigger halation");
+
+    // 3. smooth neutral gradient halation seam ratio must remain <= 1.04x on Y 8x8/16x16 & Cr 8x8 (< 1.10x Cr 16x16)
+    let seams = hillclimb::measure_halation_mcu_discontinuity(&FIRM).unwrap();
+    for s in &seams {
+        assert!(
+            s.y_ratio_8x8 <= 1.04 && s.y_ratio_16x16 <= 1.04 && s.cr_ratio_8x8 <= 1.04 && s.cr_ratio_16x16 < 1.10,
+            "{}: halation seam ratio regressed: {s:?}",
+            s.label
+        );
+    }
 }

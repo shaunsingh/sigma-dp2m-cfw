@@ -945,6 +945,57 @@ fn gr_hdf_neutral_white_colored_neon_and_prefused_halation() {
     let both_cr = out_both.p[2][(32 * (w / 2) + 23) as usize];
     assert!(both_y > ring_y_q, "pre-fused Halation+HDF Y ({both_y}) must exceed standalone HDF Y ({ring_y_q})");
     assert!(both_cr > 134, "pre-fused Halation+HDF must carry warm crimson Cr halo, got Cr={both_cr}");
+
+    // 5. smooth highlight gradient seam invariants (8x1 Q7 luma + fused Q1 chroma)
+    let hdf_seams = hillclimb::measure_hdf_mcu_discontinuity(&FIRM).expect("hdf seam measure");
+    assert_eq!(hdf_seams.len(), 3);
+    for s in &hdf_seams {
+        assert!(s.y_ratio_8x8 <= 1.04, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
+        assert!(s.cb_ratio_16x16 <= 1.05, "{}: Cb 16x16 seam regressed to {:.3}x", s.label, s.cb_ratio_16x16);
+        assert!(s.cr_ratio_16x16 <= 1.05, "{}: Cr 16x16 seam regressed to {:.3}x", s.label, s.cr_ratio_16x16);
+        if s.label.starts_with("GR HDF") {
+            assert!(s.y_ratio_16x16 <= 1.04, "{}: Y 16x16 seam regressed to {:.3}x", s.label, s.y_ratio_16x16);
+            assert_eq!(s.max_cb_dev, 0, "{}: neutral white Cb drifted by {}", s.label, s.max_cb_dev);
+            assert_eq!(s.max_cr_dev, 0, "{}: neutral white Cr drifted by {}", s.label, s.max_cr_dev);
+        } else {
+            assert!(s.y_ratio_16x16 <= 1.07, "{}: Y 16x16 seam regressed to {:.3}x", s.label, s.y_ratio_16x16);
+        }
+    }
+
+    // 6. edge cases: odd height (8x1 path), mixed-sign chroma crossing (sfac slow clamp), and Y=0/Cb=0/255 saturation
+    let (ow, oh) = (128u32, 65u32);
+    let mut edge = Ycc {
+        w: ow,
+        h: oh,
+        p: [vec![0u8; (ow * oh) as usize], vec![252u8; (ow / 2 * oh) as usize], vec![3u8; (ow / 2 * oh) as usize]],
+    };
+    for y in 20..44 {
+        for x in 16..56 {
+            edge.p[0][(y * ow + x) as usize] = 255;
+            edge.p[1][(y * (ow / 2) + x / 2) as usize] = 248; // strong +Cb on left
+            edge.p[2][(y * (ow / 2) + x / 2) as usize] = 8;   // strong -Cr on left
+        }
+        for x in 72..112 {
+            edge.p[0][(y * ow + x) as usize] = 255;
+            edge.p[1][(y * (ow / 2) + x / 2) as usize] = 8;   // strong -Cb on right (crosses neutral!)
+            edge.p[2][(y * (ow / 2) + x / 2) as usize] = 248; // strong +Cr on right (crosses neutral!)
+        }
+    }
+    let out_edge = run_driver(&FIRM, 3, (3 << 19) | (3 << 13) | (4 << 2) | 1, &edge, None, true).unwrap().out.unwrap();
+    // near left disc: +Cb must saturate at <= 255 (never wrap to < 128), -Cr must clamp at >= 0 (never wrap to > 128)
+    let l_cb = out_edge.p[1][(32 * (ow / 2) + 4) as usize];
+    let l_cr = out_edge.p[2][(32 * (ow / 2) + 4) as usize];
+    assert!(l_cb >= 252, "saturated +Cb wrapped around on odd-H HDF+Halo: got {l_cb}");
+    assert!(l_cr <= 3, "saturated -Cr wrapped around on odd-H HDF+Halo: got {l_cr}");
+    // mid-gap between opposing discs: mixed-sign chroma crossing must stay bounded without wraparound
+    for x in 28..36 {
+        let cb = out_edge.p[1][(32 * (ow / 2) + x) as usize];
+        let cr = out_edge.p[2][(32 * (ow / 2) + x) as usize];
+        assert!(cb >= 180, "mixed-sign Cb crossing wrapped/underflowed at pair {x}: {cb}");
+        assert!(cr <= 128, "mixed-sign Cr crossing wrapped/overflowed at pair {x}: {cr}");
+    }
+    // last row (odd index 64) must remain untouched/clean in dark corners
+    assert!(out_edge.p[0][((oh - 1) * ow) as usize] <= 64);
 }
 
 #[test]
@@ -1228,13 +1279,21 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
     assert!(h_mem[2] > 0, "Halation fast path must use 1-cycle on-chip SRAM");
     assert!(h_mem[0] as f64 / pairs <= 2.5, "Halation SDRAM/pair too high: {:.2}", h_mem[0] as f64 / pairs);
 
-    // 2. Standalone GR HDF 1/4: 0 NOR reads, <= 3.5 SDRAM/pair, <= 80 insns/pair, SRAM actively used
+    // 2. Standalone GR HDF 1/4: 0 NOR reads, <= 2.2 SDRAM/pair, <= 80 insns/pair, SRAM actively used
     let hdf_drv = run_driver(&FIRM, 3, (1 << 19) | 1, &img, None, false).unwrap();
     let (_, hdf_steps, hdf_mem) = run_engine(&FIRM, hdf_drv.call.as_ref().unwrap(), &img, None).unwrap();
     assert_eq!(hdf_mem[1], 0, "GR HDF fast path must perform 0 NOR reads");
     assert!(hdf_mem[2] > 0, "GR HDF fast path must use 1-cycle on-chip SRAM");
-    assert!(hdf_mem[0] as f64 / pairs <= 3.5, "GR HDF SDRAM/pair too high: {:.2}", hdf_mem[0] as f64 / pairs);
+    assert!(hdf_mem[0] as f64 / pairs <= 2.2, "GR HDF SDRAM/pair too high: {:.2}", hdf_mem[0] as f64 / pairs);
     assert!(hdf_steps as f64 / pairs <= 80.0, "GR HDF insns/pair too high: {:.1}", hdf_steps as f64 / pairs);
+
+    // 2b. Combined Halation Auto + GR HDF 1/4: 0 NOR reads, <= 2.2 SDRAM/pair, <= 85 insns/pair
+    let hh_drv = run_driver(&FIRM, COLOR_TEST_MODE, (2 << 19) | (4 << 2) | 1, &img, None, false).unwrap();
+    let (_, hh_steps, hh_mem) = run_engine(&FIRM, hh_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    assert_eq!(hh_mem[1], 0, "Halation+HDF fast path must perform 0 NOR reads");
+    assert!(hh_mem[2] > 0, "Halation+HDF fast path must use 1-cycle on-chip SRAM");
+    assert!(hh_mem[0] as f64 / pairs <= 2.2, "Halation+HDF SDRAM/pair too high: {:.2}", hh_mem[0] as f64 / pairs);
+    assert!(hh_steps as f64 / pairs <= 85.0, "Halation+HDF insns/pair too high: {:.1}", hh_steps as f64 / pairs);
 
     // 3. Pure Grain (fx=2): 0 NOR reads, <= 2.2 SDRAM/pair, SRAM actively used
     let g_drv = run_driver(&FIRM, COLOR_TEST_MODE, (2 << 2) | 1, &img, None, false).unwrap();

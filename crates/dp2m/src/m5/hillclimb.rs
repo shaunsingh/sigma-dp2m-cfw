@@ -61,6 +61,18 @@ pub struct HalationSeamStats {
     pub cr_max_edge_step_16: u8,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub struct HdfSeamStats {
+    pub label: &'static str,
+    pub y_ratio_8x8: f64,
+    pub y_ratio_16x16: f64,
+    pub cb_ratio_16x16: f64,
+    pub cr_ratio_16x16: f64,
+    pub max_cb_dev: u8,
+    pub max_cr_dev: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct M5BenchRow {
     pub label: &'static str,
@@ -307,6 +319,37 @@ pub fn measure_halation_mcu_discontinuity(firm: &[u8]) -> Result<Vec<HalationSea
             cr_ratio_16x16: cr16,
             y_max_edge_step_16: y_max16,
             cr_max_edge_step_16: cr_max16,
+        });
+    }
+    Ok(out)
+}
+
+/// measure 8x8 and 16x16 MCU block-boundary discontinuity + neutral-white chroma fidelity for GR HDF & Halation+HDF
+#[cfg(test)]
+pub fn measure_hdf_mcu_discontinuity(firm: &[u8]) -> Result<Vec<HdfSeamStats>, String> {
+    let img = synth_halation_gradient(256, 128);
+    let mut out = Vec::new();
+    for &(label, p1d) in &[
+        ("GR HDF 1/4", (2 << 19) | 1),
+        ("GR HDF 1/2", (3 << 19) | 1),
+        ("Halation Auto + GR HDF 1/4", (2 << 19) | (4 << 2) | 1),
+    ] {
+        let shot = run_driver(firm, COLOR_TEST_MODE, p1d, &img, None, true)?;
+        let res = shot.out.ok_or("hdf driver did not produce output")?;
+        let (y8, _, _, _) = block_edge_ratio(&res.p[0], 256, 128, 8);
+        let (y16, _, _, _) = block_edge_ratio(&res.p[0], 256, 128, 16);
+        let (cb16, _, _, _) = block_edge_ratio(&res.p[1], 128, 128, 8);
+        let (cr16, _, _, _) = block_edge_ratio(&res.p[2], 128, 128, 8);
+        let max_cb_dev = res.p[1].iter().map(|&v| v.abs_diff(128)).max().unwrap_or(0);
+        let max_cr_dev = res.p[2].iter().map(|&v| v.abs_diff(128)).max().unwrap_or(0);
+        out.push(HdfSeamStats {
+            label,
+            y_ratio_8x8: y8,
+            y_ratio_16x16: y16,
+            cb_ratio_16x16: cb16,
+            cr_ratio_16x16: cr16,
+            max_cb_dev,
+            max_cr_dev,
         });
     }
     Ok(out)

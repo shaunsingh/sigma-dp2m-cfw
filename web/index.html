@@ -81,6 +81,7 @@
   .qs-bar button[data-qs="3"] { --qs: #fe504f; }
   .qs-bar button.active { background: var(--border); box-shadow: inset 0 -3px 0 var(--qs); }
   .qs-bar button[data-qs="2"].active { --qs: #7fff00; }
+  .qs-bar kbd { font-family: var(--mono); font-weight: 400; }
   .qs-bar button:hover, .dpad button:hover { background: var(--border); }
   .qs-bar button:hover kbd, .dpad button:hover kbd { color: var(--pink); }
   .rows { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; padding: 4px 0; background: var(--blend); }
@@ -88,12 +89,12 @@
   .row[data-code], .row[data-act] { cursor: pointer; }
   .row[data-code]:hover, .row[data-act]:hover { background: var(--border); }
   .row[data-code]:hover kbd, .row[data-act]:hover kbd { color: var(--pink); }
-  kbd { font: inherit; font-family: var(--mono); font-weight: 400; color: var(--bright); text-align: right; white-space: nowrap; }
+  kbd { font: inherit; font-weight: 500; color: var(--bright); text-align: right; white-space: nowrap; }
   .chips { display: inline-flex; justify-content: flex-end; gap: 3px; white-space: nowrap; }
   .chips kbd { cursor: pointer; padding: 0 2px; }
   .chips kbd.on { color: var(--cyan); background: var(--border); }
   .chips kbd:hover, .chips kbd.on:hover { color: var(--pink); background: var(--border); }
-  .row span { color: var(--desc); }
+  .row span { font-family: var(--mono); color: var(--desc); }
   #cam-sel {
     display: none; width: 100%; border: 0; border-top: 1px solid var(--border); border-radius: 0;
     padding: 5px 10px; background: var(--surface); color: var(--fg);

@@ -38,21 +38,20 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 - **Sign/zero extensions**: `0x978r = extsb`, `0x979r = extub`, `0x97Ar = extsh`, `0x97Br = extuh`
 - **Unsigned pointer compares**: `0xE4 = blo/bc` (borrow set, `dst < src` unsigned), `0xE5 = bhs/bnc` (`dst >= src` unsigned). Use `blo`/`bhs` for SDRAM pointer bounds rather than signed `blt`/`bge`
 - **Indexed load hygiene**: Avoid `ldub @(r13, Rx), r13` (`dst == index`); `crates/dp2m-emu/src/fr80/asm.rs` rejects it at assembly time
-- **D-Cache / on-chip Data RAM physical aliasing** (Fujitsu FR80 Hardware Manual `CM71-10147-2E` §§5.3.3, 5.4.5, 5.4.6): on FR80, the physical Data Cache SRAM array is the exact same SRAM mapped as CPU-only Data RAM at `0x00008000..0x0000BFFF` when `DCHCR @ 0x03E3 == 0x00`. Stock boot (`0x483064: stb #0, @0x03E3`) keeps `DCHCR = 0x00` permanently because REALOS stores its live kernel state there (`current_tcb @ 0x80C4`, ready/timer queues `0x80CC..0x81FF`, all 16 TCBs `0x8200..0x84BF`, semaphores `0x84C0..0x874F`, eventflags `0x8750..0x8ADF`, and `T02`/`T03`/`T16` stacks). Enabling `DCHCR.ENAB = 1` overwrites live REALOS kernel RAM on any SDRAM cache fill (`CARR @ 0x03E0 = 0x47` makes `0x80000000..0xBFFFFFFF` cacheable) and retains the clobbered bytes after disabling D-cache, crashing REALOS. **Never enable FR80 D-cache on M5Slave**; CPU SDRAM writes stay directly visible to DMA, and hot per-frame LUTs use verified dead/safe on-chip SRAM directly instead (`T01` exited boot stack `0x00008F40..0x000096BF` and bottom of `T06` 12 KB Work SRAM stack `0x6A019D00..0x6A019EFF`)
+- **D-Cache / on-chip Data RAM physical aliasing** (Fujitsu FR80 Hardware Manual `CM71-10147-2E` §§5.3.3, 5.4.5, 5.4.6): on FR80, the physical Data Cache SRAM array is the exact same SRAM mapped as CPU-only Data RAM at `0x00008000..0x0000BFFF` when `DCHCR @ 0x03E3 == 0x00`. Stock boot (`0x483064: stb #0, @0x03E3`) keeps `DCHCR = 0x00` permanently because REALOS stores its live kernel state there (`current_tcb @ 0x80C4`, ready/timer queues `0x80CC..0x81FF`, all 16 TCBs `0x8200..0x84BF`, semaphores `0x84C0..0x874F`, eventflags `0x8750..0x8ADF`, and `T02`/`T03`/`T16` stacks). Enabling `DCHCR.ENAB = 1` overwrites live REALOS kernel RAM on any SDRAM cache fill (`CARR @ 0x03E0 = 0x47` makes `0x80000000..0xBFFFFFFF` cacheable) and retains the clobbered bytes after disabling D-cache, crashing REALOS. **Never enable FR80 D-cache on M5Slave**; CPU SDRAM writes stay directly visible to DMA, and hot per-frame LUTs use verified dead/safe on-chip SRAM directly instead (`T01` exited boot stack `0x00008F40..0x000096BF`, idle NOR-flasher Work SRAM `0x6A010000..0x6A010487`, and ephemeral `stage[4]` `T06` Work SRAM `0x6A019D00..0x6A01C807`)
 
 ### 2.2 NOR Flash Constraints & Layout
 
 - Physical NOR flash holds `VA < 0x00800000` (`file_off < 0x7C4080`). `s2[0x7C4080..]` must remain bit-exact stock
 - **Stock M5 updater constraint (`0x0049580A`, `"Overwrite Normal Camfile"`)**: on physical cameras, the 1-step stock updater unconditionally preserves `VA 0x00100000..0x00480000` (Bank B) from the previous NOR image before flashing, so Bank B is **never** written in a stock update. All custom M5Slave code & tables live strictly in **Bank A** (`0x005D0000..0x00800000`), and `crates/dp2m/src/m5/mod.rs` enforces at build time that `VA 0x00100000..0x00480000` is bit-exact stock (`0 B` modified in Bank B)
 - Checksum invariant: `u32_be(s2[0x4C..0x50]) == sum(s2[0x80..]) == sum(s2[0x80..0x800080])` (mod `2^32`)
-- **Bank A**: `0x005D0000..0x00800000` (`2,293,760` B) — 100% of custom M5Slave code & tables (`1,578,496` B used, `698 KiB` free, ends `0x00751600`). All 1D tone LUTs use a `512 B` packed layout (`0..256@1` verbatim shadow entries + `256..4096@16` piecewise-linear knots, expanded on-the-fly into `SCRATCH_LUT1D_BUF` at `0x80110000` by `VA_STR_BLEND_LUT1D`)
+- **Bank A**: `0x005D0000..0x00800000` (`2,293,760` B) — 100% of custom M5Slave code & tables (`1,593,344` B used, `700,416` B / `684 KiB` free, ends `0x00755000`). All `368` 1D tone LUTs use a lossless `512 B` run-length layout (`256 × u16` run counts for monotonic 8-bit outputs: `0 LSB` max error / `0.0000` RMS across all `1,507,328` entries, expanded on-the-fly into `SCRATCH_LUT1D_BUF` at `0x80110000` by `VA_STR_BLEND_LUT1D`)
 - Bank A layout (`crates/dp2m/src/m5/mod.rs` & `firmware/m5/m5_addrs.inc`):
 
 | VA | Content |
 | --- | --- |
 | `0x005D0000..0x005D03C0` | hook stubs (table in 2.4) |
-| `0x005D03C0` | YCC engine (`firmware/m5/ycc_engine.fr80`, `4,416` B) |
-| `0x005D1500` | spatial driver (`firmware/m5/spatial_driver.fr80`, `1,974` B) |
+| `0x005D1500` | spatial driver (`firmware/m5/spatial_driver.fr80`, `2,314` B) |
 | `0x005D2000` / `0x005D2100` | halation LUT / grain envelopes |
 | `0x005D2400` / `0x005D2800` / `0x005D2900` | per-mode meta (222 entries, modes `9..230`) / mono table / MCAS identity |
 | `0x005D2B00` / `0x005D2B10` / `0x005D2C00` | SD LUT path template / FX level table (`VA_FX_LEVELS`, 8 B) / clamp LUT |
@@ -60,16 +59,18 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | `0x005D4900..0x005D49C0` | crop size, rect, & isotropic pyramid tables (`4` 3:2 sizes × `5` aspect ratios) |
 | `0x005D49C0..0x005D5000` | crop hooks (`crop_lookup`, `crop_enc`, `crop_prev`, `exif_cs`) |
 | `0x005D5000` / `0x005E7000` | MCAS sRGB / AdobeRGB (`19..150`) |
-| `0x005F9000` / `0x00611000` | 190 packed `512 B` 1D LUTs sRGB / AdobeRGB (`9..198`) |
+| `0x005F9000` / `0x00611000` | 190 lossless `512 B` run-length 1D LUTs sRGB / AdobeRGB (`9..198`) |
 | `0x00629000` | 40 B&W toners (`151..190`) |
 | `0x0062E000` / `0x006B4000` | 132 sRGB / 132 AdobeRGB 3D LUTs (`LUT3D_STRIDE = 0x1028`) |
-| `0x0073A000..0x0073FE00` | paperless negative helpers (`neg_meta`, `neg_inv`, Q8 C-41 orange-mask affine), 21 flat-neg CMCMs & packed `512 B` sRGB/AdobeRGB 1D LUTs (`199..219`) |
-| `0x0073FE00..0x00741F00` | Color Effect `-1.0..+1.0` tables (`VA_STR_ALPHA_Q8`, `VA_STOCK_CMCM_Q10`, uncompressed `VA_ARGB_STD_LUT`) & `strength_helper.fr80` |
-| `0x00742000..0x0074AC00` | Sigma fp/BF + DuoTone tables (`220..230`: CMCM, MCAS sRGB/AdobeRGB, 8 toners, 3D LUTs sRGB/AdobeRGB, packed `512 B` 1D LUTs sRGB/AdobeRGB) |
+| `0x0073A000..0x0073FE00` | paperless negative helpers (`neg_meta`, `neg_inv`, Q8 C-41 orange-mask affine), 21 flat-neg CMCMs & lossless `512 B` sRGB/AdobeRGB 1D LUTs (`199..219`) |
+| `0x0073FE00..0x00741C00` | Color Effect `-1.0..+1.0` tables (`VA_STR_ALPHA_Q8`, `VA_STOCK_CMCM_Q10`, uncompressed `VA_ARGB_STD_LUT`) & `strength_helper.fr80` (`1,770` B) |
+| `0x00742000..0x0074AC00` | Sigma fp/BF + DuoTone tables (`220..230`: CMCM, MCAS sRGB/AdobeRGB, 8 toners, 3D LUTs sRGB/AdobeRGB, lossless `512 B` 1D LUTs sRGB/AdobeRGB) |
 | `0x0074AC00..0x0074AE00` | GR HDF highlight curve (`VA_HDF_OPT_LUT`, 256 B), HDF levels (`VA_HDF_LEVELS`, 4 B: `[0, 128, 205, 255]`), extended IPC unpack (`VA_IPC_UNPK_EXT`) |
-| `0x0074AE00..0x0074C000` | unified isotropic scatter & 4×2 SWAR fast path (`firmware/m5/scatter_helper.fr80`, `4,282` B: `VA_SCATTER_BLUR121`, `VA_SCATTER_BLUR5SYM`, `VA_SCATTER_HDF_PYR`, `VA_SCATTER_FAST`) |
+| `0x0074AE00..0x0074C000` | unified isotropic scatter pyramid kernels (`firmware/m5/scatter_helper.fr80`, `7,636` B total incl. `VA_SCATTER_FAST`: `VA_SCATTER_BLUR121`, `VA_SCATTER_BLUR5SYM`, `VA_SCATTER_HDF_PYR`) |
 | `0x0074C000..0x00750E00` | Quartz Date Back imprinter (`firmware/m5/quartz_date.fr80`, `1,206` B @ `VA_QUARTZ_IMPRINT`), 256×4 B amber phosphor ramp (`VA_QUARTZ_LUT` @ `0x0074C800`), 11×32×48 pre-bloomed 7-segment glyphs (`VA_QUARTZ_GLYPHS` @ `0x0074CC00`, `16,896` B) |
-| `0x00750E00..0x00751600` | pure-grain 8×2 register-resident SWAR fast path (`VA_GRAIN_FAST`, `0.00` NOR reads/pair) |
+| `0x00750E00..0x00752000` | pure-grain & HW Halo+Grain SWAR fast paths (`VA_GRAIN_FAST`, `0.00` NOR reads/pair) |
+| `0x00752000..0x00753000` | 8×1 Q7/Q1 Halation & GR HDF SWAR fast path (`VA_SCATTER_FAST`, `0.00` NOR reads/pair) |
+| `0x00753000..0x00755000` | YCC engine (`firmware/m5/ycc_engine.fr80`, `5,700` B @ `VA_YCC_SUB`) |
 
 ### 2.3 On-Chip SRAM & SDRAM Map (Audited Across `Firm.bin` DP1M/DP2M/DP3M)
 
@@ -77,10 +78,9 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 
 | Range | Size | Latency | Usage & Safety Bounds |
 | --- | --- | --- | --- |
-| `0x00008F40..0x000096BF` | `1,920 B` | **1 cycle** (CPU-local SRAM) | Inside permanently exited boot task `T01` stack (`0x8F3C..0x96EB`). Holds hot LUTs & frame state: `SCRATCH_CLAMP_LUT` (`0x8F40`, 1,024 B), `SCRATCH_GRAIN_SCALE` (`0x9340`, 256 B), `SCRATCH_BLUR_LINE` (`0x9440`, 256 B), `SCRATCH_HDF_CB_1D` (`0x9540`, 128 B), `SCRATCH_HDF_CR_1D` (`0x95C0`, 128 B), `SCRATCH_FAST_FRAME` (`0x9660..0x96BF`, 96 B). Not DMA-accessible |
-| `0x6A010000..0x6A0104D7` | `1,240 B` | ~2–4 cycles (Work SRAM) | Idle NOR-flasher trampoline/buffer (safe persistent scratch outside firmware update; `0x6A0104D8..0x6A0107FF` IS used at runtime — do not touch) |
-| `0x6A019D00..0x6A01A7FF` | `2,816 B` | ~2–4 cycles (Work SRAM) | **Persistent safe `T06` Work SRAM** (exact untouched bottom `0x6A019C64..0x6A01A857` = 3,060 B). Hardware IRQs & `INT #0x40` syscalls switch `CCR.S=0` to SDRAM `SSP` (`0x800F4C60`, 0 B on `T06` stack); `T06` `stage[2]` (`0x540E28`, 8,280 B frame) reaches worst-case `SP = 0x6A01A858` (incl. 84 B REALOS preemption save). Hosts `SCRATCH_TONER_BUF` (`0x6A019D00..0x6A019EFF`, 512 B) |
-| `0x6A019C64..0x6A01C807` | `11,172 B` | ~2–4 cycles (Work SRAM) | **Ephemeral `stage[4]`-only safe window**: strictly after `stage[2]` & `MDF_W_close` return, `ycc_engine` keeps `T06` `SP >= 0x6A01C974` — fits `11,016 B` `SCRATCH_SAK_VERTS` (`17×9×9×8`) if copied per shot after `MDF_W_close`. **Never** store `SCRATCH_SAK_VERTS` persistently in `T06` stack (`stage[2]` overwrites `>= 0x6A01A858` on every shot) |
+| `0x00008F40..0x000096BF` | `1,920 B` | **1 cycle** (CPU-local SRAM) | Inside permanently exited boot task `T01` stack (`0x8F3C..0x96EB`). Holds hot LUTs & frame state: `SCRATCH_CLAMP_LUT` (`0x8F40`, 1,024 B), `SCRATCH_GRAIN_SCALE` (`0x9340`, 256 B), `SCRATCH_BLUR_LINE` (`0x9440`, 256 B), `SCRATCH_HDF_CB_1D` (`0x9540`, 84 B), `SCRATCH_HDF_CR_1D` (`0x9594`, 84 B), `SCRATCH_SF_CBCR_1D` (`0x94E4`, 324 B), `SCRATCH_FAST_FRAME` (`0x9638..0x96BC`, 132 B). Not DMA-accessible |
+| `0x6A010000..0x6A0104D7` | `1,240 B` | ~2–4 cycles (Work SRAM) | Persistent idle NOR-flasher Work SRAM (safe outside firmware update; `0x6A0104D8..0x6A0107FF` IS used at runtime — do not touch). Hosts `SCRATCH_TONER_BUF` (`0x6A010000`, 512 B), `SCRATCH_SAK_CACHE_SRAM` (`0x6A010200`, 512 B) / `SCRATCH_SF_ROW_CACHE` (`0x6A010200`, 480 B), & `SCRATCH_C41_WORK` (`0x6A010400`, 136 B) |
+| `0x6A019D00..0x6A01C807` | `11,016 B` | ~2–4 cycles (Work SRAM) | **Ephemeral `stage[4]`-only safe window** inside `T06` stack (`0x6A019C64..0x6A01C807`). Hardware IRQs & `INT #0x40` syscalls switch `CCR.S=0` to SDRAM `SSP` (`0x800F4C60`); strictly after `stage[2]` (`0x540E28`, worst-case `SP = 0x6A01A858`) & `MDF_W_close` return, `ycc_engine` keeps `T06` `SP >= 0x6A01C974` (364 B margin) and stages `SCRATCH_SAK_VERTS_SRAM` (`17×9×9×8 = 11,016 B`, `0` SDRAM vertex reads) here per shot. **Never** store cross-shot state above `0x6A01A857` |
 
 **Main SDRAM** (uncached for CPU data reads/writes because `DCHCR = 0x00`):
 
@@ -149,12 +149,14 @@ Additional verified stock M5Slave addresses:
 
 | Mode / Fast Path | Physical DP2M (14.8 MP L) | Uncached SDRAM / pair | NOR / pair | Notes |
 | --- | --- | --- | --- | --- |
-| Stock Standard (`fx=0`) | **8.53 s** (baseline) | 0 | 0 | pure HW B2Y + HW JPEG + ~42.35 MB X3F write |
-| Vision 500T HW (`fx=0`) | **8.67 s** (`+0.14 s`) | 0 | 0 | HW CCMatrix + 1D LUT + 12-sector MCAS only |
-| Pure Grain (`VA_GRAIN_FAST`, 8×2 SWAR) | `18.88 s` pre-SWAR (`+10.35 s`) | **1.8** | **0.00** | hot clamp/grain LUTs in 1-cycle CPU SRAM; 32-bit `LD`/`ST` Y |
-| Halation (`VA_SCATTER_FAST`, 4×2 SWAR) | **11.00 s** (`+2.47 s`, Auto) | **2.2** | **0.00** | 80×53 isotropic pyramid + 1-cycle SRAM row/clamp LUTs |
-| Highlight Diffusion (GR HDF, 4×2 SWAR) | — | **3.0** | **0.00** | color-preserving Y+Cb+Cr bloom; pre-fused w/ Halation in pyramid |
-| B&W / DuoTone Toner | — | **2.5** | **0.00** | `SCRATCH_TONER_BUF` in Work SRAM (`0x6A019D00`); read-only Y |
+| Stock Standard (`fx=0`) | **8.53 s** (baseline) | 0.0 | 0.00 | pure HW B2Y + HW JPEG + ~42.35 MB X3F write |
+| Vision 500T HW (`fx=0`) | **8.67 s** (`+0.14 s`) | 0.0 | 0.00 | HW CCMatrix + 1D LUT + 12-sector MCAS only |
+| B&W Silver Toner / DuoTone `#1 +5` | — | **1.4** / **1.5** | **0.00** | `22.0` / `24.8` insns/pair; `SCRATCH_TONER_BUF` in Work SRAM (`0x6A010000`) |
+| GR HDF 1/4 / Halation + GR HDF 1/4 (`VA_SCATTER_FAST`) | — | **1.8** / **1.8** | **0.00** | `83.0` / `82.6` insns/pair; 8×1 Q7/Q1 SWAR (`Y 16×16` seam `1.023×` / `1.057×`, `0 LSB` neutral chroma drift) |
+| Pure Grain (`VA_GRAIN_FAST`, 8×2 SWAR) | `18.88 s` pre-SWAR (`+10.35 s`) | **2.0** | **0.00** | `38.9` insns/pair; hot clamp/grain LUTs in 1-cycle CPU SRAM |
+| Halation Auto (`VA_SCATTER_FAST`, 8×1 Q7/Q1 SWAR) | **11.00 s** (`+2.47 s`, Auto) | **2.0** | **0.00** | `72.1` insns/pair; 80×53 isotropic pyramid + 1-cycle SRAM row/clamp LUTs (`Y 16×16` seam `1.032×`) |
+| Film + Halo + Grain (HW, `fx=6`) | — | **2.4** | **0.00** | `113.5` insns/pair; fused `VA_GRAIN_FAST` SWAR path |
+| 3D Spectral Slow (`fx=1`) / 3D + Halo + Grain (`fx=7`) | — | **4.6** / **6.3** | **0.00** | `112.0` / `190.4` insns/pair; hot Sakamoto vertices (`0x6A019D00`) & 64-entry cache (`0x6A010200`) in Work SRAM |
 
 ---
 
@@ -214,7 +216,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `QSMENU` | `0xA07EFD8C..0xA07F0C8C` | 3,840 B | `.qsmenu` (data only) | superseded stock QS slot tables 0xE5..0xEC |
 | `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss`, not cleared at boot | unreferenced SDRAM |
 
-- `REGIONS` in `crates/dp2m/src/m6m/mod.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions. The builder rejects sections outside them & rejects executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS` overlaps `Camera`'s HLE driver stub range)
+- `REGIONS` in `crates/dp2m/src/m6m/mod.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions. Total 8-cave utilization is `65,638 / 66,428 B` (`790 B` free) on DP1M, `65,634 / 66,428 B` (`794 B` free) on DP2M, & `65,458 / 66,428 B` (`970 B` free) on DP3M, w/ `0` linker veneers, `0` forbidden ARMv6+ opcodes, 8-byte SP alignment across all 9 audited hot hooks, & `<= 240 B` max call-chain stack depth (`grid_draw_hook`). The builder rejects sections outside them & rejects executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS` overlaps `Camera`'s HLE driver stub range)
 - Screen vtable slot 33 (`0xA07DEBAC`) hosts `SCREEN_DOOM` (`doom_screen`) when `:doom` is enabled; slots 34..49 (`0xA07DEBB0..0xA07DEBEF`) are set to `dp2m_ret0`, after checking that each still points into `CODE`
 - Stock functions are absolute symbols in `firmware/m6m/stock.S` w/ bit 0 set for Thumb, so lld picks BL or BLX
 - `crates/dp2m/src/m6m/codegen.rs` generates `catalog.c` / `catalog.h`: strings, menu tables, the film table & the live-view looks
@@ -281,7 +283,7 @@ On cold boot, `nv_load_copy` automatically migrates legacy `"FX04"` records (`5 
 - Refresh `0xA003A180`: gamma only on an LV mode change; the mono routine (`0xA003A1E6`) on a mode change or when the color-dirty flag (`0xA07B1398 + 2`, set by `0xA003A260`) is set; the color matrix (`0xA003A20A`) on every call. dp2m re-applies the film tone curve from the mono call site, so curves follow mode & paper changes live
 - **Gamma** `0xA009D940` (`Im_B2Y_Set_Gamma_Table`): call w/ `ch = 0` & keep `ctrl_ptr[1] = 0` (`MMIO[0x60020700] = 0x0800`). `0x0801` (GMACTL bit 0) causes highlight speckling & blotchy banding
 - **Color matrix** `0xA009C334` (`Im_B2Y_Set_Color_Matrix`): set BT.601 Y weights `{0x004D, 0x0096, 0x001D}` at `m[9..11]` & `m[12] = 2 << 8`. Normalize film CMCM rows to unit mean gain (1024) to keep the 10-bit B2Y SNR, & evaluate the 18-knot tone curve at `x_lin * gain`
-- **Overlays**: 11 HUD modes as grid ids `7..17` (stock grids `0..6`): `7` Electronic Level, `8` 21:9 XPan + Level, `9` 16:9 Cinema + Level, `10` 1:1 Square + Level, `11` Focus Peaking, `12` Peaking + Level, `13` Zebras, `14` RGB Hist + Level, `15` 7:6 + Level, `16` 4:3 + Level, `17` False Color (IRE)
+- **Overlays**: 11 HUD modes as grid ids `7..17` (stock grids `0..6`): `7` Electronic Level, `8` 21:9 XPan + Level, `9` 16:9 Cinema + Level, `10` 1:1 Square + Level, `11` Focus Peaking, `12` Peaking + Level, `13` Zebras, `14` RGB Hist + Level, `15` 7:6 + Level, `16` 4:3 + Level, `17` False Color (IRE). Emulated ARM946E-S hot-hook instruction counts (`dp2m bench`): `lv_cmcm_hook` `182`, `lv_gamma_hook` `145`, `draw_zebras_arm` `87,565`, `draw_histogram_arm` `101,822`, `draw_false_color_arm` `173,413`, `draw_peaking_arm` `394,940`
 
 ### 3.7 Backports & peripherals
 

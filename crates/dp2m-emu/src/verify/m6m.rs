@@ -291,13 +291,20 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(pin_got, vec![5, 5, 5, 6, 5, 5, 0, 2, 0, 0, 10], "playback pins menu to pages 5..6; shooting resets 5..6 -> 0");
     m.load_nv_defaults();
 
+    let qs_cnt = b.cat("DP2M_QS_COPY_COUNT");
+    let qs_descs_va = b.sym("dp2m_qs_copies");
+    let mut qs_mids = Vec::with_capacity(qs_cnt as usize);
+    for k in 0..qs_cnt {
+        qs_mids.push(b.img.u16(qs_descs_va + 4 * k) as u32);
+    }
     for cls in 0..5u32 {
         let cm = b.catalog.films.iter().find(|f| f.paper_cls == cls).map_or(0, |f| f.cm);
         m.w8(s.nv_cm, cm as u8);
         r.eq(m.menu_table(paper)?, gmap[&(paper0 + cls)], format!("Get_Menu_Table({paper:#x}) for cm {cm} -> paper class {cls}"));
-        r.eq(
-            m.menu_table(paper | qs)?,
-            gmap[&((paper0 + cls) | qs)],
+        let q_got = m.menu_table(paper | qs)?;
+        let q_exp = m.menu_table((paper0 + cls) | qs)?;
+        r.check(
+            q_got != 0 && q_got == q_exp,
             format!("Get_Menu_Table({:#x}) for cm {cm} -> QS paper class {cls}", paper | qs),
         );
     }
@@ -306,21 +313,32 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let (lbl_l, lbl_s) = (b.cat("ICON_LABEL_L"), b.cat("ICON_LABEL_S"));
     let mut tile_seen = BTreeMap::<String, u32>::new();
     let mut tile_collisions = Vec::new();
-    for (&mid, &t) in gmap.iter().filter(|&(&mid, _)| mid & qs != 0) {
+    for &mid in &qs_mids {
+        let t = m.menu_table(mid)?;
+        let base_rows = read_rows_mach(&m, gmap[&(mid & !qs)], 128);
+        let got_rows = read_rows_mach(&m, t, 128);
         let mut bad = Vec::new();
-        for row in read_rows_mach(&m, t, 128) {
+        if got_rows.len() != base_rows.len() {
+            bad.push(0xFFFF_FFFF);
+        }
+        for (row, brow) in got_rows.iter().zip(&base_rows) {
             let kl = (row.qs_icon() & 0x3FF) as usize;
             let ks = (row.strip_icon() & 0x3FF) as usize;
             let l_txt = b.catalog.strings.get(kl);
             let s_txt = b.catalog.strings.get(ks);
-            let ok_icon = row.qs_icon() == lbl_l + kl as u32
+            let ok_icon = row.w[0] == brow.w[0]
+                && row.w[3] == brow.w[3]
+                && row.w[4] == brow.w[4]
+                && row.w[5] == brow.w[5]
+                && row.w[6] == brow.w[6]
+                && row.qs_icon() == lbl_l + kl as u32
                 && row.strip_icon() == lbl_s + ks as u32
                 && l_txt.is_some_and(|s| !s.is_empty())
                 && s_txt.is_some_and(|s| !s.is_empty());
             let ambiguous = l_txt.is_some_and(|s| matches!(s.as_str(), "Off" | "On" | "Auto"));
             if !ok_icon || ambiguous {
                 bad.push(row.sid());
-            } else if !((paper0 | qs)..((paper0 + 4) | qs)).contains(&mid) {
+            } else if !((paper0 | qs)..=((paper0 + 4) | qs)).contains(&mid) {
                 let s = l_txt.unwrap().clone();
                 if let Some(&prev) = tile_seen.get(&s)
                     && prev != mid
@@ -415,8 +433,8 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
             let got_tbl = m.menu_table(row.value())?;
-            let exp = gmap.get(&row.value()).copied().unwrap_or_else(|| gmap[&(paper0 | qs)]);
-            if got_slot != got_tbl || got_tbl != exp {
+            let exp = if row.value() == (paper | qs) { m.menu_table(paper0 | qs)? } else { got_tbl };
+            if got_tbl == 0 || got_slot != got_tbl || got_tbl != exp {
                 ok = false;
             }
         }
@@ -1175,7 +1193,7 @@ fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
         m.w8(rec + 0x8E, cm as u8);
         m.run_slice(s.mn_switch_setup, s.mn_switch_setup + 0x4A, 1_000_000, sp, &[(7, rec + 0x80)])?;
         let tag3d = m.rd(s.mn_tag_3d, 11);
-        let tag59 = m.rd(s.mn_tag_59, 15);
+        let tag59 = m.rd(s.mn_tag_59, 16);
         let ok = if cm < FILM_MODE0 {
             let exp: &[u8] = match cm {
                 1 => b"Sepia",
@@ -1188,8 +1206,8 @@ fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
             let mut exp3d = format!("Film {:02}", cm - FILM_MODE0).into_bytes();
             exp3d.resize(11, 0);
             let s = b.catalog.strings[(cm - FILM_MODE0) as usize].as_bytes();
-            let mut exp59 = s[..s.len().min(14)].to_vec();
-            exp59.resize(15, 0);
+            let mut exp59 = s[..s.len().min(15)].to_vec();
+            exp59.resize(16, 0);
             tag3d == exp3d && tag59 == exp59
         };
         if !ok {
@@ -1299,6 +1317,397 @@ fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
     m.w32(s.exif_dim_y, 0);
     m.run_slice(s.exif_dim_slice.0, s.exif_dim_slice.1, 10_000, sp, &[(5, job + 0x18)])?;
     r.eq((m.u32(s.exif_dim_x), m.u32(s.exif_dim_y)), (3136, 2640), "stock EXIF slice writes synced PixelX/YDimension");
+    Ok(())
+}
+
+fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+    let s = b.img.stock();
+    let app1_fn = b.sym("app1_len_hook");
+    let pad32_fn = b.sym("save1_pad32_hook");
+    r.eq(b.img.bl_target(s.app1_srgb_site), Some(app1_fn), "BL @ app1_srgb_site -> app1_len_hook");
+    r.eq(b.img.bl_target(s.app1_argb_site), Some(app1_fn), "BL @ app1_argb_site -> app1_len_hook");
+    r.eq(b.img.bl_target(s.save1_pad32_site), Some(pad32_fn), "BL @ save1_pad32_site -> save1_pad32_hook");
+
+    const OFF_SRGB_DESC_E: u32 = 0x0018;
+    const OFF_SRGB_DESC_B: u32 = 0x00B8;
+    const OFF_ARGB_DESC_E: u32 = 0x0178;
+    const OFF_ARGB_DESC_B: u32 = 0x023C;
+    const OFF_UC_E: u32 = 0x0430;
+    const OFF_UC_B: u32 = 0x138C;
+    const OFF_MN_FILL: u32 = 0x1A18;
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let sp = STACK.1 - 0x200;
+    let eb = s.exif_base;
+
+    // snapshot exact stock EXIF template fields so we verify 100% restore after every save
+    let stock_srgb_e = m.rd(eb + OFF_SRGB_DESC_E, 12);
+    let stock_argb_e = m.rd(eb + OFF_ARGB_DESC_E, 12);
+    let stock_uc_e = m.rd(eb + OFF_UC_E, 12);
+    let stock_srgb_b = m.rd(eb + OFF_SRGB_DESC_B, 32);
+    let stock_argb_b = m.rd(eb + OFF_ARGB_DESC_B, 32);
+    let stock_uc_b = m.rd(eb + OFF_UC_B, 44);
+    let stock_fill = m.rd(eb + OFF_MN_FILL, 8);
+
+    // captured per-save state observed inside stubbed stock_jpg_save1 / stock_jpg_save2
+    #[derive(Default, Clone)]
+    struct SaveObs {
+        srgb_cnt: u32,
+        srgb_off: u32,
+        argb_cnt: u32,
+        argb_off: u32,
+        uc_cnt: u32,
+        uc_off: u32,
+        srgb_buf: Vec<u8>,
+        argb_buf: Vec<u8>,
+        uc_buf: Vec<u8>,
+        fill_num: i32,
+        fill_den: i32,
+        app1_len: u16,
+        tail_bytes: Vec<u8>,
+        padded_end: u32,
+    }
+    let obs: Rc<RefCell<SaveObs>> = Rc::new(RefCell::new(SaveObs::default()));
+    let tail_rc: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let end_rc: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
+
+    // stub stock_file_write & stock_pad_align so save1_pad32_hook runs real ARM946E-S code
+    let tw = tail_rc.clone();
+    m.stub_on(s.file_write_fn, move |cpu| {
+        let (buf, len, wptr) = (cpu.r[1], cpu.r[2], cpu.r[3]);
+        let mut bytes = Vec::with_capacity(len as usize);
+        for i in 0..len {
+            bytes.push(cpu.r8(buf + i));
+        }
+        tw.borrow_mut().extend_from_slice(&bytes);
+        if wptr != 0 {
+            cpu.w32(wptr, len);
+        }
+        Some(0)
+    });
+    let pe = end_rc.clone();
+    m.stub_on(s.pad_align_fn, move |cpu| {
+        let (cur_pos, align) = (cpu.r[1], cpu.r[2]);
+        let rem = cur_pos % align;
+        let final_pos = if rem == 0 { cur_pos } else { cur_pos + align - rem };
+        *pe.borrow_mut() = final_pos;
+        Some(0)
+    });
+
+    // snapshot helper invoked by stubbed stock_jpg_save1 / stock_jpg_save2
+    let snap_template = |cpu: &mut crate::arm9::Cpu, eb: u32| -> SaveObs {
+        let rd = |c: &crate::arm9::Cpu, va: u32, n: u32| (0..n).map(|i| c.r8(va + i)).collect::<Vec<_>>();
+        SaveObs {
+            srgb_cnt: cpu.r32(eb + OFF_SRGB_DESC_E + 4),
+            srgb_off: cpu.r32(eb + OFF_SRGB_DESC_E + 8),
+            argb_cnt: cpu.r32(eb + OFF_ARGB_DESC_E + 4),
+            argb_off: cpu.r32(eb + OFF_ARGB_DESC_E + 8),
+            uc_cnt: cpu.r32(eb + OFF_UC_E + 4),
+            uc_off: cpu.r32(eb + OFF_UC_E + 8),
+            srgb_buf: rd(cpu, eb + OFF_SRGB_DESC_B, 32),
+            argb_buf: rd(cpu, eb + OFF_ARGB_DESC_B, 32),
+            uc_buf: rd(cpu, eb + OFF_UC_B, 44),
+            fill_num: cpu.r32(eb + OFF_MN_FILL) as i32,
+            fill_den: cpu.r32(eb + OFF_MN_FILL + 4) as i32,
+            app1_len: 0,
+            tail_bytes: Vec::new(),
+            padded_end: 0,
+        }
+    };
+
+    // stub stock_jpg_save1 to capture live template state (we invoke app1_len_hook & save1_pad32_hook right inside)
+    let o1 = obs.clone();
+    m.stub_on(s.jpg_save1_fn, move |cpu| {
+        *o1.borrow_mut() = snap_template(cpu, eb);
+        Some(0)
+    });
+    let o2 = obs.clone();
+    m.stub_on(s.jpg_save2_fn, move |cpu| {
+        *o2.borrow_mut() = snap_template(cpu, eb);
+        Some(0)
+    });
+
+    let make_sof0_jpg = |w: u16, h: u16| -> Vec<u8> {
+        vec![
+            0xFF, 0xD8,
+            0xFF, 0xC0, 0x00, 0x11, 0x08,
+            (h >> 8) as u8, h as u8,
+            (w >> 8) as u8, w as u8,
+            0x03, 1, 0x21, 0, 2, 0x11, 1, 3, 0x11, 1,
+            0xFF, 0xDA, 0x00, 0x08, 1, 0, 0, 0, 0, 0,
+        ]
+    };
+
+    let job = SCRATCH;
+    let jpg_buf = SCRATCH + 0x200;
+    let exif_prep = b.sym("exif_prepare");
+    let exif_rest = b.sym("exif_restore");
+
+    // helper: run full save1 sequence (sync_exif_dims + exif_prepare + app1_len_hook + save1_pad32_hook + exif_restore)
+    let run_save1 = |m: &mut Machine, cm: u32, w: u16, h: u16, thumb: u32, prev_ptr: u32, prev_len: u32, ts: &[u8; 8]| -> Result<(u32, SaveObs), String> {
+        let jdata = make_sof0_jpg(w, h);
+        m.wr(job, &[0u8; 0xE0]);
+        m.wr(jpg_buf, &jdata);
+        m.w32(job, jpg_buf);
+        m.w32(job + 4, jdata.len() as u32);
+        m.w32(job + 0x0C, thumb);
+        m.w32(job + 0x10, prev_ptr);
+        m.w32(job + 0x14, prev_len);
+        m.w16(job + 0x1C, 4704);
+        m.w16(job + 0x1E, 3136);
+        m.wr(job + 0x66, ts);
+        m.w8(job + 0xA6, cm as u8);
+
+        // 1. Run real jpg_save1_hook via jpg_save1_site (verifies sync_exif_dims + prepare + restore)
+        m.run_slice(s.jpg_save1_site, s.jpg_save1_site + 4, 200_000, sp, &[(0, job)])?;
+        let restored = m.rd(eb + OFF_SRGB_DESC_E, 12) == stock_srgb_e
+            && m.rd(eb + OFF_ARGB_DESC_E, 12) == stock_argb_e
+            && m.rd(eb + OFF_UC_E, 12) == stock_uc_e
+            && m.rd(eb + OFF_SRGB_DESC_B, 32) == stock_srgb_b
+            && m.rd(eb + OFF_ARGB_DESC_B, 32) == stock_argb_b
+            && m.rd(eb + OFF_UC_B, 44) == stock_uc_b
+            && m.rd(eb + OFF_MN_FILL, 8) == stock_fill;
+        if !restored {
+            return Err("exif_restore failed to restore template bytes".into());
+        }
+
+        // 2. Now run prepare -> app1_len_hook -> save1_pad32_hook -> restore directly to inspect APP1 bytes
+        m.w16(job + 0x1C, w);
+        m.w16(job + 0x1E, h);
+        let mode = m.call(exif_prep, &[job, 1])?;
+        let mut snap = SaveObs {
+            srgb_cnt: m.u32(eb + OFF_SRGB_DESC_E + 4),
+            srgb_off: m.u32(eb + OFF_SRGB_DESC_E + 8),
+            argb_cnt: m.u32(eb + OFF_ARGB_DESC_E + 4),
+            argb_off: m.u32(eb + OFF_ARGB_DESC_E + 8),
+            uc_cnt: m.u32(eb + OFF_UC_E + 4),
+            uc_off: m.u32(eb + OFF_UC_E + 8),
+            srgb_buf: m.rd(eb + OFF_SRGB_DESC_B, 32),
+            argb_buf: m.rd(eb + OFF_ARGB_DESC_B, 32),
+            uc_buf: m.rd(eb + OFF_UC_B, 44),
+            fill_num: m.u32(eb + OFF_MN_FILL) as i32,
+            fill_den: m.u32(eb + OFF_MN_FILL + 4) as i32,
+            app1_len: 0,
+            tail_bytes: Vec::new(),
+            padded_end: 0,
+        };
+        let raw_end = if prev_ptr != 0 && prev_len != 0 {
+            0x1378 + ((thumb + 3) & !3) + prev_len
+        } else {
+            0x1378 + thumb
+        };
+        snap.app1_len = m.call(app1_fn, &[0x1378, thumb, if prev_ptr != 0 { prev_len } else { 0 }])? as u16;
+        tail_rc.borrow_mut().clear();
+        *end_rc.borrow_mut() = 0;
+        let rc = m.call(pad32_fn, &[7, raw_end, 0x20])?;
+        if rc != 0 {
+            return Err(format!("save1_pad32_hook returned {rc}"));
+        }
+        snap.tail_bytes = tail_rc.borrow().clone();
+        snap.padded_end = *end_rc.borrow();
+        m.call(exif_rest, &[mode])?;
+        Ok((mode, snap))
+    };
+
+    // helper: parse tail-of-APP1 layout as an independent TIFF reader
+    let parse_tail = |raw_end: u32, snap: &SaveObs| -> Result<(String, String), String> {
+        if snap.padded_end != 2 + snap.app1_len as u32 {
+            return Err(format!("APP1_len mismatch: padded_end={} vs 2+app1_len={}", snap.padded_end, 2 + snap.app1_len as u32));
+        }
+        if !snap.padded_end.is_multiple_of(32) {
+            return Err(format!("APP1 end {} not 32B aligned", snap.padded_end));
+        }
+        if snap.srgb_cnt != snap.argb_cnt || snap.srgb_off != snap.argb_off {
+            return Err("sRGB and aRGB ImageDescription entries diverged".into());
+        }
+        if snap.srgb_off & 1 != 0 || snap.uc_off & 1 != 0 {
+            return Err(format!("odd TIFF offset: desc={:#x} uc={:#x}", snap.srgb_off, snap.uc_off));
+        }
+        let mut app1 = vec![0u8; raw_end as usize];
+        app1.extend_from_slice(&snap.tail_bytes);
+        app1.resize(snap.padded_end as usize, 0);
+        let d0 = (0x0C + snap.srgb_off) as usize;
+        let d1 = d0 + snap.srgb_cnt as usize;
+        let u0 = (0x0C + snap.uc_off) as usize;
+        let u1 = u0 + snap.uc_cnt as usize;
+        if d0 < raw_end as usize || d1 > app1.len() || u0 < d1 || u1 > app1.len() {
+            return Err(format!("out-of-bounds or overlapping TIFF values: raw_end={raw_end:#x} d=[{d0:#x},{d1:#x}) u=[{u0:#x},{u1:#x}) len={:#x}", app1.len()));
+        }
+        if app1[d1 - 1] != 0 {
+            return Err("ImageDescription missing NUL terminator".into());
+        }
+        let desc = String::from_utf8(app1[d0..d1 - 1].to_vec()).map_err(|e| e.to_string())?;
+        if &app1[u0..u0 + 8] != b"ASCII\0\0\0" {
+            return Err(format!("UserComment bad prefix: {:?}", &app1[u0..u0 + 8]));
+        }
+        let uc = String::from_utf8(app1[u0 + 8..u1].to_vec()).map_err(|e| e.to_string())?;
+        Ok((desc, uc))
+    };
+
+    // 1. Pure stock bypass: cm=0 Standard, all custom FX = 0, full-frame 3:2
+    let (mode, st) = run_save1(&mut m, 0, 4704, 3136, 0x2400, 0xA200_0000, 0x4000, &[0; 8])?;
+    r.check(
+        mode == 0 && st.tail_bytes.is_empty() && st.fill_num == 0 && st.fill_den == 10 && st.srgb_cnt == 32 && st.uc_cnt == 44,
+        "EXIF: pure stock shot bypasses patching (stock template, X3FillLight=0, zero tail bytes)",
+    );
+
+    // 2. Stock color mode (Vivid=4) + custom FX (Grain Low + HDF 1/4 + Fill +0.5 + 21:9 crop)
+    m.w8(addrs["grain"], 2);
+    m.w8(addrs["fill"], 1);
+    m.w8(s.nv_block + 0x13, 2); // HDF 1/4
+    let raw2 = 0x1378 + 0x2401; // odd thumb_len, prev_len == 0 -> tests pad0 = 1
+    let (mode2, st2) = run_save1(&mut m, 4, 4704, 2016, 0x2401, 0, 0, &[1, 2, 3, 4, 5, 6, 7, 8])?;
+    let (d2, u2) = parse_tail(raw2, &st2)?;
+    r.check(
+        mode2 == 1 && d2 == "Vivid | Grain Low | HDF 1/4 | Fill +0.5 | 21:9" && u2 == d2 && st2.fill_num == 5 && st2.fill_den == 10,
+        format!("EXIF: stock cm + custom FX (odd thumb, prev=0): '{d2}', X3FillLight=5/10"),
+    );
+
+    // 3. Worst-case all-10-settings color negative film (odd thumb + odd prev -> pad0=1, 3D Spectral, Eff -1.0, Fill -0.5, Date, 16:9)
+    let neg_f = b.catalog.films.iter().find(|f| f.paper_cls == 1).ok_or("no color neg film")?;
+    let neg_name = &b.catalog.strings[(neg_f.cm - FILM_MODE0) as usize];
+    m.load_nv_defaults();
+    m.w8(addrs["color_paper"], 8); // 8th color paper
+    m.w8(addrs["engine"], 1);
+    m.w8(addrs["cm_effect"], 10); // -1.0
+    m.w8(addrs["grain"], 4); // High
+    m.w8(addrs["halation"], 4); // High
+    m.w8(addrs["fill"], 3); // -0.5
+    m.w8(s.nv_block + 0x13, 3 | (2 << 2)); // HDF 1/2 + QuartzDate YYYY MM DD
+    let raw3 = 0x1378 + ((0x2401 + 3) & !3) + 0x3501; // odd prev_len -> raw_end odd -> pad0=1
+    let (mode3, st3) = run_save1(&mut m, neg_f.cm, 4704, 2640, 0x2401, 0xA200_0000, 0x3501, &[9; 8])?;
+    let (d3, u3) = parse_tail(raw3, &st3)?;
+    let p8_name = &b.catalog.strings[(b.cat("EXIF_STR_COLOR_PAPER0") + 7) as usize];
+    let qd2_name = &b.catalog.strings[(b.cat("EXIF_STR_QDATE0") + 1) as usize];
+    let exp3 = format!("{neg_name} | {p8_name} | 3D Spectral | Eff -1.0 | Grain High | Halo High | HDF 1/2 | Fill -0.5 | Date {qd2_name} | 16:9");
+    r.check(
+        mode3 == 1 && d3 == exp3 && u3 == exp3 && st3.fill_num == -5 && st3.fill_den == 10,
+        format!("EXIF: all 10 settings tail-of-APP1 ({} chars, odd prev): exact match + X3FillLight=-5/10", d3.len()),
+    );
+
+    // 4. Raw Negative suppresses Engine + Quartz Date; Flat Scan shows Flat Scan + no Engine
+    m.w8(addrs["color_paper"], 10); // Raw Negative
+    let raw4 = 0x1378 + 0x2400;
+    let (_, st4) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[4; 8])?;
+    let (d4, _) = parse_tail(raw4, &st4)?;
+    let exp4 = format!("{neg_name} | Raw Negative | Eff -1.0 | Grain High | Halo High | HDF 1/2 | Fill -0.5");
+    r.eq(d4, exp4, "EXIF: Raw Negative shows 'Raw Negative' and suppresses Engine & Quartz Date");
+
+    m.w8(addrs["color_paper"], 9); // Flat Scan
+    let (_, st4b) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[5; 8])?;
+    let (d4b, _) = parse_tail(raw4, &st4b)?;
+    let exp4b = format!("{neg_name} | Flat Scan | Eff -1.0 | Grain High | Halo High | HDF 1/2 | Fill -0.5 | Date {qd2_name}");
+    r.eq(d4b, exp4b.clone(), "EXIF: Flat Scan shows 'Flat Scan', suppresses Engine, keeps Quartz Date");
+
+    // 5. Near-0xFFFF overflow guard falls back cleanly to inline 31B/36B buffers with zero tail bytes
+    let (mode5, st5) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0xEC00, 0, 0, &[6; 8])?;
+    let d5_inl = String::from_utf8_lossy(&st5.srgb_buf[..st5.srgb_buf.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
+    let u5_inl = String::from_utf8_lossy(&st5.uc_buf[8..8 + st5.uc_buf[8..].iter().position(|&c| c == 0).unwrap_or(36)]).into_owned();
+    r.check(
+        mode5 == 2
+            && st5.tail_bytes.is_empty()
+            && st5.srgb_cnt == 32
+            && st5.uc_cnt == 44
+            && st5.argb_buf == st5.srgb_buf
+            && d5_inl == exp4b[..exp4b.len().min(31)]
+            && &st5.uc_buf[..8] == b"ASCII\0\0\0"
+            && u5_inl == exp4b[..exp4b.len().min(36)],
+        "EXIF: near-0xFFFF APP1 falls back cleanly to inline 31B/36B buffers and restores",
+    );
+
+    // 6. jpg_save2_hook (inline-only path) writes inline buffers + X3FillLight and restores cleanly
+    m.wr(job, &[0u8; 0xE0]);
+    m.w32(job, jpg_buf);
+    m.w32(job + 4, 32);
+    m.w16(job + 0x1C, 4704);
+    m.w16(job + 0x1E, 3136);
+    m.w8(job + 0xA6, neg_f.cm as u8);
+    m.run_slice(s.jpg_save2_site, s.jpg_save2_site + 4, 200_000, sp, &[(0, job)])?;
+    let o2v = obs.borrow().clone();
+    let d6_inl = String::from_utf8_lossy(&o2v.srgb_buf[..o2v.srgb_buf.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
+    let restored6 = m.rd(eb + OFF_SRGB_DESC_B, 32) == stock_srgb_b
+        && m.rd(eb + OFF_ARGB_DESC_B, 32) == stock_argb_b
+        && m.rd(eb + OFF_UC_B, 44) == stock_uc_b
+        && m.rd(eb + OFF_MN_FILL, 8) == stock_fill;
+    r.check(
+        o2v.argb_buf == o2v.srgb_buf && d6_inl == exp4b[..exp4b.len().min(31)] && o2v.fill_num == -5 && restored6,
+        "EXIF: jpg_save2_hook writes inline description + X3FillLight and restores template",
+    );
+
+    // 7. Burst dev_ring timestamp lookup: capture shot 1, change NVRAM for shot 2, then save shot 1
+    let f1 = &b.catalog.films[0];
+    let f2 = &b.catalog.films[1];
+    let ts1: [u8; 8] = [0x20, 0x26, 0x04, 0x19, 0x12, 0x34, 0x56, 0x01];
+    let ts2: [u8; 8] = [0x20, 0x26, 0x04, 0x19, 0x12, 0x34, 0x57, 0x02];
+    let ipc_cmd = SCRATCH + 0x400;
+    let ipc_meta = SCRATCH + 0x500;
+    let run_ipc = |m: &mut Machine, cm: u32, ts: &[u8; 8]| -> Result<(), String> {
+        m.wr(ipc_cmd, &[0u8; 0x60]);
+        m.wr(ipc_meta - 0x22, ts);
+        m.wr(ipc_meta + 0x1D, &[1, cm as u8]);
+        m.w32(sp + 0x04, 0);
+        m.w32(sp + 0x14, ipc_meta);
+        m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 100_000, sp, &[(0, 0x55), (1, 0x3F80_0000), (4, ipc_cmd)])?;
+        Ok(())
+    };
+    m.load_nv_defaults();
+    m.w8(addrs["grain"], 4); // Shot 1: Grain High, Fill +1.0
+    m.w8(addrs["fill"], 2);
+    run_ipc(&mut m, f1.cm, &ts1)?;
+
+    // User changes settings before shot 1 finishes JPEG save
+    m.load_nv_defaults();
+    m.w8(addrs["halation"], 2); // Shot 2: Halo Low, Fill 0
+    run_ipc(&mut m, f2.cm, &ts2)?;
+
+    // Now save shot 1 while NVRAM holds shot 2's settings!
+    let (_, st7) = run_save1(&mut m, f1.cm, 4704, 3136, 0x2400, 0, 0, &ts1)?;
+    let (d7, _) = parse_tail(raw4, &st7)?;
+    let f1_name = &b.catalog.strings[(f1.cm - FILM_MODE0) as usize];
+    r.check(
+        d7.starts_with(f1_name) && d7.contains("Grain High") && d7.contains("Fill +1.0") && !d7.contains("Halo") && st7.fill_num == 10,
+        format!("EXIF: burst dev_ring preserves shot 1 settings ('{d7}', X3FillLight=10/10) after NVRAM changed"),
+    );
+
+    // 8. 709 Look (PACKED_FP0 + 2) has no 3D LUT in M5 -> omits HW / 3D Spectral engine suffix
+    let fp709 = b.catalog.films.iter().find(|f| f.packed == b.cat("PACKED_FP0") + 2).ok_or("no 709 Look film")?;
+    m.load_nv_defaults();
+    m.w8(addrs["engine"], 1);
+    let (_, st8) = run_save1(&mut m, fp709.cm, 4704, 3136, 0x2400, 0, 0, &[8; 8])?;
+    let (d8, _) = parse_tail(raw4, &st8)?;
+    let fp709_name = &b.catalog.strings[(fp709.cm - FILM_MODE0) as usize];
+    r.check(
+        d8 == *fp709_name && !d8.contains("3D Spectral") && !d8.contains("HW"),
+        format!("EXIF: 709 Look omits engine label even with engine=1 ('{d8}')"),
+    );
+
+    // 9. Stock Standard (cm=0) + nonzero NV_CM_EFFECT keeps pure stock bypass (M5 ignores cm_effect)
+    m.load_nv_defaults();
+    m.w8(addrs["cm_effect"], 5);
+    let (mode9, st9) = run_save1(&mut m, 0, 4704, 3136, 0x2400, 0, 0, &[10; 8])?;
+    r.check(
+        mode9 == 0 && st9.tail_bytes.is_empty() && st9.srgb_cnt == 32 && st9.uc_cnt == 44,
+        "EXIF: stock Standard with nonzero cm_effect keeps pure stock bypass",
+    );
+
+    // 10. save1_pad32_hook rejects mismatched cur_pos with -1 instead of writing misaligned APP1
+    m.load_nv_defaults();
+    m.w8(addrs["fill"], 1);
+    m.wr(job, &[0u8; 0xE0]);
+    m.w32(job + 0x0C, 0x2400);
+    m.w16(job + 0x1C, 4704);
+    m.w16(job + 0x1E, 3136);
+    m.w8(job + 0xA6, 4);
+    let mode10 = m.call(exif_prep, &[job, 1])?;
+    tail_rc.borrow_mut().clear();
+    let bad_rc = m.call(pad32_fn, &[7, 0x1378 + 0x2400 + 4, 0x20])? as i32;
+    m.call(exif_rest, &[mode10])?;
+    r.check(
+        mode10 == 1 && bad_rc == -1 && tail_rc.borrow().is_empty(),
+        "EXIF: save1_pad32_hook fails closed (-1) on cur_pos != g_exif_raw_end",
+    );
+
     Ok(())
 }
 
@@ -4555,6 +4964,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_ipc(b, r, &addrs)?;
     check_makernote(b, r)?;
     check_exif_dims(b, r)?;
+    check_exif_metadata(b, r, &addrs)?;
     check_qv_and_pb_crop(b, r, addrs["saved_crop"])?;
     check_lv(b, r)?;
     check_ycap(b, r)?;

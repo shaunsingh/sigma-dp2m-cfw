@@ -21,6 +21,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 - Custom Adobe/Resolve derived 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
 - Physically accurate film simulation (dedicated `Film` menu tab)
   - HW-accelerated LUTs + 3D spectral processing, print/darkroom paper sim (incl. Flat Scan & Raw Negative), grain, halation, Highlight Diffusion (GR HDF), X3 Fill Light, & `-1.0..+1.0` Color Effect slider
+  - Saved JPEG EXIF develop metadata (`ImageDescription`, `UserComment`, & native `MakerNote:X3FillLight`; X3F & pure stock untouched)
 - Backported Quattro colour modes, Sigma fp/BF looks (`Powder Blue`, `Warm Gold`, `709 Look`, `DuoTone` w/ 8 palettes), & monochrome optical filters
 - Quartz Date Back (`Off / 'YY MM DD / YYYY MM DD / MM DD 'YY / DD MM 'YY`, crop-aware amber 7-segment LED imprint on JPEGs)
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit), 5-shot bracketing

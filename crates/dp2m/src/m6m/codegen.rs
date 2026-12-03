@@ -212,6 +212,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     ];
     let sid_flat_scan = st.intern("Flat Scan");
     let sid_raw_neg = st.intern("Raw Negative");
+    let mut paper_str0 = [0u32; 4];
     for (cls, (papers, nv)) in paper_sets.iter().enumerate() {
         let (get, set) = (Fp::Sym(nv_get(nv)), Fp::Sym(nv_set(nv)));
         let mut rows = vec![value_row(if cls == 0 { SID_OFF } else { paper_auto }, 0, get, set)];
@@ -220,7 +221,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             rows.push(value_row(sid_raw_neg, 10, get, set));
         }
         for (k, p) in papers.unwrap_or(&[]).iter().enumerate() {
-            rows.push(value_row(st.add(p.label), k as u32 + 1, get, set));
+            let sid = st.add(p.label);
+            if k == 0 {
+                paper_str0[cls - 1] = sid - SID0;
+            } else {
+                debug_assert_eq!(sid - SID0, paper_str0[cls - 1] + k as u32);
+            }
+            rows.push(value_row(sid, k as u32 + 1, get, set));
         }
         let sec = if cls == 4 { ".qsmenu.menu" } else { ".data.menu" };
         menus.push((MENU_PAPER_CLS0 + cls as u32, sec, rows));
@@ -274,7 +281,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("diffusion")), Fp::Sym(nv_set("diffusion"))))
         .collect();
     menus.push((MENU_DIFFUSION, ".menu.extra", diff_rows));
-    let qdate_rows: Vec<Row> = [SID_OFF, st.add("'YY MM DD"), st.add("YYYY MM DD"), st.add("MM DD 'YY"), st.add("DD MM 'YY")]
+    let sid_qdate0 = st.add("'YY MM DD");
+    let qdate_rows: Vec<Row> = [SID_OFF, sid_qdate0, st.add("YYYY MM DD"), st.add("MM DD 'YY"), st.add("DD MM 'YY")]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("quartz_date")), Fp::Sym(nv_set("quartz_date"))))
@@ -413,31 +421,21 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             (si, si)
         }
     };
-    let qs_copies: Vec<_> = menus
-        .iter()
-        .filter(|(id, ..)| qs_items.iter().any(|q| q.0 == *id) || (MENU_PAPER_CLS0..MENU_PAPER_CLS0 + 5).contains(id))
-        .map(|(id, _, rows)| {
-            let rows = rows
-                .iter()
-                .map(|r| {
-                    let (tile_si, strip_si) = qs_labels(*id, r.w[4], r.w[3] >> 16, &mut st);
-                    Row { w: [r.w[0], 0x0100_0000 | (ICON_LABEL_L + tile_si), ICON_LABEL_S + strip_si, r.w[3], r.w[4]], ..*r }
-                })
-                .collect();
-            let sec = if *id == MENU_CM_EFFECT
-                || *id == MENU_PAPER_CLS0 + 4
-                || *id == MENU_SAVED_CROP
-                || *id == MENU_DIFFUSION
-                || *id == MENU_QUARTZ_DATE
-            {
-                ".qsmenu.menu"
-            } else {
-                ".data.menu"
-            };
-            (id | MENU_QS_COPY, sec, rows)
-        })
-        .collect();
-    menus.extend(qs_copies);
+    // QS copies mirror their base menus with tile/strip label icons; ui.c materializes them in RAM
+    let mut qs_copy_descs: Vec<(u32, u32)> = Vec::new();
+    let mut qs_copy_icons: Vec<(u32, u32)> = Vec::new();
+    let mut qs_copy_max_rows: usize = 0;
+    for (id, _, rows) in &menus {
+        let is_paper_cls = (*id >= MENU_PAPER_CLS0) && (*id <= MENU_PAPER_CLS0 + 4);
+        if !(qs_items.iter().any(|q| q.0 == *id) || is_paper_cls) {
+            continue;
+        }
+        qs_copy_descs.push((id | MENU_QS_COPY, qs_copy_icons.len() as u32));
+        qs_copy_max_rows = qs_copy_max_rows.max(rows.len() + 1);
+        for r in rows {
+            qs_copy_icons.push(qs_labels(*id, r.w[4], r.w[3] >> 16, &mut st));
+        }
+    }
 
     // 8 stock + 8 extended QS slot menus share identical rows except get/set; ui.c materializes them in RAM
     let mut qs_slot_gs = [[0u32; 2]; 8];
@@ -585,6 +583,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", cfg.m6m.zebra_threshold as u32),
         ("DOOM_ENABLED", doom_entry as u32),
+        ("DP2M_QS_COPY_COUNT", qs_copy_descs.len() as u32),
+        ("DP2M_QS_COPY_MAX_ROWS", qs_copy_max_rows as u32),
+        ("EXIF_STR_COLOR_PAPER0", paper_str0[0]),
+        ("EXIF_STR_BW_PAPER0", paper_str0[1]),
+        ("EXIF_STR_LUT0", paper_str0[2]),
+        ("EXIF_STR_DUOTONE0", paper_str0[3]),
+        ("EXIF_STR_FLAT_SCAN", sid_flat_scan - SID0),
+        ("EXIF_STR_RAW_NEG", sid_raw_neg - SID0),
+        ("EXIF_STR_QDATE0", sid_qdate0 - SID0),
     ] {
         writeln!(h, "#define {name} DP2M_U({v})").unwrap();
     }
@@ -663,6 +670,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     writeln!(c, "\nconst uint32_t dp2m_qs_slot_gs[8][2] = {{").unwrap();
     for [g, s] in qs_slot_gs {
         writeln!(c, "    {{ {g:#010X}u, {s:#010X}u }},").unwrap();
+    }
+    writeln!(c, "}};").unwrap();
+    writeln!(c, "\nconst struct qs_copy_desc dp2m_qs_copies[{}] __attribute__((section(\".qsmenu.copies\"))) = {{", qs_copy_descs.len()).unwrap();
+    for (id, off) in &qs_copy_descs {
+        writeln!(c, "    {{ {id:#X}u, {off}u }},").unwrap();
+    }
+    writeln!(c, "}};").unwrap();
+    writeln!(c, "\nconst struct qs_icon_pair dp2m_qs_icons[{}] __attribute__((section(\".qsmenu.copies\"))) = {{", qs_copy_icons.len()).unwrap();
+    for (t, s) in &qs_copy_icons {
+        writeln!(c, "    {{ {t}u, {s}u }},").unwrap();
     }
     writeln!(c, "}};").unwrap();
 

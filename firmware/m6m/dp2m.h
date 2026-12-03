@@ -78,6 +78,9 @@ int32_t stock_mdf_fstat(int32_t fd, void *stat_buf);
 int32_t stock_mdf_lseek(int32_t fd, int32_t off, uint32_t whence, uint32_t *pos);
 int32_t stock_jpg_save1(uint8_t *job);
 int32_t stock_jpg_save2(uint8_t *job);
+uint16_t stock_app1_len(uint32_t hdr, uint32_t thumb, uint32_t prev);
+int32_t stock_pad_align(int32_t fd, uint32_t pos, uint32_t align);
+int32_t stock_file_write(int32_t fd, const void *buf, uint32_t len, uint32_t *written);
 uint32_t stock_get_exp_comp(void);
 void stock_set_exp_comp(uint32_t idx);
 uint32_t stock_get_expo_sub(void);
@@ -231,6 +234,10 @@ struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
 extern const struct menu_map dp2m_menus[];
 extern struct menu_row m_qs_slot_tmpl[];
 extern const uint32_t dp2m_qs_slot_gs[8][2];
+struct qs_copy_desc { uint16_t id; uint16_t off; };
+struct qs_icon_pair { uint16_t tile; uint16_t strip; };
+extern const struct qs_copy_desc dp2m_qs_copies[];
+extern const struct qs_icon_pair dp2m_qs_icons[];
 
 #define DP2M_SID0 672u
 
@@ -301,6 +308,10 @@ uint32_t app_get_ms(void);
 void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);
+void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx);
+uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail);
+void exif_restore(uint32_t mode);
+void exif_reset(void);
 
 #ifdef DP2M_BOOT_TRACE
 void stock_boot_sd_start(void);

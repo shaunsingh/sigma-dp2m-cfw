@@ -32,11 +32,15 @@ SECTIONS {
 
   .menu : { *(.menu .menu.*) } > MENU
 
-  .qsmenu : { *(.qsmenu .qsmenu.*) } > QSMENU
+  .qsmenu : {
+    *(.qsmenu .qsmenu.*)
+    *(.data.menu.121 .data.menu.122 .data.menu.125 .data.menu.126)
+  } > QSMENU
 
   .lv : { *(.lv .lv.*) } > LOOKS
 
   .data : {
+    *(.exif_text .exif_text.*)
     *(.rodata .rodata.*)
     *(.data .data.*)
   } > DATA

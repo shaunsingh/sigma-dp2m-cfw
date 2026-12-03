@@ -58,10 +58,11 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | fill << 5 | no_paper << 7);
     *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1) | (gl << 4) | (hl << 6);
 
-    uint32_t qd = (extra_fx_byte() >> 2) & 7u;
+    uint32_t efx = extra_fx_byte();
+    uint32_t qd = (efx >> 2) & 7u;
     uint32_t qword = 0u;
     if (qd - 1u < 4u) {
-        uint32_t y = *(const uint16_t *)(meta - 0x22);
+        uint32_t y = ((uint32_t)meta[-0x22] << 8) | meta[-0x21];
         uint32_t m = meta[-0x20];
         uint32_t d = meta[-0x1F];
         if (y - 2000u > 127u || m - 1u > 11u || d - 1u > 30u) {
@@ -75,10 +76,11 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     cmd[0x2E] = (uint8_t)(qword & 0xFFu);
     cmd[0x2F] = (uint8_t)((qword >> 8) & 0xFFu);
     cmd[0x30] = (uint8_t)((qword >> 16) & 0xFFu);
+    exif_snap_record(meta, cm, eng | (g << 4) | (h << 8) | (fill << 12) | (efx << 16));
 }
 
 // sync exif PixelX/YDimension (job+0x1C/+0x1E) from m5's encoded jpeg sof0 (x3f bypasses these)
-static void sync_exif_dims(uint8_t *job) {
+static __attribute__((section(".exif_text"))) void sync_exif_dims(uint8_t *job) {
     if (!job) return;
     const uint8_t *buf = *(const uint8_t *const *)job;
     uint32_t len = *(const uint32_t *)(job + 4);
@@ -110,14 +112,20 @@ static void sync_exif_dims(uint8_t *job) {
     }
 }
 
-int32_t jpg_save1_hook(uint8_t *job) {
+__attribute__((section(".exif_text"))) int32_t jpg_save1_hook(uint8_t *job) {
     sync_exif_dims(job);
-    return stock_jpg_save1(job);
+    uint32_t mode = exif_prepare(job, 1u);
+    int32_t rc = stock_jpg_save1(job);
+    exif_restore(mode);
+    return rc;
 }
 
-int32_t jpg_save2_hook(uint8_t *job) {
+__attribute__((section(".exif_text"))) int32_t jpg_save2_hook(uint8_t *job) {
     sync_exif_dims(job);
-    return stock_jpg_save2(job);
+    uint32_t mode = exif_prepare(job, 0u);
+    int32_t rc = stock_jpg_save2(job);
+    exif_restore(mode);
+    return rc;
 }
 HOOK_CALL(M_JPG_SAVE1_SITE, jpg_save1_hook, M_JPG_SAVE1_OLD);
 HOOK_CALL(M_JPG_SAVE2_SITE, jpg_save2_hook, M_JPG_SAVE2_OLD);
@@ -237,15 +245,15 @@ HOOK_CALL(M_PB_HIRES2_SITE, pb_hires_resize, M_PB_RESIZE_OLD);
 // as both buffers are static templates; no stock name prefixes "Film", so stock reads 0
 static const char film_tag[] = "Film ";
 
-void mn_film(uint32_t cm, char *tag3d, char *tag59) {
+__attribute__((section(".exif_text"))) void mn_film(uint32_t cm, char *tag3d, char *tag59) {
     uint32_t f = cm - FILM_MODE0, tens = (f * 205u) >> 11; /* f / 10 for f < 1029 */
     memset(tag3d, 0, 11);
-    memset(tag59, 0, 15);
+    memset(tag59, 0, 16);
     memcpy(tag3d, film_tag, 5);
     tag3d[5] = (char)('0' + tens);
     tag3d[6] = (char)('0' + f - 10u * tens);
     const char *s = f < dp2m_film_count ? dp2m_strings[f] : ""; /* film labels are the first strings */
-    for (uint32_t i = 0; i < 14u && s[i]; i++) tag59[i] = s[i];
+    for (uint32_t i = 0; i < 15u && s[i]; i++) tag59[i] = s[i];
 }
 
 LV_TEXT uint32_t pb_film_cm(const char *s) {
@@ -328,9 +336,13 @@ uint32_t paper_auto_off(void) {
 }
 
 #define QS_SLOT_MAGIC 0x5153534Cu /* "QSSL" */
+#define QS_COPY_MAGIC 0x51534350u /* "QSCP" */
 static volatile uint32_t qs_slots_magic;
+static volatile uint32_t qs_copy_magic;
+static uint32_t qs_copy_ready;
 static volatile uint32_t cqs_ext_magic;
 static struct menu_row qs_slots_ram[16][DP2M_QS_SLOT_LEN];
+static struct menu_row qs_copy_ram[DP2M_QS_COPY_COUNT][DP2M_QS_COPY_MAX_ROWS];
 static struct menu_row cqs_ext_rows[2][5];
 
 /* QS 4-bank & live-preview auto-hide state (in .bss, guarded by 32-bit magic for dirty cold boot) */
@@ -388,7 +400,9 @@ LV_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
 
 LV_TEXT void qs_slots_reset(void) {
     qs_slots_magic = 0;
+    qs_copy_magic = 0;
     cqs_ext_magic = 0;
+    exif_reset();
     qs_ui_reset_state();
     qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
 }
@@ -409,11 +423,42 @@ static LV_TEXT const struct menu_row *qs_slot_table(uint32_t k) {
     return qs_slots_ram[k];
 }
 
+static __attribute__((section(".exif_text"), noinline)) const struct menu_row *qs_copy_table(uint32_t id) {
+    if (qs_copy_magic != QS_COPY_MAGIC) {
+        qs_copy_ready = 0u;
+        qs_copy_magic = QS_COPY_MAGIC;
+    }
+    for (uint32_t k = 0u; k < DP2M_QS_COPY_COUNT; k++) {
+        if (dp2m_qs_copies[k].id != id) continue;
+        if (!(qs_copy_ready & (1u << k))) {
+            const struct menu_row *src = menu_lookup(id & ~MENU_QS_COPY);
+            uint32_t off = dp2m_qs_copies[k].off;
+            uint32_t i = 0u;
+            if (src) {
+                for (; i + 1u < DP2M_QS_COPY_MAX_ROWS && (src[i].flags || src[i].id); i++) {
+                    struct menu_row r = src[i];
+                    r.flags = 0x01000000u | (ICON_LABEL_L + dp2m_qs_icons[off + i].tile);
+                    r.icons = ICON_LABEL_S + dp2m_qs_icons[off + i].strip;
+                    qs_copy_ram[k][i] = r;
+                }
+            }
+            memset(&qs_copy_ram[k][i], 0, sizeof qs_copy_ram[k][i]);
+            qs_copy_ready |= (1u << k);
+        }
+        return qs_copy_ram[k];
+    }
+    return 0;
+}
+
 const struct menu_row *menu_lookup(uint32_t id) {
     if (id >= 0x2F0u && id <= 0x2FAu) id += 0x30u;
     if (id - M_MENU_QS_SLOT0 < 8u) return qs_slot_table(id - M_MENU_QS_SLOT0);
     if (id - MENU_QS3_SLOT0 < 8u) return qs_slot_table(8u + (id - MENU_QS3_SLOT0));
     if ((id & ~MENU_QS_COPY) == MENU_PAPER) id += MENU_PAPER_CLS0 - MENU_PAPER + paper_cls();
+    if (id & MENU_QS_COPY) {
+        const struct menu_row *q = qs_copy_table(id);
+        if (q) return q;
+    }
     for (const struct menu_map *m = dp2m_menus; m->rows; m++)
         if (m->id == id) return m->rows;
     return 0;

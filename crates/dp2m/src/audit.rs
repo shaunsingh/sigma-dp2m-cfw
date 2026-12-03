@@ -11,7 +11,21 @@ pub const HOT_HOOK_SYMS: &[&str] = &[
     "lv_cmcm_hook",
     "qs_idle_poll",
     "app_get_ms",
+    "labels_boot",
+    "expo_boot_reload",
+    "nv_load_copy",
+    "grid_draw_hook",
+    "ipc_pack",
 ];
+
+/// verified FR80 CPU-local SRAM window (dead T01 boot stack)
+pub const M5_CPU_SRAM_MIN: u32 = 0x0000_8F40;
+pub const M5_CPU_SRAM_MAX: u32 = 0x0000_96BF;
+/// verified Milbeaut Work SRAM window (T06 stack bottom margin)
+pub const M5_WORK_SRAM_MIN: u32 = 0x6A01_0000;
+pub const M5_WORK_SRAM_MAX: u32 = 0x6A01_C807;
+/// forbidden FR80 D-cache control register (enabling D-cache bricks M5 DMA coherency)
+pub const M5_DCHCR_ADDR: u32 = 0x03E3;
 
 #[derive(Clone, Debug)]
 pub struct CaveStat {
@@ -481,6 +495,86 @@ pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
     Ok(())
 }
 
+/// audit `firmware/m5/m5_addrs.inc` for forbidden DCHCR (`0x03E3`) references and SRAM bounds
+pub fn audit_m5_addrs(src: &str) -> Result<usize, String> {
+    let mut equ_count = 0usize;
+    for (idx, raw) in src.lines().enumerate() {
+        let lineno = idx + 1;
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("dchcr") {
+            return Err(format!("m5_addrs.inc:{lineno}: forbidden DCHCR reference"));
+        }
+        let code = raw.split("//").next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        let code_lower = code.to_ascii_lowercase();
+        if code_lower.contains("0x03e3") || code_lower.contains("0x3e3") {
+            return Err(format!("m5_addrs.inc:{lineno}: forbidden DCHCR address 0x03E3"));
+        }
+        let Some(rest) = code.strip_prefix(".equ") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let Some((name, val_str)) = rest.split_once(',') else {
+            return Err(format!("m5_addrs.inc:{lineno}: malformed .equ directive '{code}'"));
+        };
+        let name = name.trim();
+        let val_str = val_str.trim();
+        let val = if let Some(hex) = val_str.strip_prefix("0x").or_else(|| val_str.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16)
+        } else {
+            val_str.parse::<u32>()
+        }
+        .map_err(|_| format!("m5_addrs.inc:{lineno}: invalid .equ value '{val_str}' for {name}"))?;
+
+        equ_count += 1;
+        if val == M5_DCHCR_ADDR {
+            return Err(format!("m5_addrs.inc:{lineno}: {name} references forbidden DCHCR ({M5_DCHCR_ADDR:#06x})"));
+        }
+
+        let in_cpu_sram_space = (0x0000_2000..0x0001_0000).contains(&val);
+        let in_work_sram_space = (0x6A00_0000..0x6A04_0000).contains(&val);
+        if name.starts_with("SCRATCH_") {
+            if val < 0x0010_0000 {
+                // negative-indexed frame top sits at exclusive upper bound M5_CPU_SRAM_MAX + 1
+                let hi = if name == "SCRATCH_FAST_FRAME" {
+                    M5_CPU_SRAM_MAX + 1
+                } else {
+                    M5_CPU_SRAM_MAX
+                };
+                if !(M5_CPU_SRAM_MIN..=hi).contains(&val) {
+                    return Err(format!(
+                        "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified CPU SRAM {M5_CPU_SRAM_MIN:#010x}..={hi:#010x}"
+                    ));
+                }
+            } else if in_work_sram_space {
+                if !(M5_WORK_SRAM_MIN..=M5_WORK_SRAM_MAX).contains(&val) {
+                    return Err(format!(
+                        "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified Work SRAM {M5_WORK_SRAM_MIN:#010x}..={M5_WORK_SRAM_MAX:#010x}"
+                    ));
+                }
+            } else if !(0x8010_0000..0x8050_E000).contains(&val) {
+                return Err(format!(
+                    "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified SRAM/SDRAM scratch windows"
+                ));
+            }
+        } else if in_cpu_sram_space && !(M5_CPU_SRAM_MIN..=M5_CPU_SRAM_MAX).contains(&val) {
+            return Err(format!(
+                "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified CPU SRAM {M5_CPU_SRAM_MIN:#010x}..={M5_CPU_SRAM_MAX:#010x}"
+            ));
+        } else if in_work_sram_space && !(M5_WORK_SRAM_MIN..=M5_WORK_SRAM_MAX).contains(&val) {
+            return Err(format!(
+                "m5_addrs.inc:{lineno}: {name} = {val:#010x} outside verified Work SRAM {M5_WORK_SRAM_MIN:#010x}..={M5_WORK_SRAM_MAX:#010x}"
+            ));
+        }
+    }
+    if equ_count == 0 {
+        return Err("m5_addrs.inc: no .equ definitions found".into());
+    }
+    Ok(equ_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +625,21 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn m5_addrs_inc_free_of_dchcr_and_within_verified_sram_bounds() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let src = std::fs::read_to_string(root.join("firmware/m5/m5_addrs.inc")).expect("read m5_addrs.inc");
+        let n = audit_m5_addrs(&src).expect("m5_addrs.inc must pass static DCHCR & SRAM bounds audit");
+        assert!(n >= 50, "expected >= 50 .equ definitions in m5_addrs.inc, got {n}");
+
+        assert!(audit_m5_addrs(".equ DCHCR, 0x03E3\n").is_err());
+        assert!(audit_m5_addrs(".equ REG_FOO, 0x000003E3\n").is_err());
+        assert!(audit_m5_addrs(".equ SCRATCH_LOW, 0x00008F3F\n").is_err());
+        assert!(audit_m5_addrs(".equ SCRATCH_HI, 0x000096C0\n").is_err());
+        assert!(audit_m5_addrs(".equ SCRATCH_WORK_LOW, 0x6A00FFFF\n").is_err());
+        assert!(audit_m5_addrs(".equ SCRATCH_WORK_HI, 0x6A01C808\n").is_err());
+        assert!(audit_m5_addrs(".equ SCRATCH_OK_CPU, 0x00008F40\n.equ SCRATCH_OK_WORK, 0x6A01C807\n").is_ok());
     }
 }

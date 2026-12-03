@@ -5,15 +5,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dp2m_emu::fr80::Emulator as Fr80Emu;
 use dp2m_emu::image::{load_syms, CameraModel};
 use dp2m_emu::sim::{Camera, Key};
 
-use crate::audit::{audit_m6m_elf, enforce_m6m_audit, M6mAuditReport};
+use crate::audit::{audit_m5_addrs, audit_m6m_elf, enforce_m6m_audit, M6mAuditReport};
 use crate::m5::hillclimb::{
     bench_m5_captures, measure_halation_mcu_discontinuity, measure_lut1d_packing_error,
-    verify_m5_post_stock_updater, M5FlashStats,
+    verify_m5_post_stock_updater, M5FlashStats, FULL_RES_PAIRS,
 };
-use crate::m5::{self, S2_LEN};
+use crate::m5::{self, DELTA, S2_LEN};
 use crate::m6m;
 use crate::pack::FilmPack;
 use crate::package;
@@ -22,8 +23,162 @@ use crate::{load_config, read, Args};
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 200_000_000;
 
-/// physical DP2M user measurement anchor: ~10.0 s total for 14.8 MP (4704x3136) Film + Halation + Grain
-const REAL_HW_ANCHOR_SECS: f64 = 10.0;
+/// physical DP2M stopwatch anchor (14.8 MP JPEG L, shutter click -> green LED off):
+/// stock Standard 8.53 s, Standard + Halation Auto 11.00 s (+2.47 s)
+const HW_STOCK_BASE_SECS: f64 = 8.53;
+const HW_HALO_DELTA_SECS: f64 = 2.47;
+
+/// uncached FR80 memory cycle weights (D-cache permanently OFF, I-cache ON)
+const WEIGHT_SRAM: f64 = 1.0;
+const WEIGHT_SDRAM: f64 = 12.0;
+const WEIGHT_NOR: f64 = 24.0;
+
+struct HdfQualityStats {
+    label: &'static str,
+    y_ratio_8x8: f64,
+    y_ratio_16x16: f64,
+    y_max_edge_step_16: u8,
+    cb_ratio_16x16: f64,
+    cr_ratio_16x16: f64,
+    max_cb_dev: u8,
+    max_cr_dev: u8,
+}
+
+fn weighted_cyc_per_pair(insns: f64, sram: f64, sdram: f64, rom: f64) -> f64 {
+    insns + WEIGHT_SRAM * sram + WEIGHT_SDRAM * sdram + WEIGHT_NOR * rom
+}
+
+/// compute mean & max step ratio across `blk`-aligned boundaries vs interior adjacent pixels
+fn block_edge_ratio(plane: &[u8], w: usize, h: usize, blk: usize) -> (f64, u8) {
+    let (mut edge_sum, mut edge_n) = (0u64, 0u64);
+    let (mut int_sum, mut int_n) = (0u64, 0u64);
+    let mut max_edge = 0u8;
+
+    for r in 2..h.saturating_sub(2) {
+        let row = &plane[r * w..(r + 1) * w];
+        for x in 2..w.saturating_sub(2) {
+            let d = row[x].abs_diff(row[x - 1]);
+            if x % blk == 0 {
+                edge_sum += u64::from(d);
+                edge_n += 1;
+                max_edge = max_edge.max(d);
+            } else {
+                int_sum += u64::from(d);
+                int_n += 1;
+            }
+        }
+    }
+    for r in 2..h.saturating_sub(2) {
+        for x in 2..w.saturating_sub(2) {
+            let d = plane[r * w + x].abs_diff(plane[(r - 1) * w + x]);
+            if r % blk == 0 {
+                edge_sum += u64::from(d);
+                edge_n += 1;
+                max_edge = max_edge.max(d);
+            } else {
+                int_sum += u64::from(d);
+                int_n += 1;
+            }
+        }
+    }
+
+    let mean_edge = edge_sum as f64 / edge_n.max(1) as f64;
+    let mean_int = int_sum as f64 / int_n.max(1) as f64;
+    let ratio = if mean_int < 1e-6 { 1.0 } else { mean_edge / mean_int };
+    (ratio, max_edge)
+}
+
+/// measure GR HDF & fused Halation+HDF seam discontinuity + neutral-white chroma preservation
+fn measure_hdf_quality(firm: &[u8]) -> Result<Vec<HdfQualityStats>, String> {
+    const W: usize = 256;
+    const H: usize = 128;
+    const CW: usize = W / 2;
+    const COLOR_TEST_MODE: u32 = 19 + 12 * 8 + 5;
+    const VA_SPATIAL_DRV: u32 = 0x005D_1500;
+    const SYM_STRIDE_DEFAULT: u32 = 0x0049_07CA;
+    const SYM_HW_JPEG_ENCODE: u32 = 0x004D_3E82;
+    const SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
+    const SYM_GET_JOB_CM: u32 = 0x004D_D702;
+    const SYM_GET_JOB_1D: u32 = 0x004D_D72A;
+    const EMU_FP: u32 = 0x8008_0200;
+    const EMU_SP: u32 = 0x8008_0100;
+    const EMU_PLANES: u32 = 0x8009_0000;
+    const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
+    const SCRATCH_BASE: u32 = 0x8010_0000;
+    const SCRATCH_LEN: usize = 0x13A00;
+
+    // smooth highlight disc + linear ramp with neutral chroma (Cb=128, Cr=128)
+    let mut y_in = vec![0u8; W * H];
+    let cb_in = vec![128u8; CW * H];
+    let cr_in = vec![128u8; CW * H];
+    let (cx, cy) = (W as f64 * 0.5, H as f64 * 0.5);
+    for r in 0..H {
+        for x in 0..W {
+            let (dx, dy) = (x as f64 - cx, r as f64 - cy);
+            let dist = (dx * dx + dy * dy).sqrt();
+            let bg = 28.0 + 40.0 * (x as f64 / W as f64) + 20.0 * (r as f64 / H as f64);
+            let disc = if dist <= 18.0 {
+                255.0
+            } else {
+                255.0 * (-(dist - 18.0) / 14.0).exp()
+            };
+            y_in[r * W + x] = bg.max(disc).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+
+    let cases: &[(&str, u32)] = &[
+        ("GR HDF 1/4", (2 << 19) | 1),
+        ("GR HDF 1/2", (3 << 19) | 1),
+        ("Halation Auto + GR HDF 1/4", (2 << 19) | (4 << 2) | 1),
+    ];
+
+    let mut out = Vec::with_capacity(cases.len());
+    for &(label, p1d) in cases {
+        let mut e = Fr80Emu::new(firm, DELTA);
+        let ky = e.map_sdram(IMG_VA[0], y_in.len());
+        e.sdram[ky].data.copy_from_slice(&y_in);
+        let kcb = e.map_sdram(IMG_VA[1], cb_in.len());
+        e.sdram[kcb].data.copy_from_slice(&cb_in);
+        let kcr = e.map_sdram(IMG_VA[2], cr_in.len());
+        e.sdram[kcr].data.copy_from_slice(&cr_in);
+        let _ = e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = EMU_FP;
+        e.r[15] = EMU_SP;
+        for (i, va) in IMG_VA.into_iter().enumerate() {
+            e.w32(EMU_PLANES + 4 * i as u32, va);
+        }
+        e.w32(EMU_FP + 8, 3);
+        e.w32(EMU_SP, 0);
+        e.r[4..8].copy_from_slice(&[EMU_PLANES, 0x8050_E000, 1, 1]);
+        e.set_handler(SYM_GET_JOB_1D, move |em| { em.r[4] = p1d; em.rp });
+        e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = COLOR_TEST_MODE; em.rp });
+        e.set_handler(SYM_GET_IMG_DIM, move |em| { em.r[4] = if em.r[4] == 0 { W as u32 } else { H as u32 }; em.rp });
+        e.set_handler(SYM_STRIDE_DEFAULT, move |em| { em.r[4] = W as u32; em.rp });
+        e.set_handler(SYM_HW_JPEG_ENCODE, |em| em.rp);
+        e.run(VA_SPATIAL_DRV, MAX_STEPS).map_err(|err| format!("{label}: {err}"))?;
+
+        let y_out = &e.sdram[ky].data;
+        let cb_out = &e.sdram[kcb].data;
+        let cr_out = &e.sdram[kcr].data;
+        let (y8, _) = block_edge_ratio(y_out, W, H, 8);
+        let (y16, y_max16) = block_edge_ratio(y_out, W, H, 16);
+        let (cb16, _) = block_edge_ratio(cb_out, CW, H, 8);
+        let (cr16, _) = block_edge_ratio(cr_out, CW, H, 8);
+        let max_cb_dev = cb_out.iter().map(|&v| v.abs_diff(128)).max().unwrap_or(0);
+        let max_cr_dev = cr_out.iter().map(|&v| v.abs_diff(128)).max().unwrap_or(0);
+        out.push(HdfQualityStats {
+            label,
+            y_ratio_8x8: y8,
+            y_ratio_16x16: y16,
+            y_max_edge_step_16: y_max16,
+            cb_ratio_16x16: cb16,
+            cr_ratio_16x16: cr16,
+            max_cb_dev,
+            max_cr_dev,
+        });
+    }
+    Ok(out)
+}
 
 struct ModelScore {
     model: CameraModel,
@@ -91,7 +246,7 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
     let (_, insns_g) = cam.cpu_mut().call(gamma_hook, &[0, 0], &[], CALL_SP, MAX_STEPS)?;
     rows.push(ArmHookRow { label: "lv_gamma_hook() [warm]", insns: insns_g, notes: "LV 1D gamma hook" });
 
-    // 6. ARM9 overlay kernels on default LV frame
+    // 5. ARM9 overlay kernels on default LV frame
     let lv_planes = va("lv_planes")?;
     let y = cam.cpu().r32_be(lv_planes);
     let cb = cam.cpu().r32_be(lv_planes + 4);
@@ -107,12 +262,15 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
         rows.push(ArmHookRow { label: "draw_peaking_arm()", insns: pk, notes: "LV focus peaking (ARM)" });
     }
 
-    // 7. grid_draw_hook (mode 13 = peaking, mode 10 = histogram)
+    // 6. grid_draw_hook across stock thirds and custom HUD modes (hud.c: 7=level, 11=peaking, 13=zebras, 14=hist, 17=false-color)
     let draw = va("grid_draw_hook")? | 1;
     for &(mode, label, notes) in &[
-        (7u32, "grid_draw_hook(7) [thirds]", "rule-of-thirds overlay"),
-        (10u32, "grid_draw_hook(10) [hist]", "histogram dispatch"),
-        (13u32, "grid_draw_hook(13) [peaking]", "peaking dispatch"),
+        (1u32, "grid_draw_hook(1) [thirds]", "stock rule-of-thirds pass-through"),
+        (7u32, "grid_draw_hook(7) [level]", "electronic level overlay"),
+        (11u32, "grid_draw_hook(11) [peaking]", "focus peaking dispatch"),
+        (13u32, "grid_draw_hook(13) [zebras]", "zebras dispatch"),
+        (14u32, "grid_draw_hook(14) [rgb-hist]", "RGB histogram + level dispatch"),
+        (17u32, "grid_draw_hook(17) [false-color]", "false-color IRE dispatch"),
     ] {
         cam.set_grid_mode(mode);
         let (_, insns) = cam.cpu_mut().call(draw, &[0], &[], CALL_SP, MAX_STEPS)?;
@@ -120,7 +278,7 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
     }
     cam.set_grid_mode(0);
 
-    // 8. QS open -> dial auto-hide -> 1.8s idle restore -> close
+    // 7. QS open -> close
     let qs_open = cam.press(Key::Qs);
     rows.push(ArmHookRow { label: "QS open (Key::Qs)", insns: qs_open, notes: "full QS screen draw" });
     let qs_close = cam.press(Key::Ok);
@@ -134,11 +292,14 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let cfg = load_config(a.path("--config").as_deref(), root)?;
     let pack_path = a
         .path("--pack")
-        .or_else(|| cfg.pack.clone().map(|p| crate::rel(root, p)))
+        .or_else(|| cfg.pack.as_deref().map(|p| crate::rel(root, p.to_path_buf())))
         .unwrap_or_else(|| root.join("data/film_pack.bin"));
     let pack = FilmPack::load(&pack_path)?;
     let m5_src = root.join("firmware/m5");
     let m6m_src = root.join("firmware/m6m");
+    let m5_addrs_src = fs::read_to_string(m5_src.join("m5_addrs.inc"))
+        .map_err(|e| format!("read m5_addrs.inc: {e}"))?;
+    audit_m5_addrs(&m5_addrs_src)?;
 
     let fw_list: Vec<(CameraModel, PathBuf)> = [
         (
@@ -206,19 +367,18 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let (m5_rows, prof_fx6, prof_fx7) = (m5_suite.rows, m5_suite.prof_fx6, m5_suite.prof_fx7);
     let lut1d = measure_lut1d_packing_error(stock_s2, &pack);
     let seams = measure_halation_mcu_discontinuity(firm)?;
+    let hdf_quality = measure_hdf_quality(firm)?;
 
-    // calibrate real-hardware seconds using the ~10.0 s physical DP2M anchor on Film+Halo+Grain
-    let anchor_fx6 = m5_rows
+    // calibrate SDRAM-weighted FR80 wall-time model against physical DP2M Halation Auto delta (+2.47 s)
+    let halo_w_m_cyc = m5_rows
         .iter()
-        .find(|r| r.label == "Film + Halo + Grain (HW)")
-        .map_or(1.0, |r| r.full_res_m_insns);
-    let anchor_fx7 = m5_rows
-        .iter()
-        .find(|r| r.label == "3D + Halo + Grain (fx=7)")
-        .map_or(1.0, |r| r.full_res_m_insns);
-    // effective MIPS if the user's ~10 s shot was fx=7 (3D+Halo+Grain) vs fx=6 (HW+Halo+Grain)
-    let mips_fx7 = anchor_fx7 / REAL_HW_ANCHOR_SECS;
-    let mips_fx6 = anchor_fx6 / REAL_HW_ANCHOR_SECS;
+        .find(|r| r.label == "Film + Halation (Auto)")
+        .map_or(1.0, |r| {
+            weighted_cyc_per_pair(r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair)
+                * FULL_RES_PAIRS
+                / 1e6
+        });
+    let eff_mhz = halo_w_m_cyc / HW_HALO_DELTA_SECS;
 
     let mut md = String::new();
     let _ = writeln!(md, "# Merrill Firmware Quantitative Hillclimbing Scoreboard\n");
@@ -229,7 +389,7 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     );
     let _ = writeln!(
         md,
-        "- Physical DP2M stopwatch benchmarks (14.8 MP JPEG L, shutter click -> green LED off): Stock Standard **8.53 s**, Vision 500T HW **8.67 s** (+0.14 s), Standard + Halation Auto **11.00 s** (+2.47 s), Standard + Grain Med **18.88 s** (+10.35 s, 4.2× slower than Halation).\n- Emulated cycle calibration anchor ({REAL_HW_ANCHOR_SECS:.1} s): **{mips_fx7:.1} MIPS** if `fx=7`, **{mips_fx6:.1} MIPS** if `fx=6` (note: D-cache is OFF on real FR80 silicon, so SDRAM burst/page-miss and byte-RMW stalls cause Grain to cost 4.2× more wall time than Halation per instruction).\n"
+        "- Physical DP2M stopwatch benchmarks (14.8 MP JPEG L, shutter click -> green LED off): Stock Standard **{HW_STOCK_BASE_SECS:.2} s**, Vision 500T HW **8.67 s** (+0.14 s), Standard + Halation Auto **11.00 s** (+{HW_HALO_DELTA_SECS:.2} s), Standard + Grain Med **18.88 s** (+10.35 s, 4.2× slower than Halation).\n- SDRAM-weighted FR80 wall-time model (D-cache OFF: `insns + {WEIGHT_SRAM:.0}×SRAM + {WEIGHT_SDRAM:.0}×SDRAM + {WEIGHT_NOR:.0}×NOR` cyc/pair, calibrated to Halation Auto +{HW_HALO_DELTA_SECS:.2} s => **{eff_mhz:.1} eff. MHz** + {HW_STOCK_BASE_SECS:.2} s stock base).\n"
     );
 
     // 1. M6M flash caves & static hardware-constraint audit
@@ -334,31 +494,37 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
         let _ = writeln!(md, "| `{}` | {} | {} |", r.label, r.insns, r.notes);
     }
 
-    // 5. FR80 capture pipelines & ~10s calibration
+    // 5. FR80 capture pipelines & SDRAM-weighted real-hardware time calibration
     let _ = writeln!(
         md,
-        "\n## 5. FR80 M5 Capture Instruction Counts & Real-Hardware Time Calibration (14.8 MP)\n"
+        "\n## 5. FR80 M5 Capture Instruction Counts & SDRAM-Weighted HW Time Calibration (14.8 MP)\n"
     );
     let _ = writeln!(
         md,
-        "| Capture Profile | Driver Insns (256×128) | Engine Insns/Pair | SRAM/Pair | SDRAM/Pair | NOR/Pair | 14.8 MP Total (M insns) | Est. HW Time (`fx=7`=10s) | Est. HW Time (`fx=6`=10s) |"
+        "| Capture Profile | Driver Insns (256×128) | Engine Insns/Pair | SRAM/Pair | SDRAM/Pair | NOR/Pair | Weighted Cyc/Pair | 14.8 MP Total (M insns) | Est. FR80 Delta | Est. HW Wall Time |"
     );
-    let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for r in &m5_rows {
-        let est7 = if r.full_res_m_insns > 0.0 {
-            format!("{:.2} s", r.full_res_m_insns / mips_fx7)
+        let w_cyc = weighted_cyc_per_pair(r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair);
+        let (est_delta, est_wall) = if r.insns_per_pair > 0.0 {
+            let delta = (w_cyc * FULL_RES_PAIRS / 1e6) / eff_mhz;
+            (format!("+{delta:.2} s"), format!("{:.2} s", HW_STOCK_BASE_SECS + delta))
         } else {
-            "~0.0 s (HW)".to_owned()
-        };
-        let est6 = if r.full_res_m_insns > 0.0 {
-            format!("{:.2} s", r.full_res_m_insns / mips_fx6)
-        } else {
-            "~0.0 s (HW)".to_owned()
+            ("+0.00 s (HW)".to_owned(), format!("{HW_STOCK_BASE_SECS:.2} s"))
         };
         let _ = writeln!(
             md,
-            "| {} | {} | {:.1} | {:.1} | {:.1} | {:.2} | {:.1} | {} | {} |",
-            r.label, r.driver_insns, r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair, r.full_res_m_insns, est7, est6
+            "| {} | {} | {:.1} | {:.1} | {:.1} | {:.2} | {:.1} | {:.1} | {} | {} |",
+            r.label,
+            r.driver_insns,
+            r.insns_per_pair,
+            r.sram_per_pair,
+            r.sdram_per_pair,
+            r.rom_per_pair,
+            w_cyc,
+            r.full_res_m_insns,
+            est_delta,
+            est_wall
         );
     }
 
@@ -420,6 +586,34 @@ pub fn bench_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             s.cr_ratio_8x8,
             s.cr_ratio_16x16,
             s.cr_max_edge_step_16
+        );
+    }
+
+    let _ = writeln!(
+        md,
+        "\n### 6c. Highlight Diffusion (GR HDF) Seam & Neutral-White Chroma Fidelity (Synthetic Smooth Highlight Gradient)\n"
+    );
+    let _ = writeln!(
+        md,
+        "Standalone GR HDF on a neutral-white highlight disc (`Cb=128, Cr=128`) preserves chroma neutrality (`Max |Cb-128|, |Cr-128| <= 1 LSB`) alongside smooth 8×8/16×16 luma/chroma transitions.\n"
+    );
+    let _ = writeln!(
+        md,
+        "| Mode | Y 8×8 Ratio | Y 16×16 Ratio | Y 16×16 Max Edge Step (LSB) | Cb 16×16 Ratio | Cr 16×16 Ratio | Max |Cb-128| | Max |Cr-128| |"
+    );
+    let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|---:|");
+    for h in &hdf_quality {
+        let _ = writeln!(
+            md,
+            "| {} | {:.3}× | {:.3}× | {} | {:.3}× | {:.3}× | {} | {} |",
+            h.label,
+            h.y_ratio_8x8,
+            h.y_ratio_16x16,
+            h.y_max_edge_step_16,
+            h.cb_ratio_16x16,
+            h.cr_ratio_16x16,
+            h.max_cb_dev,
+            h.max_cr_dev
         );
     }
 

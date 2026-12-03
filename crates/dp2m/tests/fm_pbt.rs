@@ -5,6 +5,7 @@ mod common;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use dp2m::pbt::{shrink_actions, Rng};
 use dp2m_emu::image::{load_syms, Sym};
 use dp2m_emu::sim::{Camera, Key};
 
@@ -25,70 +26,6 @@ fn built_dp2m() -> &'static BuiltImage {
             BuiltImage { pkg, syms }
         })
     })
-}
-
-/// deterministic SplitMix64 PRNG (respects DP2M_PBT_SEED)
-#[derive(Clone, Copy)]
-struct Rng(u64);
-
-impl Rng {
-    fn from_env(tag: u64) -> Self {
-        let base = std::env::var("DP2M_PBT_SEED")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0xD24D_FA11_2026_0416);
-        Self(base ^ tag.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn range(&mut self, lo: u32, hi: u32) -> u32 {
-        lo + (self.next_u64() % u64::from(hi - lo + 1)) as u32
-    }
-
-    fn u8(&mut self) -> u8 {
-        self.next_u64() as u8
-    }
-}
-
-/// shrink a failing action sequence to a minimal reproducing counterexample
-fn shrink_actions<T: Clone>(orig: &[T], mut fails: impl FnMut(&[T]) -> bool) -> Vec<T> {
-    let mut cur = orig.to_vec();
-    let mut steps = 0usize;
-    let mut chunk = (cur.len() / 2).max(1);
-    while chunk >= 1 && cur.len() > 1 && steps < 48 {
-        let mut improved = false;
-        let mut i = 0;
-        while i < cur.len() && steps < 48 {
-            let end = (i + chunk).min(cur.len());
-            if cur.len() - (end - i) == 0 {
-                break;
-            }
-            let mut cand = Vec::with_capacity(cur.len() - (end - i));
-            cand.extend_from_slice(&cur[..i]);
-            cand.extend_from_slice(&cur[end..]);
-            steps += 1;
-            if fails(&cand) {
-                cur = cand;
-                improved = true;
-                continue;
-            }
-            i += chunk;
-        }
-        if !improved {
-            if chunk == 1 {
-                break;
-            }
-            chunk /= 2;
-        }
-    }
-    cur
 }
 
 #[derive(Clone, Debug)]
@@ -316,35 +253,35 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
     // 2. Randomized stateful PBT sequences with automatic counterexample shrinking
     let cases = 14usize;
     for case in 0..cases {
-        let len = rng.range(7, 13) as usize;
+        let len = rng.range_incl(7, 13) as usize;
         let mut seq = Vec::with_capacity(len);
         let mut had_reboot = false;
         let mut had_capture = false;
         for _ in 0..len {
-            let pick = rng.range(0, 10);
+            let pick = rng.range_incl(0, 10);
             let act = match pick {
-                0 => FsmAction::SetColorMode(rng.range(0, 48) as u8),
-                1 => FsmAction::SetColorEffect(rng.range(0, 10) as u8),
-                2 => FsmAction::SetColorPaper(rng.range(0, 10) as u8),
-                3 => FsmAction::SetBwPaper(rng.range(0, 10) as u8),
-                4 => FsmAction::SetGrain(rng.range(0, 4) as u8),
-                5 => FsmAction::SetHalation(rng.range(0, 4) as u8),
-                6 => FsmAction::SetAfLimit(rng.range(0, 1) == 1),
-                7 => FsmAction::StepExpoMode(rng.range(1, 5) as u8),
-                8 => FsmAction::QsAutoHideAndRestore(rng.range(0, 3) as u8),
+                0 => FsmAction::SetColorMode(rng.range_incl(0, 48) as u8),
+                1 => FsmAction::SetColorEffect(rng.range_incl(0, 10) as u8),
+                2 => FsmAction::SetColorPaper(rng.range_incl(0, 10) as u8),
+                3 => FsmAction::SetBwPaper(rng.range_incl(0, 10) as u8),
+                4 => FsmAction::SetGrain(rng.range_incl(0, 4) as u8),
+                5 => FsmAction::SetHalation(rng.range_incl(0, 4) as u8),
+                6 => FsmAction::SetAfLimit(rng.bool()),
+                7 => FsmAction::StepExpoMode(rng.range_incl(1, 5) as u8),
+                8 => FsmAction::QsAutoHideAndRestore(rng.range_incl(0, 3) as u8),
                 9 => {
                     had_capture = true;
                     FsmAction::CaptureAndPlayback
                 }
                 _ => {
                     had_reboot = true;
-                    FsmAction::FlushAndColdReboot(rng.u8())
+                    FsmAction::FlushAndColdReboot(rng.next_u8())
                 }
             };
             seq.push(act);
         }
         if !had_reboot {
-            seq.push(FsmAction::FlushAndColdReboot(rng.u8()));
+            seq.push(FsmAction::FlushAndColdReboot(rng.next_u8()));
         }
         if !had_capture {
             seq.push(FsmAction::CaptureAndPlayback);
@@ -405,7 +342,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         cam.flush_nvram();
         let nor = cam.nor_bytes();
 
-        let dirty_bss = pattern ^ (rng.u8() | 0x01);
+        let dirty_bss = pattern ^ (rng.next_u8() | 0x01);
         let mut cold = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(dirty_bss), true)
             .unwrap_or_else(|e| panic!("cold boot failed for NVRAM={pattern:#04x}, bss={dirty_bss:#04x}: {e}"));
         assert_eq!(cold.screen_id(), 0x15);
@@ -488,21 +425,21 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
         let mut preserved_valid = [None::<u16>; 8];
         for (i, slot) in preserved_valid.iter_mut().enumerate() {
             let off = nor_qs_slots + i * 2;
-            if !bad_magic && rng.range(0, 2) == 0 {
+            if !bad_magic && rng.range_incl(0, 2) == 0 {
                 // keep a distinct valid slot ID from defs[(i + 1) % 8] to confirm per-slot preservation
                 let valid_id = defs[(i + 1) % 8];
                 nor[off..off + 2].copy_from_slice(&valid_id.to_be_bytes());
                 *slot = Some(valid_id);
             } else {
                 // inject random corrupt bytes (including 0x0000, 0xFFFF, random u16)
-                let b0 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.u8() };
-                let b1 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.u8() };
+                let b0 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.next_u8() };
+                let b1 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.next_u8() };
                 nor[off] = b0;
                 nor[off + 1] = b1;
             }
         }
 
-        let dirty_bss = rng.u8();
+        let dirty_bss = rng.next_u8();
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(dirty_bss), true)
             .unwrap_or_else(|e| panic!("QS04 corrupt trial {trial} (bss={dirty_bss:#04x}) cold boot failed: {e}"));
         assert_eq!(cam.screen_id(), 0x15);

@@ -689,39 +689,45 @@ impl Camera {
         if w == 0 || h == 0 || rgba.len() < min_len {
             return;
         }
-        let dst_aspect = (LCD_W as f32) / (LV_H as f32);
-        let src_aspect = (w as f32) / (h as f32);
-        let (crop_w, crop_h, x0, y0) = if src_aspect > dst_aspect {
-            let cw = (h as f32) * dst_aspect;
-            (cw, h as f32, ((w as f32) - cw) * 0.5, 0.0)
+        if w == LCD_W && h == LV_H {
+            for (dst, &[r, g, b, _]) in self.scene_srgb.iter_mut().zip(rgba[..min_len].as_chunks::<4>().0) {
+                *dst = [r, g, b];
+            }
         } else {
-            let ch = (w as f32) / dst_aspect;
-            (w as f32, ch, 0.0, ((h as f32) - ch) * 0.5)
-        };
+            let dst_aspect = (LCD_W as f32) / (LV_H as f32);
+            let src_aspect = (w as f32) / (h as f32);
+            let (crop_w, crop_h, x0, y0) = if src_aspect > dst_aspect {
+                let cw = (h as f32) * dst_aspect;
+                (cw, h as f32, ((w as f32) - cw) * 0.5, 0.0)
+            } else {
+                let ch = (w as f32) / dst_aspect;
+                (w as f32, ch, 0.0, ((h as f32) - ch) * 0.5)
+            };
 
-        for dy in 0..LV_H {
-            let sy = y0 + ((dy as f32) + 0.5) * (crop_h / (LV_H as f32)) - 0.5;
-            let iy = (sy.floor() as isize).clamp(0, (h - 1) as isize) as usize;
-            let iy1 = (iy + 1).min(h - 1);
-            let fy = ((sy - sy.floor()) * 256.0) as u32;
-            for dx in 0..LCD_W {
-                let sx = x0 + ((dx as f32) + 0.5) * (crop_w / (LCD_W as f32)) - 0.5;
-                let ix = (sx.floor() as isize).clamp(0, (w - 1) as isize) as usize;
-                let ix1 = (ix + 1).min(w - 1);
-                let fx = ((sx - sx.floor()) * 256.0) as u32;
+            for dy in 0..LV_H {
+                let sy = y0 + ((dy as f32) + 0.5) * (crop_h / (LV_H as f32)) - 0.5;
+                let iy = (sy.floor() as isize).clamp(0, (h - 1) as isize) as usize;
+                let iy1 = (iy + 1).min(h - 1);
+                let fy = ((sy - sy.floor()) * 256.0) as u32;
+                for dx in 0..LCD_W {
+                    let sx = x0 + ((dx as f32) + 0.5) * (crop_w / (LCD_W as f32)) - 0.5;
+                    let ix = (sx.floor() as isize).clamp(0, (w - 1) as isize) as usize;
+                    let ix1 = (ix + 1).min(w - 1);
+                    let fx = ((sx - sx.floor()) * 256.0) as u32;
 
-                let p00 = (iy * w + ix) * 4;
-                let p10 = (iy * w + ix1) * 4;
-                let p01 = (iy1 * w + ix) * 4;
-                let p11 = (iy1 * w + ix1) * 4;
+                    let p00 = (iy * w + ix) * 4;
+                    let p10 = (iy * w + ix1) * 4;
+                    let p01 = (iy1 * w + ix) * 4;
+                    let p11 = (iy1 * w + ix1) * 4;
 
-                let mut rgb = [0u8; 3];
-                for c in 0..3 {
-                    let top = (rgba[p00 + c] as u32) * (256 - fx) + (rgba[p10 + c] as u32) * fx;
-                    let bot = (rgba[p01 + c] as u32) * (256 - fx) + (rgba[p11 + c] as u32) * fx;
-                    rgb[c] = ((top * (256 - fy) + bot * fy + 32768) >> 16) as u8;
+                    let mut rgb = [0u8; 3];
+                    for c in 0..3 {
+                        let top = (rgba[p00 + c] as u32) * (256 - fx) + (rgba[p10 + c] as u32) * fx;
+                        let bot = (rgba[p01 + c] as u32) * (256 - fx) + (rgba[p11 + c] as u32) * fx;
+                        rgb[c] = ((top * (256 - fy) + bot * fy + 32768) >> 16) as u8;
+                    }
+                    self.scene_srgb[dy * LCD_W + dx] = rgb;
                 }
-                self.scene_srgb[dy * LCD_W + dx] = rgb;
             }
         }
         let luma = mean_scene_luma(&self.scene_srgb);

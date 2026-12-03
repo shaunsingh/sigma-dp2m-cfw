@@ -6,7 +6,7 @@
 <title>DP2M</title>
 <style>
   :root {
-    --bg: #161616; --surface: #262626; --border: #393939;
+    --bg: #000; --surface: #262626; --border: #393939;
     --comment: #8d8d8d; --desc: #c6c6c6; --fg: #f2f4f8; --bright: #ffffff;
     --purple: #be95ff; --cyan: #3ddbd9; --pink: #ff7eb6;
   }
@@ -24,22 +24,21 @@
   #lcd {
     width: min(100vw, calc(100vh * 4 / 3)); height: min(100vh, calc(100vw * 3 / 4));
     aspect-ratio: 4 / 3; image-rendering: pixelated; display: block;
-    background: #000; border: 1px solid var(--surface); outline: none;
+    background: #000; border: 0; outline: none;
   }
   #landing {
     position: fixed; inset: 0; z-index: 15; display: none;
     place-content: center; justify-items: center; gap: 10px; pointer-events: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   }
   body.need-fw #landing { display: grid; }
+  body.need-fw #keys { display: none; }
   #dropzone {
-    border: 1px dashed var(--border); border-radius: 0; padding: 16px 24px;
-    background: var(--surface); color: var(--fg); font: inherit; font-size: 11px;
-    cursor: pointer; pointer-events: auto;
+    all: unset; cursor: pointer; pointer-events: auto;
+    color: var(--fg); font-size: 14px; font-weight: 400; letter-spacing: -0.01em;
   }
-  #dropzone:hover, #dropzone:focus-visible, body.dragging #dropzone {
-    border-color: var(--pink); color: var(--pink); outline: none;
-  }
-  #landing a { pointer-events: auto; font-size: 10px; color: var(--purple); text-decoration: none; }
+  #dropzone:hover, #dropzone:focus-visible, body.dragging #dropzone { color: var(--pink); }
+  #landing a { pointer-events: auto; font-size: 12px; color: var(--comment); text-decoration: none; }
   #landing a:hover { color: var(--pink); }
   #keys {
     position: fixed; right: 12px; bottom: 12px; z-index: 10;
@@ -92,7 +91,8 @@
   kbd { font: inherit; color: var(--bright); text-align: right; white-space: nowrap; }
   .chips { display: inline-flex; justify-content: flex-end; gap: 3px; white-space: nowrap; }
   .chips kbd { cursor: pointer; padding: 0 2px; }
-  .chips kbd:hover { color: var(--pink); background: var(--border); }
+  .chips kbd.on { color: var(--cyan); background: var(--border); }
+  .chips kbd:hover, .chips kbd.on:hover { color: var(--pink); background: var(--border); }
   .row span { color: var(--desc); }
   .note {
     padding: 6px 10px; border-top: 1px solid var(--border);
@@ -135,23 +135,31 @@
     <div class="row" data-code="0x08"><kbd>L</kbd><span>AEL</span></div>
     <div class="row"><div class="chips"><kbd data-code="0x20">[</kbd><kbd data-code="0x40">]</kbd></div><span>Dial / Zoom</span></div>
     <div class="row"><div class="chips"><kbd data-tilt="-4">,</kbd><kbd data-tilt="4">.</kbd><kbd data-tilt="0">/</kbd></div><span>Level Tilt</span></div>
+    <div class="row"><div class="chips"><kbd data-act="cam" id="btn-cam" title="Webcam (F; Shift+F switch)">F</kbd><kbd data-act="screen" id="btn-scr" title="Screen feed (G)">G</kbd></div><span id="feed-lbl">Webcam · Screen</span></div>
     <div class="row" data-act="png"><kbd>C</kbd><span>LCD PNG</span></div>
   </div>
-  <div id="note" class="note" title="Click or drop files">Drop or click: image, LUT, DOOM, or firmware</div>
+  <div id="note" class="note" title="Click or drop files">Drop/paste: image, video, LUT, DOOM, fw</div>
   <input id="pick" type="file" multiple hidden>
 </aside>
 <script data-cfasync="false">
 (() => {
-  const W = 640, H = 480, LV_H = 424, BYTES = W * H * 4;
+  const W = 640, H = 480, LV_H = 424, BYTES = W * H * 4, SCENE_BYTES = W * LV_H * 4;
   const C78_LEN = 0x00820000, M5_MIN_LEN = 0x007C4080, PKG_MIN_LEN = 0x01800000;
   const MODELS = ['', 'DP1M', 'DP2M', 'DP3M'];
   const DROP_PROMPT = 'Drop firmware .bin or click to select';
+  const DEFAULT_NOTE = 'Drop/paste: image, video, LUT, DOOM, fw';
   const $ = (id) => document.getElementById(id);
   const canvas = $('lcd'), keysEl = $('keys'), modelEl = $('model'), noteEl = $('note'), pickEl = $('pick');
-  const dropEl = $('dropzone');
+  const dropEl = $('dropzone'), btnCam = $('btn-cam'), btnScr = $('btn-scr'), feedLbl = $('feed-lbl');
   const qsBtns = Array.from(keysEl.querySelectorAll('[data-qs]'));
   const ctx = canvas.getContext('2d', { alpha: false });
   const imgData = ctx.createImageData(W, H);
+
+  const offCanvas = Object.assign(document.createElement('canvas'), { width: W, height: LV_H });
+  const octx = offCanvas.getContext('2d', { willReadFrequently: true });
+  const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true });
+  video.style.cssText = 'position:fixed;left:-9px;top:-9px;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.appendChild(video);
 
   const q = new URLSearchParams(location.search);
   const pkgUrl = q.get('pkg'), m6mParam = q.get('m6m'), firmParam = q.get('firm');
@@ -167,7 +175,9 @@
   };
 
   let ex = null, ready = false, qsBank = 0, tiltX = 0, tiltY = 64, userToggledKeys = false;
-  let pendingM6m = null, pendingFirm = null, dragDepth = 0, lastTs = 0;
+  let pendingM6m = null, pendingFirm = null, dragDepth = 0, lastTs = 0, scenePtr = 0;
+  let feedKind = null, feedStream = null, feedObjUrl = null, feedMirror = false, feedDeviceId = null;
+  let lastFeedTs = 0, feedReqId = 0;
 
   if (!autoLoad) { document.body.classList.add('need-fw'); keysEl.classList.add('collapsed'); }
 
@@ -185,6 +195,103 @@
   const setNote = (msg, accent = false) => { noteEl.textContent = msg; noteEl.classList.toggle('accent', accent); };
   const paint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   const syncRtc = () => { const d = new Date(); ex.cam_set_rtc_date(d.getFullYear(), d.getMonth() + 1, d.getDate()); };
+
+  function updateFeedUi() {
+    btnCam.classList.toggle('on', feedKind === 'cam');
+    btnScr.classList.toggle('on', feedKind === 'screen');
+    feedLbl.textContent = { cam: 'Webcam (Live)', screen: 'Screen (Live)', video: 'Video (Live)' }[feedKind] || 'Webcam · Screen';
+  }
+
+  function stopFeed() {
+    feedReqId++;
+    if (feedStream) { for (const t of feedStream.getTracks()) { t.onended = null; t.stop(); } feedStream = null; }
+    video.pause(); video.srcObject = null;
+    if (feedObjUrl) { URL.revokeObjectURL(feedObjUrl); feedObjUrl = null; video.removeAttribute('src'); video.load(); }
+    feedKind = null; feedMirror = false; lastFeedTs = 0;
+    updateFeedUi();
+  }
+
+  function drawSourceToScene(src, sw0, sh0, mirror = false) {
+    if (!sw0 || !sh0 || !ex || !ready) return false;
+    if (!scenePtr && !(scenePtr = ex.wasm_alloc(SCENE_BYTES))) return false;
+    const sAspect = sw0 / sh0, dAspect = W / LV_H;
+    let sx = 0, sy = 0, sw = sw0, sh = sh0;
+    if (sAspect > dAspect) { sw = sh0 * dAspect; sx = (sw0 - sw) * 0.5; }
+    else { sh = sw0 / dAspect; sy = (sh0 - sh) * 0.5; }
+    if (mirror) {
+      octx.save(); octx.translate(W, 0); octx.scale(-1, 1);
+      octx.drawImage(src, sx, sy, sw, sh, 0, 0, W, LV_H);
+      octx.restore();
+    } else {
+      octx.drawImage(src, sx, sy, sw, sh, 0, 0, W, LV_H);
+    }
+    new Uint8Array(ex.memory.buffer, scenePtr, SCENE_BYTES).set(octx.getImageData(0, 0, W, LV_H).data);
+    ex.cam_set_scene(scenePtr, W, LV_H);
+    return true;
+  }
+
+  async function attachStream(stream, req, kind, mirror, devId) {
+    if (req !== feedReqId) { for (const t of stream.getTracks()) t.stop(); return; }
+    const track = stream.getVideoTracks()[0];
+    feedStream = stream; feedKind = kind; feedMirror = mirror;
+    if (devId !== undefined) feedDeviceId = devId;
+    if (track) track.onended = () => { if (feedStream === stream) { stopFeed(); setNote(DEFAULT_NOTE); } };
+    video.loop = false; video.srcObject = stream;
+    await video.play();
+    updateFeedUi(); setNote(DEFAULT_NOTE);
+  }
+
+  async function startWebcam(cycle = false) {
+    if (!ready) return;
+    if (!cycle && feedKind === 'cam') { stopFeed(); setNote(DEFAULT_NOTE); return; }
+    const md = navigator.mediaDevices;
+    if (!md || !md.getUserMedia) { setNote('Webcam unavailable in this browser', true); return; }
+    let nextId = null;
+    if (cycle && feedKind === 'cam' && md.enumerateDevices) {
+      try {
+        const cams = (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+        if (cams.length <= 1) { setNote('Only one camera available', true); return; }
+        nextId = cams[(cams.findIndex((d) => d.deviceId === feedDeviceId) + 1) % cams.length].deviceId;
+      } catch { return; }
+    }
+    stopFeed();
+    const req = ++feedReqId;
+    const vc = nextId
+      ? { deviceId: { exact: nextId }, width: { ideal: 640 }, height: { ideal: 424 } }
+      : { width: { ideal: 640 }, height: { ideal: 424 }, facingMode: { ideal: 'environment' } };
+    try {
+      const stream = await md.getUserMedia({ video: vc, audio: false });
+      const track = stream.getVideoTracks()[0];
+      const st = track && track.getSettings ? track.getSettings() : {};
+      await attachStream(stream, req, 'cam', st.facingMode === 'user', st.deviceId || nextId || null);
+    } catch {
+      if (req === feedReqId) { stopFeed(); setNote('Webcam denied or unavailable', true); }
+    }
+  }
+
+  async function startScreen() {
+    if (!ready) return;
+    if (feedKind === 'screen') { stopFeed(); setNote(DEFAULT_NOTE); return; }
+    const md = navigator.mediaDevices;
+    if (!md || !md.getDisplayMedia) { setNote('Screen share unavailable', true); return; }
+    stopFeed();
+    const req = ++feedReqId;
+    try {
+      const stream = await md.getDisplayMedia({ video: { frameRate: { ideal: 20 } }, audio: false });
+      await attachStream(stream, req, 'screen', false);
+    } catch {
+      if (req === feedReqId) { stopFeed(); setNote('Screen share canceled', true); }
+    }
+  }
+
+  async function loadVideoFile(file) {
+    if (!ready) return;
+    stopFeed();
+    feedObjUrl = URL.createObjectURL(file);
+    feedKind = 'video'; video.loop = true; video.src = feedObjUrl;
+    try { await video.play(); updateFeedUi(); setNote(DEFAULT_NOTE); }
+    catch { stopFeed(); setNote('Could not play video', true); }
+  }
 
   function pressCode(code) {
     const wasQs = ex.cam_screen_id() === 0x1A;
@@ -238,6 +345,8 @@
     if (el.dataset.qs !== undefined) jumpQs(Number(el.dataset.qs));
     else if (el.dataset.code !== undefined) pressCode(Number(el.dataset.code));
     else if (el.dataset.tilt !== undefined) applyTilt(Number(el.dataset.tilt));
+    else if (el.dataset.act === 'cam') startWebcam(e.shiftKey);
+    else if (el.dataset.act === 'screen') startScreen();
     else if (el.dataset.act === 'png') savePng();
     canvas.focus();
   });
@@ -257,7 +366,7 @@
     if (!userToggledKeys && window.innerWidth >= 900) keysEl.classList.remove('collapsed');
     const name = MODELS[ex.cam_model()] || '';
     if (name) { modelEl.textContent = name; modelEl.classList.add('on'); document.title = name; }
-    setNote('Drop or click: image, LUT, DOOM, or firmware');
+    setNote(DEFAULT_NOTE);
     draw();
     canvas.focus();
   }
@@ -289,17 +398,10 @@
   const ascii = (buf, n) => String.fromCharCode(...buf.subarray(0, n));
 
   async function loadImageFile(file) {
+    stopFeed();
     const bmp = await createImageBitmap(file);
-    const off = document.createElement('canvas');
-    off.width = W; off.height = LV_H;
-    const octx = off.getContext('2d');
-    const sAspect = bmp.width / bmp.height, dAspect = W / LV_H;
-    let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
-    if (sAspect > dAspect) { sw = bmp.height * dAspect; sx = (bmp.width - sw) * 0.5; }
-    else { sh = bmp.width / dAspect; sy = (bmp.height - sh) * 0.5; }
-    octx.drawImage(bmp, sx, sy, sw, sh, 0, 0, W, LV_H);
+    drawSourceToScene(bmp, bmp.width, bmp.height, false);
     bmp.close();
-    withBuf(octx.getImageData(0, 0, W, LV_H).data, (ptr) => ex.cam_set_scene(ptr, W, LV_H));
     draw();
   }
 
@@ -311,6 +413,7 @@
     }
     for (const file of files) {
       if (file.type.startsWith('image/')) { if (ready) await loadImageFile(file); continue; }
+      if (file.type.startsWith('video/')) { if (ready) await loadVideoFile(file); continue; }
       const buf = new Uint8Array(await file.arrayBuffer());
       const m16 = ascii(buf, 16), m8 = m16.slice(0, 8), m4 = m16.slice(0, 4);
       if (buf.length > PKG_MIN_LEN && m4 === 'SIGM') {
@@ -362,6 +465,8 @@
       e.preventDefault(); userToggledKeys = true; keysEl.classList.toggle('collapsed'); return;
     }
     if (!ready) return;
+    if (e.code === 'KeyF') { e.preventDefault(); startWebcam(e.shiftKey); return; }
+    if (e.code === 'KeyG') { e.preventDefault(); startScreen(); return; }
     if (e.code === 'KeyC') { e.preventDefault(); savePng(); return; }
     if (e.code >= 'Digit1' && e.code <= 'Digit4') { e.preventDefault(); jumpQs(e.code.charCodeAt(5) - 49); return; }
     if (e.code === 'Comma' || e.code === 'Period' || e.code === 'Slash') {
@@ -370,6 +475,18 @@
     const code = KEY_MAP[e.code];
     if (code !== undefined) { e.preventDefault(); pressCode(code); }
   });
+
+  window.addEventListener('paste', async (e) => {
+    if (!ready || !e.clipboardData) return;
+    for (const item of e.clipboardData.items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) { e.preventDefault(); await loadImageFile(file); return; }
+      }
+    }
+  });
+
+  window.addEventListener('pagehide', stopFeed);
 
   canvas.addEventListener('wheel', (e) => {
     if (!ready || e.deltaY === 0) return;
@@ -390,9 +507,14 @@
   function loop(ts) {
     if (ready) {
       let dirty = ex.cam_tick() !== 0;
-      if (ex.cam_screen_id() === 0x1A && lastTs) {
+      const sid = ex.cam_screen_id();
+      if (sid === 0x1A && lastTs) {
         const dt = Math.min(250, Math.max(0, Math.round(ts - lastTs)));
         if (dt > 0 && ex.cam_advance_ms(dt) > 0) dirty = true;
+      }
+      if (feedKind && video.readyState >= 2 && ts - lastFeedTs >= 55 && !ex.cam_in_playback() && (sid === 0x15 || sid === 0x1A)) {
+        lastFeedTs = ts;
+        if (drawSourceToScene(video, video.videoWidth, video.videoHeight, feedMirror)) dirty = true;
       }
       if (dirty) draw();
     }
@@ -439,6 +561,7 @@
       setRtcDate(y, m, d) { ex.cam_set_rtc_date(y, m, d); draw(); },
       setColorMode(cm) { ex.cam_set_cm(cm); draw(); },
       setGridMode(g) { ex.cam_set_grid(g); draw(); },
+      startWebcam, startScreen, stopFeed,
       state() {
         return {
           ready, model: MODELS[ex.cam_model()] || null,
@@ -446,6 +569,7 @@
           expoMode: ex.cam_expo_mode(), gridMode: ex.cam_grid_mode(),
           inPlayback: ex.cam_in_playback() === 1, captures: ex.cam_capture_count(),
           lastPackedCm: ex.cam_last_packed_cm(), lastP1d: ex.cam_last_p1d(),
+          feed: feedKind,
         };
       },
       r8: (va) => ex.cam_r8(va >>> 0),

@@ -25,9 +25,10 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
   - Backported Quattro modes & Sigma FP/BF looks
   - Quartz Date Back Sim
-- Live Preview enhancements
+- Live Preview & Focusing enhancements
   - 18 Grid/HUD/Aspect modes w/ XPAN simulation
-  - focus peaking
+  - focus peaking (Always or MF Only), Auto Magnification (`1s`/`2s`/`5s`/`Hold`) on ring turn
+  - Linear Focus Ring (`Linear Fast`/`Med`/`Fine` velocity-independent throw) + adjustable AF Limit (`Screen 0x1C`)
   - zebras
   - RGB histogram
   - false color

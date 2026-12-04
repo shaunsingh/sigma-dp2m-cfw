@@ -197,24 +197,26 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x15);
 
-            // AF Limit Screen 0x1C launch on DP1M (unlocked) & DP3M (stock); Menu remembers page 2 from above, so +2 Right -> page 4
+            // Focusing (Screen 0x22) -> AF Limit Mode -> Screen 0x1C on DP1M & DP3M; Menu remembers page 2, so +2 Right -> Shoot P5
             cam.press(Key::Menu);
             for _ in 0..2 {
                 cam.press(Key::Right);
             }
-            for _ in 0..4 {
+            for _ in 0..6 {
                 cam.press(Key::Down);
             }
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x22, "{} Shoot P5 row 5 Focusing must open Screen 0x22", model.name());
             cam.press(Key::Ok);
             if model == CameraModel::Dp1m {
                 // DP1M defaults AF Limit Mode to Off (0); DP3M defaults to On (1)
                 cam.press(Key::Down);
             }
-            cam.press(Key::Right);
-            assert_eq!(cam.screen_id(), 0x1C, "{} AF Limit Mode -> On -> Right must launch Screen 0x1C", model.name());
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x1C, "{} AF Limit Mode -> On -> OK must launch Screen 0x1C", model.name());
             cam.press(Key::Right);
             cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x1B);
+            assert_eq!(cam.screen_id(), 0x22, "{} OK on Screen 0x1C must return to Screen 0x22", model.name());
             let exp_step1 = if model == CameraModel::Dp1m { -357i16 } else { -1678i16 };
             assert_eq!(
                 cam.cpu().r16_be(s.nv_block + 0x96) as i16,
@@ -222,6 +224,14 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
                 "{} Screen 0x1C 1 step right must save {exp_step1}",
                 model.name()
             );
+            // toggle Focus Ring Control -> Linear Fast (1) and pop back through 0x1B -> 0x15
+            cam.press(Key::Down);
+            cam.press(Key::Ok);
+            cam.press(Key::Down);
+            cam.press(Key::Ok);
+            assert_eq!((cam.cpu().r8(s.nv_peakcol) >> 2) & 3, 1, "{} Focus Ring Control must save Linear Fast (1)", model.name());
+            cam.press(Key::Menu);
+            assert_eq!(cam.screen_id(), 0x1B);
             cam.press(Key::Menu);
             assert_eq!(cam.screen_id(), 0x15);
 

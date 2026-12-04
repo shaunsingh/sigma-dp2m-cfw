@@ -416,12 +416,14 @@ uint32_t draw_peaking_arm(const uint8_t *Y, uint32_t on, uint32_t thresh) {
 }
 
 static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
+    if (nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE))
+        return 0u;
     static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E }; /* red, yellow, white, black */
-    uint32_t pcol = REG8(NV_PEAKCOL);
-    if (pcol > 3u) pcol = 0u;
+    uint32_t pcol_raw = REG8(NV_PEAKCOL);
+    uint32_t pcol = pcol_raw <= 0x1Fu ? (pcol_raw & 3u) : 0u;
     uint32_t on = color[pcol];
-    uint32_t sens = REG8(NV_PEAKSENS);
-    if (sens > 3u) sens = 0u;
+    uint32_t sens_raw = REG8(NV_PEAKSENS);
+    uint32_t sens = sens_raw <= 0x1Fu ? (sens_raw & 3u) : 0u;
     if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* auto: high in 4x/8x MF magnify, med at 1x */
     uint32_t thresh = sens == 1u ? 24u : sens == 2u ? 72u : PEAKING_THRESH;
     return draw_peaking_arm(Y, on | on << 16, thresh);

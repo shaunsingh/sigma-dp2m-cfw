@@ -25,6 +25,13 @@ SECTIONS {
     *(.cqs_text .cqs_text.*)
   } > MCAS
 
+  .focus : {
+    */focus.o(.text .text.*)
+    */focus.o(.rodata .rodata.* .data .data.*)
+    *(.focus.text .focus.text.*)
+    *(.focus.menu .focus.menu.*)
+  } > FOCUS
+
   .text : {
     KEEP(*(.text.dp2m_ret0))
     *(.text .text.*)

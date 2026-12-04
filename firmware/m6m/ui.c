@@ -278,8 +278,12 @@ NV_SETTING(grain, NV_GRAIN, 4u, (void)0)
 NV_SETTING(halation, NV_HALATION, 4u, (void)0)
 NV_SETTING(fill, NV_FILL, 3u, (void)0)
 NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
-NV_SETTING(peakcol, NV_PEAKCOL, 3u, (void)0)
-NV_SETTING(peaksens, NV_PEAKSENS, 3u, (void)0)
+static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0x1Fu ? v : 0u; }
+static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x1Fu ? v : 0u; }
+uint32_t nv_get_peakcol(void) { return peakcol_byte() & 3u; }
+void nv_set_peakcol(uint32_t v) { REG8(NV_PEAKCOL) = (uint8_t)((peakcol_byte() & ~3u) | (v & 3u)); }
+uint32_t nv_get_peaksens(void) { return peaksens_byte() & 3u; }
+void nv_set_peaksens(uint32_t v) { REG8(NV_PEAKSENS) = (uint8_t)((peaksens_byte() & ~3u) | (v & 3u)); }
 NV_SETTING(zebralvl, NV_ZEBRALVL, 3u, (void)0)
 NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
@@ -289,6 +293,7 @@ NV_SETTING(exif_meta, NV_EXIF_META, 1u, (void)0)
 #define QS_TEXT __attribute__((section(".qs_text")))
 #define CQS_TEXT __attribute__((section(".cqs_text")))
 #define LV_TEXT     __attribute__((section(".lv_text")))
+#define FOCUS_TEXT  __attribute__((section(".focus.text")))
 
 
 APPLET_TEXT uint32_t nv_get_diffusion(void) {
@@ -382,7 +387,7 @@ LV_TEXT uint32_t qs_slot_valid(uint32_t v) {
 }
 
 // migrate v2.0 custom qs ids (0x2f0..0x2fa -> 0x320..0x32a) and replace unknown/corrupt slots with stock defaults
-LV_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
+FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
     volatile uint32_t *slots = (volatile uint32_t *)(nv_base + NV_QS_SLOTS_OFF);
     const uint32_t *def = (const uint32_t *)ROM_QS_SLOTS;
     for (uint32_t k = 0; k < 8u; k++) {
@@ -390,6 +395,14 @@ LV_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
         if (v >= 0x2F0u && v <= 0x2FAu) v += 0x30u;
         if (!qs_slot_valid(v)) v = def[k];
         slots[k] = v;
+    }
+    if (nv_base[0x08u] > 0x1Fu)
+        nv_base[0x08u] = 0u;
+    uint32_t ps = nv_base[0x0Du];
+    if (ps > 0x1Fu) {
+        nv_base[0x0Du] = 0u;
+    } else if (((ps >> 2) & 7u) > 4u) {
+        nv_base[0x0Du] = (uint8_t)(ps & 3u);
     }
     uint32_t efx = nv_base[0x13u];
     if (efx > 0x1Fu) {

@@ -1196,18 +1196,20 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -691);
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, 0);
 
-    // menu -> Shoot P4 (idx 4) -> row 3 (AF Limit Mode) -> submenu -> On -> Right -> Screen 0x1C
+    // menu -> Shoot P5 (idx 4) -> row 5 (Focusing) -> Screen 0x22 -> row 0 (AF Limit Mode) -> On -> Screen 0x1C
     cam.press(Key::Menu);
     for _ in 0..4 {
         cam.press(Key::Right);
     }
-    for _ in 0..4 {
+    for _ in 0..6 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x22, "Focusing row 5 must open Screen 0x22");
+    cam.press(Key::Ok);
     cam.press(Key::Down);
-    cam.press(Key::Right);
-    assert_eq!(cam.screen_id(), 0x1C, "AF Limit Mode -> On -> Right must launch stock Screen 0x1C");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x1C, "AF Limit Mode -> On -> OK must launch stock Screen 0x1C");
     assert_eq!(cam.cpu().r8(NV_AF_LIMIT_EN), 1, "launching Screen 0x1C must enable NV AF Limit Mode");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 
@@ -1218,21 +1220,45 @@ fn af_limit_screen_and_clamp_flow() {
     cam.press(Key::Down);
     cam.press(Key::Left);
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x1B, "OK on Screen 0x1C must return to Menu");
+    assert_eq!(cam.screen_id(), 0x22, "OK on Screen 0x1C must return to Focusing Screen 0x22");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "Near stop must save 0.5m (-349)");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "Far stop must save 2m (-80)");
 
     // re-enter Screen 0x1C, move slider, and cancel with Menu: saved NVRAM stops must not change
-    cam.press(Key::Right);
-    cam.press(Key::Right);
-    assert_eq!(cam.screen_id(), 0x1C, "re-entering AF Limit Mode -> On -> Right must reopen Screen 0x1C");
+    cam.press(Key::Ok);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x1C, "re-entering AF Limit Mode -> On -> OK must reopen Screen 0x1C");
     cam.press(Key::Right);
     cam.press(Key::Menu);
-    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x1C must cancel back to Menu");
+    assert_eq!(cam.screen_id(), 0x22, "MENU on Screen 0x1C must cancel back to Focusing Screen 0x22");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "cancel must preserve saved Near stop");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "cancel must preserve saved Far stop");
 
-    // return cleanly to Live View
+    // configure rows 1..3 inside Screen 0x22 without clobbering existing Peaking Color/Sens
+    const NV_PEAKCOL: u32 = 0xA093_968C;
+    const NV_PEAKSENS: u32 = 0xA093_9691;
+    cam.cpu_mut().w8(NV_PEAKCOL, 2); // White
+    cam.cpu_mut().w8(NV_PEAKSENS, 1); // High
+    cam.press(Key::Down); // row 1: Focus Ring Control -> Linear Med (2)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // row 2: Auto Magnification -> 2s (2)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // row 3: Peaking Display -> MF Only (1)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(NV_PEAKCOL), 2 | (2 << 2) | (1 << 4), "NV_PEAKCOL must pack color=2, ring=2, mf_only=1");
+    assert_eq!(cam.cpu().r8(NV_PEAKSENS), 1 | (2 << 2), "NV_PEAKSENS must pack sens=1, enlarge=2");
+
+    // MENU pops Screen 0x22 -> Menu 0x1B -> Live View 0x15
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x22 must pop back to Menu 0x1B");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);

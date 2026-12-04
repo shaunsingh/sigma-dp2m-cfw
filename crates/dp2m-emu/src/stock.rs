@@ -37,6 +37,10 @@ pub const MENU_CM_EFFECT: u32 = 0x12B;
 pub const MENU_EXIF_META: u32 = 0x12C;
 pub const MENU_DIFFUSION: u32 = 0x12D;
 pub const MENU_QUARTZ_DATE: u32 = 0x12E;
+pub const MENU_FOCUSING: u32 = 0x12F;
+pub const MENU_FOCUS_RING: u32 = 0x130;
+pub const MENU_MF_ENLARGE: u32 = 0x131;
+pub const MENU_PEAK_MODE: u32 = 0x132;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -50,6 +54,20 @@ pub struct AfLimitMap {
     pub far_hook: u32,
     pub mfd_pulse: i32,
     pub mfd_str: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FocusMap {
+    pub mf_spot_state: u32,
+    pub mf_spot_st2_ev2: u32,
+    pub mf_spot_st2_ev4: u32,
+    pub mf_spot_st2_ev3: u32,
+    pub mf_ring_count: u32,
+    pub hard_near: i32,
+    pub hard_far: i32,
+    pub k_fast: i32,
+    pub k_med: i32,
+    pub k_fine: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -400,6 +418,7 @@ pub struct StockMap {
     pub ipc_fx23_site: u32,
     pub ipc_cmd20_len_sites: [u32; 4],
     pub af_limit: Option<AfLimitMap>,
+    pub focus: FocusMap,
     pub hdr_words: (u32, u32),
     pub custom_hooks: [(u32, &'static str); 13],
     pub custom_halfs: [(u32, u16); 13],
@@ -1019,6 +1038,18 @@ pub static DP1M: StockMap = StockMap {
         mfd_pulse: -516,
         mfd_str: "0.20m/0.66ft",
     }),
+    focus: FocusMap {
+        mf_spot_state: 0xA07A_FB50,
+        mf_spot_st2_ev2: 0xA07A_FB94,
+        mf_spot_st2_ev4: 0xA07A_FB9C,
+        mf_spot_st2_ev3: 0xA002_0464,
+        mf_ring_count: 0xA07A_FA3C,
+        hard_near: -649,
+        hard_far: 133,
+        k_fast: 8,
+        k_med: 4,
+        k_fine: 2,
+    },
     hdr_words: (0xA07D_DE70, 0xA07D_DE78),
     custom_hooks: [
         (0xA005_9C92, "slot_save"),
@@ -1431,6 +1462,18 @@ pub static DP2M: StockMap = StockMap {
         mfd_pulse: -691,
         mfd_str: "0.28m/0.92ft",
     }),
+    focus: FocusMap {
+        mf_spot_state: 0xA07A_F400,
+        mf_spot_st2_ev2: 0xA07A_F444,
+        mf_spot_st2_ev4: 0xA07A_F44C,
+        mf_spot_st2_ev3: 0xA002_023C,
+        mf_ring_count: 0xA07A_F2F4,
+        hard_near: -781,
+        hard_far: 90,
+        k_fast: 10,
+        k_med: 5,
+        k_fine: 2,
+    },
     hdr_words: (0xA07D_D720, 0xA07D_D728),
     custom_hooks: [
         (0xA005_9A7E, "slot_save"),
@@ -1834,6 +1877,18 @@ pub static DP3M: StockMap = StockMap {
     ipc_fx23_site: 0xA003_666C,
     ipc_cmd20_len_sites: [0xA001_E434, 0xA001_E440, 0xA001_E44A, 0xA001_E44C],
     af_limit: None,
+    focus: FocusMap {
+        mf_spot_state: 0xA07A_FF30,
+        mf_spot_st2_ev2: 0xA07A_FF74,
+        mf_spot_st2_ev4: 0xA07A_FF7C,
+        mf_spot_st2_ev3: 0xA002_0748,
+        mf_ring_count: 0xA07A_FE1C,
+        hard_near: -2355,
+        hard_far: 150,
+        k_fast: 24,
+        k_med: 10,
+        k_fine: 3,
+    },
     hdr_words: (0xA07D_E250, 0xA07D_E258),
     custom_hooks: [
         (0xA005_9FA2, "slot_save"),

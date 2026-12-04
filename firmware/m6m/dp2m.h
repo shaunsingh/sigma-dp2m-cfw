@@ -114,11 +114,48 @@ void stock_pic_open(void);
 void stock_menu_refresh_flags(void);
 const struct menu_row *stock_get_menu_table(uint32_t id);
 int32_t stock_menu_cur_idx(const struct menu_row *rows);
-#ifdef M_AF_LIMIT_UNLOCK
 uint32_t stock_get_focus_mode(void);
+uint32_t stock_get_lang(void);
+const char *stock_ui_string(uint32_t sid, uint32_t lang);
+void stock_osd_clear_bg(uint32_t arg);
+void stock_draw_title_bar(const char *title, uint32_t a, uint32_t b);
+const char *stock_menu_val_str(const struct menu_row *tbl, uint32_t idx);
+uint32_t stock_menu_row_icon(const struct menu_row *tbl, uint32_t idx);
+uint32_t stock_menu_pk_icon(const struct menu_row *tbl, uint32_t idx);
+void stock_draw_menu_row(uint32_t idx, uint32_t sel, uint32_t en, uint32_t style,
+                         const char *lbl, const char *val, uint32_t icon, uint32_t a7, uint32_t open);
+void stock_draw_picker(const struct menu_row *tbl, uint32_t idx, uint32_t sel, uint32_t a3);
+uint32_t stock_menu_count(const struct menu_row *tbl);
+void stock_open_play(void);
+void stock_lv_goto(void);
+void stock_movie_exit(void);
+uint32_t stock_s1_half_pressed(void);
+void stock_mf_spot_post(uint32_t ev, uint32_t a1, uint32_t a2, uint32_t a3);
+void stock_mf_spot_st2_ev3(void);
+uint32_t stock_mf_tick_mode(void);
+uint32_t stock_mf_ring_open(void);
+void stock_mf_ring_clear(void);
+int32_t stock_mf_ring_get(void);
+uint32_t stock_mf_afmf_guard(void);
+void stock_afif_move_mf(int32_t delta);
+uint32_t stock_afif_move_relative(uint32_t dir, uint32_t pulses, uint32_t wait);
+int32_t stock_focus_get_pos(void);
+#ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
 #endif
+
+/* ITCM SWI 7 (0x1E4): mask IRQ and return old CPSR; SWI 6 (0x1C8): restore CPSR.I */
+static inline uint32_t hw_irq_save(void) {
+    register uint32_t psr __asm__("r0");
+    __asm__ volatile("svc #7" : "=r"(psr) :: "lr", "memory");
+    return psr;
+}
+
+static inline void hw_irq_restore(uint32_t psr) {
+    register uint32_t a __asm__("r0") = psr;
+    __asm__ volatile("svc #6" : "+r"(a) :: "lr", "memory");
+}
 
 /* ITCM SWI 9 (0x20C, image 0xA07FBE28): clean 16 KB D-cache by index and drain write buffer */
 static inline void hw_dcache_clean(void) {
@@ -151,12 +188,12 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
 #define NV_MINSHUTTER  (M_NV_BLOCK + 0x07u) /* 0..6 */
-#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* 0 red, 1 yellow, 2 white, 3 black */
+#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* [1:0]=color(0..3), [3:2]=focus ring(0..3), [4]=peak mf-only(0..1) */
 #define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
-#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* 0 = Med (PEAKING_THRESH, def 44), 1 = High (24), 2 = Low (72), 3 = Auto (MF High / 1x Med) */
+#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4) */
 #define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
@@ -183,10 +220,11 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define QV_Y_BYTES     (640u * 426u) /* 0x42900 */
 #define QV_C_BYTES     (320u * 213u) /* 0x10A40 */
 
-#define SCREEN_LV      0x15u
-#define SCREEN_QS      0x1Au
-#define SCREEN_DOOM    0x21u
-#define FILM_MODE0     9u
+#define SCREEN_LV       0x15u
+#define SCREEN_QS       0x1Au
+#define SCREEN_DOOM     0x21u
+#define SCREEN_FOCUSING 0x22u
+#define FILM_MODE0      9u
 
 struct menu_row {
     uint32_t id;     /* low 16: submenu id for page rows */
@@ -308,6 +346,8 @@ uint32_t app_get_ms(void);
 void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);
+void focus_boot_reset(void);
+uint32_t nv_get_peak_mf_only(void);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

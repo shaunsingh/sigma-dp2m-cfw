@@ -19,6 +19,7 @@ pub struct StockMenus {
     pub iso_min_pool: u32,
     pub shoot_p2: u32,
     pub shoot_p3: u32,
+    pub shoot_p4: u32,
     pub setup_p1: u32,
     pub setup_p2: u32,
     pub setup_p3: u32,
@@ -40,9 +41,18 @@ pub struct AfLimitSpec {
     pub mfd_str: &'static str,
 }
 
+#[derive(Clone, Copy)]
+pub struct FocusSpec {
+    pub hard_near: i32,
+    pub hard_far: i32,
+    pub k_fast: i32,
+    pub k_med: i32,
+    pub k_fine: i32,
+}
+
 pub struct ModelSpec {
     pub model: CameraModel,
-    pub regions: [(&'static str, u32, u32); 8],
+    pub regions: [(&'static str, u32, u32); 9],
     pub fpga: (u32, u32),
     pub vector_source: (u32, u32),
     pub shared_literal: (u32, u32),
@@ -61,6 +71,7 @@ pub struct ModelSpec {
     pub autoiso_label: &'static str,
     pub autoiso_default_q16: u32,
     pub af_limit: Option<AfLimitSpec>,
+    pub focus: FocusSpec,
     pub macros: &'static [(&'static str, u32)],
     pub stock_syms: &'static [(&'static str, u32)],
 }
@@ -101,6 +112,11 @@ impl ModelSpec {
             writeln!(h, "#define M_AF_MFD_PULSE ({})", af.mfd_pulse).unwrap();
             writeln!(h, "#define M_AF_MFD_STR \"{}\"", af.mfd_str).unwrap();
         }
+        writeln!(h, "#define M_FOCUS_HARD_NEAR ({})", self.focus.hard_near).unwrap();
+        writeln!(h, "#define M_FOCUS_HARD_FAR ({})", self.focus.hard_far).unwrap();
+        writeln!(h, "#define M_FOCUS_K_FAST ({})", self.focus.k_fast).unwrap();
+        writeln!(h, "#define M_FOCUS_K_MED ({})", self.focus.k_med).unwrap();
+        writeln!(h, "#define M_FOCUS_K_FINE ({})", self.focus.k_fine).unwrap();
         h
     }
 
@@ -312,6 +328,26 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_AUTOISO_P_SUBS", 0x0000_0001),
     ("M_AUTOISO_P_DEFAULT", 0x0008_AAAB),
     ("M_ISO_AUTO_SCR_BASE", 0xA006_0750),
+    ("M_MF_SPOT_STATE", 0xA07A_FB50),
+    ("M_MF_SPOT_ST2_EV2", 0xA07A_FB94),
+    ("M_MF_SPOT_ST2_EV4", 0xA07A_FB9C),
+    ("M_MF_SPOT_S1_HOOK", 0xA002_0416),
+    ("M_MF_SPOT_S1_OLD", 0xA001_FD8C),
+    ("M_MF_IDLE_EV3_HOOK", 0xA000_C28A),
+    ("M_MF_SPOT_POST_OLD", 0xA002_052C),
+    ("M_MF_TICK_TOP_HOOK", 0xA000_C22A),
+    ("M_MF_TICK_MODE_OLD", 0xA016_7A7C),
+    ("M_MF_RING_COUNT", 0xA07A_FA3C),
+    ("M_MF_RING_OPEN_HOOK", 0xA001_9A50),
+    ("M_MF_RING_OPEN_OLD", 0xA001_99BE),
+    ("M_MF_RING_CLR_HOOK", 0xA001_9B94),
+    ("M_MF_RING_CLR_OLD", 0xA001_9962),
+    ("M_MF_RING_GET_HOOK", 0xA001_9BB6),
+    ("M_MF_RING_GET_OLD", 0xA001_99AE),
+    ("M_MF_DEADBAND_HOOK", 0xA000_C38C),
+    ("M_MF_AFMF_GUARD_OLD", 0xA016_83EE),
+    ("M_AFIF_MOVE_MF_HOOK", 0xA000_C3A8),
+    ("M_AFIF_MOVE_MF_OLD", 0xA000_B8A2),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -414,6 +450,30 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_get_focus_mode", 0xA016_7EE1),
     ("stock_get_custom_near", 0xA016_7693),
     ("stock_get_custom_far", 0xA016_7689),
+    ("stock_get_lang", 0xA016_7FED),
+    ("stock_ui_string", 0xA004_4CC1),
+    ("stock_osd_clear_bg", 0xA004_1893),
+    ("stock_draw_title_bar", 0xA004_5293),
+    ("stock_menu_val_str", 0xA004_5111),
+    ("stock_menu_row_icon", 0xA004_51E1),
+    ("stock_menu_pk_icon", 0xA004_521D),
+    ("stock_draw_menu_row", 0xA004_98BD),
+    ("stock_draw_picker", 0xA004_9B6B),
+    ("stock_menu_count", 0xA004_D6EB),
+    ("stock_open_play", 0xA004_2E5B),
+    ("stock_lv_goto", 0xA004_2DED),
+    ("stock_movie_exit", 0xA004_2FF3),
+    ("stock_s1_half_pressed", 0xA001_FD8D),
+    ("stock_mf_spot_post", 0xA002_052D),
+    ("stock_mf_spot_st2_ev3", 0xA002_0465),
+    ("stock_mf_tick_mode", 0xA016_7A7D),
+    ("stock_mf_ring_open", 0xA001_99BF),
+    ("stock_mf_ring_clear", 0xA001_9963),
+    ("stock_mf_ring_get", 0xA001_99AF),
+    ("stock_mf_afmf_guard", 0xA016_83EF),
+    ("stock_afif_move_mf", 0xA000_B8A3),
+    ("stock_afif_move_relative", 0xA000_B87F),
+    ("stock_focus_get_pos", 0xA001_0C11),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -427,6 +487,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         ("LVCODE", 0xA014_0EC8, 0xA014_17C8),
         ("MCAS", 0xA010_A6C8, 0xA010_E250),
         ("QSMENU", 0xA07F_04DC, 0xA07F_13DC),
+        ("FOCUS", 0xA010_7DF0, 0xA010_902C),
     ],
     fpga: (0xA017_91E4, 0xA023_D53E),
     vector_source: (0xA07F_C36C, 0xA080_0000),
@@ -449,6 +510,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         iso_min_pool: 0xA004_D600,
         shoot_p2: 0xA07E_AD5C,
         shoot_p3: 0xA07E_AE3C,
+        shoot_p4: 0xA07E_AEFC,
         setup_p1: 0xA07E_B15C,
         setup_p2: 0xA07E_B1FC,
         setup_p3: 0xA07E_B2BC,
@@ -474,6 +536,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         mfd_pulse: -516,
         mfd_str: "0.20m/0.66ft",
     }),
+    focus: FocusSpec { hard_near: -649, hard_far: 133, k_fast: 8, k_med: 4, k_fine: 2 },
     macros: DP1M_MACROS,
     stock_syms: DP1M_STOCK_SYMS,
 };
@@ -675,6 +738,26 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_AUTOISO_P_SUBS", 0x0000_0000),
     ("M_AUTOISO_P_DEFAULT", 0x0009_0000),
     ("M_ISO_AUTO_SCR_BASE", 0xA006_053C),
+    ("M_MF_SPOT_STATE", 0xA07A_F400),
+    ("M_MF_SPOT_ST2_EV2", 0xA07A_F444),
+    ("M_MF_SPOT_ST2_EV4", 0xA07A_F44C),
+    ("M_MF_SPOT_S1_HOOK", 0xA002_01EE),
+    ("M_MF_SPOT_S1_OLD", 0xA001_FB8E),
+    ("M_MF_IDLE_EV3_HOOK", 0xA000_C29E),
+    ("M_MF_SPOT_POST_OLD", 0xA002_0304),
+    ("M_MF_TICK_TOP_HOOK", 0xA000_C23E),
+    ("M_MF_TICK_MODE_OLD", 0xA016_7864),
+    ("M_MF_RING_COUNT", 0xA07A_F2F4),
+    ("M_MF_RING_OPEN_HOOK", 0xA001_9A10),
+    ("M_MF_RING_OPEN_OLD", 0xA001_997E),
+    ("M_MF_RING_CLR_HOOK", 0xA001_9B54),
+    ("M_MF_RING_CLR_OLD", 0xA001_9922),
+    ("M_MF_RING_GET_HOOK", 0xA001_9B76),
+    ("M_MF_RING_GET_OLD", 0xA001_996E),
+    ("M_MF_DEADBAND_HOOK", 0xA000_C3A0),
+    ("M_MF_AFMF_GUARD_OLD", 0xA016_81D6),
+    ("M_AFIF_MOVE_MF_HOOK", 0xA000_C3BC),
+    ("M_AFIF_MOVE_MF_OLD", 0xA000_B8A6),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -777,6 +860,30 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_get_focus_mode", 0xA016_7CC9),
     ("stock_get_custom_near", 0xA016_747B),
     ("stock_get_custom_far", 0xA016_7471),
+    ("stock_get_lang", 0xA016_7DD5),
+    ("stock_ui_string", 0xA004_4AAD),
+    ("stock_osd_clear_bg", 0xA004_167F),
+    ("stock_draw_title_bar", 0xA004_507F),
+    ("stock_menu_val_str", 0xA004_4EFD),
+    ("stock_menu_row_icon", 0xA004_4FCD),
+    ("stock_menu_pk_icon", 0xA004_5009),
+    ("stock_draw_menu_row", 0xA004_96A9),
+    ("stock_draw_picker", 0xA004_9957),
+    ("stock_menu_count", 0xA004_D4D7),
+    ("stock_open_play", 0xA004_2C47),
+    ("stock_lv_goto", 0xA004_2BD9),
+    ("stock_movie_exit", 0xA004_2DDF),
+    ("stock_s1_half_pressed", 0xA001_FB8F),
+    ("stock_mf_spot_post", 0xA002_0305),
+    ("stock_mf_spot_st2_ev3", 0xA002_023D),
+    ("stock_mf_tick_mode", 0xA016_7865),
+    ("stock_mf_ring_open", 0xA001_997F),
+    ("stock_mf_ring_clear", 0xA001_9923),
+    ("stock_mf_ring_get", 0xA001_996F),
+    ("stock_mf_afmf_guard", 0xA016_81D7),
+    ("stock_afif_move_mf", 0xA000_B8A7),
+    ("stock_afif_move_relative", 0xA000_B883),
+    ("stock_focus_get_pos", 0xA001_0BD5),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -790,6 +897,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         ("LVCODE", 0xA014_0CB0, 0xA014_15B0),
         ("MCAS", 0xA010_A4B0, 0xA010_E038),
         ("QSMENU", 0xA07E_FD8C, 0xA07F_0C8C),
+        ("FOCUS", 0xA010_7BD8, 0xA010_8E14),
     ],
     fpga: (0xA017_9000, 0xA023_D35A),
     vector_source: (0xA07F_BC1C, 0xA080_0000),
@@ -812,6 +920,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         iso_min_pool: 0xA004_D3EC,
         shoot_p2: 0xA07E_A60C,
         shoot_p3: 0xA07E_A6EC,
+        shoot_p4: 0xA07E_A7AC,
         setup_p1: 0xA07E_AA0C,
         setup_p2: 0xA07E_AAAC,
         setup_p3: 0xA07E_AB6C,
@@ -837,6 +946,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         mfd_pulse: -691,
         mfd_str: "0.28m/0.92ft",
     }),
+    focus: FocusSpec { hard_near: -781, hard_far: 90, k_fast: 10, k_med: 5, k_fine: 2 },
     macros: DP2M_MACROS,
     stock_syms: DP2M_STOCK_SYMS,
 };
@@ -1038,6 +1148,26 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_AUTOISO_P_SUBS", 0x0000_0001),
     ("M_AUTOISO_P_DEFAULT", 0x0009_AAAA),
     ("M_ISO_AUTO_SCR_BASE", 0xA006_0A58),
+    ("M_MF_SPOT_STATE", 0xA07A_FF30),
+    ("M_MF_SPOT_ST2_EV2", 0xA07A_FF74),
+    ("M_MF_SPOT_ST2_EV4", 0xA07A_FF7C),
+    ("M_MF_SPOT_S1_HOOK", 0xA002_06FA),
+    ("M_MF_SPOT_S1_OLD", 0xA002_0070),
+    ("M_MF_IDLE_EV3_HOOK", 0xA000_C28A),
+    ("M_MF_SPOT_POST_OLD", 0xA002_0810),
+    ("M_MF_TICK_TOP_HOOK", 0xA000_C22A),
+    ("M_MF_TICK_MODE_OLD", 0xA016_7DB8),
+    ("M_MF_RING_COUNT", 0xA07A_FE1C),
+    ("M_MF_RING_OPEN_HOOK", 0xA001_9B58),
+    ("M_MF_RING_OPEN_OLD", 0xA001_9AC6),
+    ("M_MF_RING_CLR_HOOK", 0xA001_9C9C),
+    ("M_MF_RING_CLR_OLD", 0xA001_9A6A),
+    ("M_MF_RING_GET_HOOK", 0xA001_9CBE),
+    ("M_MF_RING_GET_OLD", 0xA001_9AB6),
+    ("M_MF_DEADBAND_HOOK", 0xA000_C38C),
+    ("M_MF_AFMF_GUARD_OLD", 0xA016_86C4),
+    ("M_AFIF_MOVE_MF_HOOK", 0xA000_C3A8),
+    ("M_AFIF_MOVE_MF_OLD", 0xA000_B8B2),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1137,6 +1267,31 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_menu_refresh_flags", 0xA004_C0A9),
     ("stock_get_menu_table", 0xA004_D215),
     ("stock_menu_cur_idx", 0xA004_D9FD),
+    ("stock_get_focus_mode", 0xA016_81ED),
+    ("stock_get_lang", 0xA016_82ED),
+    ("stock_ui_string", 0xA004_4FBD),
+    ("stock_osd_clear_bg", 0xA004_1B8F),
+    ("stock_draw_title_bar", 0xA004_558F),
+    ("stock_menu_val_str", 0xA004_540D),
+    ("stock_menu_row_icon", 0xA004_54DD),
+    ("stock_menu_pk_icon", 0xA004_5519),
+    ("stock_draw_menu_row", 0xA004_9BB9),
+    ("stock_draw_picker", 0xA004_9E67),
+    ("stock_menu_count", 0xA004_D9E3),
+    ("stock_open_play", 0xA004_3157),
+    ("stock_lv_goto", 0xA004_30E9),
+    ("stock_movie_exit", 0xA004_32EF),
+    ("stock_s1_half_pressed", 0xA002_0071),
+    ("stock_mf_spot_post", 0xA002_0811),
+    ("stock_mf_spot_st2_ev3", 0xA002_0749),
+    ("stock_mf_tick_mode", 0xA016_7DB9),
+    ("stock_mf_ring_open", 0xA001_9AC7),
+    ("stock_mf_ring_clear", 0xA001_9A6B),
+    ("stock_mf_ring_get", 0xA001_9AB7),
+    ("stock_mf_afmf_guard", 0xA016_86C5),
+    ("stock_afif_move_mf", 0xA000_B8B3),
+    ("stock_afif_move_relative", 0xA000_B88F),
+    ("stock_focus_get_pos", 0xA001_0C0D),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -1150,6 +1305,7 @@ pub static DP3M: ModelSpec = ModelSpec {
         ("LVCODE", 0xA014_11D0, 0xA014_1AD0),
         ("MCAS", 0xA010_A9D0, 0xA010_E558),
         ("QSMENU", 0xA07F_08BC, 0xA07F_17BC),
+        ("FOCUS", 0xA010_80F8, 0xA010_9334),
     ],
     fpga: (0xA017_95C0, 0xA023_D91A),
     vector_source: (0xA07F_C74C, 0xA080_0000),
@@ -1172,6 +1328,7 @@ pub static DP3M: ModelSpec = ModelSpec {
         iso_min_pool: 0xA004_D8F8,
         shoot_p2: 0xA07E_B13C,
         shoot_p3: 0xA07E_B21C,
+        shoot_p4: 0xA07E_B2DC,
         setup_p1: 0xA07E_B53C,
         setup_p2: 0xA07E_B5DC,
         setup_p3: 0xA07E_B69C,
@@ -1189,6 +1346,7 @@ pub static DP3M: ModelSpec = ModelSpec {
     autoiso_label: "Auto (1/80s)",
     autoiso_default_q16: 0x0006_5555,
     af_limit: None,
+    focus: FocusSpec { hard_near: -2355, hard_far: 150, k_fast: 24, k_med: 10, k_fine: 3 },
     macros: DP3M_MACROS,
     stock_syms: DP3M_STOCK_SYMS,
 };
@@ -1231,8 +1389,11 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // all 8 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all 9 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
+            assert_eq!(sorted.len(), 9);
+            assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
+            assert!(spec.focus.k_fast > spec.focus.k_med && spec.focus.k_med > spec.focus.k_fine && spec.focus.k_fine > 0);
             sorted.sort_by_key(|r| r.1);
             for (name, lo, hi) in &sorted {
                 assert!(hi > lo, "{model:?} region {name} empty");

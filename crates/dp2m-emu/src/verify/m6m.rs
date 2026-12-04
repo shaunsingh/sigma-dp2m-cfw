@@ -170,12 +170,19 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
 
     let ret0 = b.sym("dp2m_ret0") | 1;
     let doom_scr = b.syms.get("doom_screen").map(|s| s.va() | 1);
+    let focus_scr = b.syms.get("focus_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
-        let exp = if slot == s.dead_screen_slots.0 { doom_scr.unwrap_or(ret0) } else { ret0 };
+        let exp = if slot == s.dead_screen_slots.0 {
+            doom_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 4 {
+            focus_scr.unwrap_or(ret0)
+        } else {
+            ret0
+        };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom_screen / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom_screen / focus_screen / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.rd(s.live_vtable.0, (s.live_vtable.1 - s.live_vtable.0) as usize)
@@ -378,10 +385,11 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     );
     let shoot_p4_ids = page_ids(&mut m, 0x11)?;
     r.check(
-        m.menu_table(0x11)? == ms.menu_table(0x11)?
+        shoot_p4_ids.len() == 6
             && shoot_p4_ids.first() == Some(&0x23)
+            && shoot_p4_ids.last() == Some(&0x115)
             && !shoot_p4_ids.contains(&stock::MENU_PEAKCOL),
-        "Shoot P4 (0x11) is stock with AEL Button Settings (0x23) at row 0",
+        "Shoot P5 (0x11) keeps AEL Button Settings (0x23) at row 0 and puts Focusing (0x115) at row 5",
     );
     let setup_p1_tbl = m.menu_table(0x14)?;
     let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
@@ -649,10 +657,10 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             }
         }
         let oob = *vs.last().unwrap() + 1;
-        // diffusion (bits[1:0]) & quartz_date (bits[4:2]) pack into NV_EXTRA_FX (+0x13)
-        let oob_raw = if name == "quartz_date" {
+        // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_EXTRA_FX (+0x13)
+        let oob_raw = if name == "quartz_date" || name == "mf_enlarge" {
             (oob << 2) as u8
-        } else if name == "diffusion" {
+        } else if matches!(name.as_str(), "diffusion" | "peakcol" | "peaksens" | "focus_ring" | "peak_mf_only") {
             0x20u8 // upper reserved bit non-zero -> entire packed byte reads as 0
         } else {
             oob as u8
@@ -666,7 +674,6 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         addrs.insert(name.clone(), a);
         vals.insert(name.clone(), *vs.last().unwrap());
     }
-    // Verify diffusion (0..3) and quartz_date (0..4) share NV_EXTRA_FX (+0x13) without clobbering each other
     if addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") {
         let mut cross_bad = Vec::new();
         for d in 0..=3u32 {
@@ -682,9 +689,46 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         }
         r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion (bits[1:0]) & quartz_date (bits[4:2]) 4x5 cross-product");
     }
+    if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") {
+        let mut cross_bad = Vec::new();
+        for c in 0..=3u32 {
+            for fr in 0..=3u32 {
+                for pm in 0..=1u32 {
+                    m.call(b.sym("nv_set_peakcol"), &[c])?;
+                    m.call(b.sym("nv_set_focus_ring"), &[fr])?;
+                    m.call(b.sym("nv_set_peak_mf_only"), &[pm])?;
+                    let gc = m.call(b.sym("nv_get_peakcol"), &[])?;
+                    let gf = m.call(b.sym("nv_get_focus_ring"), &[])?;
+                    let gp = m.call(b.sym("nv_get_peak_mf_only"), &[])?;
+                    if (gc, gf, gp) != (c, fr, pm) {
+                        cross_bad.push((c, fr, pm, gc, gf, gp));
+                    }
+                }
+            }
+        }
+        r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] 4x4x2 cross-product");
+    }
+    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") {
+        let mut cross_bad = Vec::new();
+        for ps in 0..=3u32 {
+            for me in 0..=4u32 {
+                m.call(b.sym("nv_set_peaksens"), &[ps])?;
+                m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
+                let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
+                let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
+                if (gp, gm) != (ps, me) {
+                    cross_bad.push((ps, me, gp, gm));
+                }
+            }
+        }
+        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] 4x5 cross-product");
+    }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
-    let expected_uniq = addrs.len() - usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"));
-    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (diffusion+quartz_date share NV_EXTRA_FX +0x13)");
+    let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
+        + 2 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only"))
+        + usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge"));
+    let expected_uniq = addrs.len() - shared;
+    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_EXTRA_FX)");
 
     let nor = Nor::install(&mut m);
     for (name, &v) in &vals {
@@ -699,6 +743,11 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             let unpacked = match name.as_str() {
                 "diffusion" => raw & 3,
                 "quartz_date" => (raw >> 2) & 7,
+                "peakcol" => raw & 3,
+                "focus_ring" => (raw >> 2) & 3,
+                "peak_mf_only" => (raw >> 4) & 1,
+                "peaksens" => raw & 3,
+                "mf_enlarge" => (raw >> 2) & 7,
                 _ => raw,
             };
             rec.insert(name.clone(), unpacked);
@@ -4954,6 +5003,320 @@ fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Result<(), Stri
     Ok(())
 }
 
+fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let f = s.focus;
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+
+    // 1. Shoot P5 (0x11) and MENU_FOCUSING (0x12F) layout
+    let p4_ptr = m.menu_table(0x11)?;
+    let p4 = read_rows_mach(&m, p4_ptr, 16);
+    r.eq(p4.len(), 6, "Shoot P5 (0x11) retains exact 6 rows");
+    let unmapped_sentinel = m.menu_table(0x114)?;
+    r.check(
+        p4.iter().all(|row| row.sid() != 354)
+            && p4[5].extra() == (b.sym("focus_screen_open") | 1)
+            && m.ui_string(p4[5].sid(), 0)?.as_deref() == Some("Focusing")
+            && m.menu_table(p4[5].id())? == unmapped_sentinel,
+        "Shoot P5 moves AF Limit Mode out and places Focusing launcher at row 5 with unmapped sentinel table",
+    );
+    let fm_ptr = m.menu_table(stock::MENU_FOCUSING)?;
+    let fm = read_rows_mach(&m, fm_ptr, 16);
+    let fm_sids: Vec<Option<String>> = fm.iter().map(|row| m.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let fm_lens: Vec<usize> = fm
+        .iter()
+        .map(|row| {
+            let ptr = m.menu_table(row.id())?;
+            Ok(read_rows_mach(&m, ptr, 16).len())
+        })
+        .collect::<Result<_, String>>()?;
+    r.eq(
+        (fm.len(), fm[0].sid(), fm_sids[1].as_deref(), fm_sids[2].as_deref(), fm_sids[3].as_deref(), fm_lens),
+        (4, 354, Some("Focus Ring Control"), Some("Auto Magnification"), Some("Peaking Display"), vec![2, 4, 5, 2]),
+        "MENU_FOCUSING (0x12F) has 4 Sigma fp rows with option counts [2, 4, 5, 2]",
+    );
+
+    // 2. qs_sanitize_nv handles erased NOR 0xFF and out-of-range mf_enlarge (5..7)
+    let san = b.sym("qs_sanitize_nv");
+    m.w8(s.nv_peakcol, 0xFF);
+    m.w8(s.nv_peaksens, 0xFF);
+    m.call(san, &[s.nv_block])?;
+    r.eq((m.u8(s.nv_peakcol), m.u8(s.nv_peaksens)), (0, 0), "qs_sanitize_nv clears 0xFF in NV_PEAKCOL and NV_PEAKSENS");
+    m.w8(s.nv_peaksens, (6 << 2) | 2);
+    m.call(san, &[s.nv_block])?;
+    r.eq(m.u8(s.nv_peaksens), 2, "qs_sanitize_nv clears OOB mf_enlarge=6 while preserving peaksens=2");
+
+    // 3. Auto Magnification hooks (#1): gate, ev3 decoupling, 3s/5s countdown, Hold, S1 exit
+    let reset = b.sym("focus_boot_reset");
+    let gate = b.sym("focus_auto_enlarge_gate");
+    let ev3 = b.sym("focus_mf_idle_ev3_hook");
+    let tick = b.sym("focus_mf_tick_hook");
+    let set_enlarge = b.sym("nv_set_mf_enlarge");
+
+    let s1_held = Rc::new(std::cell::Cell::new(0u32));
+    let fmode = Rc::new(std::cell::Cell::new(4u32)); // 4 = pure MF, 3 = AF
+    let posts = Rc::new(RefCell::new(Vec::<(u32, u32, u32, u32)>::new()));
+    { let c = s1_held.clone(); m.stub_on(b.sym("stock_s1_half_pressed"), move |_| Some(c.get())); }
+    { let c = fmode.clone(); m.stub_on(b.sym("stock_get_focus_mode"), move |_| Some(c.get())); }
+    { let p = posts.clone(); m.stub_on(b.sym("stock_mf_spot_post"), move |cpu| { p.borrow_mut().push((cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3])); Some(0) }); }
+    m.stub_on(b.sym("stock_mf_tick_mode"), |_| Some(1));
+
+    m.call(reset, &[])?;
+    m.call(set_enlarge, &[0])?;
+    r.eq(m.call(gate, &[])?, 0, "Auto Magnification Off: ring turn does not auto-enlarge in MF");
+    s1_held.set(1);
+    r.eq(m.call(gate, &[])?, 1, "Auto Magnification Off: S1 half-press still passes stock gate");
+    s1_held.set(0);
+
+    m.call(set_enlarge, &[1])?; // 1s
+    fmode.set(3); // AF
+    r.eq(m.call(gate, &[])?, 0, "Auto Magnification 1s: does not trigger in AF");
+    fmode.set(4); // MF
+
+    // exact Sigma fp v5.0 durations: 1s (33 ticks), 2s (67 ticks), 5s (167 ticks) @ 30ms; stock 1.35s ev3 suppressed
+    for (mode, exp_ticks, lbl) in [(1u32, 33u32, "1s"), (2u32, 67u32, "2s"), (3u32, 167u32, "5s")] {
+        m.call(reset, &[])?;
+        m.call(set_enlarge, &[mode])?;
+        r.eq(m.call(gate, &[])?, 1, format!("Auto Magnification {lbl}: arms auto-enlarge in pure MF"));
+        m.w8(f.mf_spot_state, 2);
+        posts.borrow_mut().clear();
+        for t in 1..exp_ticks {
+            if t == 45 {
+                // stock 1.35s motor sleep fires ev3 at tick 45 -> suppressed while tick hook owns duration
+                m.call(ev3, &[3, 2, 0, 0])?;
+            }
+            m.call(tick, &[0])?;
+        }
+        r.eq(posts.borrow().len(), 0, format!("Auto Magnification {lbl}: still magnified at tick {}", exp_ticks - 1));
+        m.call(tick, &[0])?;
+        r.eq(posts.borrow().clone(), vec![(3, 2, 0, 0)], format!("Auto Magnification {lbl}: posts ev3 on exact tick {exp_ticks}"));
+    }
+
+    // ring re-turn resets idle counter; S1 half-press exit (state != 2) clears state cleanly; Hold never auto-exits
+    m.call(reset, &[])?;
+    m.call(set_enlarge, &[2])?; // 2s = 67 ticks
+    m.call(gate, &[])?;
+    m.w8(f.mf_spot_state, 2);
+    posts.borrow_mut().clear();
+    for _ in 0..50 { m.call(tick, &[0])?; }
+    m.call(tick, &[2])?; // ring moved -> reset idle tick counter to 0
+    for _ in 0..66 { m.call(tick, &[0])?; }
+    r.eq(posts.borrow().len(), 0, "Auto Magnification: ring movement resets 2s idle counter");
+    m.w8(f.mf_spot_state, 4); // exited via S1 half-press
+    for _ in 0..80 { m.call(tick, &[0])?; }
+    r.eq(posts.borrow().len(), 0, "Auto Magnification: exiting State 2 (S1 half-press) clears countdown without spurious ev3");
+
+    m.call(reset, &[])?;
+    m.call(set_enlarge, &[4])?; // Hold
+    m.call(gate, &[])?;
+    m.w8(f.mf_spot_state, 2);
+    posts.borrow_mut().clear();
+    m.call(ev3, &[3, 2, 0, 0])?;
+    for _ in 0..200 { m.call(tick, &[0])?; }
+    r.eq(posts.borrow().len(), 0, "Auto Magnification Hold: stays magnified across 200 idle ticks");
+
+    // State 2 OK (ev2) and S1 half-press down (ev4) exit pure-MF auto-magnification immediately, no-op in stock AF+MF
+    let exit_hook = b.sym("focus_mf_spot_exit_hook");
+    let st2_ev2_slot = b.img.u32(f.mf_spot_st2_ev2);
+    let st2_ev4_slot = b.img.u32(f.mf_spot_st2_ev4);
+    r.eq(
+        (st2_ev2_slot, st2_ev4_slot),
+        (exit_hook | 1, exit_hook | 1),
+        "MF_Spot_Task State 2 ev2 (OK) and ev4 (S1 down) slots point to focus_mf_spot_exit_hook",
+    );
+    let st2_ev3_calls = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let c = st2_ev3_calls.clone();
+        m.stub_on(f.mf_spot_st2_ev3, move |_| {
+            c.set(c.get() + 1);
+            Some(0)
+        });
+    }
+    // OK press (ev2) during active Hold auto-magnification exits via stock st2_ev3 and clears g_auto_enlarged
+    m.call(st2_ev2_slot & !1, &[])?;
+    r.eq(st2_ev3_calls.get(), 1, "Auto Magnification: OK (ev2) exits immediately via stock st2_ev3");
+    m.call(st2_ev2_slot & !1, &[])?;
+    r.eq(st2_ev3_calls.get(), 1, "Auto Magnification: OK (ev2) after exit is a no-op (g_auto_enlarged cleared)");
+
+    // S1 half-press down (ev4) during active auto-magnification exits via stock st2_ev3 and clears g_auto_enlarged
+    m.call(gate, &[])?;
+    m.w8(f.mf_spot_state, 2);
+    m.call(st2_ev4_slot & !1, &[])?;
+    r.eq(st2_ev3_calls.get(), 2, "Auto Magnification: S1 half-press down (ev4) exits immediately via stock st2_ev3");
+    m.call(st2_ev4_slot & !1, &[])?;
+    r.eq(st2_ev3_calls.get(), 2, "Auto Magnification: S1 down (ev4) after exit is a no-op (g_auto_enlarged cleared)");
+
+    // Stock AF+MF (g_auto_enlarged == 0, entered via S1 held): both ev2 and ev4 are exact no-ops
+    m.call(reset, &[])?;
+    s1_held.set(1);
+    fmode.set(3);
+    r.eq(m.call(gate, &[])?, 1, "Stock AF+MF: S1 held passes gate without setting g_auto_enlarged");
+    m.w8(f.mf_spot_state, 2);
+    m.call(st2_ev2_slot & !1, &[])?;
+    m.call(st2_ev4_slot & !1, &[])?;
+    r.eq(st2_ev3_calls.get(), 2, "Stock AF+MF: State 2 ev2 (OK) and ev4 (S1 down) are exact no-ops");
+    s1_held.set(0);
+    fmode.set(4);
+    m.call(set_enlarge, &[0])?;
+
+    // 4. Linear Focus Ring hooks (#2): Non-linear delegation, atomic SVC #7/#6 drain, pure-MF deadband bypass, clamping
+    let ring_open = b.sym("focus_ring_open_hook");
+    let ring_clr = b.sym("focus_ring_clear_hook");
+    let ring_get = b.sym("focus_ring_drain_count");
+    let deadband = b.sym("focus_deadband_gate");
+    let move_mf = b.sym("focus_move_mf_hook");
+    let set_ring = b.sym("nv_set_focus_ring");
+
+    let stock_calls = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, Vec::<i32>::new(), Vec::<(u32, u32, u32)>::new())));
+    let cur_pos = Rc::new(std::cell::Cell::new(0i32));
+    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_ring_open"), move |_| { c.borrow_mut().0 += 1; Some(0) }); }
+    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_ring_clear"), move |_| { c.borrow_mut().1 += 1; Some(0) }); }
+    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_ring_get"), move |_| { c.borrow_mut().2 += 1; Some(7) }); }
+    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_afmf_guard"), move |_| { c.borrow_mut().3 += 1; Some(1) }); }
+    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_afif_move_mf"), move |cpu| { c.borrow_mut().4.push(cpu.r[0] as i32); Some(0) }); }
+    {
+        let c = stock_calls.clone();
+        let p = cur_pos.clone();
+        m.stub_on(b.sym("stock_afif_move_relative"), move |cpu| {
+            let (dir, mag, wait) = (cpu.r[0], cpu.r[1], cpu.r[2]);
+            c.borrow_mut().5.push((dir, mag, wait));
+            let signed = if dir == 1 { mag as i32 } else { -(mag as i32) };
+            p.set(p.get() + signed);
+            Some(0)
+        });
+    }
+    { let p = cur_pos.clone(); m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(p.get() as u32)); }
+
+    // Non-linear (0): delegates 100% to stock
+    m.call(set_ring, &[0])?;
+    m.call(ring_clr, &[])?;
+    let g_stock = m.call(ring_get, &[])?;
+    let db_stock = m.call(deadband, &[])?;
+    m.call(move_mf, &[5])?;
+    r.eq(
+        (stock_calls.borrow().1, stock_calls.borrow().2, g_stock, db_stock, stock_calls.borrow().4.clone()),
+        (1, 1, 7, 1, vec![5]),
+        "Focus Ring Non-linear (0): delegates clear/get/deadband/move to stock",
+    );
+
+    // Linear Fast/Med/Fine (1..3): open zeroes stale count, clear is no-op, drain atomically swaps to 0, pure-MF bypasses deadband
+    m.call(set_ring, &[2])?; // Linear Med
+    m.w32(f.mf_ring_count, 42);
+    m.call(ring_open, &[])?;
+    r.eq((m.u32(f.mf_ring_count), stock_calls.borrow().0), (0, 1), "focus_ring_open_hook zeroes stale count before stock open");
+    m.w32(f.mf_ring_count, (-13i32) as u32);
+    let clr_before = stock_calls.borrow().1;
+    m.call(ring_clr, &[])?;
+    r.eq((stock_calls.borrow().1, m.u32(f.mf_ring_count) as i32), (clr_before, -13), "Linear focus_ring_clear_hook preserves queued ticks");
+    let drained = m.call(ring_get, &[])? as i32;
+    r.eq((drained, m.u32(f.mf_ring_count)), (-13, 0), "Linear focus_ring_drain_count atomically drains count via SVC #7/#6");
+
+    fmode.set(4); // pure MF -> deadband bypassed
+    let db_mf = m.call(deadband, &[])?;
+    fmode.set(3); // AF+MF -> stock 4-tick deadband preserved
+    let db_af = m.call(deadband, &[])?;
+    r.eq((db_mf, db_af), (0, 1), "Linear focus_deadband_gate bypasses deadband in pure MF and preserves it in AF+MF");
+
+    // Velocity independence & exact hard-stop clamping across Fast/Med/Fine
+    for (mode, k, lbl) in [(1u32, f.k_fast, "Fast"), (2u32, f.k_med, "Med"), (3u32, f.k_fine, "Fine")] {
+        m.call(set_ring, &[mode])?;
+        cur_pos.set(-200);
+        stock_calls.borrow_mut().5.clear();
+        m.call(move_mf, &[6])?; // burst of +6 ticks
+        let pos_burst = cur_pos.get();
+        cur_pos.set(-200);
+        for _ in 0..6 { m.call(move_mf, &[1])?; } // 6 single ticks
+        let pos_split = cur_pos.get();
+        r.eq((pos_burst, pos_split), (-200 + 6 * k, -200 + 6 * k), format!("Linear {lbl}: burst +6 == 6x(+1) = {:+} pulses", 6 * k));
+
+        // negative direction + hard near clamp
+        cur_pos.set(f.hard_near + 3);
+        stock_calls.borrow_mut().5.clear();
+        m.call(move_mf, &[(-10i32) as u32])?;
+        r.eq(
+            (cur_pos.get(), stock_calls.borrow().5.clone()),
+            (f.hard_near, vec![(2, 3, 1)]),
+            format!("Linear {lbl}: clamps cleanly at hard_near ({})", f.hard_near),
+        );
+        // already at hard near -> zero-pulse move skipped
+        stock_calls.borrow_mut().5.clear();
+        m.call(move_mf, &[(-10i32) as u32])?;
+        r.eq(stock_calls.borrow().5.len(), 0, format!("Linear {lbl}: skips redundant move at hard_near"));
+
+        // positive direction + hard far clamp (avoids stock ROM Focus_ClampMove bug)
+        cur_pos.set(f.hard_far - 2);
+        stock_calls.borrow_mut().5.clear();
+        m.call(move_mf, &[10])?;
+        r.eq(
+            (cur_pos.get(), stock_calls.borrow().5.clone()),
+            (f.hard_far, vec![(1, 2, 1)]),
+            format!("Linear {lbl}: clamps cleanly at hard_far ({})", f.hard_far),
+        );
+    }
+    m.call(set_ring, &[0])?;
+
+    // 5. Peaking Display MF-Only (#7): AF suppressed when MF Only, active in MF and AF+MF magnify
+    let grid_hook = b.sym("grid_draw_hook");
+    let lv_planes = b.sym("lv_planes");
+    let set_pm = b.sym("nv_set_peak_mf_only");
+    let y_plane = 0xA260_0000u32;
+    let mut y_data = vec![20u8; 640 * 424];
+    for row in 100..140usize {
+        for col in 160..320usize {
+            y_data[row * 640 + col] = if (col & 4) == 0 { 230 } else { 20 };
+        }
+    }
+    m.wr(y_plane, &y_data);
+    m.w32(lv_planes, y_plane);
+    m.w32(lv_planes + 4, y_plane);
+    m.w32(lv_planes + 8, y_plane);
+    m.w32(lv_planes + 12, 1);
+    m.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
+    m.stub_on(b.sym("stock_lv_active"), |_| Some(1));
+    m.stub_on(b.sym("stock_flush_rect"), |_| Some(0));
+    m.stub_on(b.sym("stock_grid_draw"), |_| Some(0));
+    m.call(b.sym("hud_boot_reset"), &[])?;
+    m.call(s.set_grid | 1, &[11])?; // Focus Peaking
+
+    let count_argb_nz = |m: &Machine| -> usize {
+        m.rd(stock::ARGB_FB, 640 * 424 * 2)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|&&px| px != [0, 0])
+            .count()
+    };
+
+    // Always (0) in AF -> draws peaking
+    m.call(set_pm, &[0])?;
+    fmode.set(3);
+    m.w8(s.mf_spot_active, 0);
+    m.call(grid_hook, &[0])?;
+    let nz_always_af = count_argb_nz(&m);
+    r.check(nz_always_af > 100, format!("Peaking Display Always in AF renders peaking ({nz_always_af} px)"));
+
+    // MF Only (1) in AF -> cleanly clears previous peaking to 0 px
+    m.call(set_pm, &[1])?;
+    m.call(grid_hook, &[0])?;
+    let nz_mfonly_af = count_argb_nz(&m);
+    r.eq(nz_mfonly_af, 0, "Peaking Display MF Only in AF clears and hides peaking (0 px)");
+
+    // MF Only (1) in pure MF -> renders peaking
+    fmode.set(4);
+    m.call(grid_hook, &[0])?;
+    let nz_mfonly_mf = count_argb_nz(&m);
+    r.check(nz_mfonly_mf > 100, format!("Peaking Display MF Only in pure MF renders peaking ({nz_mfonly_mf} px)"));
+
+    // MF Only (1) in AF+MF magnification (MF_SPOT_ACTIVE=1) -> renders peaking
+    fmode.set(3);
+    m.w8(s.mf_spot_active, 1);
+    m.call(grid_hook, &[0])?;
+    let nz_mfonly_afmf = count_argb_nz(&m);
+    r.check(nz_mfonly_afmf > 100, format!("Peaking Display MF Only during AF+MF magnify renders peaking ({nz_mfonly_afmf} px)"));
+    Ok(())
+}
+
 fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
@@ -4995,6 +5358,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_hud(b, r, addrs["peakcol"], addrs["peaksens"], addrs["zebralvl"])?;
     check_exp_comp(b, r)?;
     check_af_limit(b, r)?;
+    check_focusing(b, r)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;

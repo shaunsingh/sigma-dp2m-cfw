@@ -4,8 +4,9 @@ use std::fmt::Write;
 
 use dp2m_emu::stock::{
     MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META, MENU_FILL, MENU_FILM_PAGE,
-    MENU_GRAIN, MENU_HALATION, MENU_MINSHUTTER, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL,
-    MENU_PEAKSENS, MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
+    MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_MF_ENLARGE, MENU_MINSHUTTER,
+    MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY,
+    MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
 };
 
 use crate::catalog::{
@@ -27,6 +28,7 @@ const SID0: u32 = 672;
 const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
 const SID_ISO50: u32 = 53;
+const SID_AF_LIMIT: u32 = 354;
 const SID_DATE_TIME: u32 = 361;
 const SID_FILE_NUM: u32 = 392;
 const SID_GRID: u32 = 399;
@@ -484,6 +486,59 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .ok_or("missing Grid Segment Display row in Shoot P3")?;
     shoot_p3_rows.insert(grid_idx + 1, Row::page(MENU_SAVED_CROP, t_saved_crop));
     menus.push((0x10, ".data.menu", shoot_p3_rows));
+    // Focusing submenu (Screen 0x22) at bottom of Shoot P5; move AF Limit Mode into row 0
+    let shoot_p4_stock = stock_rows(s3, sm.shoot_p4, 1)?;
+    let af_limit_row = Row::stock(
+        shoot_p4_stock
+            .iter()
+            .copied()
+            .find(|w| (w[3] >> 16) == SID_AF_LIMIT)
+            .ok_or("missing AF Limit Mode row (sid 354) in Shoot P4")?,
+    );
+    let t_focusing = st.add("Focusing");
+    let t_focus_ring = st.add("Focus Ring Control");
+    let t_mf_enlarge = st.add("Auto Magnification");
+    let t_peak_mode = st.add("Peaking Display");
+    let mut shoot_p4_rows: Vec<Row> = shoot_p4_stock
+        .into_iter()
+        .filter(|w| (w[3] >> 16) != SID_AF_LIMIT)
+        .map(Row::stock)
+        .collect();
+    shoot_p4_rows.push(Row {
+        w: [0x115, 0x0100_0000, 0, t_focusing << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("focus_screen_open"),
+    });
+    menus.push((0x11, ".menu", shoot_p4_rows));
+    let focus_ring_rows: Vec<Row> = ["Non-linear", "Linear Fast", "Linear Med", "Linear Fine"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("focus_ring")), Fp::Sym(nv_set("focus_ring"))))
+        .collect();
+    menus.push((MENU_FOCUS_RING, ".menu", focus_ring_rows));
+    let mf_enlarge_rows: Vec<Row> = [SID_OFF, st.add("1s"), st.add("2s"), st.add("5s"), st.add("Hold")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("mf_enlarge")), Fp::Sym(nv_set("mf_enlarge"))))
+        .collect();
+    menus.push((MENU_MF_ENLARGE, ".menu", mf_enlarge_rows));
+    let peak_mode_rows: Vec<Row> = ["Always", "MF Only"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("peak_mf_only")), Fp::Sym(nv_set("peak_mf_only"))))
+        .collect();
+    menus.push((MENU_PEAK_MODE, ".menu", peak_mode_rows));
+    menus.push((
+        MENU_FOCUSING,
+        ".menu",
+        vec![
+            af_limit_row,
+            Row::page(MENU_FOCUS_RING, t_focus_ring),
+            Row::page(MENU_MF_ENLARGE, t_mf_enlarge),
+            Row::page(MENU_PEAK_MODE, t_peak_mode),
+        ],
+    ));
     let setup_p1_stock = stock_rows(s3, sm.setup_p1, 1)?;
     let sound_row = Row::stock(
         setup_p1_stock
@@ -596,8 +651,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_EXIF_META", MENU_EXIF_META),
         ("MENU_DIFFUSION", MENU_DIFFUSION),
         ("MENU_QUARTZ_DATE", MENU_QUARTZ_DATE),
+        ("MENU_FOCUSING", MENU_FOCUSING),
+        ("MENU_FOCUS_RING", MENU_FOCUS_RING),
+        ("MENU_MF_ENLARGE", MENU_MF_ENLARGE),
+        ("MENU_PEAK_MODE", MENU_PEAK_MODE),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
+        ("SID_FOCUSING", t_focusing),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -639,7 +699,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "exif_meta", "none"] {
+    writeln!(c, "uint32_t focus_screen_open(void);").unwrap();
+    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "exif_meta", "focus_ring", "mf_enlarge", "peak_mf_only", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -647,7 +708,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if strs.len() > (ICON_LABEL_S - ICON_LABEL_L) as usize {
         return Err(format!("{} strings overflow the label icon index (class << 10 | string index)", strs.len()));
     }
-    writeln!(c, "\nconst char *const dp2m_strings[] __attribute__((section(\".menu.str\"))) = {{").unwrap();
+    writeln!(c, "\nconst char *const dp2m_strings[] __attribute__((section(\".focus.menu.str\"))) = {{").unwrap();
     for s in strs {
         writeln!(c, "    \"{}\",", s.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
     }
@@ -792,6 +853,9 @@ fn nv_get(nv: &str) -> &'static str {
         "saved_crop" => "nv_get_saved_crop",
         "cm_effect" => "nv_get_cm_effect",
         "exif_meta" => "nv_get_exif_meta",
+        "focus_ring" => "nv_get_focus_ring",
+        "mf_enlarge" => "nv_get_mf_enlarge",
+        "peak_mf_only" => "nv_get_peak_mf_only",
         "none" => "nv_get_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -816,6 +880,9 @@ fn nv_set(nv: &str) -> &'static str {
         "saved_crop" => "nv_set_saved_crop",
         "cm_effect" => "nv_set_cm_effect",
         "exif_meta" => "nv_set_exif_meta",
+        "focus_ring" => "nv_set_focus_ring",
+        "mf_enlarge" => "nv_set_mf_enlarge",
+        "peak_mf_only" => "nv_set_peak_mf_only",
         "none" => "nv_set_none",
         other => panic!("unknown NV setting: {other}"),
     }

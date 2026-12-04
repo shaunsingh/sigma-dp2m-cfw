@@ -401,9 +401,9 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         setup_p1_ids.len() == 5
             && setup_p1_ids[3] == 0x116
             && setup_p1_rows[3].extra() == (b.sym("overlay_screen_open") | 1)
-            && setup_p1_ids[4] == stock::MENU_STEALTH_LCD
+            && setup_p1_ids[4] == stock::MENU_LCD_OFF_WAKE
             && !setup_p1_rows.iter().any(|row| row.sid() == 428),
-        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays (0x116) + Stealth LCD Off (0x139)",
+        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays (0x116) + LCD Off Wake (0x139)",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -674,7 +674,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             0xC0u8 // center_mark==3 (> 0xBF) -> entire NV_PEAKCOL reads as 0
         } else if matches!(
             name.as_str(),
-            "peaksens" | "af_priority" | "stealth_lcd"
+            "peaksens" | "af_priority" | "lcd_off_wake"
         ) {
             0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS reads as 0
         } else if matches!(name.as_str(), "zebralvl" | "zebra_col" | "outer_frame") {
@@ -733,28 +733,28 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         }
         r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] + mf_dof[5] + center_mark[7:6] 4x4x2x2x3 cross-product");
     }
-    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("stealth_lcd") {
+    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("lcd_off_wake") {
         let mut cross_bad = Vec::new();
         for ps in 0..=3u32 {
             for me in 0..=4u32 {
                 for ap in 0..=1u32 {
-                    for sl in 0..=1u32 {
+                    for lw in 0..=1u32 {
                         m.call(b.sym("nv_set_peaksens"), &[ps])?;
                         m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
                         m.call(b.sym("nv_set_af_priority"), &[ap])?;
-                        m.call(b.sym("nv_set_stealth_lcd"), &[sl])?;
+                        m.call(b.sym("nv_set_lcd_off_wake"), &[lw])?;
                         let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
                         let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
                         let ga = m.call(b.sym("nv_get_af_priority"), &[])?;
-                        let gs = m.call(b.sym("nv_get_stealth_lcd"), &[])?;
-                        if (gp, gm, ga, gs) != (ps, me, ap, sl) {
-                            cross_bad.push((ps, me, ap, sl, gp, gm, ga, gs));
+                        let gw = m.call(b.sym("nv_get_lcd_off_wake"), &[])?;
+                        if (gp, gm, ga, gw) != (ps, me, ap, lw) {
+                            cross_bad.push((ps, me, ap, lw, gp, gm, ga, gw));
                         }
                     }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] + stealth_lcd[6] 4x5x2x2 cross-product");
+        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] + lcd_off_wake[6] 4x5x2x2 cross-product");
     }
     if addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") {
         let mut cross_bad = Vec::new();
@@ -778,7 +778,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
         + 4 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark"))
-        + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("stealth_lcd"))
+        + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("lcd_off_wake"))
         + 2 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame"));
     let expected_uniq = addrs.len() - shared;
     r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_ZEBRALVL, NV_EXTRA_FX)");
@@ -804,7 +804,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 "peaksens" => raw & 3,
                 "mf_enlarge" => (raw >> 2) & 7,
                 "af_priority" => (raw >> 5) & 1,
-                "stealth_lcd" => (raw >> 6) & 1,
+                "lcd_off_wake" => (raw >> 6) & 1,
                 "zebralvl" => raw & 7,
                 "zebra_col" => (raw >> 3) & 3,
                 "outer_frame" => (raw >> 5) & 1,
@@ -5343,7 +5343,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (m.u8(s.nv_peakcol), m.u8(s.nv_peaksens), m.u8(nv_zebralvl)),
         ((2 << 6) | (1 << 4) | 3, (1 << 6) | (1 << 5) | 2, (1 << 5) | (2 << 3)),
-        "qs_sanitize_nv clears OOB mf_enlarge=6 and zebralvl=6 while preserving packed upper fields (center_mark, stealth_lcd)",
+        "qs_sanitize_nv clears OOB mf_enlarge=6 and zebralvl=6 while preserving packed upper fields (center_mark, lcd_off_wake)",
     );
     m.w8(s.nv_peakcol, 0);
     m.w8(s.nv_peaksens, 0);
@@ -5808,11 +5808,11 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         "AF-S Priority: Release allows shutter without lock; Focus gates on AF_GetResult()==1 with flags&0x20/MF/Movie bypasses",
     );
 
-    // 8. Stealth LCD Off: all 5 non-escape TEMP_MODE_WAKE_3S sites -> stealth_temp_wake_hook
-    let stealth_hook = b.sym("stealth_temp_wake_hook");
-    let set_stealth = b.sym("nv_set_stealth_lcd");
-    let all_wired = f.temp_wake_sites.iter().all(|&site| b.img.bl_target(site) == Some(stealth_hook));
-    r.check(all_wired, "all 5 non-escape TEMP_MODE_WAKE_3S call sites BL -> stealth_temp_wake_hook");
+    // 8. LCD Off Wake (t) (3s / 0s): all 5 non-escape TEMP_MODE_WAKE_3S sites -> lcd_off_wake_hook
+    let wake_hook = b.sym("lcd_off_wake_hook");
+    let set_wake = b.sym("nv_set_lcd_off_wake");
+    let all_wired = f.temp_wake_sites.iter().all(|&site| b.img.bl_target(site) == Some(wake_hook));
+    r.check(all_wired, "all 5 non-escape TEMP_MODE_WAKE_3S call sites BL -> lcd_off_wake_hook");
     // Unstubbed real-ROM stock_lv_disp_get check across disp modes 0..3 on a fresh Machine (m has stock_mf_tick_mode stubbed at the same ROM address)
     let disp_get_sym = b.sym("stock_lv_disp_get");
     {
@@ -5836,24 +5836,24 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     { let c = ui_scr.clone(); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(c.get())); }
     { let c = lv_disp.clone(); m.stub_on(disp_get_sym, move |_| Some(c.get())); }
 
-    m.call(set_stealth, &[0])?;
-    m.call(stealth_hook, &[])?;
-    let c_off = wake_calls.get();
-    m.call(set_stealth, &[1])?;
-    m.call(stealth_hook, &[])?; // On + SCREEN_LV + disp==3 -> suppressed
-    let c_suppressed = wake_calls.get();
+    m.call(set_wake, &[0])?;
+    m.call(wake_hook, &[])?; // t = 3s -> calls stock
+    let c_3s = wake_calls.get();
+    m.call(set_wake, &[1])?;
+    m.call(wake_hook, &[])?; // t = 0s + SCREEN_LV + disp==3 -> suppressed
+    let c_0s = wake_calls.get();
     lv_disp.set(0);
-    m.call(stealth_hook, &[])?; // On + SCREEN_LV + disp==0 -> calls stock
+    m.call(wake_hook, &[])?; // t = 0s + SCREEN_LV + disp==0 -> calls stock
     let c_disp0 = wake_calls.get();
     lv_disp.set(3);
     ui_scr.set(0x1B);
-    m.call(stealth_hook, &[])?; // On + Menu + disp==3 -> calls stock
+    m.call(wake_hook, &[])?; // t = 0s + Menu + disp==3 -> calls stock
     let c_menu = wake_calls.get();
-    m.call(set_stealth, &[0])?;
+    m.call(set_wake, &[0])?;
     r.eq(
-        (c_off, c_suppressed, c_disp0, c_menu),
+        (c_3s, c_0s, c_disp0, c_menu),
         (1, 1, 2, 3),
-        "Stealth LCD Off suppresses TEMP_MODE_WAKE_3S only when On && SCREEN_LV && disp==3",
+        "LCD Off Wake (t) = 0s suppresses TEMP_MODE_WAKE_3S only when SCREEN_LV && disp==3",
     );
     Ok(())
 }

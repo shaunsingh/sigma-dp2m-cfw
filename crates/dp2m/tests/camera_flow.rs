@@ -1303,14 +1303,14 @@ fn af_limit_screen_and_clamp_flow() {
     cam.press(Key::Ok);
     assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "LV Overlays row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
 
-    // MENU pops Screen 0x23 -> Menu 0x1B (Setup P1 row 3); Down -> row 4 (Stealth LCD Off) -> On (1)
+    // MENU pops Screen 0x23 -> Menu 0x1B (Setup P1 row 3); Down -> row 4 (LCD Off Wake (t)) -> 0s (1)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x23 must pop back to Menu 0x1B");
-    cam.press(Key::Down); // row 4: Stealth LCD Off
+    cam.press(Key::Down); // row 4: LCD Off Wake (t)
     cam.press(Key::Ok);
-    cam.press(Key::Down); // On (1)
+    cam.press(Key::Down); // 0s (1)
     cam.press(Key::Ok);
-    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Setup P1 row 4 (Stealth LCD Off) must set NV_PEAKSENS[6]=1");
+    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Setup P1 row 4 (LCD Off Wake (t) -> 0s) must set NV_PEAKSENS[6]=1");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);

@@ -37,24 +37,24 @@ void nv_set_mf_enlarge(uint32_t v) {
 
 uint32_t nv_get_af_priority(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 5u, 1u); }
 void nv_set_af_priority(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 5u, 1u, v); }
-MCAS_TEXT uint32_t nv_get_stealth_lcd(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 6u, 1u); }
-MCAS_TEXT void nv_set_stealth_lcd(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 6u, 1u, v); }
+MCAS_TEXT uint32_t nv_get_lcd_off_wake(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 6u, 1u); }
+MCAS_TEXT void nv_set_lcd_off_wake(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 6u, 1u, v); }
 uint32_t nv_get_zebra_col(void) { return focus_nv_get(NV_ZEBRALVL, 0x3Fu, 3u, 3u); }
 void nv_set_zebra_col(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x3Fu, 3u, 3u, v); }
 uint32_t nv_get_outer_frame(void) { return focus_nv_get(NV_ZEBRALVL, 0x3Fu, 5u, 1u); }
 void nv_set_outer_frame(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x3Fu, 5u, 1u, v); }
 
 /* suppress 3s temporary wake on S1/shutter, dial, focus ring & D-pad in DISP Mode 3 while DISP/MENU/PLAY/QS wake immediately */
-MCAS_TEXT void stealth_temp_wake_hook(void) {
-    if (nv_get_stealth_lcd() && stock_ui_screen_id() == SCREEN_LV && stock_lv_disp_get() == 3u)
+MCAS_TEXT void lcd_off_wake_hook(void) {
+    if (nv_get_lcd_off_wake() && stock_ui_screen_id() == SCREEN_LV && stock_lv_disp_get() == 3u)
         return;
     stock_temp_mode_wake_3s();
 }
-HOOK_CALL(M_TEMP_WAKE_RING_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
-HOOK_CALL(M_TEMP_WAKE_DIAL1_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
-HOOK_CALL(M_TEMP_WAKE_DIAL2_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
-HOOK_CALL(M_TEMP_WAKE_S1_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
-HOOK_CALL(M_TEMP_WAKE_KEY_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_RING_SITE, lcd_off_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_DIAL1_SITE, lcd_off_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_DIAL2_SITE, lcd_off_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_S1_SITE, lcd_off_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_KEY_SITE, lcd_off_wake_hook, M_TEMP_WAKE_OLD);
 
 /* shared submenu engine for Focusing (Screen 0x22) and LV Overlays (Screen 0x23) */
 static struct {

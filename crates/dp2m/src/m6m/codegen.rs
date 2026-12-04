@@ -7,7 +7,7 @@ use dp2m_emu::stock::{
     MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
-    MENU_SAVED_CROP, MENU_STEALTH_LCD, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_LCD_OFF_WAKE, MENU_SAVED_CROP, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -562,7 +562,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_outer_frame = st.add("Outer Frame");
     let t_zebra_col = st.add("Zebra Color");
     let t_center_mark = st.add("Center Mark");
-    let t_stealth_lcd = st.add("Stealth LCD Off");
+    let t_lcd_off_wake = st.add("LCD Off Wake (t)");
     let outer_frame_rows: Vec<Row> = ["Semi-transparent", "Black"]
         .into_iter()
         .enumerate()
@@ -581,12 +581,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("center_mark")), Fp::Sym(nv_set("center_mark"))))
         .collect();
     menus.push((MENU_CENTER_MARK, ".menu", center_mark_rows));
-    let stealth_lcd_rows: Vec<Row> = ["Off", "On"]
+    let lcd_off_wake_rows: Vec<Row> = ["3s", "0s"]
         .into_iter()
         .enumerate()
-        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("stealth_lcd")), Fp::Sym(nv_set("stealth_lcd"))))
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("lcd_off_wake")), Fp::Sym(nv_set("lcd_off_wake"))))
         .collect();
-    menus.push((MENU_STEALTH_LCD, ".menu", stealth_lcd_rows));
+    menus.push((MENU_LCD_OFF_WAKE, ".menu", lcd_off_wake_rows));
     menus.push((
         MENU_LV_OVERLAYS,
         ".menu",
@@ -618,7 +618,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         set: Fp::Null,
         extra: Fp::Sym("overlay_screen_open"),
     });
-    setup_p1_rows.push(Row::page(MENU_STEALTH_LCD, t_stealth_lcd));
+    setup_p1_rows.push(Row::page(MENU_LCD_OFF_WAKE, t_lcd_off_wake));
     menus.push((0x14, ".data.menu", setup_p1_rows));
     let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
     let fnum_idx = setup_p2_rows
@@ -723,7 +723,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_OUTER_FRAME", MENU_OUTER_FRAME),
         ("MENU_ZEBRA_COL", MENU_ZEBRA_COL),
         ("MENU_CENTER_MARK", MENU_CENTER_MARK),
-        ("MENU_STEALTH_LCD", MENU_STEALTH_LCD),
+        ("MENU_LCD_OFF_WAKE", MENU_LCD_OFF_WAKE),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -932,7 +932,7 @@ fn nv_get(nv: &str) -> &'static str {
         "outer_frame" => "nv_get_outer_frame",
         "zebra_col" => "nv_get_zebra_col",
         "center_mark" => "nv_get_center_mark",
-        "stealth_lcd" => "nv_get_stealth_lcd",
+        "lcd_off_wake" => "nv_get_lcd_off_wake",
         "none" => "nv_get_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -965,7 +965,7 @@ fn nv_set(nv: &str) -> &'static str {
         "outer_frame" => "nv_set_outer_frame",
         "zebra_col" => "nv_set_zebra_col",
         "center_mark" => "nv_set_center_mark",
-        "stealth_lcd" => "nv_set_stealth_lcd",
+        "lcd_off_wake" => "nv_set_lcd_off_wake",
         "none" => "nv_set_none",
         other => panic!("unknown NV setting: {other}"),
     }

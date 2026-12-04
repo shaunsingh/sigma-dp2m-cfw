@@ -73,6 +73,8 @@ pub const FILMS: &[Film] = films! {
     Quattro "teal-and-orange" "Teal & Orange";
     FpColor "powder-blue" "Powder Blue";
     FpColor "warm-gold" "Warm Gold";
+    FpColor "rich" "Rich";
+    FpColor "calm" "Calm";
     FpColor "709-look" "709 Look";
     Duotone "duotone" "DuoTone";
     OpticalMono "true-mono" "True Mono";
@@ -106,8 +108,6 @@ pub const FILMS: &[Film] = films! {
     BwSilver "kodak-tmax-100" "Kodak T-Max 100";
     BwSilver "rollei-retro-80s" "Rollei Retro 80S";
     SdLut "sd-custom-lut" "SD Custom LUT";
-    FpColor "rich" "Rich";
-    FpColor "calm" "Calm";
 };
 
 macro_rules! papers {
@@ -202,14 +202,7 @@ pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
         FilmKind::Negative => PACKED_NEG0 + k * 8 + paper,
         FilmKind::BwSilver => PACKED_BW0 + k * 8 + paper,
         FilmKind::SdLut => PACKED_SD0 + paper,
-        FilmKind::FpColor => match f.slug {
-            "powder-blue" => PACKED_FP0,
-            "warm-gold" => PACKED_FP0 + 1,
-            "rich" => PACKED_FP0 + 2,
-            "calm" => PACKED_FP0 + 3,
-            "709-look" => PACKED_FP0 + 4,
-            other => panic!("unexpected FpColor slug: {other}"),
-        },
+        FilmKind::FpColor => PACKED_FP0 + k,
         FilmKind::Duotone => PACKED_DUOTONE0 + paper,
     }
 }
@@ -251,10 +244,12 @@ mod tests {
         assert_eq!(film("teal-and-orange").unwrap().0, 4);
         assert_eq!(film("powder-blue").unwrap().0, 5);
         assert_eq!(film("warm-gold").unwrap().0, 6);
-        assert_eq!(film("709-look").unwrap().0, 7);
-        assert_eq!(film("duotone").unwrap().0, 8);
-        assert_eq!(film("true-mono").unwrap().0, 9);
-        assert_eq!(film("sd-custom-lut").unwrap().0, 39);
+        assert_eq!(film("rich").unwrap().0, 7);
+        assert_eq!(film("calm").unwrap().0, 8);
+        assert_eq!(film("709-look").unwrap().0, 9);
+        assert_eq!(film("duotone").unwrap().0, 10);
+        assert_eq!(film("true-mono").unwrap().0, 11);
+        assert_eq!(film("sd-custom-lut").unwrap().0, 41);
         assert_eq!(packed_mode(film("true-mono").unwrap().0, 0), PACKED_MONO0);
         assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), PACKED_REV0);
         assert_eq!(packed_mode(film("portra-160").unwrap().0, 0), PACKED_NEG0);
@@ -267,8 +262,6 @@ mod tests {
         assert_eq!(packed_flat_mode(film("kodak-trix-400").unwrap().0), Some(PACKED_BW_FLAT0));
         assert_eq!(packed_flat_mode(film("rollei-retro-80s").unwrap().0), Some(PACKED_FP0 - 1));
         assert_eq!(packed_flat_mode(film("velvia-100").unwrap().0), None);
-        assert_eq!(film("rich").unwrap().0, 40);
-        assert_eq!(film("calm").unwrap().0, 41);
         assert_eq!(packed_mode(film("powder-blue").unwrap().0, 0), PACKED_FP0);
         assert_eq!(packed_mode(film("warm-gold").unwrap().0, 0), PACKED_FP0 + 1);
         assert_eq!(packed_mode(film("rich").unwrap().0, 0), PACKED_FP0 + 2);

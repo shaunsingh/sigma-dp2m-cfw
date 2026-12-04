@@ -733,7 +733,7 @@ fn extreme_combined_fx_m5_capture_fuzz() {
     // 4. end-to-end dual-cpu camera combined-fx smoke fuzz (6 randomized full-stack m6m+m5 shots)
     let mut cam = Camera::from_package(&img.pkg).expect("boot dp2m for combined fx");
     let nv = cam.stock().nv_block;
-    let cam_cms = [14u32, 15, 23, 28, 38, 43];
+    let cam_cms = [14u32, 15, 25, 30, 40, 45];
     for i in 0..6usize {
         let mut scene = vec![0u8; LCD_W * LV_H * 4];
         let v = if i % 2 == 0 { 248u8 } else { 16u8 };
@@ -845,7 +845,7 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
     }
 
     // seed 5 distinct custom presets across C1, C2, C3, F1, F2 (distinct color mode + all 13 fx bytes including HDF/Quartz)
-    let slot_cms: [u32; 5] = [14, 23, 28, 38, 43]; // Powder Blue, Velvia 100, Portra 400, Vision3 200T, Tri-X 400
+    let slot_cms: [u32; 5] = [14, 25, 30, 40, 45]; // Powder Blue, Velvia 100, Portra 400, Vision3 200T, Tri-X 400
     let slot_fx: [[u8; 13]; 5] = [
         [2, 1, 1, 1, 1, 2, 0, 1, 1, 2, 1, 0, (1 << 2) | 1], // C1: HDF 1/8 + 'YY MM DD
         [4, 1, 2, 2, 2, 3, 1, 2, 0, 5, 2, 0, (2 << 2) | 2], // C2: HDF 1/4 + YYYY MM DD

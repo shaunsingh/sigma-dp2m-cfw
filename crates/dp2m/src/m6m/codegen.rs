@@ -1161,7 +1161,7 @@ mod tests {
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
         assert!(gen_sub.stats.contains("films=40/42 grids=11/13"), "stats={}", gen_sub.stats);
-        all_values.retain(|v| !matches!(v, 21 | 47));
+        all_values.retain(|v| !matches!(v, 23 | 49));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");
         assert!(!grids.contains(&11) && !grids.contains(&13));

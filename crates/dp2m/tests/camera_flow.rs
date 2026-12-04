@@ -64,12 +64,12 @@ fn full_dual_cpu_camera_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
-    // 5. Select a reversal film (cm = 23 -> Velvia 100) + fx=7 + fill=1 and test LV + HUD overlays
+    // 5. Select a reversal film (cm = 25 -> Velvia 100) + fx=7 + fill=1 and test LV + HUD overlays
     cam.cpu_mut().w8(0xA093_9689, 1);  // 3D spectral engine ON
     cam.cpu_mut().w8(0xA093_968D, 1);  // grain ON
     cam.cpu_mut().w8(0xA093_968E, 1);  // halation ON
     cam.cpu_mut().w8(0xA093_968A, 1);  // X3 Fill level 1
-    cam.set_color_mode(23);
+    cam.set_color_mode(25);
 
     // Exercise custom HUD overlays (7=Level, 8=XPan+Level, 11=Peaking, 13=Zebras, 14=RGB Histogram, 17=False Color, 18=A Size+Level)
     for grid in [7u32, 8, 11, 13, 14, 17, 18] {
@@ -116,7 +116,7 @@ fn full_dual_cpu_camera_flow() {
     assert!(off_argb[LCD_W * 244 * 2..].iter().all(|&b| b == 0), "lower rows 244..424 must be wiped clean on Level -> Off");
     assert_eq!((px(212, 211), px(410, 211)), (0, 0), "Electronic Level horizon bars must be wiped clean on Level -> Off");
     assert_ne!(px(292, 193), 0, "stock center AF bracket at (292, 193) must remain intact");
-    cam.set_color_mode(23);
+    cam.set_color_mode(25);
 
     // 6. full dual-CPU shutter capture (M6M ipc_pack + mn_film -> M5Slave FR80 spatial + ycc)
     let insns = cam.press(Key::Shutter);
@@ -125,7 +125,7 @@ fn full_dual_cpu_camera_flow() {
     let cap = cam.last_capture().expect("capture recorded").clone();
     assert!(cap.packed_cm >= 9, "expected packed film mode, got {}", cap.packed_cm);
     assert_eq!(cap.p1d, (1 << 5) | (7 << 2) | 1); // fill=1, fx=7, cs=1 (sRGB)
-    assert_eq!(cap.tag3d, "Film 14");
+    assert_eq!(cap.tag3d, "Film 16");
     assert_eq!(cap.tag59, "Velvia 100");
     assert!(cap.m5_insns > 500_000);
 
@@ -194,13 +194,13 @@ fn film_menu_selects_end_of_full_catalog() {
         assert!(cam.cpu().last_error.is_none(), "Color Mode scroll failed: {:?}", cam.cpu().last_error);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 50, "Calm must be selectable at the end of the full menu");
+    assert_eq!(cam.color_mode(), 50, "SD Custom LUT must be selectable at the end of the full menu");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 
-    cam.press(Key::Right); // reopen at Calm
+    cam.press(Key::Right); // reopen at SD Custom LUT
     cam.press(Key::Up);
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 49, "Rich must be selectable");
+    assert_eq!(cam.color_mode(), 49, "Rollei Retro 80S must be selectable");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 }
 
@@ -212,9 +212,9 @@ fn quick_set_wraps_to_end_of_full_catalog() {
     }
     assert_eq!(cam.screen_id(), 0x1A);
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 50, "QS must wrap from Standard to Calm");
+    assert_eq!(cam.color_mode(), 50, "QS must wrap from Standard to SD Custom LUT");
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 49, "QS must reach Rich");
+    assert_eq!(cam.color_mode(), 49, "QS must reach Rollei Retro 80S");
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
     assert_eq!(cam.color_mode(), 49);
@@ -268,16 +268,16 @@ fn menus_exposure_wb_and_native_playback_views() {
     let footer_nz = osd_tab0[444 * LCD_W..476 * LCD_W].iter().filter(|&&b| b != 0).count();
     assert!(footer_nz > 1_500, "Tab 0 bottom Cancel/Select bar missing: {footer_nz}");
 
-    // Portra 400 is row 27 from Standard (cm 28) in Shoot P2 (tab 1) row 0 = Color Mode
+    // Portra 400 is row 29 from Standard (cm 30) in Shoot P2 (tab 1) row 0 = Color Mode
     cam.press(Key::DialRight);
     cam.press(Key::Down); // focus row 0 (Color Mode)
     cam.press(Key::Right); // open Color Mode submenu
     assert!(cam.cpu().last_error.is_none(), "Color Mode popup hit step limit: {:?}", cam.cpu().last_error);
-    for _ in 0..27 {
+    for _ in 0..29 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 28, "expected Portra 400");
+    assert_eq!(cam.color_mode(), 30, "expected Portra 400");
 
     // step to Film (tab 2) and open Print Paper (row 0): paper_cls() == 1 exposes 11 choices (Auto, Flat Scan, Raw Negative, 8 stocks)
     cam.press(Key::DialRight);
@@ -388,8 +388,8 @@ fn menus_exposure_wb_and_native_playback_views() {
         "WB Shade vs Incandescent must shift Live View R-B balance: shade={shade_lv:?}, incand={incand_lv:?}"
     );
 
-    // Switch to B&W film (Kodak Tri-X 400 = cm 43) & Contrast +5, take Capture #2
-    cam.set_color_mode(43);
+    // Switch to B&W film (Kodak Tri-X 400 = cm 45) & Contrast +5, take Capture #2
+    cam.set_color_mode(45);
     cam.write_u8(0xA093_96D5, 9); // high contrast
     let bw_lv = mean_lv_rgb(cam.render_lcd());
     assert!(
@@ -644,7 +644,7 @@ fn corrupt_nvram_first_boot_fuzz() {
         cam.cpu_mut().w8(addr, 0xFF);
     }
     cam.set_grid_mode(8); // 21:9 XPan mask active, but NV_SAVED_CROP == 0xFF must sanitize to 0 (Full Frame)
-    cam.set_color_mode(24); // Portra 400 (negative)
+    cam.set_color_mode(30); // Portra 400 (negative)
     let _ = cam.render_lcd();
     assert!(cam.cpu().last_error.is_none(), "0xFF NVRAM LV render failed: {:?}", cam.cpu().last_error);
 
@@ -676,7 +676,7 @@ fn corrupt_nvram_first_boot_fuzz() {
 
     // 3. Adversarial uniform fills + 16 deterministic SplitMix64 randomized corrupt NVRAM configurations
     let mut rng = Rng(0xBAD0_FFFF_2026_0001u64);
-    let test_cms = [3u32, 19, 24, 39, 45, 48]; // Standard, Velvia 100, Portra 400, Tri-X 400, Powder Blue, DuoTone
+    let test_cms = [3u32, 25, 30, 45, 14, 19]; // Standard, Velvia 100, Portra 400, Tri-X 400, Powder Blue, DuoTone
     let mut patterns: Vec<[u8; 14]> = [0x00u8, 0x01, 0x0B, 0x7F, 0x80, 0xFE, 0xFF]
         .into_iter()
         .map(|b| [b; 14])
@@ -846,12 +846,12 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
     assert_eq!(cam.screen_id(), 0x15);
     let lv_std0 = mean_lv_rgb(cam.render_lcd());
 
-    // Vision3 200T (cm 38): switching color negative paper updates 12-sector MCAS + gamma in Live View
+    // Vision3 200T (cm 40): switching color negative paper updates 12-sector MCAS + gamma in Live View
     cam.cpu_mut().w8(NV_COLOR_PAPER, 1); // paper 0: Endura Premier
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     let lv_p0 = mean_lv_rgb(cam.render_lcd());
     cam.cpu_mut().w8(NV_COLOR_PAPER, 6); // paper 5 (Kodak 2383 with MCAS)
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     let lv_p5 = mean_lv_rgb(cam.render_lcd());
     let delta_paper = (lv_p0[0] - lv_p5[0]).abs() + (lv_p0[1] - lv_p5[1]).abs() + (lv_p0[2] - lv_p5[2]).abs();
     assert!(
@@ -859,7 +859,7 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
         "switching negative paper must change live LV preview (p0={lv_p0:?}, p5={lv_p5:?})"
     );
     cam.cpu_mut().w8(NV_COLOR_PAPER, 9); // paper off: same base curve/CMCM, MCAS disabled
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     let lv_off = mean_lv_rgb(cam.render_lcd());
     let delta_off = (lv_p5[0] - lv_off[0]).abs() + (lv_p5[1] - lv_off[1]).abs() + (lv_p5[2] - lv_off[2]).abs();
     assert!(
@@ -877,16 +877,16 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
         "returning from MCAS film to Standard must restore exact stock LV (before={lv_std0:?}, after={lv_std1:?})"
     );
 
-    // Kodak Tri-X 400 (cm 43): Neutral Glossy stays neutral grey, Gold Sepia warms LV via B2Y_SET_MONO
+    // Kodak Tri-X 400 (cm 45): Neutral Glossy stays neutral grey, Gold Sepia warms LV via B2Y_SET_MONO
     cam.cpu_mut().w8(NV_BW_PAPER, 1); // Neutral Glossy (0, 0)
-    cam.set_color_mode(43);
+    cam.set_color_mode(45);
     let lv_neutral = mean_lv_rgb(cam.render_lcd());
     assert!(
         (lv_neutral[0] - lv_neutral[2]).abs() < 2.0,
         "Neutral Glossy B&W LV must stay neutral grey (got {lv_neutral:?})"
     );
     cam.cpu_mut().w8(NV_BW_PAPER, 8); // Gold Sepia (-6, +6)
-    cam.set_color_mode(43);
+    cam.set_color_mode(45);
     let lv_sepia = mean_lv_rgb(cam.render_lcd());
     assert!(
         lv_sepia[0] > lv_sepia[2] + 8.0,
@@ -895,13 +895,13 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
 
     // Raw Negative (10) vs Flat Scan (9): Live View stays positive flat in both, while captured JPEG is inverted
     cam.cpu_mut().w8(NV_COLOR_PAPER, 9);
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     let lv_flat = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
     let cap_flat = cam.last_capture().expect("Flat Scan capture failed").clone();
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_COLOR_PAPER, 10);
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     let lv_raw = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
     let cap_raw = cam.last_capture().expect("Raw Negative capture failed").clone();
@@ -1036,7 +1036,7 @@ fn qs_live_preview_autohide_flow() {
     cam.cpu_mut().w32(0xA093_978C, 0x237); // QS1 UP = Grid
     cam.cpu_mut().w32(0xA093_9790, 0x325); // QS1 LEFT = Film Grain (capture-only, non-preview)
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Print Paper
-    cam.set_color_mode(28); // Portra 400 (paper_cls = 1)
+    cam.set_color_mode(30); // Portra 400 (paper_cls = 1)
 
     // Enter QS (reopens last bank QS2 -> cycle QS2 -> QS3 -> QS4 -> QS1 overview), press Up (keeps overview), DialRight x7 -> Grid 8 (21:9)
     cam.press(Key::Qs);
@@ -1335,9 +1335,9 @@ fn color_effect_slider_live_view_and_capture_flow() {
         left + upper_right + lower_right
     };
 
-    // Bind Color Effect (0x32B) to QS1 UP and select Vision3 200T (cm 38)
+    // Bind Color Effect (0x32B) to QS1 UP and select Vision3 200T (cm 40)
     cam.cpu_mut().w32(0xA093_978C, 0x32B);
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
 
     // 1. Capture baseline at strength 0 (exact bypass)
@@ -1458,10 +1458,10 @@ fn fp_bf_color_looks_and_duotone_flow() {
         "Warm Gold capture must be warmer than Powder Blue: wg={m_wg:?}, pb={m_pb:?}"
     );
 
-    // 3. Rich (cm = 49, packed = 222) & Calm (cm = 50, packed = 223): neutral gray balance + 3D Spectral + strength
+    // 3. Rich (cm = 16, packed = 222) & Calm (cm = 17, packed = 223): neutral gray balance + 3D Spectral + strength
     let gray_scene = vec![128u8; LCD_W * 424 * 4];
     cam.set_scene_rgba(&gray_scene, LCD_W, 424);
-    for (cm, exp_packed, exp_name) in [(49u32, 222u8, "Rich"), (50u32, 223u8, "Calm")] {
+    for (cm, exp_packed, exp_name) in [(16u32, 222u8, "Rich"), (17u32, 223u8, "Calm")] {
         cam.cpu_mut().w8(NV_ENGINE, 1);
         cam.cpu_mut().w8(NV_CM_EFFECT, 0);
         cam.set_color_mode(cm);
@@ -1486,14 +1486,14 @@ fn fp_bf_color_looks_and_duotone_flow() {
         cam.cpu_mut().w8(NV_CM_EFFECT, 0);
     }
 
-    // 4. 709 Look (cm = 16, packed = 224): preserves neutral gray balance on a neutral scene
+    // 4. 709 Look (cm = 18, packed = 224): preserves neutral gray balance on a neutral scene
     cam.cpu_mut().w8(NV_ENGINE, 0);
-    cam.set_color_mode(16);
+    cam.set_color_mode(18);
     cam.press(Key::Shutter);
     let cap_709 = cam.last_capture().expect("709 Look capture").clone();
     assert_eq!(cap_709.packed_cm, 224);
     assert_eq!(cap_709.tag59, "709 Look");
-    assert_eq!(cap_709.decoded_cm, 16);
+    assert_eq!(cap_709.decoded_cm, 18);
     let m_709 = mean_cap(&cap_709.rgba);
     assert!(
         (m_709[0] - m_709[1]).abs() <= 2.0 && (m_709[1] - m_709[2]).abs() <= 2.0,
@@ -1501,15 +1501,15 @@ fn fp_bf_color_looks_and_duotone_flow() {
     );
     cam.press(Key::Play);
 
-    // 5. DuoTone (cm = 17, packed = 225..=232): QS dial-only auto-hide + palette stepping + distinct palettes + strength
+    // 5. DuoTone (cm = 19, packed = 225..=232): QS dial-only auto-hide + palette stepping + distinct palettes + strength
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Paper / DuoTone Palette
-    cam.set_color_mode(17);
+    cam.set_color_mode(19);
     assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0); // Auto (#1 Navy/Orange)
     cam.press(Key::Shutter);
     let cap_d1 = cam.last_capture().expect("DuoTone #1 capture").clone();
     assert_eq!(cap_d1.packed_cm, 225);
     assert_eq!(cap_d1.tag59, "DuoTone");
-    assert_eq!(cap_d1.decoded_cm, 17);
+    assert_eq!(cap_d1.decoded_cm, 19);
     cam.press(Key::Play);
 
     // Open QS1 -> press RIGHT (DuoTone Palette): focuses slot (overview stays visible); DialRight x7 -> pal 7 (#8 Cyanotype) & hides
@@ -1544,12 +1544,12 @@ fn fp_bf_color_looks_and_duotone_flow() {
 
     // Color Effect -5 reduces DuoTone chroma toward neutral compared to +5
     cam.cpu_mut().w8(NV_CM_EFFECT, 10); // -5
-    cam.set_color_mode(17);
+    cam.set_color_mode(19);
     cam.press(Key::Shutter);
     let cap_d8_m5 = cam.last_capture().expect("DuoTone #8 -5 capture").clone();
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
-    cam.set_color_mode(17);
+    cam.set_color_mode(19);
     cam.press(Key::Shutter);
     let cap_d8_p5 = cam.last_capture().expect("DuoTone #8 +5 capture").clone();
     cam.press(Key::Play);
@@ -1622,9 +1622,9 @@ fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_ENGINE), 0);
 
-    // 2. Switch to Vision3 200T (cm 38) and open Shoot P2 -> Picture Settings (row 4, Screen 0x43)
+    // 2. Switch to Vision3 200T (cm 40) and open Shoot P2 -> Picture Settings (row 4, Screen 0x43)
     cam.press(Key::Menu);
-    cam.set_color_mode(38);
+    cam.set_color_mode(40);
     assert_eq!(cam.cpu().r8(NV_CM_EFFECT), 0);
 
     cam.press(Key::Menu); // re-opens at last tab (Tab 2 = Film)
@@ -1861,8 +1861,8 @@ fn cold_boot_shooting_mode_retained_magic_and_early_lv_safety() {
     let lv_std_ref = mean_lv_rgb(base.render_lcd());
     let nv_extra = base.stock().nv_block + 0x13;
 
-    // Test retained-magic shooting-mode cold boot across Warm Gold (15), Velvia 100 (23), and Kodak Tri-X 400 (43)
-    for (cm, name, expect_mcas) in [(15u32, "Warm Gold", true), (23u32, "Velvia 100", true), (43u32, "Kodak Tri-X 400", false)] {
+    // Test retained-magic shooting-mode cold boot across Warm Gold (15), Velvia 100 (25), and Kodak Tri-X 400 (45)
+    for (cm, name, expect_mcas) in [(15u32, "Warm Gold", true), (25u32, "Velvia 100", true), (45u32, "Kodak Tri-X 400", false)] {
         let mut seed = Camera::from_package(pkg).expect("seed boot");
         seed.set_color_mode(cm);
         seed.write_u8(nv_extra, (2u8 << 2) | 2u8); // HDF=Medium, Quartz Date=YYYY MM DD

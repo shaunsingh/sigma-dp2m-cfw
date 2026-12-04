@@ -204,7 +204,7 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
-#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4), [5]=af-s priority(0=rel,1=foc), [6]=lcd off wake(0=3s,1=0s) */
+#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4), [5]=af-s priority(0=rel,1=foc), [6]=lcd wake(0=3s,1=0s) */
 #define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk) */
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
@@ -364,8 +364,8 @@ uint32_t nv_get_outer_frame(void);
 uint32_t nv_get_zebra_col(void);
 uint32_t nv_get_center_mark(void);
 void nv_set_center_mark(uint32_t v);
-uint32_t nv_get_lcd_off_wake(void);
-void nv_set_lcd_off_wake(uint32_t v);
+uint32_t nv_get_lcd_wake(void);
+void nv_set_lcd_wake(uint32_t v);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

@@ -336,8 +336,8 @@ fn eval_bf_rel_srgb(
     let v_std = mat_vec(ctx.std_cc0_inv, y_lin);
     let mut s_vec = None;
     let mut g_hit = 0usize;
-    for g in 0..12 {
-        let cand = mat_vec(ctx.std_mac_inv[g], v_std);
+    for (g, &mac_inv) in ctx.std_mac_inv.iter().enumerate() {
+        let cand = mat_vec(mac_inv, v_std);
         if bf_mac_sector(cand) == g {
             s_vec = Some(cand);
             g_hit = g;

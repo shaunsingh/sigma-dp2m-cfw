@@ -47,7 +47,7 @@ pub const MENU_LV_OVERLAYS: u32 = 0x135;
 pub const MENU_OUTER_FRAME: u32 = 0x136;
 pub const MENU_ZEBRA_COL: u32 = 0x137;
 pub const MENU_CENTER_MARK: u32 = 0x138;
-pub const MENU_LCD_OFF_WAKE: u32 = 0x139;
+pub const MENU_LCD_WAKE: u32 = 0x139;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

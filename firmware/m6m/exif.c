@@ -102,14 +102,15 @@ static EXIF_NOINL void snap_lookup(const uint8_t *job, struct dev_snap *out) {
     out->extra_fx  = clamp_nv(NV_EXTRA_FX - M_NV_BLOCK, NV_EXTRA_FX_MAX);
 }
 
-// derive aspect crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3) from synced SOF0 dimensions
+// derive aspect crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3, 6=A Size) from synced SOF0 dimensions
 static EXIF_NOINL uint32_t crop_from_dims(uint32_t w, uint32_t h) {
     if (!w || !h) return 0u;
     if (w < h) { uint32_t t = w; w = h; h = t; }
     uint32_t w100 = w * 100u;
     if (w100 >= h * 210u) return 1u;
     if (w100 >= h * 165u) return 2u;
-    if (w100 >= h * 142u) return 0u;
+    if (w100 >= h * 146u) return 0u;
+    if (w100 >= h * 136u) return 6u;
     if (w100 >= h * 126u) return 5u;
     if (w100 >= h * 109u) return 4u;
     return 3u;
@@ -256,8 +257,8 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
         sb_str(&b, dp2m_strings[EXIF_STR_QDATE0 + qdate - 1u]);
     }
 
-    if (crop - 1u < 5u) {
-        static const char crop_s[] = "21:9\0" "16:9\0" "1:1\0" "7:6\0" "4:3";
+    if (crop - 1u < 6u) {
+        static const char crop_s[] = "21:9\0" "16:9\0" "1:1\0" "7:6\0" "4:3\0" "A Size";
         sb_kv_nth(&b, "", crop_s, crop - 1u);
     }
 

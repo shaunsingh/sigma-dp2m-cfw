@@ -21,7 +21,7 @@ uint32_t packed_cm(uint32_t cm) {
     return f->packed + film_paper(f);
 }
 
-// active aspect mask -> M5 crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3)
+// active aspect mask -> M5 crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3, 6=A Size)
 static uint32_t active_crop_mode(void) {
     if (REG8(NV_SAVED_CROP) != 1u) return 0u;
     switch (stock_get_grid()) {
@@ -30,6 +30,7 @@ static uint32_t active_crop_mode(void) {
     case 10u: return 3u;
     case 15u: return 4u;
     case 16u: return 5u;
+    case 18u: return 6u;
     default:  return 0u;
     }
 }
@@ -153,8 +154,8 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     uint32_t crop = active_crop_mode();
     if (!crop || !planes || w != 640u || h != 54u) return;
     if (planes[0] < SDRAM_LV_MIN + QV_Y_BYTES || planes[1] < SDRAM_LV_MIN + QV_C_BYTES || planes[2] < SDRAM_LV_MIN + QV_C_BYTES) return;
-    static const struct { uint8_t vert, size; } bars[5] = {
-        { 0, 74 }, { 0, 32 }, { 1, 108 }, { 1, 70 }, { 1, 38 },
+    static const struct { uint8_t vert, size; } bars[6] = {
+        { 0, 74 }, { 0, 32 }, { 1, 108 }, { 1, 70 }, { 1, 38 }, { 1, 20 },
     };
     uint32_t vert = bars[crop - 1u].vert, s = bars[crop - 1u].size;
     uint32_t bw   = vert ? s : 640u;
@@ -278,13 +279,15 @@ NV_SETTING(grain, NV_GRAIN, 4u, (void)0)
 NV_SETTING(halation, NV_HALATION, 4u, (void)0)
 NV_SETTING(fill, NV_FILL, 3u, (void)0)
 NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
-static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0x1Fu ? v : 0u; }
-static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x1Fu ? v : 0u; }
+static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0x3Fu ? v : 0u; }
+static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x3Fu ? v : 0u; }
+static inline uint32_t zebralvl_byte(void) { uint32_t v = REG8(NV_ZEBRALVL); return v <= 0x3Fu ? v : 0u; }
 uint32_t nv_get_peakcol(void) { return peakcol_byte() & 3u; }
 void nv_set_peakcol(uint32_t v) { REG8(NV_PEAKCOL) = (uint8_t)((peakcol_byte() & ~3u) | (v & 3u)); }
 uint32_t nv_get_peaksens(void) { return peaksens_byte() & 3u; }
 void nv_set_peaksens(uint32_t v) { REG8(NV_PEAKSENS) = (uint8_t)((peaksens_byte() & ~3u) | (v & 3u)); }
-NV_SETTING(zebralvl, NV_ZEBRALVL, 3u, (void)0)
+uint32_t nv_get_zebralvl(void) { uint32_t v = zebralvl_byte() & 7u; return v <= 4u ? v : 0u; }
+void nv_set_zebralvl(uint32_t v) { if (v > 4u) v = 0u; REG8(NV_ZEBRALVL) = (uint8_t)((zebralvl_byte() & ~7u) | v); }
 NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
 NV_SETTING(exif_meta, NV_EXIF_META, 1u, (void)0)
@@ -396,13 +399,19 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
         if (!qs_slot_valid(v)) v = def[k];
         slots[k] = v;
     }
-    if (nv_base[0x08u] > 0x1Fu)
+    if (nv_base[0x08u] > 0x3Fu)
         nv_base[0x08u] = 0u;
     uint32_t ps = nv_base[0x0Du];
-    if (ps > 0x1Fu) {
+    if (ps > 0x3Fu) {
         nv_base[0x0Du] = 0u;
     } else if (((ps >> 2) & 7u) > 4u) {
-        nv_base[0x0Du] = (uint8_t)(ps & 3u);
+        nv_base[0x0Du] = (uint8_t)(ps & 0x23u);
+    }
+    uint32_t zl = nv_base[0x0Eu];
+    if (zl > 0x3Fu) {
+        nv_base[0x0Eu] = 0u;
+    } else if ((zl & 7u) > 4u) {
+        nv_base[0x0Eu] = (uint8_t)(zl & 0x38u);
     }
     uint32_t efx = nv_base[0x13u];
     if (efx > 0x1Fu) {

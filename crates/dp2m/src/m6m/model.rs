@@ -43,6 +43,7 @@ pub struct AfLimitSpec {
 
 #[derive(Clone, Copy)]
 pub struct FocusSpec {
+    pub focal_mm: u32,
     pub hard_near: i32,
     pub hard_far: i32,
     pub k_fast: i32,
@@ -112,6 +113,7 @@ impl ModelSpec {
             writeln!(h, "#define M_AF_MFD_PULSE ({})", af.mfd_pulse).unwrap();
             writeln!(h, "#define M_AF_MFD_STR \"{}\"", af.mfd_str).unwrap();
         }
+        writeln!(h, "#define M_FOCAL_MM M_U({})", self.focus.focal_mm).unwrap();
         writeln!(h, "#define M_FOCUS_HARD_NEAR ({})", self.focus.hard_near).unwrap();
         writeln!(h, "#define M_FOCUS_HARD_FAR ({})", self.focus.hard_far).unwrap();
         writeln!(h, "#define M_FOCUS_K_FAST ({})", self.focus.k_fast).unwrap();
@@ -348,6 +350,14 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_MF_AFMF_GUARD_OLD", 0xA016_83EE),
     ("M_AFIF_MOVE_MF_HOOK", 0xA000_C3A8),
     ("M_AFIF_MOVE_MF_OLD", 0xA000_B8A2),
+    ("M_WID07_KEY_SITE", 0xA07F_AB14),
+    ("M_WID07_KEY_OLD", 0xA016_AC05),
+    ("M_WID07_CLR_SITE", 0xA07F_AB18),
+    ("M_WID07_CLR_OLD", 0xA016_D0E9),
+    ("M_WID07_DRAW_HOOK", 0xA016_D09C),
+    ("M_WID07_DRAW_OLD", 0xA016_CDFC),
+    ("M_S2_RLS_READY_HOOK", 0xA001_F6EC),
+    ("M_RLS_READY_OLD", 0xA001_F340),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -474,6 +484,15 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_afif_move_mf", 0xA000_B8A3),
     ("stock_afif_move_relative", 0xA000_B87F),
     ("stock_focus_get_pos", 0xA001_0C11),
+    ("stock_lens_dist_mm_f64", 0xA000_BA53),
+    ("stock_d2i", 0xA017_5CC0),
+    ("stock_get_lv_av", 0xA003_F23F),
+    ("stock_mf_unit_get", 0xA016_81C1),
+    ("stock_wid07_key", 0xA016_AC05),
+    ("stock_wid07_mf_bar_draw", 0xA016_CDFD),
+    ("stock_wid07_clear", 0xA016_D0E9),
+    ("stock_rls_ready", 0xA001_F341),
+    ("stock_af_get_result", 0xA000_BAD5),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -536,7 +555,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         mfd_pulse: -516,
         mfd_str: "0.20m/0.66ft",
     }),
-    focus: FocusSpec { hard_near: -649, hard_far: 133, k_fast: 8, k_med: 4, k_fine: 2 },
+    focus: FocusSpec { focal_mm: 19, hard_near: -649, hard_far: 133, k_fast: 8, k_med: 4, k_fine: 2 },
     macros: DP1M_MACROS,
     stock_syms: DP1M_STOCK_SYMS,
 };
@@ -758,6 +777,14 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_MF_AFMF_GUARD_OLD", 0xA016_81D6),
     ("M_AFIF_MOVE_MF_HOOK", 0xA000_C3BC),
     ("M_AFIF_MOVE_MF_OLD", 0xA000_B8A6),
+    ("M_WID07_KEY_SITE", 0xA07F_A3C4),
+    ("M_WID07_KEY_OLD", 0xA016_A9ED),
+    ("M_WID07_CLR_SITE", 0xA07F_A3C8),
+    ("M_WID07_CLR_OLD", 0xA016_CEC9),
+    ("M_WID07_DRAW_HOOK", 0xA016_CE7C),
+    ("M_WID07_DRAW_OLD", 0xA016_CBE4),
+    ("M_S2_RLS_READY_HOOK", 0xA001_F51C),
+    ("M_RLS_READY_OLD", 0xA001_F170),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -884,6 +911,15 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_afif_move_mf", 0xA000_B8A7),
     ("stock_afif_move_relative", 0xA000_B883),
     ("stock_focus_get_pos", 0xA001_0BD5),
+    ("stock_lens_dist_mm_f64", 0xA000_BA5F),
+    ("stock_d2i", 0xA017_5A90),
+    ("stock_get_lv_av", 0xA003_F02B),
+    ("stock_mf_unit_get", 0xA016_7FA9),
+    ("stock_wid07_key", 0xA016_A9ED),
+    ("stock_wid07_mf_bar_draw", 0xA016_CBE5),
+    ("stock_wid07_clear", 0xA016_CEC9),
+    ("stock_rls_ready", 0xA001_F171),
+    ("stock_af_get_result", 0xA000_BAE3),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -946,7 +982,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         mfd_pulse: -691,
         mfd_str: "0.28m/0.92ft",
     }),
-    focus: FocusSpec { hard_near: -781, hard_far: 90, k_fast: 10, k_med: 5, k_fine: 2 },
+    focus: FocusSpec { focal_mm: 30, hard_near: -781, hard_far: 90, k_fast: 10, k_med: 5, k_fine: 2 },
     macros: DP2M_MACROS,
     stock_syms: DP2M_STOCK_SYMS,
 };
@@ -1168,6 +1204,14 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_MF_AFMF_GUARD_OLD", 0xA016_86C4),
     ("M_AFIF_MOVE_MF_HOOK", 0xA000_C3A8),
     ("M_AFIF_MOVE_MF_OLD", 0xA000_B8B2),
+    ("M_WID07_KEY_SITE", 0xA07F_AEF4),
+    ("M_WID07_KEY_OLD", 0xA016_AF51),
+    ("M_WID07_CLR_SITE", 0xA07F_AEF8),
+    ("M_WID07_CLR_OLD", 0xA016_D42D),
+    ("M_WID07_DRAW_HOOK", 0xA016_D3E0),
+    ("M_WID07_DRAW_OLD", 0xA016_D148),
+    ("M_S2_RLS_READY_HOOK", 0xA001_F9D0),
+    ("M_RLS_READY_OLD", 0xA001_F624),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1292,6 +1336,15 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_afif_move_mf", 0xA000_B8B3),
     ("stock_afif_move_relative", 0xA000_B88F),
     ("stock_focus_get_pos", 0xA001_0C0D),
+    ("stock_lens_dist_mm_f64", 0xA000_BA4D),
+    ("stock_d2i", 0xA017_6050),
+    ("stock_get_lv_av", 0xA003_F53B),
+    ("stock_mf_unit_get", 0xA016_84AD),
+    ("stock_wid07_key", 0xA016_AF51),
+    ("stock_wid07_mf_bar_draw", 0xA016_D149),
+    ("stock_wid07_clear", 0xA016_D42D),
+    ("stock_rls_ready", 0xA001_F625),
+    ("stock_af_get_result", 0xA000_BAD9),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -1346,7 +1399,7 @@ pub static DP3M: ModelSpec = ModelSpec {
     autoiso_label: "Auto (1/80s)",
     autoiso_default_q16: 0x0006_5555,
     af_limit: None,
-    focus: FocusSpec { hard_near: -2355, hard_far: 150, k_fast: 24, k_med: 10, k_fine: 3 },
+    focus: FocusSpec { focal_mm: 50, hard_near: -2355, hard_far: 150, k_fast: 24, k_med: 10, k_fine: 3 },
     macros: DP3M_MACROS,
     stock_syms: DP3M_STOCK_SYMS,
 };

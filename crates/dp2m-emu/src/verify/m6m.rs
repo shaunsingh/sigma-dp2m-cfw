@@ -171,18 +171,21 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let ret0 = b.sym("dp2m_ret0") | 1;
     let doom_scr = b.syms.get("doom_screen").map(|s| s.va() | 1);
     let focus_scr = b.syms.get("focus_screen").map(|s| s.va() | 1);
+    let overlay_scr = b.syms.get("overlay_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
             doom_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 4 {
             focus_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 8 {
+            overlay_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom_screen / focus_screen / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.rd(s.live_vtable.0, (s.live_vtable.1 - s.live_vtable.0) as usize)
@@ -395,10 +398,11 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
     let setup_p1_ids: Vec<u32> = setup_p1_rows.iter().map(|r| r.id()).collect();
     r.check(
-        setup_p1_ids.len() == 6
-            && setup_p1_ids[3..] == [stock::MENU_ZEBRALVL, stock::MENU_PEAKSENS, stock::MENU_PEAKCOL]
+        setup_p1_ids.len() == 4
+            && setup_p1_ids[3] == 0x116
+            && setup_p1_rows[3].extra() == (b.sym("overlay_screen_open") | 1)
             && !setup_p1_rows.iter().any(|row| row.sid() == 428),
-        "Setup P1 (0x14) drops Sound Settings and ends with [Zebra Level, Peaking Level, Peaking Color]",
+        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays launcher (0x116 -> Screen 0x23)",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -657,11 +661,16 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             }
         }
         let oob = *vs.last().unwrap() + 1;
-        // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_EXTRA_FX (+0x13)
+        // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E), NV_EXTRA_FX (+0x13)
         let oob_raw = if name == "quartz_date" || name == "mf_enlarge" {
             (oob << 2) as u8
-        } else if matches!(name.as_str(), "diffusion" | "peakcol" | "peaksens" | "focus_ring" | "peak_mf_only") {
-            0x20u8 // upper reserved bit non-zero -> entire packed byte reads as 0
+        } else if name == "diffusion" {
+            0x20u8 // upper reserved bit non-zero in NV_EXTRA_FX -> reads as 0
+        } else if matches!(
+            name.as_str(),
+            "peakcol" | "peaksens" | "zebralvl" | "focus_ring" | "peak_mf_only" | "mf_dof" | "af_priority" | "zebra_col" | "outer_frame"
+        ) {
+            0x40u8 // upper reserved bits [7:6] non-zero -> entire packed byte reads as 0
         } else {
             oob as u8
         };
@@ -689,46 +698,74 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         }
         r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion (bits[1:0]) & quartz_date (bits[4:2]) 4x5 cross-product");
     }
-    if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") {
+    if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") {
         let mut cross_bad = Vec::new();
         for c in 0..=3u32 {
             for fr in 0..=3u32 {
                 for pm in 0..=1u32 {
-                    m.call(b.sym("nv_set_peakcol"), &[c])?;
-                    m.call(b.sym("nv_set_focus_ring"), &[fr])?;
-                    m.call(b.sym("nv_set_peak_mf_only"), &[pm])?;
-                    let gc = m.call(b.sym("nv_get_peakcol"), &[])?;
-                    let gf = m.call(b.sym("nv_get_focus_ring"), &[])?;
-                    let gp = m.call(b.sym("nv_get_peak_mf_only"), &[])?;
-                    if (gc, gf, gp) != (c, fr, pm) {
-                        cross_bad.push((c, fr, pm, gc, gf, gp));
+                    for md in 0..=1u32 {
+                        m.call(b.sym("nv_set_peakcol"), &[c])?;
+                        m.call(b.sym("nv_set_focus_ring"), &[fr])?;
+                        m.call(b.sym("nv_set_peak_mf_only"), &[pm])?;
+                        m.call(b.sym("nv_set_mf_dof"), &[md])?;
+                        let gc = m.call(b.sym("nv_get_peakcol"), &[])?;
+                        let gf = m.call(b.sym("nv_get_focus_ring"), &[])?;
+                        let gp = m.call(b.sym("nv_get_peak_mf_only"), &[])?;
+                        let gd = m.call(b.sym("nv_get_mf_dof"), &[])?;
+                        if (gc, gf, gp, gd) != (c, fr, pm, md) {
+                            cross_bad.push((c, fr, pm, md, gc, gf, gp, gd));
+                        }
                     }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] 4x4x2 cross-product");
+        r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] + mf_dof[5] 4x4x2x2 cross-product");
     }
-    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") {
+    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") {
         let mut cross_bad = Vec::new();
         for ps in 0..=3u32 {
             for me in 0..=4u32 {
-                m.call(b.sym("nv_set_peaksens"), &[ps])?;
-                m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
-                let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
-                let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
-                if (gp, gm) != (ps, me) {
-                    cross_bad.push((ps, me, gp, gm));
+                for ap in 0..=1u32 {
+                    m.call(b.sym("nv_set_peaksens"), &[ps])?;
+                    m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
+                    m.call(b.sym("nv_set_af_priority"), &[ap])?;
+                    let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
+                    let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
+                    let ga = m.call(b.sym("nv_get_af_priority"), &[])?;
+                    if (gp, gm, ga) != (ps, me, ap) {
+                        cross_bad.push((ps, me, ap, gp, gm, ga));
+                    }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] 4x5 cross-product");
+        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] 4x5x2 cross-product");
+    }
+    if addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") {
+        let mut cross_bad = Vec::new();
+        for zl in 0..=4u32 {
+            for zc in 0..=3u32 {
+                for of in 0..=1u32 {
+                    m.call(b.sym("nv_set_zebralvl"), &[zl])?;
+                    m.call(b.sym("nv_set_zebra_col"), &[zc])?;
+                    m.call(b.sym("nv_set_outer_frame"), &[of])?;
+                    let gl = m.call(b.sym("nv_get_zebralvl"), &[])?;
+                    let gc = m.call(b.sym("nv_get_zebra_col"), &[])?;
+                    let go = m.call(b.sym("nv_get_outer_frame"), &[])?;
+                    if (gl, gc, go) != (zl, zc, of) {
+                        cross_bad.push((zl, zc, of, gl, gc, go));
+                    }
+                }
+            }
+        }
+        r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] 5x4x2 cross-product");
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
-        + 2 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only"))
-        + usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge"));
+        + 3 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof"))
+        + 2 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority"))
+        + 2 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame"));
     let expected_uniq = addrs.len() - shared;
-    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_EXTRA_FX)");
+    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_ZEBRALVL, NV_EXTRA_FX)");
 
     let nor = Nor::install(&mut m);
     for (name, &v) in &vals {
@@ -746,8 +783,13 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 "peakcol" => raw & 3,
                 "focus_ring" => (raw >> 2) & 3,
                 "peak_mf_only" => (raw >> 4) & 1,
+                "mf_dof" => (raw >> 5) & 1,
                 "peaksens" => raw & 3,
                 "mf_enlarge" => (raw >> 2) & 7,
+                "af_priority" => (raw >> 5) & 1,
+                "zebralvl" => raw & 7,
+                "zebra_col" => (raw >> 3) & 3,
+                "outer_frame" => (raw >> 5) & 1,
                 _ => raw,
             };
             rec.insert(name.clone(), unpacked);
@@ -1236,7 +1278,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         let mut bad_crop = Vec::new();
         for sc in [0u8, 1u8] {
             m.w8(sc_addr, sc);
-            for (grid, exp_crop) in [(0u32, 0u32), (7, 0), (8, 1), (9, 2), (10, 3), (11, 0), (15, 4), (16, 5)] {
+            for (grid, exp_crop) in [(0u32, 0u32), (7, 0), (8, 1), (9, 2), (10, 3), (11, 0), (15, 4), (16, 5), (18, 6)] {
                 m.call(s.set_grid | 1, &[grid])?;
                 for cs in [1u32, 2u32] {
                     let adobe = u32::from(cs == 2);
@@ -3024,7 +3066,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         "grid 7 portrait -> landscape: horizontal wings restored & portrait wings cleared",
     );
 
-    for (mode, vert, alpha, s) in [(8u8, false, 10u16, 74usize), (9, false, 10, 31), (10, true, 10, 107), (15, true, 9, 70), (16, true, 9, 37)] {
+    for (mode, vert, alpha, s) in [(8u8, false, 10u16, 74usize), (9, false, 10, 31), (10, true, 10, 107), (15, true, 9, 70), (16, true, 9, 37), (18, true, 9, 20)] {
         draw(&mut m, mode)?;
         let ok = if vert {
             px(&m, s - 1, 10) == alpha && px(&m, s, 10) == 0xFFFC && px(&m, 640 - s - 1, 10) == 0xFFFC && px(&m, s + 4, 10) == 0
@@ -3033,12 +3075,20 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         };
         r.check(ok, format!("grid {mode} aspect mask ({} {s}px): matte, 1px white guide, clean interior", if vert { "vert" } else { "horiz" }));
     }
+    // Outer Frame = Black (1 -> 0x000F) vs Semi-transparent (0 -> k->alpha)
+    m.w8(zebralvl_addr, 1 << 5);
+    draw(&mut m, 18)?;
+    let black_ok = px(&m, 19, 10) == 0x000F && px(&m, 20, 10) == 0xFFFC && px(&m, 619, 10) == 0xFFFC && px(&m, 24, 10) == 0;
+    m.w8(zebralvl_addr, 0);
+    draw(&mut m, 18)?;
+    let semi_ok = px(&m, 19, 10) == 9;
+    r.check(black_ok && semi_ok, "Outer Frame: Black (0x000F) and Semi-transparent (0x0009) switch cleanly on aspect masks");
     // steady-state tilt tick skips static mask refill, but an ARGB_FB wipe triggers full redraw
     m.w16(stock::ARGB_FB + 2, 0x1234);
-    draw(&mut m, 16)?;
+    draw(&mut m, 18)?;
     let skipped = px(&m, 1, 0) == 0x1234;
     m.w16(stock::ARGB_FB, 0);
-    draw(&mut m, 16)?;
+    draw(&mut m, 18)?;
     let redrawn = px(&m, 0, 0) == 9 && px(&m, 1, 0) == 9;
     r.check(skipped && redrawn, "aspect mask skips refill on steady-state tilt ticks and redraws after ARGB_FB wipe");
 
@@ -3413,7 +3463,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         m.wr(yv, &frame);
         for phase in 0..8u32 {
             m.cpu.fill_bytes(stock::ARGB_FB, 0xA5, 640 * 424 * 2);
-            m.cpu.call(b.sym("draw_zebras_arm"), &[yv, phase, u32::from(thresh)], &[], STACK.1, 100_000_000)?;
+            m.cpu.call(b.sym("draw_zebras_arm"), &[yv, phase, u32::from(thresh), 0], &[], STACK.1, 100_000_000)?;
             let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
             let expected = hi_zebra_expected(&frame, phase, thresh, Some(0xA5));
             if got != expected {
@@ -3447,7 +3497,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     }
     m.wr(yv, &ab_y);
     m.cpu.fill_bytes(stock::ARGB_FB, 0xA5, 640 * 424 * 2);
-    m.cpu.call(b.sym("draw_zebras_arm"), &[yv, 5, 242], &[], STACK.1, 100_000_000)?;
+    m.cpu.call(b.sym("draw_zebras_arm"), &[yv, 5, 242, 0], &[], STACK.1, 100_000_000)?;
     let ab_got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
     let ab_exp = hi_zebra_expected(&ab_y, 5, 242, Some(0xA5));
     r.check(
@@ -3523,18 +3573,97 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             r.check(got == expected, format!("Dual Hi+Lo {name} full-frame reference, phase {phase}; first diff {diff:?}, got {:?}, expected {:?}", diff.map(|i| got[i]), diff.map(|i| expected[i])));
         }
     }
-    // The only C caller uses the compile-time ZEBRA_THRESH, so clang deliberately specializes
-    // the two-argument emitted routine. Extra r2 values are ignored, not runtime thresholds.
-    m.wr(yv, &noisy_y);
-    let expected_specialized = dual_expected(&noisy_y, 3, 242);
-    let mut specialized_ok = true;
-    for ignored in [0u32, 128, 255] {
-        m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
-        m.cpu.call(b.sym("draw_zebras_dual_arm"), &[yv, 3, ignored], &[], STACK.1, 100_000_000)?;
-        let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
-        specialized_ok &= got == expected_specialized;
+    // Verify all 4 Zebra Colors (0=Orange, 1=Red, 2=Yellow, 3=White) across single, dual, and 70% Skin band
+    {
+        let zebra_cols: [u16; 4] = [0xF40E, 0xF11E, 0xFE1E, 0xFFFE];
+        let mut col_ok = true;
+        let hi_frame = vec![250u8; 640 * 424];
+        m.wr(yv, &hi_frame);
+        for (c, &exp_px) in zebra_cols.iter().enumerate() {
+            m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
+            m.cpu.call(b.sym("draw_zebras_arm"), &[yv, 0, 242, c as u32], &[], STACK.1, 100_000_000)?;
+            col_ok &= px(&m, 0, 0) == exp_px && px(&m, 4, 0) == 0x111A;
+            m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
+            m.cpu.call(b.sym("draw_zebras_dual_arm"), &[yv, 0, c as u32], &[], STACK.1, 100_000_000)?;
+            col_ok &= px(&m, 0, 0) == exp_px && px(&m, 4, 0) == 0x111A;
+        }
+        r.check(col_ok, "Zebra Color (Orange/Red/Yellow/White) switches highlight stripe across single & dual kernels");
+
+        // 70% IRE (Skin) band zebra (lvl=4, Y in [164..195]) poisoned full-frame oracle across all 4 colors & phases
+        let band_expected = |y: &[u8], phase: u32, col: usize, poison: Option<u8>| {
+            let hi = [zebra_cols[col], zebra_cols[col], 0x111A, 0x111A];
+            let phase = phase as usize;
+            let mut out = vec![poison.unwrap_or(0); 640 * 424 * 2];
+            for sy in (0..424).step_by(2) {
+                let row = sy / 2;
+                for bx in 0..40usize {
+                    let any_hit = (0..8).any(|k| {
+                        let v = y[sy * 640 + bx * 16 + 2 * k];
+                        (164..=195).contains(&v)
+                    });
+                    if !any_hit {
+                        continue;
+                    }
+                    for k in 0..8 {
+                        let sx = bx * 16 + 2 * k;
+                        let v = y[sy * 640 + sx];
+                        let p = if (164..=195).contains(&v) {
+                            hi[(((row + phase) & 3) + ((sx / 2) & 3)) & 3]
+                        } else {
+                            0
+                        };
+                        for dy in [sy, sy + 1] {
+                            for dx in [sx, sx + 1] {
+                                let o = (dy * 640 + dx) * 2;
+                                out[o..o + 2].copy_from_slice(&p.to_be_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let mut skin_y = vec![0u8; 640 * 424];
+        for sy in 0..424usize {
+            for x in 0..640usize {
+                skin_y[sy * 640 + x] = if x & 1 == 1 {
+                    180 // unsampled odd column inside band to prove non-interference
+                } else {
+                    match (x / 16) % 6 {
+                        0 => 163, // just below band
+                        1 => 164, // exact lower edge
+                        2 => 180, // center of 70% IRE skin band
+                        3 => 195, // exact upper edge
+                        4 => 196, // just above band
+                        _ => ((x * 11 + sy * 17) & 255) as u8,
+                    }
+                };
+            }
+        }
+        m.wr(yv, &skin_y);
+        let mut band_bad = Vec::new();
+        for c in 0..4usize {
+            let phase = (c * 2 + 1) as u32;
+            m.cpu.fill_bytes(stock::ARGB_FB, 0xA5, 640 * 424 * 2);
+            m.cpu.call(b.sym("draw_zebras_band_arm"), &[yv, phase, c as u32], &[], STACK.1, 100_000_000)?;
+            let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
+            let exp = band_expected(&skin_y, phase, c, Some(0xA5));
+            if got != exp {
+                band_bad.push((c, got.iter().zip(&exp).position(|(g, e)| g != e)));
+            }
+        }
+        r.eq(band_bad, vec![], "70% IRE (Skin) band zebra (Y in [164..195]) direct poisoned oracle across all 4 colors");
+
+        // Through Grid 13 with NV_ZEBRALVL = (col << 3) | 4
+        m.call(b.sym("hud_qs_clear"), &[])?;
+        m.w8(zebralvl_addr, (2 << 3) | 4); // Yellow + 70% Skin
+        m.w32(lp + 12, 3);
+        draw(&mut m, 13)?;
+        let got_g13 = m.rd(stock::ARGB_FB, 640 * 424 * 2);
+        let exp_g13 = band_expected(&skin_y, 3, 2, None);
+        r.check(got_g13 == exp_g13, "Grid 13 dispatches 70% IRE (Skin) with packed Zebra Color (Yellow)");
+        m.w8(zebralvl_addr, 0);
     }
-    r.check(specialized_ok, "Dual Hi+Lo keeps the built ZEBRA_THRESH=242 specialization (ignored r2 = 0, 128, 255)");
 
     // Two frames contain every ordered pair in adjacent SWAR lanes (bytes 0 and 2 of each
     // sampled word): 33,920 pairs per frame, 65,536 total. This covers all carry/borrow and
@@ -3552,7 +3681,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         }
         m.wr(yv, &pair_y);
         m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
-        m.cpu.call(b.sym("draw_zebras_dual_arm"), &[yv, 3], &[], STACK.1, 100_000_000)?;
+        m.cpu.call(b.sym("draw_zebras_dual_arm"), &[yv, 3, 0], &[], STACK.1, 100_000_000)?;
         let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
         let expected = dual_expected(&pair_y, 3, 242);
         let diff = got.iter().zip(&expected).position(|(g, e)| g != e);
@@ -3584,7 +3713,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         }
         m.wr(yv, &mix_y);
         m.cpu.fill_bytes(stock::ARGB_FB, 0xA5, 640 * 424 * 2);
-        m.cpu.call(b.sym("draw_zebras_dual_arm"), &[yv, 6], &[], STACK.1, 100_000_000)?;
+        m.cpu.call(b.sym("draw_zebras_dual_arm"), &[yv, 6, 0], &[], STACK.1, 100_000_000)?;
         let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
         let mut expected = dual_expected(&mix_y, 6, 242);
         for sy in (0..424).step_by(2) {
@@ -3611,16 +3740,16 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     }
     m.w8(zebralvl_addr, 0);
 
-    // Mode 17: Foveon False Color (IRE) 6 zones + vertical IRE scale bar
+    // Mode 17: Sigma fp calibrated False Color (IRE) 6 zones + vertical IRE scale bar
     let mut fc_y = vec![80u8; 640 * 424];
     for y in 40..80usize {
         let row = y * 640;
-        fc_y[row + 20..row + 60].fill(6);    // Violet (0..5% IRE)
-        fc_y[row + 80..row + 120].fill(20);  // Blue (5..11% IRE)
-        fc_y[row + 140..row + 180].fill(116); // Green (42..48% IRE, 18% gray)
-        fc_y[row + 200..row + 240].fill(156); // Pink (56..66% IRE, skin)
-        fc_y[row + 260..row + 300].fill(232); // Yellow (88..94% IRE, Foveon knee)
-        fc_y[row + 320..row + 360].fill(250); // Red (94..100% IRE, clipped)
+        fc_y[row + 20..row + 60].fill(4);    // Violet (0..3.1% IRE, bins 0..1)
+        fc_y[row + 80..row + 120].fill(16);  // Blue (3.1..10.9% IRE, bins 2..6)
+        fc_y[row + 140..row + 180].fill(108); // Green (39.2..45.1% IRE, bins 25..28)
+        fc_y[row + 200..row + 240].fill(152); // Pink (54.9..63.9% IRE, bins 35..40)
+        fc_y[row + 260..row + 300].fill(236); // Yellow (89.4..96.9% IRE, bins 57..61)
+        fc_y[row + 320..row + 360].fill(252); // Red (97.3..100% IRE, bins 62..63)
     }
     m.wr(yv, &fc_y);
     draw(&mut m, 17)?;
@@ -3632,16 +3761,16 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     r.eq(
         fc_zones,
         [0x61FD, 0x17FB, 0x1E3C, 0xF7BC, 0xFE1C, 0xF11E, 0x0000, 0xF11F, 0x61FF],
-        "grid 17 false color: 6 IRE zones, transparent midtones & right-edge legend bar",
+        "grid 17 false color: 6 Sigma fp IRE zones, transparent midtones & right-edge legend bar",
     );
     let fc_color = |bin: u8| -> u16 {
         match bin {
-            0..=2 => 0x61FD,
-            3..=6 => 0x17FB,
-            27..=30 => 0x1E3C,
-            36..=41 => 0xF7BC,
-            56..=59 => 0xFE1C,
-            60..=63 => 0xF11E,
+            0..=1 => 0x61FD,
+            2..=6 => 0x17FB,
+            25..=28 => 0x1E3C,
+            35..=40 => 0xF7BC,
+            57..=61 => 0xFE1C,
+            62..=63 => 0xF11E,
             _ => 0,
         }
     };
@@ -5032,20 +5161,87 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         })
         .collect::<Result<_, String>>()?;
     r.eq(
-        (fm.len(), fm[0].sid(), fm_sids[1].as_deref(), fm_sids[2].as_deref(), fm_sids[3].as_deref(), fm_lens),
-        (4, 354, Some("Focus Ring Control"), Some("Auto Magnification"), Some("Peaking Display"), vec![2, 4, 5, 2]),
-        "MENU_FOCUSING (0x12F) has 4 Sigma fp rows with option counts [2, 4, 5, 2]",
+        (
+            fm.len(),
+            fm[0].sid(),
+            fm_sids[1].as_deref(),
+            fm_sids[2].as_deref(),
+            fm_sids[3].as_deref(),
+            fm_sids[4].as_deref(),
+            fm_sids[5].as_deref(),
+            fm_lens,
+        ),
+        (
+            6,
+            354,
+            Some("Focus Ring Control"),
+            Some("Auto Magnification"),
+            Some("Peaking Display"),
+            Some("MF Distance / DoF"),
+            Some("AF-S Priority"),
+            vec![2, 4, 5, 2, 2, 2],
+        ),
+        "MENU_FOCUSING (0x12F) has 6 rows with option counts [2, 4, 5, 2, 2, 2]",
     );
 
-    // 2. qs_sanitize_nv handles erased NOR 0xFF and out-of-range mf_enlarge (5..7)
+    // 1b. LV Overlays submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
+    let ov_ptr = m.menu_table(stock::MENU_LV_OVERLAYS)?;
+    let ov = read_rows_mach(&m, ov_ptr, 16);
+    let ov_sids: Vec<Option<String>> = ov.iter().map(|row| m.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let ov_lens: Vec<usize> = ov
+        .iter()
+        .map(|row| {
+            let ptr = m.menu_table(row.id())?;
+            Ok(read_rows_mach(&m, ptr, 16).len())
+        })
+        .collect::<Result<_, String>>()?;
+    r.eq(
+        (
+            ov.len(),
+            ov_sids[0].as_deref(),
+            ov_sids[1].as_deref(),
+            ov_sids[2].as_deref(),
+            ov_sids[3].as_deref(),
+            ov_sids[4].as_deref(),
+            ov_lens,
+        ),
+        (
+            5,
+            Some("Outer Frame"),
+            Some("Zebra Level"),
+            Some("Zebra Color"),
+            Some("Peaking Level"),
+            Some("Peaking Color"),
+            vec![2, 5, 4, 4, 4],
+        ),
+        "MENU_LV_OVERLAYS (0x135) has 5 rows with option counts [2, 5, 4, 4, 4]",
+    );
+
+    // 1c. OK Shortcut factory default -> Magnify (0x0006)
+    r.eq(
+        (b.stock.u16(s.nv_defaults + 0x100), b.img.u16(s.nv_defaults + 0x100)),
+        (0x0000, 0x0006),
+        "NV_DEFAULTS + 0x100 (OK Shortcut) patched from None (0) to Magnify (6)",
+    );
+
+    // 2. qs_sanitize_nv handles erased NOR 0xFF and out-of-range mf_enlarge / zebralvl
     let san = b.sym("qs_sanitize_nv");
+    let nv_zebralvl = s.nv_peaksens + 1;
     m.w8(s.nv_peakcol, 0xFF);
     m.w8(s.nv_peaksens, 0xFF);
+    m.w8(nv_zebralvl, 0xFF);
     m.call(san, &[s.nv_block])?;
-    r.eq((m.u8(s.nv_peakcol), m.u8(s.nv_peaksens)), (0, 0), "qs_sanitize_nv clears 0xFF in NV_PEAKCOL and NV_PEAKSENS");
-    m.w8(s.nv_peaksens, (6 << 2) | 2);
+    r.eq((m.u8(s.nv_peakcol), m.u8(s.nv_peaksens), m.u8(nv_zebralvl)), (0, 0, 0), "qs_sanitize_nv clears 0xFF in NV_PEAKCOL, NV_PEAKSENS, and NV_ZEBRALVL");
+    m.w8(s.nv_peaksens, (1 << 5) | (6 << 2) | 2);
+    m.w8(nv_zebralvl, (1 << 5) | (2 << 3) | 6);
     m.call(san, &[s.nv_block])?;
-    r.eq(m.u8(s.nv_peaksens), 2, "qs_sanitize_nv clears OOB mf_enlarge=6 while preserving peaksens=2");
+    r.eq(
+        (m.u8(s.nv_peaksens), m.u8(nv_zebralvl)),
+        ((1 << 5) | 2, (1 << 5) | (2 << 3)),
+        "qs_sanitize_nv clears OOB mf_enlarge=6 and zebralvl=6 while preserving packed upper fields",
+    );
+    m.w8(s.nv_peaksens, 0);
+    m.w8(nv_zebralvl, 0);
 
     // 3. Auto Magnification hooks (#1): gate, ev3 decoupling, 3s/5s countdown, Hold, S1 exit
     let reset = b.sym("focus_boot_reset");
@@ -5147,15 +5343,32 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.call(st2_ev4_slot & !1, &[])?;
     r.eq(st2_ev3_calls.get(), 2, "Auto Magnification: S1 down (ev4) after exit is a no-op (g_auto_enlarged cleared)");
 
-    // Stock AF+MF (g_auto_enlarged == 0, entered via S1 held): both ev2 and ev4 are exact no-ops
+    // AF+MF Auto-Mag parity: when Off (0), stock AF+MF leaves g_auto_enlarged == 0 (ev2/ev4 no-ops, 1.35s ev3 passes);
+    // when On (1s/2s/5s/Hold), S1-held AF+MF also arms g_auto_enlarged and honors the chosen duration
     m.call(reset, &[])?;
+    m.call(set_enlarge, &[0])?;
     s1_held.set(1);
     fmode.set(3);
-    r.eq(m.call(gate, &[])?, 1, "Stock AF+MF: S1 held passes gate without setting g_auto_enlarged");
+    r.eq(m.call(gate, &[])?, 1, "AF+MF with Auto-Mag Off: S1 held passes gate without setting g_auto_enlarged");
     m.w8(f.mf_spot_state, 2);
     m.call(st2_ev2_slot & !1, &[])?;
     m.call(st2_ev4_slot & !1, &[])?;
-    r.eq(st2_ev3_calls.get(), 2, "Stock AF+MF: State 2 ev2 (OK) and ev4 (S1 down) are exact no-ops");
+    r.eq(st2_ev3_calls.get(), 2, "AF+MF with Auto-Mag Off: State 2 ev2 (OK) and ev4 (S1 down) are exact no-ops");
+
+    m.call(reset, &[])?;
+    m.call(set_enlarge, &[2])?; // 2s = 67 ticks
+    r.eq(m.call(gate, &[])?, 1, "AF+MF with Auto-Mag 2s: S1 held arms g_auto_enlarged");
+    m.w8(f.mf_spot_state, 2);
+    posts.borrow_mut().clear();
+    for t in 1..67u32 {
+        if t == 45 {
+            m.call(ev3, &[3, 2, 0, 0])?;
+        }
+        m.call(tick, &[0])?;
+    }
+    r.eq(posts.borrow().len(), 0, "AF+MF with Auto-Mag 2s: suppresses stock 1.35s ev3 and holds to tick 66");
+    m.call(tick, &[0])?;
+    r.eq(posts.borrow().clone(), vec![(3, 2, 0, 0)], "AF+MF with Auto-Mag 2s: exits on exact tick 67");
     s1_held.set(0);
     fmode.set(4);
     m.call(set_enlarge, &[0])?;
@@ -5314,6 +5527,180 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.call(grid_hook, &[0])?;
     let nz_mfonly_afmf = count_argb_nz(&m);
     r.check(nz_mfonly_afmf > 100, format!("Peaking Display MF Only during AF+MF magnify renders peaking ({nz_mfonly_afmf} px)"));
+
+    // 6. Live Numeric MF Distance & DoF HUD (widget 0x07)
+    let key_hook = b.sym("focus_wid07_key_hook");
+    let clr_hook = b.sym("focus_wid07_clear_hook");
+    let draw_hook = b.sym("focus_wid07_draw_hook");
+    let set_dof = b.sym("nv_set_mf_dof");
+    r.eq(
+        (b.img.u32(f.wid07_key_site), b.img.u32(f.wid07_clr_site), b.img.bl_target(f.wid07_draw_hook)),
+        (key_hook | 1, clr_hook | 1, Some(draw_hook)),
+        "widget 0x07 key/clear/draw hooks wired to focus_wid07_*_hook",
+    );
+
+    // Unstubbed real-ROM stock_get_lv_av check: must read *(u32*)lv_av_ram >> 16 across 0..15
+    let lv_av_sym = b.sym("stock_get_lv_av");
+    let saved_av = m.u32(f.lv_av_ram);
+    let mut bad_av = Vec::new();
+    for av in 0..16u32 {
+        m.w32(f.lv_av_ram, av << 16);
+        let got = m.call(lv_av_sym, &[])?;
+        if got != av {
+            bad_av.push((av, got));
+        }
+    }
+    m.w32(f.lv_av_ram, saved_av);
+    r.eq(bad_av, vec![], "unstubbed real-ROM stock_get_lv_av reads *(u32*)lv_av_ram >> 16 across 0..15");
+
+    let lv_av = Rc::new(std::cell::Cell::new(0u32)); // 0 = f/2.8, 15 = f/16
+    let mf_unit = Rc::new(std::cell::Cell::new(0u32)); // 0 = m, 1 = ft
+    let dist_f64 = Rc::new(std::cell::Cell::new(1200.0f64));
+    let bar_draws = Rc::new(std::cell::Cell::new(0u32));
+    let clr_calls = Rc::new(std::cell::Cell::new(0u32));
+    let rect_clears = Rc::new(RefCell::new(Vec::<(u16, u16, u16, u16)>::new()));
+    let drawn_texts = Rc::new(RefCell::new(Vec::<String>::new()));
+
+    m.stub_on(b.sym("stock_wid07_key"), |_| Some(0x0012_3456));
+    { let c = clr_calls.clone(); m.stub_on(b.sym("stock_wid07_clear"), move |_| { c.set(c.get() + 1); Some(0) }); }
+    { let c = bar_draws.clone(); m.stub_on(b.sym("stock_wid07_mf_bar_draw"), move |_| { c.set(c.get() + 1); Some(0) }); }
+    { let c = lv_av.clone(); m.stub_on(b.sym("stock_get_lv_av"), move |_| Some(c.get())); }
+    { let c = mf_unit.clone(); m.stub_on(b.sym("stock_mf_unit_get"), move |_| Some(c.get())); }
+    {
+        let d = dist_f64.clone();
+        // Big-endian ARM AAPCS double return: r0 = high word, r1 = low word; exercises real stock_d2i via focus_dist_mm
+        m.stub_on(b.sym("stock_lens_dist_mm_f64"), move |cpu| {
+            let bits = d.get().to_bits();
+            cpu.r[0] = (bits >> 32) as u32;
+            cpu.r[1] = bits as u32;
+            Some(cpu.r[0])
+        });
+    }
+    {
+        let rc = rect_clears.clone();
+        m.stub_on(b.sym("stock_osd_rect"), move |cpu| {
+            let p = cpu.r[0];
+            let x = cpu.r16_be(p);
+            let y = cpu.r16_be(p + 2);
+            let w = cpu.r16_be(p + 4);
+            let h = cpu.r16_be(p + 6);
+            rc.borrow_mut().push((x, y, w, h));
+            Some(0)
+        });
+    }
+    {
+        let dt = drawn_texts.clone();
+        m.stub_on(b.sym("stock_text"), move |cpu| {
+            let mut s = String::new();
+            for ptr in (cpu.r[1]..).take(48) {
+                let ch = cpu.r8(ptr);
+                if ch == 0 { break; }
+                s.push(ch as char);
+            }
+            dt.borrow_mut().push(s);
+            Some(0)
+        });
+    }
+
+    // key_hook invalidates on aperture change and mf_dof toggle
+    m.call(set_dof, &[0])?;
+    lv_av.set(0);
+    let k0 = m.call(key_hook, &[])?;
+    lv_av.set(9); // f/8
+    let k_av = m.call(key_hook, &[])?;
+    m.call(set_dof, &[1])?;
+    let k_off = m.call(key_hook, &[])?;
+    r.check(k0 != k_av && k_av != k_off, "focus_wid07_key_hook invalidates cache on aperture and MF DoF toggle");
+
+    // clear_hook clears dof_rect and delegates to stock_wid07_clear
+    rect_clears.borrow_mut().clear();
+    m.call(clr_hook, &[])?;
+    r.eq(
+        (clr_calls.get(), rect_clears.borrow().clone()),
+        (1, vec![(100, 352, 440, 28)]),
+        "focus_wid07_clear_hook wipes dof_rect transparently and calls stock_wid07_clear",
+    );
+
+    // draw_hook with MF DoF Off (1): draws stock bar, wipes dof_rect, emits no text
+    drawn_texts.borrow_mut().clear();
+    m.call(draw_hook, &[])?;
+    r.eq((bar_draws.get(), drawn_texts.borrow().len()), (1, 0), "MF DoF Off: draws stock bar and emits no DoF text");
+
+    // draw_hook with MF DoF On (0): metric mid, metric INF, feet mid, aperture f/16 DoF widening
+    m.call(set_dof, &[0])?;
+    lv_av.set(0); // f/2.8
+    mf_unit.set(0); // m
+    dist_f64.set(1200.0);
+    drawn_texts.borrow_mut().clear();
+    m.call(draw_hook, &[])?;
+    let txt_m_f28 = drawn_texts.borrow().last().cloned().unwrap_or_default();
+
+    lv_av.set(15); // f/16
+    m.call(draw_hook, &[])?;
+    let txt_m_f16 = drawn_texts.borrow().last().cloned().unwrap_or_default();
+
+    lv_av.set(0);
+    dist_f64.set(150_000.0); // INF
+    m.call(draw_hook, &[])?;
+    let txt_m_inf = drawn_texts.borrow().last().cloned().unwrap_or_default();
+
+    mf_unit.set(1); // ft
+    dist_f64.set(1200.0);
+    m.call(draw_hook, &[])?;
+    let txt_ft = drawn_texts.borrow().last().cloned().unwrap_or_default();
+
+    r.check(
+        txt_m_f28.starts_with("1.20m [")
+            && txt_m_f28.ends_with(']')
+            && txt_m_f16.starts_with("1.20m [")
+            && txt_m_f16 != txt_m_f28
+            && txt_m_inf.starts_with("INF [")
+            && txt_m_inf.ends_with("-INF]")
+            && txt_ft.starts_with("3.9ft [")
+            && txt_ft.ends_with("ft]"),
+        format!("MF Distance/DoF HUD formats m/f2.8={txt_m_f28:?} m/f16={txt_m_f16:?} inf={txt_m_inf:?} ft={txt_ft:?}"),
+    );
+
+    // 7. AF-S Priority (Release vs Focus)
+    let rls_hook = b.sym("focus_rls_ready_hook");
+    let set_afp = b.sym("nv_set_af_priority");
+    r.eq(
+        b.img.bl_target(f.s2_rls_hook),
+        Some(rls_hook),
+        "S2 release-ready call site BL -> focus_rls_ready_hook",
+    );
+    let stock_rls = Rc::new(std::cell::Cell::new(1u32));
+    let af_res = Rc::new(std::cell::Cell::new(0u32));
+    let expo_m = Rc::new(std::cell::Cell::new(3u32)); // P mode
+    { let c = stock_rls.clone(); m.stub_on(b.sym("stock_rls_ready"), move |_| Some(c.get())); }
+    { let c = af_res.clone(); m.stub_on(b.sym("stock_af_get_result"), move |_| Some(c.get())); }
+    { let c = expo_m.clone(); m.stub_on(b.sym("stock_get_expo_mode"), move |_| Some(c.get())); }
+
+    fmode.set(3); // AF-S
+    m.call(set_afp, &[0])?; // Release priority (default)
+    af_res.set(0);
+    let r_rel_nolock = m.call(rls_hook, &[0])?;
+    m.call(set_afp, &[1])?; // Focus priority
+    let r_foc_nolock = m.call(rls_hook, &[0])?;
+    af_res.set(1); // AF locked
+    let r_foc_locked = m.call(rls_hook, &[0])?;
+    af_res.set(0);
+    let r_foc_flags20 = m.call(rls_hook, &[0x20])?; // bypass on flags & 0x20
+    fmode.set(4); // MF bypass
+    let r_foc_mf = m.call(rls_hook, &[0])?;
+    fmode.set(3);
+    expo_m.set(8); // Movie bypass
+    let r_foc_mov = m.call(rls_hook, &[0])?;
+    expo_m.set(3);
+    stock_rls.set(0); // stock not ready -> always 0
+    af_res.set(1);
+    let r_not_ready = m.call(rls_hook, &[0])?;
+    m.call(set_afp, &[0])?;
+    r.eq(
+        (r_rel_nolock, r_foc_nolock, r_foc_locked, r_foc_flags20, r_foc_mf, r_foc_mov, r_not_ready),
+        (1, 0, 1, 1, 1, 1, 0),
+        "AF-S Priority: Release allows shutter without lock; Focus gates on AF_GetResult()==1 with flags&0x20/MF/Movie bypasses",
+    );
     Ok(())
 }
 

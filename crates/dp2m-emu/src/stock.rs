@@ -41,6 +41,11 @@ pub const MENU_FOCUSING: u32 = 0x12F;
 pub const MENU_FOCUS_RING: u32 = 0x130;
 pub const MENU_MF_ENLARGE: u32 = 0x131;
 pub const MENU_PEAK_MODE: u32 = 0x132;
+pub const MENU_MF_DOF: u32 = 0x133;
+pub const MENU_AF_PRIORITY: u32 = 0x134;
+pub const MENU_LV_OVERLAYS: u32 = 0x135;
+pub const MENU_OUTER_FRAME: u32 = 0x136;
+pub const MENU_ZEBRA_COL: u32 = 0x137;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -63,6 +68,12 @@ pub struct FocusMap {
     pub mf_spot_st2_ev4: u32,
     pub mf_spot_st2_ev3: u32,
     pub mf_ring_count: u32,
+    pub wid07_key_site: u32,
+    pub wid07_clr_site: u32,
+    pub wid07_draw_hook: u32,
+    pub lv_av_ram: u32,
+    pub s2_rls_hook: u32,
+    pub focal_mm: u32,
     pub hard_near: i32,
     pub hard_far: i32,
     pub k_fast: i32,
@@ -1044,6 +1055,12 @@ pub static DP1M: StockMap = StockMap {
         mf_spot_st2_ev4: 0xA07A_FB9C,
         mf_spot_st2_ev3: 0xA002_0464,
         mf_ring_count: 0xA07A_FA3C,
+        wid07_key_site: 0xA07F_AB14,
+        wid07_clr_site: 0xA07F_AB18,
+        wid07_draw_hook: 0xA016_D09C,
+        lv_av_ram: 0xA07D_DE30,
+        s2_rls_hook: 0xA001_F6EC,
+        focal_mm: 19,
         hard_near: -649,
         hard_far: 133,
         k_fast: 8,
@@ -1468,6 +1485,12 @@ pub static DP2M: StockMap = StockMap {
         mf_spot_st2_ev4: 0xA07A_F44C,
         mf_spot_st2_ev3: 0xA002_023C,
         mf_ring_count: 0xA07A_F2F4,
+        wid07_key_site: 0xA07F_A3C4,
+        wid07_clr_site: 0xA07F_A3C8,
+        wid07_draw_hook: 0xA016_CE7C,
+        lv_av_ram: 0xA07D_D6E0,
+        s2_rls_hook: 0xA001_F51C,
+        focal_mm: 30,
         hard_near: -781,
         hard_far: 90,
         k_fast: 10,
@@ -1883,6 +1906,12 @@ pub static DP3M: StockMap = StockMap {
         mf_spot_st2_ev4: 0xA07A_FF7C,
         mf_spot_st2_ev3: 0xA002_0748,
         mf_ring_count: 0xA07A_FE1C,
+        wid07_key_site: 0xA07F_AEF4,
+        wid07_clr_site: 0xA07F_AEF8,
+        wid07_draw_hook: 0xA016_D3E0,
+        lv_av_ram: 0xA07D_E210,
+        s2_rls_hook: 0xA001_F9D0,
+        focal_mm: 50,
         hard_near: -2355,
         hard_far: 150,
         k_fast: 24,

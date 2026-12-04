@@ -464,6 +464,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         (215, 7, 0, 2, 3, 0x80, 3, 3),
         (198, 6, 3, 2, 4, 0, 1, 0),
         (3, 0, 0, 1, 5, 0, 2, 2),
+        (3, 0, 0, 1, 6, 0, 1, 1),
     ] {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -542,10 +543,10 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    // hw jpeg jcfg crop hook across all 4 sizes x modes 0..=5 + unknown size passthrough
+    // hw jpeg jcfg crop hook across all 4 sizes x modes 0..=7 (0 & 7 passthrough) + unknown size passthrough
     for &(orig_w, orig_h) in CROP_SIZES.iter().chain(&[(4704u16, 1488u16)]) {
         let is_known = CROP_SIZES.contains(&(orig_w, orig_h));
-        for crop_v in 0..=6u32 {
+        for crop_v in 0..=7u32 {
             let mut e = Emulator::new(s2, DELTA);
             e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
             let jcfg_va = 0x8008_2000;
@@ -592,8 +593,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    // 640x480 preview matte hook across crop_mode 0..=5
-    for crop_v in 0..=5u32 {
+    // 640x480 preview matte hook across crop_mode 0..=7 (0 & 7 passthrough)
+    for crop_v in 0..=7u32 {
         let mut e = Emulator::new(s2, DELTA);
         let planes_va = 0x8008_2200;
         let (py, pcb, pcr) = (0x80FB_0000u32, 0x80FF_B000u32, 0x8102_0800u32);
@@ -623,17 +624,18 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         });
         e.run(VA_CROP_PREV_HOOK, 2000)?;
         let got = rects.borrow();
-        let exp_count = if crop_v == 0 { 0 } else { 6 };
+        let exp_count = if (1..=6).contains(&crop_v) { 6 } else { 0 };
         if !stock_hit.get() || e.r[15] != 0x8008_0400 || got.len() != exp_count {
             return Err(format!("crop_prev hook failed for crop={} (rects={})", crop_v, got.len()));
         }
-        if crop_v != 0 {
+        if (1..=6).contains(&crop_v) {
             let (rw, rh, off) = match crop_v {
                 1 => (640, 106, 374 * 640),
                 2 => (640, 64, 416 * 640),
                 3 => (114, 480, 526),
                 4 => (76, 480, 564),
                 5 => (40, 480, 600),
+                6 => (26, 480, 614),
                 _ => unreachable!(),
             };
             let exp = vec![
@@ -736,8 +738,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    // cropped spatial ROI across crop_mode 1..=5 at 4704x3136 (skips discarded bars + isotropic pyramid)
-    for crop_v in 1..=5u32 {
+    // cropped spatial ROI across crop_mode 1..=6 at 4704x3136 (skips discarded bars + isotropic pyramid)
+    for crop_v in 1..=6u32 {
         let shot = run_driver(s2, cm_c, (crop_v << 8) | (1 << 5) | (7 << 2) | 1, &big, None, false)?;
         let c = shot.call.ok_or("cropped 4704x3136: no ycc pass")?;
         let [cx, cy, cw, ch] = crop_rect(FULL_W as u16, FULL_H as u16, crop_v).unwrap();

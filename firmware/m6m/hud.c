@@ -1,4 +1,4 @@
-// LV HUD for grid modes 7..17: level, aspect masks, focus peaking, zebras, RGB histogram, false color (IRE)
+// LV HUD for grid modes 7..18: level, aspect masks, focus peaking, zebras, RGB histogram, false color (IRE)
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -10,7 +10,7 @@
 #define GRID_ZEBRA       13u
 #define GRID_HIST        14u
 #define GRID_FALSE_COLOR 17u
-#define GRID_LAST        17u
+#define GRID_LAST        18u
 
 #define RGBA4(r, g, b, a) ((uint16_t)(((r) << 12) | ((g) << 8) | ((b) << 4) | (a)))
 #define MCAS_TEXT   __attribute__((section(".lv_mcas")))
@@ -24,8 +24,9 @@ uint32_t *hist_fill_col_arm(uint32_t *col, uint32_t n, uint32_t px);
 void hud_hist_accum(uint32_t *hist_buf, const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr);
 void peaking_pair_slow(const uint8_t *r0, uint32_t *o0a, uint32_t on, uint32_t thresh);
 uint32_t peaking_scan_row_arm(const uint32_t *r0, uint32_t *f0a, const uint32_t *state);
-uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh);
-uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase);
+uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint32_t col);
+uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
+uint32_t draw_zebras_band_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
 uint32_t draw_false_color_arm(const uint8_t *Y);
 
 static int is_frame_grid(uint32_t m) {
@@ -348,7 +349,7 @@ static LV_TEXT HUD_CTRL void draw_histogram(void) {
 }
 
 static const struct mask { uint8_t grid, vertical, alpha, size; } masks[] = {
-    { 8, 0, 10, 74 }, { 9, 0, 10, 31 }, { 10, 1, 10, 107 }, { 15, 1, 9, 70 }, { 16, 1, 9, 37 },
+    { 8, 0, 10, 74 }, { 9, 0, 10, 31 }, { 10, 1, 10, 107 }, { 15, 1, 9, 70 }, { 16, 1, 9, 37 }, { 18, 1, 9, 20 },
 };
 
 static HUD_CTRL uint32_t draw_mask(uint32_t m, uint32_t force) {
@@ -356,7 +357,7 @@ static HUD_CTRL uint32_t draw_mask(uint32_t m, uint32_t force) {
         const struct mask *k = &masks[i];
         if (k->grid != m) continue;
         uint32_t s = k->size;
-        uint16_t bg = k->alpha, line = RGBA4(15, 15, 15, 12);
+        uint16_t bg = nv_get_outer_frame() ? 0x000Fu : k->alpha, line = RGBA4(15, 15, 15, 12);
         uint32_t lidx = k->vertical ? s : s * FB_W;
         /* mask never overlaps the center level clear box; skip 190 KB refill on tilt jitter when intact */
         if (!force && ARGB_FB[0] == bg && ARGB_FB[FB_W * LV_H - 1u] == bg && ARGB_FB[lidx] == line)
@@ -420,42 +421,46 @@ static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
         return 0u;
     static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E }; /* red, yellow, white, black */
     uint32_t pcol_raw = REG8(NV_PEAKCOL);
-    uint32_t pcol = pcol_raw <= 0x1Fu ? (pcol_raw & 3u) : 0u;
+    uint32_t pcol = pcol_raw <= 0x3Fu ? (pcol_raw & 3u) : 0u;
     uint32_t on = color[pcol];
     uint32_t sens_raw = REG8(NV_PEAKSENS);
-    uint32_t sens = sens_raw <= 0x1Fu ? (sens_raw & 3u) : 0u;
+    uint32_t sens = sens_raw <= 0x3Fu ? (sens_raw & 3u) : 0u;
     if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* auto: high in 4x/8x MF magnify, med at 1x */
     uint32_t thresh = sens == 1u ? 24u : sens == 2u ? 72u : PEAKING_THRESH;
     return draw_peaking_arm(Y, on | on << 16, thresh);
 }
 
 static MCAS_TEXT HUD_CTRL uint32_t draw_zebras(const uint8_t *Y) {
-    uint32_t lvl = REG8(NV_ZEBRALVL);
-    if (lvl > 3u) lvl = 0u;
+    uint32_t raw = REG8(NV_ZEBRALVL);
+    if (raw > 0x3Fu) raw = 0u;
+    uint32_t lvl = raw & 7u;
+    if (lvl > 4u) lvl = 0u;
+    uint32_t col = (raw >> 3) & 3u;
     uint32_t phase = lv_planes.fcnt & 7u;
-    if (lvl == 3u) return draw_zebras_dual_arm(Y, phase);
+    if (lvl == 4u) return draw_zebras_band_arm(Y, phase, col);
+    if (lvl == 3u) return draw_zebras_dual_arm(Y, phase, col);
     uint32_t thresh = lvl == 1u ? 230u : lvl == 2u ? 252u : ZEBRA_THRESH;
-    return draw_zebras_arm(Y, phase, thresh);
+    return draw_zebras_arm(Y, phase, thresh, col);
 }
 
-/* 6 Foveon-calibrated IRE exposure zones (pre-doubled RGBA4444 pairs in .lv.fc, 256 B):
- *   0..2   (0..5% IRE)   Violet 0x61FD (crushed shadow / Foveon noise floor)
- *   3..6   (5..11% IRE)  Blue   0x17FB (deep shadow detail)
- *   27..30 (42..48% IRE) Green  0x1E3C (18% middle gray / Zone V)
- *   36..41 (56..66% IRE) Pink   0xF7BC (skin tone / Zone VI)
- *   56..59 (88..94% IRE) Yellow 0xFE1C (Foveon +0.3 EV highlight knee)
- *   60..63 (94..100%)    Red    0xF11E (clipped highlight)
+/* 6 Sigma fp calibrated IRE zones (pre-doubled RGBA4444 pairs in .lv.fc, 256 B):
+ *   0..1   (0..3.1%)    Violet 0x61FD (crushed shadow)
+ *   2..6   (3.1..10.9%) Blue   0x17FB (deep shadow detail)
+ *   25..28 (39.2..45.1%) Green 0x1E3C (18% middle gray)
+ *   35..40 (54.9..63.9%) Pink  0xF7BC (+1 stop / skin tone)
+ *   57..61 (89.4..96.9%) Yellow 0xFE1C (highlight knee)
+ *   62..63 (97.3..100%)  Red   0xF11E (clipped highlight)
  */
 __attribute__((section(".lv.fc")))
 const uint32_t fc_lut32[64] = {
-    0x61FD61FDu, 0x61FD61FDu, 0x61FD61FDu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0u,
+    0x61FD61FDu, 0x61FD61FDu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0u,
     0u,          0u,          0u,          0u,          0u,          0u,          0u,          0u,
     0u,          0u,          0u,          0u,          0u,          0u,          0u,          0u,
-    0u,          0u,          0u,          0x1E3C1E3Cu, 0x1E3C1E3Cu, 0x1E3C1E3Cu, 0x1E3C1E3Cu, 0u,
-    0u,          0u,          0u,          0u,          0xF7BCF7BCu, 0xF7BCF7BCu, 0xF7BCF7BCu, 0xF7BCF7BCu,
-    0xF7BCF7BCu, 0xF7BCF7BCu, 0u,          0u,          0u,          0u,          0u,          0u,
+    0u,          0x1E3C1E3Cu, 0x1E3C1E3Cu, 0x1E3C1E3Cu, 0x1E3C1E3Cu, 0u,          0u,          0u,
+    0u,          0u,          0u,          0xF7BCF7BCu, 0xF7BCF7BCu, 0xF7BCF7BCu, 0xF7BCF7BCu, 0xF7BCF7BCu,
+    0xF7BCF7BCu, 0u,          0u,          0u,          0u,          0u,          0u,          0u,
     0u,          0u,          0u,          0u,          0u,          0u,          0u,          0u,
-    0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xF11EF11Eu, 0xF11EF11Eu, 0xF11EF11Eu, 0xF11EF11Eu,
+    0u,          0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xF11EF11Eu, 0xF11EF11Eu,
 };
 
 __attribute__((noinline, minsize, section(".lv_text.fc_ui")))

@@ -140,6 +140,14 @@ uint32_t stock_mf_afmf_guard(void);
 void stock_afif_move_mf(int32_t delta);
 uint32_t stock_afif_move_relative(uint32_t dir, uint32_t pulses, uint32_t wait);
 int32_t stock_focus_get_pos(void);
+int32_t focus_dist_mm(void);
+uint32_t stock_get_lv_av(void);
+uint32_t stock_mf_unit_get(void);
+uint32_t stock_wid07_key(void);
+void stock_wid07_mf_bar_draw(void);
+void stock_wid07_clear(void);
+uint32_t stock_rls_ready(uint32_t flags);
+uint32_t stock_af_get_result(void);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -188,13 +196,13 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
 #define NV_MINSHUTTER  (M_NV_BLOCK + 0x07u) /* 0..6 */
-#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* [1:0]=color(0..3), [3:2]=focus ring(0..3), [4]=peak mf-only(0..1) */
+#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* [1:0]=color(0..3), [3:2]=focus ring(0..3), [4]=peak mf-only, [5]=mf dof off */
 #define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
-#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4) */
-#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* 0 = 95% (ZEBRA_THRESH, def 242), 1 = 90% Safe (230), 2 = 100% Clip (252), 3 = Dual (Hi + Lo<=12) */
+#define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4), [5]=af-s priority(0=rel,1=foc) */
+#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk) */
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
@@ -223,7 +231,8 @@ static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
 #define SCREEN_LV       0x15u
 #define SCREEN_QS       0x1Au
 #define SCREEN_DOOM     0x21u
-#define SCREEN_FOCUSING 0x22u
+#define SCREEN_FOCUSING    0x22u
+#define SCREEN_LV_OVERLAYS 0x23u
 #define FILM_MODE0      9u
 
 struct menu_row {
@@ -348,6 +357,8 @@ void hud_qs_preview(void);
 void hud_qs_clear(void);
 void focus_boot_reset(void);
 uint32_t nv_get_peak_mf_only(void);
+uint32_t nv_get_outer_frame(void);
+uint32_t nv_get_zebra_col(void);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

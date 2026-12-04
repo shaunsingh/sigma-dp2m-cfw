@@ -29,11 +29,13 @@ SECTIONS {
     */focus.o(.text .text.*)
     */focus.o(.rodata .rodata.* .data .data.*)
     *(.focus.text .focus.text.*)
+    *(.focus.rodata .focus.rodata.*)
     *(.focus.menu .focus.menu.*)
   } > FOCUS
 
   .text : {
     KEEP(*(.text.dp2m_ret0))
+    *(.code_text .code_text.*)
     *(.text .text.*)
   } > CODE
 

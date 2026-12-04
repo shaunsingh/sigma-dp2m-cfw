@@ -66,7 +66,7 @@ fn built_dp2m() -> &'static BuiltImage {
     })
 }
 
-/// crop rect [x, y, w, h] matching firmware/m5/hook_crop.fr80 for mode 0..=5
+/// crop rect [x, y, w, h] matching firmware/m5/hook_crop.fr80 for mode 0..=6
 const fn expected_crop_rect(w: u16, h: u16, mode: u32) -> [u32; 4] {
     let (num, den): (u32, u32) = match mode {
         1 => (21, 9),
@@ -74,6 +74,7 @@ const fn expected_crop_rect(w: u16, h: u16, mode: u32) -> [u32; 4] {
         3 => (1, 1),
         4 => (7, 6),
         5 => (4, 3),
+        6 => (99, 70),
         _ => return [0, 0, w as u32, h as u32],
     };
     let (wu, hu) = (w as u32, h as u32);
@@ -293,14 +294,15 @@ fn quartz_date_4x6_crop_matrix_and_boundary_dates() {
     cam.set_scene_rgba(&dark_rgba, LCD_W, LV_H);
     cam.cpu_mut().w8(nv_saved_crop, 1);
 
-    // all 6 aspect crops: (crop_mode, grid_mode, expected_full_w, expected_full_h)
-    let crops: [(u32, u32, u16, u16); 6] = [
+    // all 7 aspect crops: (crop_mode, grid_mode, expected_full_w, expected_full_h)
+    let crops: [(u32, u32, u16, u16); 7] = [
         (0, 0, 4704, 3136),  // 3:2 full frame
         (1, 8, 4704, 2016),  // 21:9 xpan
         (2, 9, 4704, 2640),  // 16:9
         (3, 10, 3136, 3136), // 1:1
         (4, 15, 3648, 3136), // 7:6
         (5, 16, 4192, 3136), // 4:3
+        (6, 18, 4416, 3136), // A Size (sqrt(2):1)
     ];
     let boundary_dates: [(u16, u8, u8); 4] = [
         (2000, 1, 1),   // min year offset 0
@@ -457,9 +459,9 @@ fn quartz_date_4x6_crop_matrix_and_boundary_dates() {
         }
     }
 
-    // 2. explicit boundary calendar dates (2000-01-01, 2024-02-29, 2099-12-31) across all 4 formats on 21:9 & 1:1
+    // 2. explicit boundary calendar dates (2000-01-01, 2024-02-29, 2099-12-31) across all 4 formats on 21:9, 1:1 & A Size
     for &(year, mon, day) in &[(2000u16, 1u8, 1u8), (2024, 2, 29), (2099, 12, 31)] {
-        for &(crop_mode, _, _, _) in &[crops[1], crops[3]] {
+        for &(crop_mode, _, _, _) in &[crops[1], crops[3], (6, 0, 4416, 3136)] {
             let [rx, ry, rw, rh] = expected_crop_rect(sw as u16, sh as u16, crop_mode);
             let mut hashes = Vec::with_capacity(4);
             for fmt in 1u8..=4 {

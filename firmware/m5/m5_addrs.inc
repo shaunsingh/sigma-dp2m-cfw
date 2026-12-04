@@ -60,7 +60,7 @@
 .equ SCRATCH_FILL_GRID,   0x80102200
 .equ SCRATCH_SD_LUT,      0x80103500
 .equ SCRATCH_SD_NREAD,    0x80104540
-.equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..5) passed from spatial -> crop_enc
+.equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..6) passed from spatial -> crop_enc
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
 .equ SCRATCH_SD_PATH,     0x80104550
@@ -86,9 +86,9 @@
 .equ VA_CLAMP_CENTER,     0x005D2D80  // 0x5D2C00 + 384: saturating LUT for [-384..+639] -> [0..255]
 .equ VA_CMCM_TABLE,       0x005D3000
 .equ VA_CROP_SIZES,       0x005D4900  // 4 x (u16 w, u16 h) supported 3:2 capture resolutions
-.equ VA_CROP_TABLE,       0x005D4910  // 4 sizes x 5 modes x (u16 x, u16 y, u16 w, u16 h)
-.equ VA_CROP_GRID,        0x005D49B0  // 6 x (u8 gw, u8 gh) isotropic pyramid dims for crop_mode 0..5
-.equ VA_CROP_LOOKUP,      0x005D49C0
+.equ VA_CROP_TABLE,       0x005D4910  // 4 sizes x 6 modes x (u16 x, u16 y, u16 w, u16 h)
+.equ VA_CROP_GRID,        0x005D49D0  // 7 x (u8 gw, u8 gh) isotropic pyramid dims for crop_mode 0..6
+.equ VA_CROP_LOOKUP,      0x005D49E0
 .equ VA_CROP_ENC_HOOK,    0x005D4A40
 .equ VA_CROP_PREV_HOOK,   0x005D4B40
 .equ VA_MCAS_SRGB,        0x005D5000

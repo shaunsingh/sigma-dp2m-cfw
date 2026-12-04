@@ -409,6 +409,23 @@ fn program_hook
     bx   lr
     hook HOOK_BL, M_PROGRAM_HOOK_SITE, program_hook, 0x2003001A
 
+// playback OK Shortcut default (NV_DEFAULTS + 0x101): 0x00 Off -> 0x06 Magnify (1-click 10x toggle)
+    hook HOOK_HALF, M_NV_DEFAULTS + 0x100, 0x0006, 0x0000
+
+// Thumb -> ARM wrapper: stock_lens_dist_mm_f64 (double r0:r1) -> stock_d2i (int32 r0), zero libgcc
+    .section .focus.text.focus_dist_mm, "ax", %progbits
+    .balign 4
+    .globl focus_dist_mm
+    .type focus_dist_mm, %function
+    .thumb_func
+focus_dist_mm:
+    push {r4, lr}
+    bl   stock_lens_dist_mm_f64
+    ldr  r3, =stock_d2i
+    blx  r3
+    pop  {r4, pc}
+    .ltorg
+
 #ifdef M_AF_LIMIT_UNLOCK
 // stock get_af_near_limit / get_af_far_limit enter with push {lr} (SP % 8 == 4): realign to 8 B before C
     .section .applet.text.af_near_limit_hook, "ax", %progbits

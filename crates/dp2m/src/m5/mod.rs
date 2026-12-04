@@ -115,8 +115,8 @@ const VA_CLAMP_LUT: u32 = 0x005D_2C00;
 const VA_CMCM_TABLE: u32 = 0x005D_3000;
 const VA_CROP_SIZES: u32 = 0x005D_4900;
 const VA_CROP_TABLE: u32 = 0x005D_4910;
-const VA_CROP_GRID: u32 = 0x005D_49B0;
-const VA_CROP_LOOKUP: u32 = 0x005D_49C0;
+const VA_CROP_GRID: u32 = 0x005D_49D0;
+const VA_CROP_LOOKUP: u32 = 0x005D_49E0;
 const VA_CROP_ENC_HOOK: u32 = 0x005D_4A40;
 const VA_CROP_PREV_HOOK: u32 = 0x005D_4B40;
 const VA_EXIF_CS_HOOK: u32 = 0x005D_4C80;
@@ -124,10 +124,10 @@ const VA_MCAS_SRGB: u32 = 0x005D_5000;
 
 /// 3:2 capture sizes (high, med, low1, low2) for saved-photo crop
 pub(crate) const CROP_SIZES: [(u16, u16); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
-/// isotropic pyramid (gw, gh) for crop_mode 0..=5 (gw even for 2-column SWAR blur)
-pub(crate) const CROP_GRIDS: [(u8, u8); 6] = [(80, 53), (80, 34), (80, 45), (54, 53), (62, 53), (72, 53)];
+/// isotropic pyramid (gw, gh) for crop_mode 0..=6 (gw even for 2-column SWAR blur)
+pub(crate) const CROP_GRIDS: [(u8, u8); 7] = [(80, 53), (80, 34), (80, 45), (54, 53), (62, 53), (72, 53), (76, 53)];
 
-/// crop rect `[x, y, w, h]` for mode 1..=5 (21:9, 16:9, 1:1, 7:6, 4:3)
+/// crop rect `[x, y, w, h]` for mode 1..=6 (21:9, 16:9, 1:1, 7:6, 4:3, A Size)
 /// keeps `x % 32 == 0` (cb/cr 16 B aligned), `w % 32 == 0`, `y % 8 == 0`, `h % 16 == 0`
 pub(crate) const fn crop_rect(w: u16, h: u16, mode: u32) -> Option<[u16; 4]> {
     let (num, den): (u32, u32) = match mode {
@@ -136,6 +136,7 @@ pub(crate) const fn crop_rect(w: u16, h: u16, mode: u32) -> Option<[u16; 4]> {
         3 => (1, 1),
         4 => (7, 6),
         5 => (4, 3),
+        6 => (99, 70),
         _ => return None,
     };
     let (wu, hu) = (w as u32, h as u32);
@@ -258,7 +259,7 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("clamp_lut", VA_CLAMP_LUT, 1024),
         ("cmcm_table", VA_CMCM_TABLE, total_modes * 32),
         ("crop_sizes", VA_CROP_SIZES, CROP_SIZES.len() * 4),
-        ("crop_table", VA_CROP_TABLE, CROP_SIZES.len() * 5 * 8),
+        ("crop_table", VA_CROP_TABLE, CROP_SIZES.len() * 6 * 8),
         ("crop_grid", VA_CROP_GRID, CROP_GRIDS.len() * 2),
     ];
     check_ordered(bank_a_tables, "crop_lookup", VA_CROP_LOOKUP)?;
@@ -514,9 +515,9 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         let so = va_off(VA_CROP_SIZES + (si as u32) * 4);
         s2[so..so + 2].copy_from_slice(&w.to_be_bytes());
         s2[so + 2..so + 4].copy_from_slice(&h.to_be_bytes());
-        for mode in 1..=5u32 {
+        for mode in 1..=6u32 {
             let r = crop_rect(w, h, mode).unwrap();
-            let to = va_off(VA_CROP_TABLE + ((si as u32) * 5 + (mode - 1)) * 8);
+            let to = va_off(VA_CROP_TABLE + ((si as u32) * 6 + (mode - 1)) * 8);
             for (k, v) in r.iter().enumerate() {
                 s2[to + k * 2..to + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
             }

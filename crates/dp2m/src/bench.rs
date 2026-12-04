@@ -108,7 +108,7 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
     let cb = cam.cpu().r32_be(lv_planes + 4);
     let cr = cam.cpu().r32_be(lv_planes + 8);
     if y != 0 {
-        let (_, z) = cam.cpu_mut().call(va("draw_zebras_arm")?, &[y, 0, 242], &[], CALL_SP, MAX_STEPS)?;
+        let (_, z) = cam.cpu_mut().call(va("draw_zebras_arm")?, &[y, 0, 242, 0], &[], CALL_SP, MAX_STEPS)?;
         rows.push(ArmHookRow { label: "draw_zebras_arm()", insns: z, notes: "LV zebra overlay (ARM)" });
         let (_, h) = cam.cpu_mut().call(va("draw_histogram_arm")?, &[y, cb, cr], &[], CALL_SP, MAX_STEPS)?;
         rows.push(ArmHookRow { label: "draw_histogram_arm()", insns: h, notes: "LV RGB histogram (ARM)" });

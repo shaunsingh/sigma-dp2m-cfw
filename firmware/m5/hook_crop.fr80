@@ -2,10 +2,10 @@
 
 .include "m5_addrs.inc"
 
-// r0 = orig_w, r1 = orig_h, r2 = crop_mode (1..5) -> r0 = ptr to {u16 x, u16 y, u16 w, u16 h} or 0
+// r0 = orig_w, r1 = orig_h, r2 = crop_mode (1..6) -> r0 = ptr to {u16 x, u16 y, u16 w, u16 h} or 0
 .section crop_lookup
     add2    #-1, r2
-    cmp     #4, r2
+    cmp     #5, r2
     bhi     cl_none
     lsl2    #16, r0
     or      r1, r0              // packed (orig_w << 16) | orig_h
@@ -23,10 +23,11 @@ cl_none:
     ldi:8   #0, r0
     ret
 cl_hit:
-    // entry = VA_CROP_TABLE + (size_idx * 5 + (crop_mode - 1)) * 8
+    // entry = VA_CROP_TABLE + (size_idx * 6 + (crop_mode - 1)) * 8
     mov     r3, r0
-    lsl     #2, r0
+    lsl     #1, r0
     add     r3, r0
+    lsl     #1, r0
     add     r2, r0
     lsl     #3, r0
     ldi:32  #VA_CROP_TABLE, r12
@@ -85,7 +86,7 @@ ce_run:
     jmp     @r12
 
 // @ 0x4D73D2 (640x480 4:2:2 preview bars): r4 = &{Y, Cb, Cr}, r5 = is_wide, caller @(r14, #8) = slot_id
-// runs stock 0x4D38AA first, then paints matching black letterbox/pillarbox bars for active crop_mode 1..5
+// runs stock 0x4D38AA first, then paints matching black letterbox/pillarbox bars for active crop_mode 1..6
 .section crop_prev
     st      r8, @-r15
     st      r9, @-r15
@@ -112,6 +113,8 @@ ce_run:
     beq     cp_7_6
     cmp     #5, r4
     beq     cp_4_3
+    cmp     #6, r4
+    beq     cp_a_size
     bra     cp_ret
 cp_21_9:
     ldi:8   #106, r10
@@ -133,6 +136,9 @@ cp_7_6:
     bra     cp_vert
 cp_4_3:
     ldi:8   #40, r9
+    bra     cp_vert
+cp_a_size:
+    ldi:8   #26, r9
 cp_vert:
     ldi:20  #480, r10
     ldi:20  #640, r11

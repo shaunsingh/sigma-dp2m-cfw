@@ -1,65 +1,68 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define FOCUS_ROWS 4u
+#define FOCUS_ROWS   6u
+#define OVERLAY_ROWS 5u
 
-/* nvram bitfields packed into reserved upper bits of NV_PEAKCOL (+0x08) and NV_PEAKSENS (+0x0D) */
-static inline uint32_t focus_peakcol_byte(void) {
-    uint32_t v = REG8(NV_PEAKCOL);
-    return v <= 0x1Fu ? v : 0u;
+/* nvram bitfields packed into reserved upper bits of NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E) */
+static __attribute__((noinline)) uint32_t focus_nv_get(uint32_t addr, uint32_t shift, uint32_t mask) {
+    uint32_t b = REG8(addr);
+    return b <= 0x3Fu ? ((b >> shift) & mask) : 0u;
 }
 
-static inline uint32_t focus_peaksens_byte(void) {
-    uint32_t v = REG8(NV_PEAKSENS);
-    return v <= 0x1Fu ? v : 0u;
+static __attribute__((noinline)) void focus_nv_set(uint32_t addr, uint32_t shift, uint32_t mask, uint32_t v) {
+    uint32_t b = REG8(addr);
+    if (b > 0x3Fu) b = 0u;
+    REG8(addr) = (uint8_t)((b & ~(mask << shift)) | ((v & mask) << shift));
 }
 
-uint32_t nv_get_focus_ring(void) {
-    return (focus_peakcol_byte() >> 2) & 3u;
-}
-
-void nv_set_focus_ring(uint32_t v) {
-    REG8(NV_PEAKCOL) = (uint8_t)((focus_peakcol_byte() & ~0x0Cu) | ((v & 3u) << 2));
-}
-
-uint32_t nv_get_peak_mf_only(void) {
-    return (focus_peakcol_byte() >> 4) & 1u;
-}
-
-void nv_set_peak_mf_only(uint32_t v) {
-    REG8(NV_PEAKCOL) = (uint8_t)((focus_peakcol_byte() & ~0x10u) | ((v & 1u) << 4));
-}
+uint32_t nv_get_focus_ring(void) { return focus_nv_get(NV_PEAKCOL, 2u, 3u); }
+void nv_set_focus_ring(uint32_t v) { focus_nv_set(NV_PEAKCOL, 2u, 3u, v); }
+uint32_t nv_get_peak_mf_only(void) { return focus_nv_get(NV_PEAKCOL, 4u, 1u); }
+void nv_set_peak_mf_only(uint32_t v) { focus_nv_set(NV_PEAKCOL, 4u, 1u, v); }
+uint32_t nv_get_mf_dof(void) { return focus_nv_get(NV_PEAKCOL, 5u, 1u); }
+void nv_set_mf_dof(uint32_t v) { focus_nv_set(NV_PEAKCOL, 5u, 1u, v); }
 
 uint32_t nv_get_mf_enlarge(void) {
-    uint32_t v = (focus_peaksens_byte() >> 2) & 7u;
+    uint32_t v = focus_nv_get(NV_PEAKSENS, 2u, 7u);
     return v <= 4u ? v : 0u;
 }
 
 void nv_set_mf_enlarge(uint32_t v) {
-    if (v > 4u) v = 0u;
-    REG8(NV_PEAKSENS) = (uint8_t)((focus_peaksens_byte() & ~0x1Cu) | (v << 2));
+    focus_nv_set(NV_PEAKSENS, 2u, 7u, v <= 4u ? v : 0u);
 }
 
-/* Focusing submenu (Screen 0x22) state and MF auto-enlarge runtime state */
+uint32_t nv_get_af_priority(void) { return focus_nv_get(NV_PEAKSENS, 5u, 1u); }
+void nv_set_af_priority(uint32_t v) { focus_nv_set(NV_PEAKSENS, 5u, 1u, v); }
+uint32_t nv_get_zebra_col(void) { return focus_nv_get(NV_ZEBRALVL, 3u, 3u); }
+void nv_set_zebra_col(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 3u, 3u, v); }
+uint32_t nv_get_outer_frame(void) { return focus_nv_get(NV_ZEBRALVL, 5u, 1u); }
+void nv_set_outer_frame(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 5u, 1u, v); }
+
+/* shared submenu engine for Focusing (Screen 0x22) and LV Overlays (Screen 0x23) */
 static struct {
     uint16_t full_redraw;
     uint16_t in_picker;
     uint16_t sel_row;
     uint16_t picker_cnt;
     uint16_t picker_sel;
+    uint16_t menu_id;
+    uint16_t title_sid;
+    uint16_t n_rows;
     const struct menu_row *picker_tbl;
-} focus_scr;
+} sub_scr;
 
 static volatile uint8_t g_auto_enlarged;
 static volatile uint16_t g_idle_ticks;
 
 void focus_boot_reset(void) {
-    memset(&focus_scr, 0, sizeof focus_scr);
+    memset(&sub_scr, 0, sizeof sub_scr);
     g_auto_enlarged = 0u;
     g_idle_ticks = 0u;
 }
 
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
+uint32_t overlay_screen(uint32_t msg, uint32_t arg);
 
 uint32_t focus_screen_open(void) {
     /* keep focus_screen alive under --gc-sections */
@@ -69,88 +72,96 @@ uint32_t focus_screen_open(void) {
     return 0u;
 }
 
-static void focus_draw_picker(void) {
-    const struct menu_row *tbl = stock_get_menu_table(MENU_FOCUSING);
+uint32_t overlay_screen_open(void) {
+    /* keep overlay_screen alive under --gc-sections */
+    volatile uint32_t keep = (uint32_t)(uintptr_t)overlay_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_LV_OVERLAYS);
+    return 0u;
+}
+
+static void sub_draw_picker(void) {
+    const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
     uint32_t lang = stock_get_lang();
-    uint32_t row = focus_scr.sel_row;
+    uint32_t row = sub_scr.sel_row;
     const char *lbl = stock_ui_string(tbl[row].sid >> 16, lang);
     const char *val = stock_menu_val_str(tbl, row);
     uint32_t icon = stock_menu_pk_icon(tbl, row);
     stock_draw_menu_row(row, 1u, 1u, 1u, lbl, val, icon, 4u, 1u);
-    stock_draw_picker(focus_scr.picker_tbl, row, focus_scr.picker_sel, 4u);
+    stock_draw_picker(sub_scr.picker_tbl, row, sub_scr.picker_sel, 4u);
     stock_osd_commit();
 }
 
-static void focus_draw_list(void) {
+static void sub_draw_list(void) {
     uint32_t lang = stock_get_lang();
-    if (focus_scr.full_redraw == 1u) {
+    if (sub_scr.full_redraw == 1u) {
         stock_osd_clear_bg(0x98u);
-        stock_draw_title_bar(stock_ui_string(SID_FOCUSING, lang), 0x24u, 0x25u);
+        stock_draw_title_bar(stock_ui_string(sub_scr.title_sid, lang), 0x24u, 0x25u);
         stock_qs_draw_bar_bg(6u, 0u);
-        focus_scr.full_redraw = 0u;
+        sub_scr.full_redraw = 0u;
     }
-    const struct menu_row *tbl = stock_get_menu_table(MENU_FOCUSING);
-    for (uint32_t i = 0u; i < FOCUS_ROWS; i++) {
+    const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
+    for (uint32_t i = 0u; i < sub_scr.n_rows; i++) {
         const char *lbl = stock_ui_string(tbl[i].sid >> 16, lang);
         const char *val = stock_menu_val_str(tbl, i);
         uint32_t icon = stock_menu_row_icon(tbl, i);
-        stock_draw_menu_row(i, i == focus_scr.sel_row ? 1u : 0u, 1u, 1u, lbl, val, icon, 4u, 0u);
+        stock_draw_menu_row(i, i == sub_scr.sel_row ? 1u : 0u, 1u, 1u, lbl, val, icon, 4u, 0u);
     }
     stock_osd_commit();
 }
 
-static void focus_commit(void) {
-    const struct menu_row *e = &focus_scr.picker_tbl[focus_scr.picker_sel];
+static void sub_commit(void) {
+    const struct menu_row *e = &sub_scr.picker_tbl[sub_scr.picker_sel];
     if (e->set) e->set(e->value);
     if (e->extra) e->extra();
 }
 
-static void focus_key(uint32_t ev) {
+static void sub_key(uint32_t ev) {
     if (ev == 1u || ev == 5u) {
-        if (focus_scr.in_picker == 1u) {
-            uint32_t has_extra = focus_scr.picker_tbl[focus_scr.picker_sel].extra != 0;
-            focus_commit();
-            focus_scr.full_redraw = 1u;
-            focus_scr.in_picker = 0u;
-            if (!has_extra) focus_draw_list();
+        if (sub_scr.in_picker == 1u) {
+            uint32_t has_extra = sub_scr.picker_tbl[sub_scr.picker_sel].extra != 0;
+            sub_commit();
+            sub_scr.full_redraw = 1u;
+            sub_scr.in_picker = 0u;
+            if (!has_extra) sub_draw_list();
         } else {
-            const struct menu_row *tbl = stock_get_menu_table(MENU_FOCUSING);
-            const struct menu_row *ptbl = stock_get_menu_table(tbl[focus_scr.sel_row].id & 0xFFFFu);
+            const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
+            const struct menu_row *ptbl = stock_get_menu_table(tbl[sub_scr.sel_row].id & 0xFFFFu);
             uint32_t cnt = ptbl ? stock_menu_count(ptbl) : 0u;
             if (!cnt) return;
             int32_t cur = stock_menu_cur_idx(ptbl);
             if (cur < 0 || (uint32_t)cur >= cnt) cur = 0;
-            focus_scr.picker_tbl = ptbl;
-            focus_scr.picker_cnt = (uint16_t)cnt;
-            focus_scr.picker_sel = (uint16_t)cur;
-            focus_scr.in_picker = 1u;
-            focus_draw_picker();
+            sub_scr.picker_tbl = ptbl;
+            sub_scr.picker_cnt = (uint16_t)cnt;
+            sub_scr.picker_sel = (uint16_t)cur;
+            sub_scr.in_picker = 1u;
+            sub_draw_picker();
         }
     } else if (ev == 2u) {
-        if (focus_scr.in_picker == 1u) {
-            focus_scr.picker_sel = focus_scr.picker_sel ? (uint16_t)(focus_scr.picker_sel - 1u)
-                                                        : (uint16_t)(focus_scr.picker_cnt - 1u);
-            focus_draw_picker();
+        if (sub_scr.in_picker == 1u) {
+            sub_scr.picker_sel = sub_scr.picker_sel ? (uint16_t)(sub_scr.picker_sel - 1u)
+                                                    : (uint16_t)(sub_scr.picker_cnt - 1u);
+            sub_draw_picker();
         } else {
-            focus_scr.sel_row = focus_scr.sel_row ? (uint16_t)(focus_scr.sel_row - 1u)
-                                                  : (uint16_t)(FOCUS_ROWS - 1u);
-            focus_draw_list();
+            sub_scr.sel_row = sub_scr.sel_row ? (uint16_t)(sub_scr.sel_row - 1u)
+                                              : (uint16_t)(sub_scr.n_rows - 1u);
+            sub_draw_list();
         }
     } else if (ev == 3u) {
-        if (focus_scr.in_picker == 1u) {
-            focus_scr.picker_sel = (uint16_t)(focus_scr.picker_sel + 1u);
-            if (focus_scr.picker_sel >= focus_scr.picker_cnt) focus_scr.picker_sel = 0u;
-            focus_draw_picker();
+        if (sub_scr.in_picker == 1u) {
+            sub_scr.picker_sel = (uint16_t)(sub_scr.picker_sel + 1u);
+            if (sub_scr.picker_sel >= sub_scr.picker_cnt) sub_scr.picker_sel = 0u;
+            sub_draw_picker();
         } else {
-            focus_scr.sel_row = (uint16_t)(focus_scr.sel_row + 1u);
-            if (focus_scr.sel_row >= FOCUS_ROWS) focus_scr.sel_row = 0u;
-            focus_draw_list();
+            sub_scr.sel_row = (uint16_t)(sub_scr.sel_row + 1u);
+            if (sub_scr.sel_row >= sub_scr.n_rows) sub_scr.sel_row = 0u;
+            sub_draw_list();
         }
-    } else if (ev == 4u) {
-        if (focus_scr.in_picker == 1u) {
-            focus_scr.full_redraw = 1u;
-            focus_scr.in_picker = 0u;
-            focus_draw_list();
+    } else if (ev == 4u || (ev == 6u && sub_scr.in_picker == 1u)) {
+        if (sub_scr.in_picker == 1u) {
+            sub_scr.full_redraw = 1u;
+            sub_scr.in_picker = 0u;
+            sub_draw_list();
         }
     } else if (ev == 6u) {
         stock_screen_post(3u, 0u);
@@ -170,28 +181,46 @@ static void focus_key(uint32_t ev) {
     }
 }
 
-uint32_t focus_screen(uint32_t msg, uint32_t arg) {
+static uint32_t sub_screen(uint32_t msg, uint32_t arg, uint32_t menu_id, uint32_t title_sid, uint32_t n_rows) {
+    sub_scr.menu_id = (uint16_t)menu_id;
+    sub_scr.title_sid = (uint16_t)title_sid;
+    sub_scr.n_rows = (uint16_t)n_rows;
     if (msg == 5u) {
-        focus_key(arg);
+        sub_key(arg);
     } else if (msg == 4u) {
         if (arg == 0u || arg == 3u) {
-            focus_scr.full_redraw = 1u;
-            focus_scr.in_picker = 0u;
-            focus_scr.sel_row = 0u;
-            focus_draw_list();
+            sub_scr.full_redraw = 1u;
+            sub_scr.in_picker = 0u;
+            sub_scr.sel_row = 0u;
+            sub_draw_list();
         } else if (arg == 2u) {
-            focus_scr.full_redraw = 1u;
-            if (focus_scr.in_picker == 1u) focus_draw_picker();
-            else focus_draw_list();
+            sub_scr.full_redraw = 1u;
+            if (sub_scr.in_picker == 1u) sub_draw_picker();
+            else sub_draw_list();
         }
     }
     return 0u;
 }
 
-/* auto magnification: trigger stock MF loupe on ring turn in pure MF, decoupled from 1.35s motor sleep */
+uint32_t focus_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_FOCUSING, SID_FOCUSING, FOCUS_ROWS);
+}
+
+uint32_t overlay_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_LV_OVERLAYS, SID_LV_OVERLAYS, OVERLAY_ROWS);
+}
+
+/* auto magnification: trigger stock MF loupe in pure MF and honor duration in AF+MF, decoupled from 1.35s coil sleep */
 uint32_t focus_auto_enlarge_gate(void) {
-    if (stock_s1_half_pressed() == 1u) return 1u;
-    if (nv_get_mf_enlarge() != 0u && stock_get_focus_mode() == 4u) {
+    uint32_t mode = nv_get_mf_enlarge();
+    if (stock_s1_half_pressed() == 1u) {
+        if (mode != 0u) {
+            g_auto_enlarged = 1u;
+            g_idle_ticks = 0u;
+        }
+        return 1u; /* preserve stock 1.35s AF+MF when mode == 0 (Off) */
+    }
+    if (mode != 0u && stock_get_focus_mode() == 4u) {
         g_auto_enlarged = 1u;
         g_idle_ticks = 0u;
         return 1u;
@@ -232,7 +261,7 @@ uint32_t focus_mf_tick_hook(int32_t delta) {
 }
 HOOK_CALL(M_MF_TICK_TOP_HOOK, focus_mf_tick_hook, M_MF_TICK_MODE_OLD);
 
-/* ok (ev2) and s1 half-press down (ev4) immediately exit pure-mf auto-magnification while preserving stock af+mf */
+/* ok (ev2) and s1 half-press down (ev4) immediately exit auto-magnification while preserving stock af+mf */
 void focus_mf_spot_exit_hook(void) {
     if (!g_auto_enlarged) return;
     g_auto_enlarged = 0u;
@@ -290,3 +319,127 @@ void focus_move_mf_hook(int32_t delta) {
     stock_afif_move_relative(dir, mag, 1u);
 }
 HOOK_CALL(M_AFIF_MOVE_MF_HOOK, focus_move_mf_hook, M_AFIF_MOVE_MF_OLD);
+
+/* live numeric MF distance & DoF HUD (widget 0x07, pure 32-bit integer arithmetic) */
+static const uint16_t dof_rect[4] = { 100u, 352u, 440u, 28u };
+
+static __attribute__((section(".lv_text.dof_put_u"), noinline)) char *dof_put_u(char *p, uint32_t v) {
+    if (v >= 100u) {
+        uint32_t q = v / 100u;
+        *p++ = (char)('0' + q);
+        v -= q * 100u;
+        goto d10;
+    }
+    if (v >= 10u) {
+    d10:;
+        uint32_t q = v / 10u;
+        *p++ = (char)('0' + q);
+        v -= q * 10u;
+    }
+    *p++ = (char)('0' + v);
+    return p;
+}
+
+static __attribute__((noinline)) char *dof_fmt(char *p, uint32_t mm, uint32_t ft, uint32_t unit) {
+    uint32_t t;
+    if (ft) {
+        t = (mm * 100u + 1524u) / 3048u;
+        if (t >= 1000u) {
+            p = dof_put_u(p, (t + 5u) / 10u);
+            goto done;
+        }
+    } else if (mm < 10000u) {
+        uint32_t c = (mm + 5u) / 10u;
+        uint32_t w = c / 100u;
+        uint32_t f = c - w * 100u;
+        uint32_t d1 = f / 10u;
+        p = dof_put_u(p, w);
+        *p++ = '.';
+        *p++ = (char)('0' + d1);
+        *p++ = (char)('0' + (f - d1 * 10u));
+        goto done;
+    } else {
+        t = (mm + 50u) / 100u;
+    }
+    {
+        uint32_t w = t / 10u;
+        p = dof_put_u(p, w);
+        *p++ = '.';
+        *p++ = (char)('0' + (t - w * 10u));
+    }
+done:
+    if (unit) {
+        if (ft) { *p++ = 'f'; *p++ = 't'; }
+        else *p++ = 'm';
+    }
+    return p;
+}
+
+static char *dof_puts(char *p, const char *s) {
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+__attribute__((section(".code_text.focus_wid07_key_hook"))) uint32_t focus_wid07_key_hook(void) {
+    return stock_wid07_key() ^ ((stock_get_lv_av() & 15u) << 24) ^ (nv_get_mf_dof() << 28);
+}
+HOOK_WORD(M_WID07_KEY_SITE, focus_wid07_key_hook, M_WID07_KEY_OLD);
+
+__attribute__((section(".code_text.focus_wid07_clear_hook"))) void focus_wid07_clear_hook(void) {
+    stock_osd_rect(dof_rect, 0u, 0u, 0u);
+    stock_wid07_clear();
+}
+HOOK_WORD(M_WID07_CLR_SITE, focus_wid07_clear_hook, M_WID07_CLR_OLD);
+
+void focus_wid07_draw_hook(void) {
+    stock_wid07_mf_bar_draw();
+    stock_osd_rect(dof_rect, 0u, 0u, 0u);
+    if (nv_get_mf_dof() != 0u) return;
+    static const uint8_t f_x10[16] = { 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90, 100, 110, 130, 140, 160 };
+    uint32_t av = stock_get_lv_av() & 15u;
+    uint32_t ft = stock_mf_unit_get() == 1u;
+    uint32_t h_mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)f_x10[av] * 19u);
+    int32_t d = focus_dist_mm();
+    char buf[32], *p = buf;
+    if (d <= 0 || d >= 99900) {
+        p = dof_puts(p, "INF [");
+        p = dof_fmt(p, h_mm, ft, 1u);
+        p = dof_puts(p, "-INF]");
+    } else {
+        uint32_t d_mm = (uint32_t)d;
+        int32_t df = d - (int32_t)M_FOCAL_MM;
+        if (df < 1) df = 1;
+        uint32_t s = d_mm >= 65536u ? 1u : 0u;
+        uint32_t hd = h_mm * (d_mm >> s);
+        uint32_t near_mm = hd / ((h_mm + (uint32_t)df) >> s);
+        uint32_t far_inf = (uint32_t)df >= h_mm;
+        uint32_t far_mm = 0u;
+        if (!far_inf) {
+            uint32_t f_den = (h_mm - (uint32_t)df) >> s;
+            if (!f_den) f_den = 1u;
+            far_mm = hd / f_den;
+            if (far_mm >= 99900u) far_inf = 1u;
+        }
+        p = dof_fmt(p, d_mm, ft, 1u);
+        p = dof_puts(p, " [");
+        p = dof_fmt(p, near_mm, ft, far_inf);
+        *p++ = '-';
+        if (far_inf) p = dof_puts(p, "INF");
+        else p = dof_fmt(p, far_mm, ft, 1u);
+        *p++ = ']';
+    }
+    *p = 0;
+    stock_text(0u, buf, -1, 24u, 6u, 1u, 1u, dof_rect, 0x22u, 0u);
+}
+HOOK_CALL(M_WID07_DRAW_HOOK, focus_wid07_draw_hook, M_WID07_DRAW_OLD);
+
+/* af-s release priority: gate S2 on AF_GetResult()==1 when Focus priority is selected */
+__attribute__((section(".code_text.focus_rls_ready_hook"))) uint32_t focus_rls_ready_hook(uint32_t flags) {
+    if (!stock_rls_ready(flags)) return 0u;
+    if (nv_get_af_priority() != 1u) return 1u;
+    if (flags & 0x20u) return 1u;
+    if (stock_get_focus_mode() == 4u) return 1u;
+    if (stock_get_expo_mode() == 8u) return 1u;
+    return stock_af_get_result() == 1u ? 1u : 0u;
+}
+HOOK_CALL(M_S2_RLS_READY_HOOK, focus_rls_ready_hook, M_RLS_READY_OLD);

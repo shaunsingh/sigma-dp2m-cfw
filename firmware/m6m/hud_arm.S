@@ -703,26 +703,48 @@ arm_fn peaking_scan_row_arm
     b       .Lpk_ls_row
     .size peaking_scan_row_arm, . - peaking_scan_row_arm
 
-    .section .rodata.zebra_stripes, "a", %progbits
+    .section .bss.zebra_stripe_buf, "aw", %nobits
     .balign 4
-zebra_stripes_hi:
-    .word   0xF40EF40E, 0xF40EF40E, 0x111A111A, 0x111A111A
-    .word   0xF40EF40E, 0xF40EF40E, 0x111A111A
+zebra_stripe_buf:
+    .space  28
+
+    .section .rodata.zebra_stripes_lo, "a", %progbits
+    .balign 4
 zebra_stripes_lo:
     .word   0x1DFE1DFE, 0x1DFE1DFE, 0x111A111A, 0x111A111A
     .word   0x1DFE1DFE, 0x1DFE1DFE, 0x111A111A
 
-// uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh)
+// in: r7 = col (0..3); out: r7 = &zebra_stripe_buf[0]; clobbers r4, r6, r8, r9, r10
+arm_fn zebra_load_hi, .focus.text.zebra_load_hi
+    and     r7, r7, #3
+    adr     r4, zebra_hi_col
+    ldr     r4, [r4, r7, lsl #2]
+    ldr     r8, =0x111A111A
+    mov     r6, r4
+    mov     r9, r8
+    mov     r10, r4
+    ldr     r7, =zebra_stripe_buf
+    stmia   r7, {r4, r6, r8, r9, r10}
+    str     r4, [r7, #20]
+    str     r8, [r7, #24]
+    bx      lr
+    .ltorg
+zebra_hi_col:
+    .word   0xF40EF40E, 0xF11EF11E, 0xFE1EFE1E, 0xFFFEFFFE
+    .size zebra_load_hi, . - zebra_load_hi
+
+// uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint32_t col)
 // 8-word (32 B cache-line) OR-reject scan + zero-spill 8-word stmia bursts
 arm_fn draw_zebras_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0                 // r12 = Y
     ldr     r11, =ARGB_FB_ADDR      // r11 = o0
     mov     r5, r2, lsl #24         // r5 = thresh << 24 (exact unsigned OR-reject bound)
+    mov     r7, r3
     rsb     r3, r2, #256            // add = 256 - thresh
     orr     r3, r3, r3, lsl #16     // add_pair
     and     r1, r1, #3
-    ldr     r7, =zebra_stripes_hi
+    bl      zebra_load_hi
     add     r2, r7, #16             // hi_end
     add     r7, r7, r1, lsl #2      // row stripe ptr
     mov     r0, #(LV_H / 2)         // rem = 212
@@ -842,18 +864,19 @@ arm_fn draw_zebras_arm
     .size draw_zebras_arm, . - draw_zebras_arm
 
 
-// uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase)
+// uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase, uint32_t col)
 // 4-word SWAR dual-threshold zebra (hi >= ZEBRA_THRESH, lo <= 12) + 8-word stmia bursts
 arm_fn draw_zebras_dual_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0
+    mov     r7, r2
+    bl      zebra_load_hi
     ldr     r11, =ARGB_FB_ADDR
     mov     r4, #0xFF
     orr     r4, r4, r4, lsl #16
     ldr     r5, =(((256 - ZEBRA_THRESH) << 16) | (256 - ZEBRA_THRESH))
     ldr     r6, =(((256 - ZEBRA_THRESH) << 16) | (256 - ZEBRA_THRESH) + 0x010C010C)
     and     r0, r1, #3
-    ldr     r7, =zebra_stripes_hi
     add     r1, r7, #16
     add     r7, r7, r0, lsl #2
     ldr     r2, =zebra_stripes_lo
@@ -953,17 +976,152 @@ arm_fn draw_zebras_dual_arm
     .ltorg
     .size draw_zebras_dual_arm, . - draw_zebras_dual_arm
 
+// uint32_t draw_zebras_band_arm(const uint8_t *Y, uint32_t phase, uint32_t col)
+// 70% IRE (Skin) band zebra: Y in [164..195] (width 32), 32-px OR-reject + borrow-free SWAR
+    .section .focus.text.draw_zebras_band_arm, "ax", %progbits
+    .arm
+    .balign 4
+    .globl draw_zebras_band_arm
+    .type draw_zebras_band_arm, %function
+draw_zebras_band_arm:
+    stmfd   sp!, {r4-r11, lr}
+    mov     r12, r0
+    ldr     r11, =ARGB_FB_ADDR
+    mov     r5, #(164 << 24)
+    mov     r7, r2
+    bl      zebra_load_hi
+    add     r2, r7, #16             // hi_end
+    and     r1, r1, #3
+    add     r7, r7, r1, lsl #2      // row stripe ptr
+    mov     r0, #(LV_H / 2)         // rem = 212
+    mov     r4, #0                  // y0
+    mov     r6, #0                  // y1
+    stmfd   sp!, {r0, r2, r4, r6}   // +0 rem, +4 hi_end, +8 y0, +12 y1
+.Lzbd_row:
+    mov     lr, #20                 // 20 * 32 px = 640 px
+    mov     r10, #0
+.Lzbd_blk:
+    ldmia   r12!, {r0, r1, r2, r3, r4, r6, r8, r9}
+    orr     r0, r0, r1
+    orr     r2, r2, r3
+    orr     r4, r4, r6
+    orr     r8, r8, r9
+    orr     r0, r0, r2
+    orr     r4, r4, r8
+    orr     r0, r0, r4
+    orr     r0, r0, r0, lsl #16
+    cmp     r0, r5
+    bhs     .Lzbd_chk
+    add     r11, r11, #64
+    subs    lr, lr, #1
+    bne     .Lzbd_blk
+    b       .Lzbd_next
+.Lzbd_chk:
+    sub     r12, r12, #32
+    orr     lr, lr, #0x80000000
+.Lzbd_half:
+    ldmia   r12!, {r0, r1, r2, r3}
+    mov     r4, #0xFF
+    orr     r4, r4, r4, lsl #16     // 0x00FF00FF
+    and     r0, r4, r0, lsr #8
+    and     r1, r4, r1, lsr #8
+    and     r2, r4, r2, lsr #8
+    and     r3, r4, r3, lsr #8
+    mov     r6, #0x5C
+    orr     r6, r6, r6, lsl #16     // 0x005C005C (256 - 164)
+    add     r0, r0, r6
+    add     r1, r1, r6
+    add     r2, r2, r6
+    add     r3, r3, r6
+    mov     r6, #0x100
+    orr     r6, r6, r6, lsl #16     // 0x01000100
+    eor     r0, r0, r6
+    eor     r1, r1, r6
+    eor     r2, r2, r6
+    eor     r3, r3, r6
+    mov     r6, #0x1E0
+    orr     r6, r6, r6, lsl #16     // 0x01E001E0
+    and     r0, r0, r6
+    and     r1, r1, r6
+    and     r2, r2, r6
+    and     r3, r3, r6
+    add     r0, r0, r6
+    add     r1, r1, r6
+    add     r2, r2, r6
+    add     r3, r3, r6
+    // bit 25 / bit 9 == 0 iff Y in [164..195]
+    and     r8, r0, r1
+    and     r8, r8, r2
+    and     r8, r8, r3
+    tst     r8, #0x02000000
+    tstne   r8, #0x00000200
+    addne   r11, r11, #32
+    bne     .Lzbd_hdone
+    stmfd   sp!, {r0, r1, r2, r3}
+    mov     r4, sp
+    mov     r6, #0
+    add     r10, r11, #0x500
+.Lzbd_mloop:
+    ldr     r8, [r4], #4
+    and     r9, r6, #8
+    mov     r0, #0
+    tst     r8, #0x02000000
+    ldreq   r0, [r7, r9]
+    add     r9, r9, #4
+    mov     r1, #0
+    tst     r8, #0x00000200
+    ldreq   r1, [r7, r9]
+    stmia   r11!, {r0, r1}
+    stmia   r10!, {r0, r1}
+    add     r6, r6, #8
+    cmp     r6, #32
+    blo     .Lzbd_mloop
+    add     sp, sp, #16
+.Lzbd_hdone:
+    tst     lr, #0x80000000
+    bicne   lr, lr, #0x80000000
+    bne     .Lzbd_half
+    subs    lr, lr, #1
+    bne     .Lzbd_blk
+.Lzbd_next:
+    ldmia   sp, {r0, r1}            // r0 = rem, r1 = hi_end
+    cmp     r10, #0
+    beq     .Lzbd_nohit
+    rsb     r2, r0, #(LV_H / 2)
+    mov     r2, r2, lsl #1
+    ldr     r3, [sp, #12]
+    cmp     r3, #0
+    streq   r2, [sp, #8]
+    add     r2, r2, #2
+    str     r2, [sp, #12]
+.Lzbd_nohit:
+    add     r12, r12, #640
+    add     r11, r11, #1280
+    add     r7, r7, #4
+    cmp     r7, r1
+    subeq   r7, r7, #16
+    subs    r0, r0, #1
+    strne   r0, [sp]
+    bne     .Lzbd_row
+    ldr     r1, [sp, #8]
+    ldr     r0, [sp, #12]
+    orr     r0, r0, r1, lsl #16
+    add     sp, sp, #16
+    ldmfd   sp!, {r4-r11, pc}
+    .ltorg
+    .size draw_zebras_band_arm, . - draw_zebras_band_arm
+
 // uint32_t draw_false_color_arm(const uint8_t *Y)
 // 8-word (32 px) fast-path:
 //   1. 11-insn uniform 32-px check (zero-skip or 4x 32B stmia burst)
-//   2. exact [44..107] (64-wide zero-zone) SWAR skip with 4-insn early reject & zero reload on miss
+//   2. exact [36..99] (64-wide zero-zone) SWAR skip with 4-insn early reject & zero reload on miss
 //   3. zero-stall 16-px LUT fallback (first half uses already-loaded r0..r3)
 arm_fn draw_false_color_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r11, r0                 // r11 = Y
     ldr     r8, =ARGB_FB_ADDR       // r8 = o0
     ldr     r9, =fc_lut32           // r9 = LUT base
-    ldr     r10, =0x2C002C00        // [44..107] zero-zone bias: (w - 0x2C002C00) & 0xC000C000 == 0
+    ldr     r10, =0x24002400        // [36..99] zero-zone bias: (w - 0x24002400) & 0xC000C000 == 0
     mov     r0, #(LV_H / 2)
     mov     r1, #0                  // row_hit
     mov     r2, #0                  // y0
@@ -1014,7 +1172,7 @@ arm_fn draw_false_color_arm
     bne     .Lfc_blk
     b       .Lfc_next
 .Lfc_chk_zero:
-    // test first 16-px half (r0..r3) in [44..107] (bins 11..26 are all 0u); preserves r0..r3 on fail
+    // test first 16-px half (r0..r3) in [36..99] (bins 9..24 are all 0u); preserves r0..r3 on fail
     sub     r12, r0, r10
     tst     r12, #0xC0000000
     tsteq   r12, #0x0000C000

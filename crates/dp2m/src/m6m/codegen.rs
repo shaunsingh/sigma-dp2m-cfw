@@ -3,10 +3,11 @@
 use std::fmt::Write;
 
 use dp2m_emu::stock::{
-    MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META, MENU_FILL, MENU_FILM_PAGE,
-    MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_MF_ENLARGE, MENU_MINSHUTTER,
-    MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY,
-    MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_ZEBRALVL,
+    MENU_AF_PRIORITY, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META, MENU_FILL,
+    MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_LV_OVERLAYS,
+    MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
+    MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP,
+    MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -260,7 +261,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     setting(MENU_PEAKCOL, "peakcol", &peak);
     let peaksens = ["Medium", "High (Fine)", "Low (Strong)", "Auto (MF High)"].map(|s| st.add(s));
     setting(MENU_PEAKSENS, "peaksens", &peaksens);
-    let zebralvl = ["95% IRE", "90% IRE (Safe)", "100% IRE (Clip)", "Dual (Hi + Lo)"].map(|s| st.add(s));
+    let zebralvl = ["95% IRE", "90% IRE (Safe)", "100% IRE (Clip)", "Dual (Hi + Lo)", "70% IRE (Skin)"].map(|s| st.add(s));
     setting(MENU_ZEBRALVL, "zebralvl", &zebralvl);
 
     let t_engine = st.add("Film Engine");
@@ -419,6 +420,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 15 => ("Grid 7:6", "7:6"),
                 16 => ("Grid 4:3", "4:3"),
                 17 => ("Grid IRE", "IRE"),
+                18 => ("Grid A Size", "A Size"),
                 other => panic!("unexpected grid value {other}"),
             }),
             _ => None,
@@ -499,6 +501,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_focus_ring = st.add("Focus Ring Control");
     let t_mf_enlarge = st.add("Auto Magnification");
     let t_peak_mode = st.add("Peaking Display");
+    let t_mf_dof = st.add("MF Distance / DoF");
+    let t_af_priority = st.add("AF-S Priority");
     let mut shoot_p4_rows: Vec<Row> = shoot_p4_stock
         .into_iter()
         .filter(|w| (w[3] >> 16) != SID_AF_LIMIT)
@@ -529,6 +533,18 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("peak_mf_only")), Fp::Sym(nv_set("peak_mf_only"))))
         .collect();
     menus.push((MENU_PEAK_MODE, ".menu", peak_mode_rows));
+    let mf_dof_rows: Vec<Row> = [SID_ON, SID_OFF]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("mf_dof")), Fp::Sym(nv_set("mf_dof"))))
+        .collect();
+    menus.push((MENU_MF_DOF, ".qsmenu.menu", mf_dof_rows));
+    let af_priority_rows: Vec<Row> = ["Release", "Focus"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("af_priority")), Fp::Sym(nv_set("af_priority"))))
+        .collect();
+    menus.push((MENU_AF_PRIORITY, ".focus.menu", af_priority_rows));
     menus.push((
         MENU_FOCUSING,
         ".menu",
@@ -537,6 +553,34 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_FOCUS_RING, t_focus_ring),
             Row::page(MENU_MF_ENLARGE, t_mf_enlarge),
             Row::page(MENU_PEAK_MODE, t_peak_mode),
+            Row::page(MENU_MF_DOF, t_mf_dof),
+            Row::page(MENU_AF_PRIORITY, t_af_priority),
+        ],
+    ));
+    let t_lv_overlays = st.add("LV Overlays");
+    let t_outer_frame = st.add("Outer Frame");
+    let t_zebra_col = st.add("Zebra Color");
+    let outer_frame_rows: Vec<Row> = ["Semi-transparent", "Black"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("outer_frame")), Fp::Sym(nv_set("outer_frame"))))
+        .collect();
+    menus.push((MENU_OUTER_FRAME, ".focus.menu", outer_frame_rows));
+    let zebra_col_rows: Vec<Row> = ["Orange", "Red", "Yellow", "White"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("zebra_col")), Fp::Sym(nv_set("zebra_col"))))
+        .collect();
+    menus.push((MENU_ZEBRA_COL, ".focus.menu", zebra_col_rows));
+    menus.push((
+        MENU_LV_OVERLAYS,
+        ".menu",
+        vec![
+            Row::page(MENU_OUTER_FRAME, t_outer_frame),
+            Row::page(MENU_ZEBRALVL, t_zebralvl),
+            Row::page(MENU_ZEBRA_COL, t_zebra_col),
+            Row::page(MENU_PEAKSENS, t_peaksens),
+            Row::page(MENU_PEAKCOL, t_peak),
         ],
     ));
     let setup_p1_stock = stock_rows(s3, sm.setup_p1, 1)?;
@@ -552,11 +596,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .filter(|w| (w[3] >> 16) != SID_SOUND_SETTINGS)
         .map(Row::stock)
         .collect();
-    setup_p1_rows.extend_from_slice(&[
-        Row::page(MENU_ZEBRALVL, t_zebralvl),
-        Row::page(MENU_PEAKSENS, t_peaksens),
-        Row::page(MENU_PEAKCOL, t_peak),
-    ]);
+    setup_p1_rows.push(Row {
+        w: [0x116, 0x0100_0000, 0, t_lv_overlays << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("overlay_screen_open"),
+    });
     menus.push((0x14, ".data.menu", setup_p1_rows));
     let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
     let fnum_idx = setup_p2_rows
@@ -655,9 +700,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FOCUS_RING", MENU_FOCUS_RING),
         ("MENU_MF_ENLARGE", MENU_MF_ENLARGE),
         ("MENU_PEAK_MODE", MENU_PEAK_MODE),
+        ("MENU_MF_DOF", MENU_MF_DOF),
+        ("MENU_AF_PRIORITY", MENU_AF_PRIORITY),
+        ("MENU_LV_OVERLAYS", MENU_LV_OVERLAYS),
+        ("MENU_OUTER_FRAME", MENU_OUTER_FRAME),
+        ("MENU_ZEBRA_COL", MENU_ZEBRA_COL),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
+        ("SID_LV_OVERLAYS", t_lv_overlays),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -699,8 +750,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     if doom_entry {
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
-    writeln!(c, "uint32_t focus_screen_open(void);").unwrap();
-    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "exif_meta", "focus_ring", "mf_enlarge", "peak_mf_only", "none"] {
+    writeln!(c, "uint32_t focus_screen_open(void);
+uint32_t overlay_screen_open(void);").unwrap();
+    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "exif_meta", "focus_ring", "mf_enlarge", "peak_mf_only", "mf_dof", "af_priority", "outer_frame", "zebra_col", "none"] {
         writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
     }
 
@@ -856,6 +908,10 @@ fn nv_get(nv: &str) -> &'static str {
         "focus_ring" => "nv_get_focus_ring",
         "mf_enlarge" => "nv_get_mf_enlarge",
         "peak_mf_only" => "nv_get_peak_mf_only",
+        "mf_dof" => "nv_get_mf_dof",
+        "af_priority" => "nv_get_af_priority",
+        "outer_frame" => "nv_get_outer_frame",
+        "zebra_col" => "nv_get_zebra_col",
         "none" => "nv_get_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -883,6 +939,10 @@ fn nv_set(nv: &str) -> &'static str {
         "focus_ring" => "nv_set_focus_ring",
         "mf_enlarge" => "nv_set_mf_enlarge",
         "peak_mf_only" => "nv_set_peak_mf_only",
+        "mf_dof" => "nv_set_mf_dof",
+        "af_priority" => "nv_set_af_priority",
+        "outer_frame" => "nv_set_outer_frame",
+        "zebra_col" => "nv_set_zebra_col",
         "none" => "nv_set_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -1059,7 +1119,7 @@ mod tests {
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
         let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 40 films");
-        assert!(gen_all.stats.contains("films=40/40 grids=11/11"), "stats={}", gen_all.stats);
+        assert!(gen_all.stats.contains("films=40/40 grids=12/12"), "stats={}", gen_all.stats);
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
@@ -1077,7 +1137,7 @@ mod tests {
               :m6m {:grids {:peaking false :zebras false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=38/40 grids=9/11"), "stats={}", gen_sub.stats);
+        assert!(gen_sub.stats.contains("films=38/40 grids=10/12"), "stats={}", gen_sub.stats);
         all_values.retain(|v| !matches!(v, 21 | 47));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");

@@ -419,6 +419,7 @@ impl Camera {
             3 => (3136, 3136),       // 1:1
             4 => (3648, 3136),       // 7:6
             5 => (4192, 3136),       // 4:3
+            6 => (4416, 3136),       // A Size
             _ => (4704, 3136),       // 3:2
         };
         match crop_mode {
@@ -428,11 +429,12 @@ impl Camera {
                     rgba[y * LCD_W * 4..(y + 1) * LCD_W * 4].as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
                 }
             }
-            3..=5 => {
+            3..=6 => {
                 let bar_w = match crop_mode {
                     3 => 114,
                     4 => 76,
-                    _ => 40,
+                    5 => 40,
+                    _ => 26,
                 };
                 for y in 0..LV_H {
                     let row = rgba[y * LCD_W * 4..(y + 1) * LCD_W * 4].as_chunks_mut::<4>().0;

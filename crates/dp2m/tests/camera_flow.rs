@@ -71,8 +71,8 @@ fn full_dual_cpu_camera_flow() {
     cam.cpu_mut().w8(0xA093_968A, 1);  // X3 Fill level 1
     cam.set_color_mode(23);
 
-    // Exercise custom HUD overlays (7=Level, 8=XPan+Level, 11=Peaking, 13=Zebras, 14=RGB Histogram, 17=False Color)
-    for grid in [7u32, 8, 11, 13, 14, 17] {
+    // Exercise custom HUD overlays (7=Level, 8=XPan+Level, 11=Peaking, 13=Zebras, 14=RGB Histogram, 17=False Color, 18=A Size+Level)
+    for grid in [7u32, 8, 11, 13, 14, 17, 18] {
         cam.cpu_mut().sdram_mut()[0x021D_8C00..0x021D_8C00 + LCD_W * LCD_H * 2].fill(0);
         cam.set_grid_mode(grid);
         assert_eq!(cam.grid_mode(), grid);
@@ -1234,9 +1234,10 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "cancel must preserve saved Near stop");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "cancel must preserve saved Far stop");
 
-    // configure rows 1..3 inside Screen 0x22 without clobbering existing Peaking Color/Sens
+    // configure rows 1..5 inside Screen 0x22 without clobbering existing Peaking Color/Sens
     const NV_PEAKCOL: u32 = 0xA093_968C;
     const NV_PEAKSENS: u32 = 0xA093_9691;
+    const NV_ZEBRALVL: u32 = 0xA093_9692;
     cam.cpu_mut().w8(NV_PEAKCOL, 2); // White
     cam.cpu_mut().w8(NV_PEAKSENS, 1); // High
     cam.press(Key::Down); // row 1: Focus Ring Control -> Linear Med (2)
@@ -1253,12 +1254,50 @@ fn af_limit_screen_and_clamp_flow() {
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r8(NV_PEAKCOL), 2 | (2 << 2) | (1 << 4), "NV_PEAKCOL must pack color=2, ring=2, mf_only=1");
-    assert_eq!(cam.cpu().r8(NV_PEAKSENS), 1 | (2 << 2), "NV_PEAKSENS must pack sens=1, enlarge=2");
+    cam.press(Key::Down); // row 4: MF Distance / DoF -> Off (1)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // row 5: AF-S Priority -> Focus (1)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(NV_PEAKCOL), 2 | (2 << 2) | (1 << 4) | (1 << 5), "NV_PEAKCOL must pack color=2, ring=2, mf_only=1, mf_dof=1");
+    assert_eq!(cam.cpu().r8(NV_PEAKSENS), 1 | (2 << 2) | (1 << 5), "NV_PEAKSENS must pack sens=1, enlarge=2, af_priority=1");
 
-    // MENU pops Screen 0x22 -> Menu 0x1B -> Live View 0x15
+    // MENU pops Screen 0x22 -> Menu 0x1B (Shoot P5 row 5); navigate to Setup P1 (page 7) row 3 -> LV Overlays (Screen 0x23)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x22 must pop back to Menu 0x1B");
+    for _ in 0..6 {
+        cam.press(Key::Up); // back to tab bar
+    }
+    for _ in 0..3 {
+        cam.press(Key::Right); // Shoot P5 (4) -> Play P1 (5) -> Play P2 (6) -> Setup P1 (7)
+    }
+    for _ in 0..4 {
+        cam.press(Key::Down); // row 3: LV Overlays
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x23, "Setup P1 row 3 (LV Overlays) must open Screen 0x23");
+    cam.press(Key::Ok); // row 0: Outer Frame -> Black (1)
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // row 1: Zebra Level -> 70% IRE (Skin) (4)
+    cam.press(Key::Ok);
+    for _ in 0..4 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // row 2: Zebra Color -> Yellow (2)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(NV_ZEBRALVL), 4 | (2 << 3) | (1 << 5), "NV_ZEBRALVL must pack lvl=4, col=2, outer_frame=1");
+
+    // MENU pops Screen 0x23 -> Menu 0x1B -> Live View 0x15
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x23 must pop back to Menu 0x1B");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);

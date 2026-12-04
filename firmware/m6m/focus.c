@@ -227,22 +227,15 @@ uint32_t overlay_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_LV_OVERLAYS, SID_LV_OVERLAYS, OVERLAY_ROWS);
 }
 
-/* auto magnification: trigger stock MF loupe in pure MF and honor duration in AF+MF, decoupled from 1.35s coil sleep */
+/* auto magnification: trigger stock MF loupe only in manual focus (focus_mode == 4), decoupled from 1.35s coil sleep */
 uint32_t focus_auto_enlarge_gate(void) {
-    uint32_t mode = nv_get_mf_enlarge();
-    if (stock_s1_half_pressed() == 1u) {
-        if (mode != 0u) {
-            g_auto_enlarged = 1u;
-            g_idle_ticks = 0u;
-        }
-        return 1u; /* preserve stock 1.35s AF+MF when mode == 0 (Off) */
-    }
-    if (mode != 0u && stock_get_focus_mode() == 4u) {
+    if (stock_get_focus_mode() != 4u) return 0u;
+    if (nv_get_mf_enlarge() != 0u) {
         g_auto_enlarged = 1u;
         g_idle_ticks = 0u;
         return 1u;
     }
-    return 0u;
+    return stock_s1_half_pressed() == 1u ? 1u : 0u;
 }
 HOOK_CALL(M_MF_SPOT_S1_HOOK, focus_auto_enlarge_gate, M_MF_SPOT_S1_OLD);
 
@@ -278,7 +271,7 @@ uint32_t focus_mf_tick_hook(int32_t delta) {
 }
 HOOK_CALL(M_MF_TICK_TOP_HOOK, focus_mf_tick_hook, M_MF_TICK_MODE_OLD);
 
-/* ok (ev2) and s1 half-press down (ev4) immediately exit auto-magnification while preserving stock af+mf */
+/* ok (ev2) and s1 half-press down (ev4) immediately exit MF auto-magnification */
 void focus_mf_spot_exit_hook(void) {
     if (!g_auto_enlarged) return;
     g_auto_enlarged = 0u;

@@ -5449,21 +5449,56 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.call(st2_ev4_slot & !1, &[])?;
     r.eq(st2_ev3_calls.get(), 2, "Auto Magnification: S1 down (ev4) after exit is a no-op (g_auto_enlarged cleared)");
 
-    // AF+MF Auto-Mag parity: when Off (0), stock AF+MF leaves g_auto_enlarged == 0 (ev2/ev4 no-ops, 1.35s ev3 passes);
-    // when On (1s/2s/5s/Hold), S1-held AF+MF also arms g_auto_enlarged and honors the chosen duration
-    m.call(reset, &[])?;
-    m.call(set_enlarge, &[0])?;
-    s1_held.set(1);
-    fmode.set(3);
-    r.eq(m.call(gate, &[])?, 1, "AF+MF with Auto-Mag Off: S1 held passes gate without setting g_auto_enlarged");
+    // AF modes (3=AF, 1=AF Limit, and any non-MF value): Auto Magnification must NEVER trigger, even with S1 held (AF+MF)
+    let mut af_bad = Vec::new();
+    for fm in [0u32, 1, 2, 3] {
+        fmode.set(fm);
+        for s1 in [0u32, 1] {
+            s1_held.set(s1);
+            for mode in 0u32..=4 {
+                m.call(reset, &[])?;
+                m.call(set_enlarge, &[mode])?;
+                let got = m.call(gate, &[])?;
+                if got != 0 {
+                    af_bad.push((fm, s1, mode, got));
+                }
+            }
+        }
+    }
+    r.eq(af_bad, vec![], "Auto Magnification: never triggers in AF/AF-Limit for any mode (0..=4) or S1 state (0/1)");
+    // confirm g_auto_enlarged was not armed in AF (ev2/ev4 remain no-ops and ev3 passes through to stock)
     m.w8(f.mf_spot_state, 2);
+    posts.borrow_mut().clear();
     m.call(st2_ev2_slot & !1, &[])?;
     m.call(st2_ev4_slot & !1, &[])?;
-    r.eq(st2_ev3_calls.get(), 2, "AF+MF with Auto-Mag Off: State 2 ev2 (OK) and ev4 (S1 down) are exact no-ops");
+    m.call(ev3, &[3, 2, 0, 0])?;
+    r.eq(
+        (st2_ev3_calls.get(), posts.borrow().clone()),
+        (2, vec![(3, 2, 0, 0)]),
+        "Auto Magnification in AF: g_auto_enlarged stays clear (ev2/ev4 no-ops, ev3 passes through)",
+    );
 
+    // MF (focus_mode == 4) with Auto-Mag Off + S1 held: passes stock gate without arming g_auto_enlarged
+    fmode.set(4);
+    s1_held.set(1);
+    m.call(reset, &[])?;
+    m.call(set_enlarge, &[0])?;
+    r.eq(m.call(gate, &[])?, 1, "MF with Auto-Mag Off + S1 held: passes stock gate without arming g_auto_enlarged");
+    m.w8(f.mf_spot_state, 2);
+    posts.borrow_mut().clear();
+    m.call(st2_ev2_slot & !1, &[])?;
+    m.call(st2_ev4_slot & !1, &[])?;
+    m.call(ev3, &[3, 2, 0, 0])?;
+    r.eq(
+        (st2_ev3_calls.get(), posts.borrow().clone()),
+        (2, vec![(3, 2, 0, 0)]),
+        "MF with Auto-Mag Off + S1 held: ev2/ev4 are no-ops and stock 1.35s ev3 passes through",
+    );
+
+    // MF (focus_mode == 4) with Auto-Mag 2s + S1 held: still arms g_auto_enlarged and honors exact duration
     m.call(reset, &[])?;
     m.call(set_enlarge, &[2])?; // 2s = 67 ticks
-    r.eq(m.call(gate, &[])?, 1, "AF+MF with Auto-Mag 2s: S1 held arms g_auto_enlarged");
+    r.eq(m.call(gate, &[])?, 1, "MF with Auto-Mag 2s + S1 held: arms g_auto_enlarged");
     m.w8(f.mf_spot_state, 2);
     posts.borrow_mut().clear();
     for t in 1..67u32 {
@@ -5472,9 +5507,9 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         }
         m.call(tick, &[0])?;
     }
-    r.eq(posts.borrow().len(), 0, "AF+MF with Auto-Mag 2s: suppresses stock 1.35s ev3 and holds to tick 66");
+    r.eq(posts.borrow().len(), 0, "MF with Auto-Mag 2s + S1 held: suppresses stock 1.35s ev3 and holds to tick 66");
     m.call(tick, &[0])?;
-    r.eq(posts.borrow().clone(), vec![(3, 2, 0, 0)], "AF+MF with Auto-Mag 2s: exits on exact tick 67");
+    r.eq(posts.borrow().clone(), vec![(3, 2, 0, 0)], "MF with Auto-Mag 2s + S1 held: exits on exact tick 67");
     s1_held.set(0);
     fmode.set(4);
     m.call(set_enlarge, &[0])?;

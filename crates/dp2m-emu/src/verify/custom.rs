@@ -12,9 +12,11 @@ use super::{Build, Report};
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = 0x4334_4335;
 const FX_MAGIC_V4: u32 = 0x4658_3034;
-const FX_MAGIC: u32 = 0x4658_3035;
+const FX_MAGIC_V5: u32 = 0x4658_3035;
+const FX_MAGIC: u32 = 0x4658_3036;
 const QS_MAGIC: u32 = 0x5153_3034;
-const FX_N: usize = 13;
+const FX_RAW_N: usize = 13;
+const FX_N: usize = 14;
 const NV_MAGIC: u32 = 0x2012_0918;
 const FAKE_ICON: u32 = 0xA1F0_0000;
 
@@ -153,7 +155,10 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         0x000C,
         0x0320,
     ];
-    let qs_off = 4 + 2 * SZ + 4 + 6 * FX_N + 2;
+    let qs_off = 4 + 2 * SZ + 4 + 6 * FX_N; // +0x174 (naturally 4-byte aligned, no fx_pad)
+    let nv_peakcol = s.nv_block + 0x08;
+    let nv_peaksens = s.nv_block + 0x0D;
+    let nv_zebralvl = s.nv_block + 0x0E;
 
     let mut cs_rom = CS_MAGIC.to_be_bytes().to_vec();
     cs_rom.extend_from_slice(&rom_cur);
@@ -170,30 +175,44 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&pat(0x50, 3));
     cs_test.extend_from_slice(&pat(0x60, 4));
     cs_test.extend_from_slice(&FX_MAGIC.to_be_bytes());
+    // byte 13 packs the 5 custom Focusing settings: lo = NV_PEAKCOL[5:2], hi = NV_PEAKSENS[5:2] (mf_enlarge <= 4)
     let fx_slots: [[u8; FX_N]; 5] = [
-        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 1, 0x05],
-        [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2, 0, 0x0A],
-        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 1, 0x0F],
-        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 1, 0x13],
-        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 0, 0x02],
+        [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 1, 0x05, 0x15],
+        [2, 0, 0, 1, 0, 1, 3, 1, 0, 7, 2, 0, 0x0A, 0xA6],
+        [3, 1, 1, 4, 1, 1, 0, 2, 1, 5, 4, 1, 0x0F, 0x3B],
+        [4, 1, 3, 2, 1, 0, 5, 3, 1, 10, 7, 1, 0x13, 0xC4],
+        [5, 0, 1, 5, 0, 1, 6, 4, 0, 2, 8, 0, 0x02, 0x9F],
     ];
-    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3, 1, 0x09];
+    let fx_bak_init: [u8; FX_N] = [7, 1, 2, 6, 1, 1, 7, 5, 1, 8, 3, 1, 0x09, 0x29];
     for s in &fx_slots {
         cs_test.extend_from_slice(s);
     }
     cs_test.extend_from_slice(&fx_bak_init);
-    cs_test.extend_from_slice(&[0u8; 2]); // fx_pad
     cs_test.extend_from_slice(&QS_MAGIC.to_be_bytes());
     for v in qs_ext_custom {
         cs_test.extend_from_slice(&v.to_be_bytes());
     }
     cs_test.resize(cs_sz, 0);
 
-    let fx_rd = |m: &Machine| -> [u8; FX_N] { core::array::from_fn(|k| m.u8(fx_nv[k])) };
+    let fx_rd = |m: &Machine| -> [u8; FX_N] {
+        let mut out = [0u8; FX_N];
+        for k in 0..FX_RAW_N {
+            out[k] = m.u8(fx_nv[k]);
+        }
+        let lo = (m.u8(nv_peakcol) >> 2) & 0x0F;
+        let hi = (m.u8(nv_peaksens) >> 2) & 0x0F;
+        out[FX_RAW_N] = lo | (hi << 4);
+        out
+    };
     let fx_wr = |m: &mut Machine, v: &[u8; FX_N]| {
-        for k in 0..FX_N {
+        for k in 0..FX_RAW_N {
             m.w8(fx_nv[k], v[k]);
         }
+        let f = v[FX_RAW_N];
+        let pc = m.u8(nv_peakcol);
+        let ps = m.u8(nv_peaksens);
+        m.w8(nv_peakcol, (pc & !0x3C) | ((f & 0x0F) << 2));
+        m.w8(nv_peaksens, (ps & !0x3C) | (((f >> 4) & 0x0F) << 2));
     };
     let fx_slot_rd = |m: &Machine, i: usize| -> [u8; FX_N] {
         let off = cs + 4 + (2 * SZ + 4 + i * FX_N) as u32;
@@ -251,7 +270,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.rd(cs + 0x120, 6 * FX_N).iter().all(|&b| b == 0),
         "load: legacy C4C5 without FX01 preserves F1/F2 and zeroes FX slots",
     );
-    // legacy NOR record (valid C4C5 + FX04 + QS04 at old offset 0x168): migrates to FX05 + preserves all 12 FX bytes & QS3/QS4
+    // legacy NOR record (valid C4C5 + FX04 + QS04 at old offset 0x168): migrates to FX06 + preserves 12 FX bytes & QS3/QS4
     {
         let mut cs_v4 = CS_MAGIC.to_be_bytes().to_vec();
         cs_v4.extend_from_slice(&pat(0x50, 3));
@@ -274,17 +293,59 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.rd(cs + qs_off as u32 + 4, 16) == cs_test[qs_off + 4..qs_off + 20];
         for (i, slot) in fx_slots.iter().enumerate() {
             let got = fx_slot_rd(&m, i);
-            if got[..12] != slot[..12] || got[12] != 0 {
+            if got[..12] != slot[..12] || got[12] != 0 || got[13] != 0 {
                 mig_ok = false;
             }
         }
         let got_bak = fx_slot_rd(&m, 5);
-        if got_bak[..12] != fx_bak_init[..12] || got_bak[12] != 0 {
+        if got_bak[..12] != fx_bak_init[..12] || got_bak[12] != 0 || got_bak[13] != 0 {
             mig_ok = false;
         }
-        r.check(mig_ok, "load: legacy C4C5+FX04+QS04 migrates cleanly to FX05 preserving 12 FX bytes + QS3/QS4 with NV_EXTRA_FX=0");
+        r.check(mig_ok, "load: legacy C4C5+FX04+QS04 migrates cleanly to FX06 preserving 12 FX bytes + QS3/QS4 with NV_EXTRA_FX=0 & focus=0");
     }
-    // legacy NOR record (valid C4C5 + FX05, missing QS04 magic): preserves F1/F2 + FX and seeds QS3/QS4 defaults
+    // legacy NOR record (valid C4C5 + FX05 + QS04 at old offset 0x170): migrates to FX06 + preserves all 13 FX bytes & QS3/QS4
+    {
+        let mut cs_v5 = CS_MAGIC.to_be_bytes().to_vec();
+        cs_v5.extend_from_slice(&pat(0x50, 3));
+        cs_v5.extend_from_slice(&pat(0x60, 4));
+        cs_v5.extend_from_slice(&FX_MAGIC_V5.to_be_bytes());
+        for s in &fx_slots {
+            cs_v5.extend_from_slice(&s[..13]);
+        }
+        cs_v5.extend_from_slice(&fx_bak_init[..13]);
+        cs_v5.extend_from_slice(&[0u8; 2]); // old FX05 fx_pad
+        cs_v5.extend_from_slice(&QS_MAGIC.to_be_bytes());
+        for v in qs_ext_custom {
+            cs_v5.extend_from_slice(&v.to_be_bytes());
+        }
+        cs_v5.resize(cs_sz, 0);
+        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_v5);
+        call(&mut m, s.nv_load, &[s.nv_block])?;
+        let mut mig_ok = m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
+            && m.u32(cs + 0x11C) == FX_MAGIC
+            && m.u32(cs + qs_off as u32) == QS_MAGIC
+            && m.rd(cs + qs_off as u32 + 4, 16) == cs_test[qs_off + 4..qs_off + 20];
+        for (i, slot) in fx_slots.iter().enumerate() {
+            let got = fx_slot_rd(&m, i);
+            if got[..13] != slot[..13] || got[13] != 0 {
+                mig_ok = false;
+            }
+        }
+        let got_bak = fx_slot_rd(&m, 5);
+        if got_bak[..13] != fx_bak_init[..13] || got_bak[13] != 0 {
+            mig_ok = false;
+        }
+        r.check(mig_ok, "load: legacy C4C5+FX05+QS04 migrates cleanly to FX06 preserving 13 FX bytes + QS3/QS4 with focus=0");
+    }
+    // corrupt OOB mf_enlarge (bits[6:4] = 5..7) in FX06 focus byte sanitizes mf_enlarge -> 0 while keeping af_priority & low nibble
+    {
+        let mut cs_oob = cs_test.clone();
+        cs_oob[0x120 + 13] = 0xF5; // mf_enlarge=7 (OOB), af_priority=1, lo=5 -> 0x85
+        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_oob);
+        call(&mut m, s.nv_load, &[s.nv_block])?;
+        r.eq(fx_slot_rd(&m, 0)[13], 0x85, "load: OOB FX06 focus mf_enlarge sanitizes to 0 while preserving af_priority & low nibble");
+    }
+    // legacy NOR record (valid C4C5 + FX06, missing QS04 magic): preserves F1/F2 + FX and seeds QS3/QS4 defaults
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 4].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
@@ -294,7 +355,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.rd(cs + 0x120, 6 * FX_N) == cs_test[0x120..0x120 + 6 * FX_N]
             && m.u32(cs + qs_off as u32) == QS_MAGIC
             && m.rd(cs + qs_off as u32 + 4, 16) == cs_rom[qs_off + 4..qs_off + 20],
-        "load: legacy C4C5+FX05 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
+        "load: legacy C4C5+FX06 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
     );
     // corrupt QS3 slot id with valid QS04 magic sanitizes only the corrupt slot to default
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
@@ -411,28 +472,49 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     call(&mut m, s.expo_setter_fn, &[9])?;
     r.check(seq().is_empty() && m.rd(s.nv_cur, SZ) == p_set, "F1->F1 is a no-op");
 
-    // Film FX per-slot save / switch / backup-restore / boot-reload / modified indicator
-    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 1, 0x0D];
+    // Film FX + packed Focusing per-slot save / switch / backup-restore / global overlay & setup isolation
+    let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 1, 0x0D, 0x4E];
+    // seed non-zero global LV Overlays & Setup bits: Center Mark=2 (0x80) + Peaking Color=3 (0x03), LCD Wake=1 (0x40) + Peaking Level=2 (0x02), Zebra/Outer=0x3A
+    m.w8(nv_peakcol, 0x83);
+    m.w8(nv_peaksens, 0x42);
+    m.w8(nv_zebralvl, 0x3A);
+    let globals_of = |m: &Machine| -> (u8, u8, u8) {
+        (m.u8(nv_peakcol) & !0x3C, m.u8(nv_peaksens) & !0x3C, m.u8(nv_zebralvl))
+    };
     fx_wr(&mut m, &p_fx);
     m.w8(s.nv_expo, 3);
     m.w8(s.expo_shadow, 3);
     m.wr(s.nv_cur, &p_set);
     call(&mut m, s.expo_setter_fn, &[5])?; // P -> C1
     let c1_fx = fx_rd(&m);
-    call(&mut m, s.expo_setter_fn, &[9])?; // C1 -> F1
+    let g_c1 = globals_of(&m);
+    call(&mut m, s.expo_setter_fn, &[10])?; // C1 -> F2
+    let f2_fx = fx_rd(&m);
+    let g_f2 = globals_of(&m);
+    call(&mut m, s.expo_setter_fn, &[6])?; // F2 -> C2
+    let c2_fx = fx_rd(&m);
+    let g_c2 = globals_of(&m);
+    call(&mut m, s.expo_setter_fn, &[9])?; // C2 -> F1
     let f1_fx = fx_rd(&m);
     call(&mut m, s.expo_setter_fn, &[8])?; // F1 -> playback
     let mut pb_fx = f1_fx;
     pb_fx[4] ^= 1;
+    pb_fx[13] ^= 0x05;
     fx_wr(&mut m, &pb_fx);
     call(&mut m, s.expo_setter_fn, &[9])?; // playback -> F1 (keeps live edits)
     let f1_pb_fx = fx_rd(&m);
     call(&mut m, s.expo_setter_fn, &[3])?; // F1 -> P (restores pre-custom backup)
     let p_restored_fx = fx_rd(&m);
+    let g_p = globals_of(&m);
     r.eq(
-        (c1_fx, f1_fx, f1_pb_fx, p_restored_fx),
-        (fx_slots[0], fx_slots[3], pb_fx, p_fx),
-        "setter transitions save/restore film FX across C1/F1, playback, and pre-custom backup",
+        (c1_fx, f2_fx, c2_fx, f1_fx, f1_pb_fx, p_restored_fx),
+        (fx_slots[0], fx_slots[4], fx_slots[1], fx_slots[3], pb_fx, p_fx),
+        "setter transitions save/restore film FX + Focusing across C1/F2/C2/F1, playback, and pre-custom backup",
+    );
+    r.eq(
+        (g_c1, g_f2, g_c2, g_p),
+        ((0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A)),
+        "global LV Overlays (Center Mark, Peaking Color/Level, Zebra, Outer Frame) and Setup (LCD Wake) untouched across custom switches",
     );
 
     // Slot save / boot reload / compare
@@ -542,7 +624,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             );
         }
     }
-    // film FX diff alone triggers the modified dot (0x2F) on custom mode widget
+    // film FX diff or Focusing diff triggers the modified dot (0x2F); global LV Overlay/Setup edits do NOT
     m.w8(s.nv_expo, 5);
     m.wr(s.nv_cur, &slot_rd(&m, 0));
     let mut fx_diff = fx_slot_rd(&m, 0);
@@ -551,6 +633,23 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     call(&mut m, s.lv_widget_draw_fn, &[])?;
     let fx_ids: Vec<u32> = calls.borrow().iter().filter(|c| c.0 == "icon").map(|c| c.1[0]).collect();
     r.eq(fx_ids.get(1..).unwrap_or(&[]), &[0xB7, 0x2F], "widget draw C1: film FX edit shows modified dot 0x2F");
+
+    let c1_saved = fx_slot_rd(&m, 0);
+    fx_wr(&mut m, &c1_saved);
+    // flip global bits (Center Mark, Peaking Color, Peaking Level, LCD Wake, Zebra) -> still unmodified
+    m.w8(nv_peakcol, (m.u8(nv_peakcol) & 0x3C) | 0x41);
+    m.w8(nv_peaksens, (m.u8(nv_peaksens) & 0x3C) | 0x43);
+    m.w8(nv_zebralvl, 0x15);
+    call(&mut m, s.lv_widget_draw_fn, &[])?;
+    let g_ids: Vec<u32> = calls.borrow().iter().filter(|c| c.0 == "icon").map(|c| c.1[0]).collect();
+    r.eq(g_ids.get(1..).unwrap_or(&[]), &[0xB7], "widget draw C1: global overlay/LCD Wake edit does NOT show modified dot");
+    // flip Focusing bit -> shows modified dot 0x2F
+    let mut foc_diff = c1_saved;
+    foc_diff[13] ^= 0x80; // flip AF-S Priority
+    fx_wr(&mut m, &foc_diff);
+    call(&mut m, s.lv_widget_draw_fn, &[])?;
+    let foc_ids: Vec<u32> = calls.borrow().iter().filter(|c| c.0 == "icon").map(|c| c.1[0]).collect();
+    r.eq(foc_ids.get(1..).unwrap_or(&[]), &[0xB7, 0x2F], "widget draw C1: Focusing edit shows modified dot 0x2F");
     for mode in 0..11u32 {
         m.w8(s.nv_expo, mode as u8);
         call(&mut m, s.still_apply_sw_fn, &[])?;

@@ -763,7 +763,7 @@ fn extreme_combined_fx_m5_capture_fuzz() {
 }
 
 #[test]
-fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
+fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
     // nor bank 0 offsets for struct cs at NOR_REC = 0x400 (firmware/m6m/custom.c)
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_MAGIC: usize = 0x51C;
@@ -774,7 +774,10 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
     const NOR_FX05_BAK: usize = 0x561;
     const NOR_QS_MAGIC_V5: usize = 0x570;
     const NOR_QS_SLOTS_V5: usize = 0x574;
-    const NOR_CS_END: usize = 0x584;
+    const NOR_FX06_BAK: usize = 0x566;
+    const NOR_QS_MAGIC_V6: usize = 0x574;
+    const NOR_QS_SLOTS_V6: usize = 0x578;
+    const NOR_CS_END: usize = 0x588;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -783,8 +786,26 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
     let sym_qs_slot_valid = va("qs_slot_valid") | 1;
     let sym_get_diff = va("nv_get_diffusion") | 1;
     let sym_get_qd = va("nv_get_quartz_date") | 1;
+    let sym_get_ring = va("nv_get_focus_ring") | 1;
+    let sym_set_ring = va("nv_set_focus_ring") | 1;
+    let sym_get_enlarge = va("nv_get_mf_enlarge") | 1;
+    let sym_set_enlarge = va("nv_set_mf_enlarge") | 1;
+    let sym_get_peak_mf = va("nv_get_peak_mf_only") | 1;
+    let sym_set_peak_mf = va("nv_set_peak_mf_only") | 1;
+    let sym_get_dof = va("nv_get_mf_dof") | 1;
+    let sym_set_dof = va("nv_set_mf_dof") | 1;
+    let sym_get_af_prio = va("nv_get_af_priority") | 1;
+    let sym_set_af_prio = va("nv_set_af_priority") | 1;
+    let sym_get_cmk = va("nv_get_center_mark") | 1;
+    let sym_set_cmk = va("nv_set_center_mark") | 1;
+    let sym_get_wake = va("nv_get_lcd_wake") | 1;
+    let sym_set_wake = va("nv_set_lcd_wake") | 1;
+    let sym_get_zcol = va("nv_get_zebra_col") | 1;
+    let sym_set_zcol = va("nv_set_zebra_col") | 1;
+    let sym_get_ofr = va("nv_get_outer_frame") | 1;
+    let sym_set_ofr = va("nv_set_outer_frame") | 1;
 
-    // exact fx_off[] order in firmware/m6m/custom.c:26-32 (relative to M_NV_BLOCK)
+    // exact fx_off[] order in firmware/m6m/custom.c (relative to M_NV_BLOCK)
     let fx_nv_offs: [u32; 13] = [0x04, 0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B, 0x0C, 0x0F, 0x10, 0x11, 0x12, 0x13];
     // custom exposure mode ids for C1, C2, C3, F1, F2
     let slot_modes: [u32; 5] = [5, 6, 7, 9, 10];
@@ -815,13 +836,38 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
         }
     };
 
+    // 5 custom Focusing settings tuple: (focus_ring 0..3, mf_enlarge 0..4, peak_mf_only 0..1, mf_dof 0..1, af_priority 0..1)
+    let read_focus5 = |cam: &mut Camera| -> [u32; 5] {
+        let g = |cam: &mut Camera, sym: u32| cam.cpu_mut().call(sym, &[], &[], CALL_SP, MAX_STEPS).expect("focus get").0;
+        [
+            g(cam, sym_get_ring),
+            g(cam, sym_get_enlarge),
+            g(cam, sym_get_peak_mf),
+            g(cam, sym_get_dof),
+            g(cam, sym_get_af_prio),
+        ]
+    };
+
+    let write_focus5 = |cam: &mut Camera, f: [u32; 5]| {
+        let s = |cam: &mut Camera, sym: u32, v: u32| {
+            cam.cpu_mut().call(sym, &[v], &[], CALL_SP, MAX_STEPS).expect("focus set");
+        };
+        s(cam, sym_set_ring, f[0]);
+        s(cam, sym_set_enlarge, f[1]);
+        s(cam, sym_set_peak_mf, f[2]);
+        s(cam, sym_set_dof, f[3]);
+        s(cam, sym_set_af_prio, f[4]);
+    };
+
     let check_sanitized_boot = |cam: &mut Camera, label: &str| {
         assert_eq!(cam.screen_id(), 0x15, "{label}: did not land on Live View");
         assert!(cam.cpu().last_error.is_none(), "{label}: CPU error {:?}", cam.cpu().last_error);
         let (diff, _) = cam.cpu_mut().call(sym_get_diff, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_diffusion");
         let (qd, _) = cam.cpu_mut().call(sym_get_qd, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_quartz_date");
+        let foc = read_focus5(cam);
         assert!(diff <= 3, "{label}: invalid sanitized diffusion {diff}");
         assert!(qd <= 4, "{label}: invalid sanitized quartz date {qd}");
+        assert!(foc[0] <= 3 && foc[1] <= 4 && foc[2] <= 1 && foc[3] <= 1 && foc[4] <= 1, "{label}: invalid focus5 {foc:?}");
         for i in 0..8u32 {
             let (v, _) = cam.cpu_mut().call(sym_qs_ext_get, &[i], &[], CALL_SP, MAX_STEPS).expect("qs_ext_get");
             let (ok, _) = cam.cpu_mut().call(sym_qs_slot_valid, &[v], &[], CALL_SP, MAX_STEPS).expect("qs_slot_valid");
@@ -844,7 +890,7 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
         cam.press(Key::Play);
     }
 
-    // seed 5 distinct custom presets across C1, C2, C3, F1, F2 (distinct color mode + all 13 fx bytes including HDF/Quartz)
+    // seed 5 distinct custom presets across C1, C2, C3, F1, F2 (color mode + 13 FX bytes + 5 custom Focusing settings + stock AF Limit)
     let slot_cms: [u32; 5] = [14, 25, 30, 40, 45]; // Powder Blue, Velvia 100, Portra 400, Vision3 200T, Tri-X 400
     let slot_fx: [[u8; 13]; 5] = [
         [2, 1, 1, 1, 1, 2, 0, 1, 1, 2, 1, 0, (1 << 2) | 1], // C1: HDF 1/8 + 'YY MM DD
@@ -853,43 +899,66 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
         [8, 1, 1, 4, 4, 1, 3, 4, 0, 9, 5, 0, (4 << 2) | 2], // F1: HDF 1/4 + DD MM 'YY
         [9, 0, 2, 5, 2, 2, 4, 5, 1, 10, 7, 0, 3],           // F2: HDF 1/2 + Quartz Off
     ];
-    let fx05_nor = {
+    let slot_focus: [[u32; 5]; 5] = [
+        [1, 1, 1, 0, 0], // C1: Fast, 1s, MF Only, DoF On, Release
+        [2, 2, 0, 1, 1], // C2: Med,  2s, Always,  DoF Off, Focus
+        [3, 3, 1, 1, 0], // C3: Fine, 5s, MF Only, DoF Off, Release
+        [0, 4, 1, 0, 1], // F1: Std,  Hold, MF Only, DoF On, Focus
+        [3, 1, 0, 0, 1], // F2: Fine, 1s, Always,  DoF On, Focus
+    ];
+    let slot_af_lim: [(u8, i16, i16); 5] = [
+        (0, -691, 0),
+        (1, -400, -120), // C2 custom AF Limit
+        (0, -691, 0),
+        (1, -500, -80),
+        (1, -300, -40),  // F2 distinct custom AF Limit
+    ];
+    let p_focus: [u32; 5] = [1, 3, 0, 1, 0];
+    let fx06_nor = {
         let mut seed = Camera::from_package(&img.pkg).expect("boot seed camera");
+        let nv = seed.stock().nv_block;
         switch_to_expo(&mut seed, 3); // P mode
         for s in 0..5usize {
             seed.set_color_mode(slot_cms[s]);
             write_fx13(&mut seed, &slot_fx[s]);
+            write_focus5(&mut seed, slot_focus[s]);
+            seed.cpu_mut().w8(nv + 0x85, slot_af_lim[s].0);
+            seed.cpu_mut().w16(nv + 0x96, slot_af_lim[s].1 as u16);
+            seed.cpu_mut().w16(nv + 0x98, slot_af_lim[s].2 as u16);
             seed.cpu_mut()
                 .call(sym_slot_save, &[s as u32], &[], CALL_SP, MAX_STEPS)
                 .expect("slot_save");
         }
-        // restore P mode settings to clean defaults before flushing
+        // restore P mode settings to distinct baseline before flushing
         seed.set_color_mode(3);
         write_fx13(&mut seed, &[0u8; 13]);
+        write_focus5(&mut seed, p_focus);
+        seed.cpu_mut().w8(nv + 0x85, 0);
+        seed.cpu_mut().w16(nv + 0x96, (-691i16) as u16);
+        seed.cpu_mut().w16(nv + 0x98, 0);
         seed.flush_nvram();
         seed.nor_bytes()
     };
-    assert_eq!(&fx05_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], b"C4C5");
-    assert_eq!(&fx05_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX05");
-    assert_eq!(&fx05_nor[NOR_QS_MAGIC_V5..NOR_QS_MAGIC_V5 + 4], b"QS04");
+    assert_eq!(&fx06_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], b"C4C5");
+    assert_eq!(&fx06_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX06");
+    assert_eq!(&fx06_nor[NOR_QS_MAGIC_V6..NOR_QS_MAGIC_V6 + 4], b"QS04");
 
     // also test (a2) stock camera upgrade: valid 0x000..0x3FF + erased 0x400..0x800
     {
-        let mut stock_upgrade = fx05_nor;
+        let mut stock_upgrade = fx06_nor;
         stock_upgrade[NOR_CS_MAGIC..].fill(0xFF);
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&stock_upgrade), Some(0x5A), true)
             .expect("boot from stock NOR + erased 0x400..0x800");
         check_sanitized_boot(&mut cam, "stock-upgrade-ff-tail");
     }
 
-    // (b) valid legacy "FX04" NOR records across C1/C2/C3/F1/F2 -> lossless migration to FX05
+    // (b) valid legacy "FX04" NOR records across C1/C2/C3/F1/F2 -> lossless migration to FX06
     {
-        let mut fx04_nor = fx05_nor;
-        // read valid default QS04 slots and rotate them to prove custom QS04 preservation across FX04 -> FX05
+        let mut fx04_nor = fx06_nor;
         let mut custom_qs = [0u16; 8];
         for (i, slot) in custom_qs.iter_mut().enumerate() {
-            let off = NOR_QS_SLOTS_V5 + ((i + 1) % 8) * 2;
-            *slot = u16::from_be_bytes([fx05_nor[off], fx05_nor[off + 1]]);
+            let off = NOR_QS_SLOTS_V6 + ((i + 1) % 8) * 2;
+            *slot = u16::from_be_bytes([fx06_nor[off], fx06_nor[off + 1]]);
         }
         fx04_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX04");
         for (s, fx) in slot_fx.iter().enumerate() {
@@ -909,73 +978,158 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
             .expect("cold boot legacy FX04 NOR");
         check_sanitized_boot(&mut mig, "fx04-migration");
 
-        // verify custom QS04 slots survived FX04 -> FX05 relocation (0x568 -> 0x570)
+        // verify custom QS04 slots survived FX04 -> FX06 relocation (0x568 -> 0x574)
         for (i, &exp_id) in custom_qs.iter().enumerate() {
             let (got, _) = mig
                 .cpu_mut()
                 .call(sym_qs_ext_get, &[i as u32], &[], CALL_SP, MAX_STEPS)
                 .expect("qs_ext_get after FX04 migration");
-            assert_eq!(got as u16, exp_id, "FX04->FX05 migration clobbered QS slot {i}");
+            assert_eq!(got as u16, exp_id, "FX04->FX06 migration clobbered QS slot {i}");
         }
 
-        // step through all 5 custom slots (C1, C2, C3, F1, F2) and verify lossless preservation + NV_EXTRA_FX == 0
+        // step through all 5 custom slots and verify lossless preservation + NV_EXTRA_FX == 0 + focus == 0
         for (s, &mode) in slot_modes.iter().enumerate() {
             switch_to_expo(&mut mig, mode);
-            assert_eq!(
-                mig.color_mode(),
-                slot_cms[s],
-                "FX04 migration slot {s} (mode {mode}): color_mode mismatch"
-            );
+            assert_eq!(mig.color_mode(), slot_cms[s], "FX04 migration slot {s}: color_mode mismatch");
             let actual = read_fx13(&mig);
-            assert_eq!(
-                &actual[..12],
-                &slot_fx[s][..12],
-                "FX04 migration slot {s} (mode {mode}): legacy 12 fx bytes mismatch"
-            );
-            assert_eq!(
-                actual[12], 0,
-                "FX04 migration slot {s} (mode {mode}): NV_EXTRA_FX must default to 0"
-            );
+            assert_eq!(&actual[..12], &slot_fx[s][..12], "FX04 migration slot {s}: legacy 12 fx bytes mismatch");
+            assert_eq!(actual[12], 0, "FX04 migration slot {s}: NV_EXTRA_FX must default to 0");
+            assert_eq!(read_focus5(&mut mig), [0, 0, 0, 0, 0], "FX04 migration slot {s}: focus must default to 0");
+        }
+    }
+
+    // (b2) valid legacy "FX05" NOR records across C1/C2/C3/F1/F2 -> lossless migration to FX06
+    {
+        let mut fx05_nor = fx06_nor;
+        let mut custom_qs = [0u16; 8];
+        for (i, slot) in custom_qs.iter_mut().enumerate() {
+            let off = NOR_QS_SLOTS_V6 + ((i + 2) % 8) * 2;
+            *slot = u16::from_be_bytes([fx06_nor[off], fx06_nor[off + 1]]);
+        }
+        fx05_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX05");
+        for (s, fx) in slot_fx.iter().enumerate() {
+            let off = NOR_FX_SLOTS + s * 13;
+            fx05_nor[off..off + 13].copy_from_slice(fx);
+        }
+        let legacy_bak = [1u8, 1, 2, 3, 2, 1, 0, 2, 1, 4, 2, 0, 0x0B];
+        fx05_nor[NOR_FX05_BAK..NOR_FX05_BAK + 13].copy_from_slice(&legacy_bak);
+        fx05_nor[NOR_FX05_BAK + 13..NOR_QS_MAGIC_V5].fill(0);
+        fx05_nor[NOR_QS_MAGIC_V5..NOR_QS_MAGIC_V5 + 4].copy_from_slice(b"QS04");
+        for (i, &id) in custom_qs.iter().enumerate() {
+            let off = NOR_QS_SLOTS_V5 + i * 2;
+            fx05_nor[off..off + 2].copy_from_slice(&id.to_be_bytes());
+        }
+        fx05_nor[NOR_QS_SLOTS_V5 + 16..NOR_CS_END].fill(0xFF);
+
+        let mut mig = Camera::from_package_cold_boot_fill(&img.pkg, Some(&fx05_nor), Some(0xAA), true)
+            .expect("cold boot legacy FX05 NOR");
+        check_sanitized_boot(&mut mig, "fx05-migration");
+
+        // verify custom QS04 slots survived FX05 -> FX06 relocation (0x570 -> 0x574)
+        for (i, &exp_id) in custom_qs.iter().enumerate() {
+            let (got, _) = mig
+                .cpu_mut()
+                .call(sym_qs_ext_get, &[i as u32], &[], CALL_SP, MAX_STEPS)
+                .expect("qs_ext_get after FX05 migration");
+            assert_eq!(got as u16, exp_id, "FX05->FX06 migration clobbered QS slot {i}");
         }
 
-        // edit HDF + Quartz Date in C1 & F1, save, flush -> upgrades NOR on disk to FX05 & persists across next boot
-        let nv_extra = mig.stock().nv_block + 0x13;
-        switch_to_expo(&mut mig, 5); // C1
-        mig.cpu_mut().w8(nv_extra, (3 << 2) | 2); // HDF 1/4 + MM DD 'YY
-        mig.cpu_mut().call(sym_slot_save, &[0], &[], CALL_SP, MAX_STEPS).expect("save C1");
-        switch_to_expo(&mut mig, 9); // F1
-        mig.cpu_mut().w8(nv_extra, (2 << 2) | 3); // HDF 1/2 + YYYY MM DD
-        mig.cpu_mut().call(sym_slot_save, &[3], &[], CALL_SP, MAX_STEPS).expect("save F1");
+        // step through all 5 custom slots and verify all 13 FX bytes survived + focus == 0
+        for (s, &mode) in slot_modes.iter().enumerate() {
+            switch_to_expo(&mut mig, mode);
+            assert_eq!(mig.color_mode(), slot_cms[s], "FX05 migration slot {s}: color_mode mismatch");
+            assert_eq!(read_fx13(&mig), slot_fx[s], "FX05 migration slot {s}: 13 fx bytes mismatch");
+            assert_eq!(read_focus5(&mut mig), [0, 0, 0, 0, 0], "FX05 migration slot {s}: focus must default to 0");
+        }
+
+        // edit Focusing in C2 & F2, save, flush -> upgrades NOR on disk to FX06 & persists across next boot
+        switch_to_expo(&mut mig, 6); // C2
+        write_focus5(&mut mig, [2, 2, 0, 1, 1]);
+        mig.cpu_mut().call(sym_slot_save, &[1], &[], CALL_SP, MAX_STEPS).expect("save C2");
+        switch_to_expo(&mut mig, 10); // F2
+        write_focus5(&mut mig, [3, 4, 1, 0, 1]);
+        mig.cpu_mut().call(sym_slot_save, &[4], &[], CALL_SP, MAX_STEPS).expect("save F2");
         switch_to_expo(&mut mig, 3); // back to P
         mig.flush_nvram();
         let upgraded_nor = mig.nor_bytes();
-        assert_eq!(&upgraded_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX05");
-        assert_eq!(&upgraded_nor[NOR_QS_MAGIC_V5..NOR_QS_MAGIC_V5 + 4], b"QS04");
+        assert_eq!(&upgraded_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX06");
+        assert_eq!(&upgraded_nor[NOR_QS_MAGIC_V6..NOR_QS_MAGIC_V6 + 4], b"QS04");
 
         let mut after = Camera::from_package_cold_boot_fill(&img.pkg, Some(&upgraded_nor), Some(0x33), true)
-            .expect("second cold boot after FX04 -> FX05 upgrade");
-        switch_to_expo(&mut after, 5);
-        assert_eq!(after.cpu().r8(nv_extra), (3 << 2) | 2, "upgraded C1 NV_EXTRA_FX lost");
-        switch_to_expo(&mut after, 6);
-        assert_eq!(after.cpu().r8(nv_extra), 0, "untouched C2 NV_EXTRA_FX should stay 0");
-        switch_to_expo(&mut after, 9);
-        assert_eq!(after.cpu().r8(nv_extra), (2 << 2) | 3, "upgraded F1 NV_EXTRA_FX lost");
+            .expect("second cold boot after FX05 -> FX06 upgrade");
+        switch_to_expo(&mut after, 10); // F2
+        assert_eq!(read_focus5(&mut after), [3, 4, 1, 0, 1], "upgraded F2 Focusing lost");
+        switch_to_expo(&mut after, 6); // F2 -> C2
+        assert_eq!(read_focus5(&mut after), [2, 2, 0, 1, 1], "upgraded C2 Focusing lost");
+        switch_to_expo(&mut after, 5); // untouched C1 stays 0
+        assert_eq!(read_focus5(&mut after), [0, 0, 0, 0, 0], "untouched C1 Focusing should stay 0");
         assert!(after.cpu().last_error.is_none());
     }
 
-    // (c) valid "FX05" NOR records with Highlight Diffusion & Quartz Date across all 5 slots C1/C2/C3/F1/F2
+    // (c) valid "FX06" NOR records: F2 <-> C2 <-> normal P Focusing sync + AF Limit sync + global overlay/setup isolation
     {
-        let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&fx05_nor), Some(0x77), true)
-            .expect("cold boot valid FX05 NOR");
-        check_sanitized_boot(&mut cam, "fx05-roundtrip");
+        let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&fx06_nor), Some(0x77), true)
+            .expect("cold boot valid FX06 NOR");
+        check_sanitized_boot(&mut cam, "fx06-roundtrip");
+        let nv = cam.stock().nv_block;
+
+        // set non-zero global LV Overlays & Setup settings that MUST remain untouched across all profile switches
+        let pc0 = cam.cpu().r8(nv + 0x08);
+        let ps0 = cam.cpu().r8(nv + 0x0D);
+        cam.cpu_mut().w8(nv + 0x08, (pc0 & !0x03) | 3); // Peaking Color = White (3)
+        cam.cpu_mut().w8(nv + 0x0D, (ps0 & !0x03) | 2); // Peaking Level = Low (2)
+        cam.cpu_mut().call(sym_set_cmk, &[2], &[], CALL_SP, MAX_STEPS).expect("set center_mark");
+        cam.cpu_mut().call(sym_set_wake, &[1], &[], CALL_SP, MAX_STEPS).expect("set lcd_wake");
+        cam.cpu_mut().call(sym_set_zcol, &[2], &[], CALL_SP, MAX_STEPS).expect("set zebra_col");
+        cam.cpu_mut().call(sym_set_ofr, &[1], &[], CALL_SP, MAX_STEPS).expect("set outer_frame");
+        let check_globals = |cam: &mut Camera, ctx: &str| {
+            let pc_col = cam.cpu().r8(nv + 0x08) & 0x03;
+            let ps_lvl = cam.cpu().r8(nv + 0x0D) & 0x03;
+            let cmk = cam.cpu_mut().call(sym_get_cmk, &[], &[], CALL_SP, MAX_STEPS).expect("cmk").0;
+            let wake = cam.cpu_mut().call(sym_get_wake, &[], &[], CALL_SP, MAX_STEPS).expect("wake").0;
+            let zcol = cam.cpu_mut().call(sym_get_zcol, &[], &[], CALL_SP, MAX_STEPS).expect("zcol").0;
+            let ofr = cam.cpu_mut().call(sym_get_ofr, &[], &[], CALL_SP, MAX_STEPS).expect("ofr").0;
+            assert_eq!((pc_col, ps_lvl, cmk, wake, zcol, ofr), (3, 2, 2, 1, 2, 1), "{ctx}: global settings mutated");
+        };
+
+        // explicit F2 -> C2 -> F2 -> P sequence (direct user scenario)
+        switch_to_expo(&mut cam, 10); // P -> F2
+        assert_eq!(read_focus5(&mut cam), slot_focus[4], "F2 Focusing mismatch");
+        assert_eq!(
+            (cam.cpu().r8(nv + 0x85), cam.cpu().r16(nv + 0x96) as i16, cam.cpu().r16(nv + 0x98) as i16),
+            slot_af_lim[4],
+            "F2 AF Limit mismatch"
+        );
+        check_globals(&mut cam, "after P->F2");
+
+        switch_to_expo(&mut cam, 6); // F2 -> C2
+        assert_eq!(read_focus5(&mut cam), slot_focus[1], "C2 Focusing mismatch after F2->C2");
+        assert_eq!(
+            (cam.cpu().r8(nv + 0x85), cam.cpu().r16(nv + 0x96) as i16, cam.cpu().r16(nv + 0x98) as i16),
+            slot_af_lim[1],
+            "C2 AF Limit mismatch after F2->C2"
+        );
+        check_globals(&mut cam, "after F2->C2");
+
+        switch_to_expo(&mut cam, 10); // C2 -> F2
+        assert_eq!(read_focus5(&mut cam), slot_focus[4], "F2 Focusing mismatch after C2->F2");
+        check_globals(&mut cam, "after C2->F2");
+
+        switch_to_expo(&mut cam, 3); // F2 -> P (restores pre-custom P Focusing backup)
+        assert_eq!(read_focus5(&mut cam), p_focus, "P Focusing backup not restored after F2->P");
+        check_globals(&mut cam, "after F2->P");
+
+        // verify all 5 slots C1..F2
         for (s, &mode) in slot_modes.iter().enumerate() {
             switch_to_expo(&mut cam, mode);
-            assert_eq!(cam.color_mode(), slot_cms[s], "FX05 slot {s}: color_mode mismatch");
-            assert_eq!(read_fx13(&cam), slot_fx[s], "FX05 slot {s}: 13-byte fx record mismatch");
+            assert_eq!(cam.color_mode(), slot_cms[s], "FX06 slot {s}: color_mode mismatch");
+            assert_eq!(read_fx13(&cam), slot_fx[s], "FX06 slot {s}: 13-byte fx record mismatch");
+            assert_eq!(read_focus5(&mut cam), slot_focus[s], "FX06 slot {s}: 5 custom Focusing settings mismatch");
             let (diff, _) = cam.cpu_mut().call(sym_get_diff, &[], &[], CALL_SP, MAX_STEPS).expect("diff");
             let (qd, _) = cam.cpu_mut().call(sym_get_qd, &[], &[], CALL_SP, MAX_STEPS).expect("qd");
-            assert_eq!(diff as u8, slot_fx[s][12] & 3, "FX05 slot {s}: diffusion getter mismatch");
-            assert_eq!(qd as u8, (slot_fx[s][12] >> 2) & 7, "FX05 slot {s}: quartz getter mismatch");
+            assert_eq!(diff as u8, slot_fx[s][12] & 3, "FX06 slot {s}: diffusion getter mismatch");
+            assert_eq!(qd as u8, (slot_fx[s][12] >> 2) & 7, "FX06 slot {s}: quartz getter mismatch");
+            check_globals(&mut cam, &format!("slot {s}"));
         }
         // verify capture from F1 (mode 9) passes F1's HDF + Quartz Date cleanly through M6M -> M5 IPC
         switch_to_expo(&mut cam, 9);
@@ -989,20 +1143,20 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
         cam.press(Key::Play);
     }
 
-    // (d) randomly torn & corrupted "FX05" NOR records (0xFF tails, truncated writes, bit flips)
-    let mut rng = Rng::from_env(0xF805_7041);
+    // (d) randomly torn & corrupted "FX06" NOR records (0xFF tails, truncated writes, bit flips)
+    let mut rng = Rng::from_env(0xF806_7041);
     let deterministic_cuts: &[usize] = &[
         NOR_CS_MAGIC + 2,     // torn inside "C4C5" magic
         NOR_CS_MAGIC + 0x40,  // torn mid F1 slot[0]
         NOR_CS_MAGIC + 0xD0,  // torn mid F2 slot[1]
-        NOR_FX_MAGIC + 2,     // torn inside "FX05" magic
-        NOR_FX_SLOTS + 20,    // torn mid fx[5][13]
-        NOR_FX05_BAK + 5,     // torn mid fx_bak[13]
-        NOR_QS_MAGIC_V5 + 2,  // torn inside "QS04" magic
-        NOR_QS_SLOTS_V5 + 7,  // torn mid qs[8]
+        NOR_FX_MAGIC + 2,     // torn inside "FX06" magic
+        NOR_FX_SLOTS + 20,    // torn mid fx[5][14]
+        NOR_FX06_BAK + 5,     // torn mid fx_bak[14]
+        NOR_QS_MAGIC_V6 + 2,  // torn inside "QS04" magic
+        NOR_QS_SLOTS_V6 + 7,  // torn mid qs[8]
     ];
     for trial in 0..16usize {
-        let mut torn = fx05_nor;
+        let mut torn = fx06_nor;
         let cut = if trial < deterministic_cuts.len() {
             deterministic_cuts[trial]
         } else {
@@ -1018,15 +1172,16 @@ fn fx04_to_fx05_5slot_nor_migration_and_torn_flash() {
                 }
             }
         }
-        // also corrupt a few bytes in the live NV_EXTRA_FX / custom slot area on half the trials
+        // also corrupt NV_EXTRA_FX and packed Focusing byte (OOB mf_enlarge = 5..7) on half the trials
         if (trial & 1) == 1 {
-            torn[NOR_FX_SLOTS + (trial % 5) * 13 + 12] = rng.next_u8() | 0x80;
+            torn[NOR_FX_SLOTS + (trial % 5) * 14 + 12] = rng.next_u8() | 0x80;
+            torn[NOR_FX_SLOTS + (trial % 5) * 14 + 13] = rng.next_u8() | 0x70;
         }
 
         let dirty_bss = rng.next_u8();
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&torn), Some(dirty_bss), true)
-            .unwrap_or_else(|e| panic!("torn FX05 trial {trial} (cut={cut:#x}, bss={dirty_bss:#04x}) failed: {e}"));
-        check_sanitized_boot(&mut cam, &format!("torn-fx05-{trial}"));
+            .unwrap_or_else(|e| panic!("torn FX06 trial {trial} (cut={cut:#x}, bss={dirty_bss:#04x}) failed: {e}"));
+        check_sanitized_boot(&mut cam, &format!("torn-fx06-{trial}"));
 
         // verify UI navigation (QS + Menu + MODE strip) and capture all survive torn NOR cleanly
         cam.press(Key::Qs);

@@ -365,14 +365,16 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
 #[test]
 fn pbt_qs4_nor_corruption_and_cold_boot() {
     // NOR bank 0 offsets for struct cs at NOR_REC = 0x400:
-    // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic("FX04")@0x51C, fx[5][12]+fx_bak[12]@0x520,
-    // qs_magic("QS04")@0x568, uint16_t qs[8]@0x56C..0x57C
+    // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic@0x51C,
+    // FX04: qs@0x568, FX05: qs@0x570, FX06: qs@0x574 (uint16_t qs[8]@+4)
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_MAGIC: usize = 0x51C;
     const NOR_QS_MAGIC_V4: usize = 0x568;
     const NOR_QS_SLOTS_V4: usize = 0x56C;
     const NOR_QS_MAGIC_V5: usize = 0x570;
     const NOR_QS_SLOTS_V5: usize = 0x574;
+    const NOR_QS_MAGIC_V6: usize = 0x574;
+    const NOR_QS_SLOTS_V6: usize = 0x578;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -404,15 +406,14 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
     let mut rng = Rng::from_env(0x0504_CAFE);
     for trial in 0..16usize {
         let mut nor = base_nor;
-        // Test both FX05 (@0x570) on even trials and legacy FX04 (@0x568) migration on odd trials
-        let legacy_v4 = (trial & 1) == 1;
-        let (nor_qs_magic, nor_qs_slots) = if legacy_v4 {
-            (NOR_QS_MAGIC_V4, NOR_QS_SLOTS_V4)
-        } else {
-            (NOR_QS_MAGIC_V5, NOR_QS_SLOTS_V5)
+        // Test FX06 (@0x574), legacy FX05 (@0x570), and legacy FX04 (@0x568) migration across trials
+        let (magic, nor_qs_magic, nor_qs_slots) = match trial % 3 {
+            0 => (b"FX06", NOR_QS_MAGIC_V6, NOR_QS_SLOTS_V6),
+            1 => (b"FX05", NOR_QS_MAGIC_V5, NOR_QS_SLOTS_V5),
+            _ => (b"FX04", NOR_QS_MAGIC_V4, NOR_QS_SLOTS_V4),
         };
         nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(b"C4C5");
-        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(if legacy_v4 { b"FX04" } else { b"FX05" });
+        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(magic);
         let bad_magic = trial < 2;
         if bad_magic {
             let fill = if trial == 0 { 0xFF } else { 0x00 };

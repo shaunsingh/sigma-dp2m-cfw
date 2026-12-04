@@ -13,24 +13,28 @@
 #define ROM_CUR  (M_NV_DEFAULTS + 0x3Cu) /* NVRAM defaults */
 #define SLOT_SZ  0x8Cu
 #define NOR_REC  0x400u                /* bank 0 offset; the stock record ends at 0x3E4 */
-#define CS_MAGIC   0x43344335u         /* "C4C5" */
-#define FX04_MAGIC 0x46583034u         /* "FX04" legacy 12-byte FX record */
-#define FX_MAGIC   0x46583035u         /* "FX05" */
-#define QS_MAGIC   0x51533034u         /* "QS04" */
-#define FX_N       13u
-#define APPLET_TEXT __attribute__((section(".cqs_text")))
+#define CS_MAGIC     0x43344335u       /* "C4C5" */
+#define FX04_MAGIC   0x46583034u       /* "FX04" legacy 12-byte FX record */
+#define FX05_MAGIC   0x46583035u       /* "FX05" legacy 13-byte FX record */
+#define FX_MAGIC     0x46583036u       /* "FX06" 13 FX bytes + 1 packed Focus byte */
+#define QS_MAGIC     0x51533034u       /* "QS04" */
+#define FX_RAW_N     13u
+#define FX_FOCUS_IDX 13u
+#define FX_N         14u
+#define FOCUS_MASK   0x3Cu             /* bits[5:2] in both NV_PEAKCOL & NV_PEAKSENS */
+#define APPLET_TEXT  __attribute__((section(".cqs_text")))
 
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
 // per-custom-slot film & shooting settings stored outside stock NV_CUR (offsets from NV_COLOR_PAPER)
-static const uint8_t fx_off[FX_N] = {
+static const uint8_t fx_off[FX_RAW_N] = {
     NV_COLOR_PAPER - NV_COLOR_PAPER, NV_ENGINE - NV_COLOR_PAPER,   NV_FILL - NV_COLOR_PAPER,
     NV_MINSHUTTER - NV_COLOR_PAPER,  NV_GRAIN - NV_COLOR_PAPER,    NV_HALATION - NV_COLOR_PAPER,
     NV_BW_PAPER - NV_COLOR_PAPER,    NV_LUT_SLOT - NV_COLOR_PAPER, NV_SAVED_CROP - NV_COLOR_PAPER,
     NV_CM_EFFECT - NV_COLOR_PAPER,   NV_DUOTONE_PAL - NV_COLOR_PAPER,
     NV_EXIF_META - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
 };
-static const uint8_t fx_max[FX_N] __attribute__((section(".qsmenu.fx"))) = {
+static const uint8_t fx_max[FX_RAW_N] __attribute__((section(".qsmenu.fx"))) = {
     10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 1u, NV_EXTRA_FX_MAX,
 };
 _Static_assert(NV_EXTRA_FX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
@@ -47,18 +51,18 @@ static const uint16_t qs_ext_def[8] __attribute__((section(".qsmenu.def"))) = {
     MENU_HALATION | MENU_QS_COPY,   /* QS4 Up:    Halation */
 };
 
-// RAM image of the NOR record
+// RAM image of the NOR record (6 * 14 B = 0x54 B -> qs_magic naturally 4-byte aligned at +0x174)
 static struct {
     volatile uint32_t magic;
     uint8_t slot[2][SLOT_SZ];
     volatile uint32_t fx_magic;
-    uint8_t fx[5][FX_N];               /* C1..C3, F1, F2 */
+    uint8_t fx[5][FX_N];               /* C1..C3, F1, F2: 13 FX bytes + 1 packed Focus byte */
     uint8_t fx_bak[FX_N];              /* pre-custom backup */
-    uint16_t fx_pad;                   /* keeps qs_magic 4-byte aligned (+0x170) */
     volatile uint32_t qs_magic;
     uint16_t qs[8];                    /* QS3 (0..3) & QS4 (4..7) menu IDs */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
+_Static_assert(sizeof cs == 0x188u, "unexpected cs record size");
 
 static uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
@@ -68,14 +72,14 @@ static void fx_reset(void) {
     cs.fx_magic = FX_MAGIC;
     memset(cs.fx, 0, sizeof cs.fx);
     memset(cs.fx_bak, 0, sizeof cs.fx_bak);
-    cs.fx_pad = 0u;
 }
 
 static __attribute__((section(".applet.text"), minsize)) void fx_sanitize(void) {
     for (uint32_t i = 0; i < 6u; i++) {
         uint8_t *s = i < 5u ? cs.fx[i] : cs.fx_bak;
-        for (uint32_t j = 0; j < FX_N; j++)
+        for (uint32_t j = 0; j < FX_RAW_N; j++)
             if (s[j] > fx_max[j]) s[j] = 0u;
+        if (((s[FX_FOCUS_IDX] >> 4) & 7u) > 4u) s[FX_FOCUS_IDX] &= (uint8_t)~0x70u;
     }
 }
 
@@ -135,18 +139,41 @@ void (*const qs_ext_set_fn[8])(uint32_t) __attribute__((section(".qsmenu.gs"))) 
     qs_ext_s0, qs_ext_s1, qs_ext_s2, qs_ext_s3, qs_ext_s4, qs_ext_s5, qs_ext_s6, qs_ext_s7,
 };
 
+// pack/apply the 5 custom Focusing settings (8 bits: NV_PEAKCOL[5:2] in lo, NV_PEAKSENS[5:2] in hi) without touching global overlays/setup
+static uint8_t focus_pack_cur(void) {
+    uint32_t pc = REG8(NV_PEAKCOL);
+    uint32_t ps = REG8(NV_PEAKSENS);
+    uint32_t lo = pc <= 0xBFu ? ((pc >> 2) & 0x0Fu) : 0u;
+    uint32_t hi = ps <= 0x7Fu ? ((ps >> 2) & 0x0Fu) : 0u;
+    if ((hi & 7u) > 4u) hi &= ~7u;
+    return (uint8_t)(lo | (hi << 4));
+}
+
+static void focus_apply_byte(uint8_t f) {
+    uint32_t pc = REG8(NV_PEAKCOL);
+    uint32_t ps = REG8(NV_PEAKSENS);
+    if (pc > 0xBFu) pc = 0u;
+    if (ps > 0x7Fu) ps = 0u;
+    uint32_t hi = ((uint32_t)f >> 4) & 0x0Fu;
+    if ((hi & 7u) > 4u) hi &= ~7u;
+    REG8(NV_PEAKCOL)  = (uint8_t)((pc & ~FOCUS_MASK) | (((uint32_t)f & 0x0Fu) << 2));
+    REG8(NV_PEAKSENS) = (uint8_t)((ps & ~FOCUS_MASK) | (hi << 2));
+}
+
 static void fx_capture(uint8_t *dst) {
-    for (uint32_t i = 0; i < FX_N; i++) dst[i] = REG8(NV_COLOR_PAPER + fx_off[i]);
+    for (uint32_t i = 0; i < FX_RAW_N; i++) dst[i] = REG8(NV_COLOR_PAPER + fx_off[i]);
+    dst[FX_FOCUS_IDX] = focus_pack_cur();
 }
 
 static void fx_apply(const uint8_t *src) {
-    for (uint32_t i = 0; i < FX_N; i++) REG8(NV_COLOR_PAPER + fx_off[i]) = src[i];
+    for (uint32_t i = 0; i < FX_RAW_N; i++) REG8(NV_COLOR_PAPER + fx_off[i]) = src[i];
+    focus_apply_byte(src[FX_FOCUS_IDX]);
 }
 
 static uint32_t fx_same(const uint8_t *src) {
-    for (uint32_t i = 0; i < FX_N; i++)
+    for (uint32_t i = 0; i < FX_RAW_N; i++)
         if (REG8(NV_COLOR_PAPER + fx_off[i]) != src[i]) return 0;
-    return 1;
+    return focus_pack_cur() == src[FX_FOCUS_IDX];
 }
 
 uint8_t *slot_ptr(uint32_t i) {
@@ -286,16 +313,17 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);
     const uint8_t *raw = src - 0x20 + NOR_REC;
     memcpy(&cs, raw, sizeof cs);
-    if (cs.magic == CS_MAGIC && cs.fx_magic == FX04_MAGIC) {
-        /* migrate FX04+QS04 (qs_magic @ +0x168) -> FX05+QS04 (qs_magic @ +0x170), defaulting NV_EXTRA_FX to 0 */
+    if (cs.magic == CS_MAGIC && (cs.fx_magic == FX04_MAGIC || cs.fx_magic == FX05_MAGIC)) {
+        /* migrate FX04 (12 B, qs@0x168) or FX05 (13 B, qs@0x170) -> FX06 (14 B, qs@0x174) */
+        uint32_t old_n = cs.fx_magic == FX04_MAGIC ? 12u : 13u;
+        uint32_t old_qoff = cs.fx_magic == FX04_MAGIC ? 0x168u : 0x170u;
         uint32_t old_qsm;
         uint16_t old_qs[8];
-        memcpy(&old_qsm, raw + 0x168u, 4u);
-        memcpy(old_qs, raw + 0x16Cu, sizeof old_qs);
+        memcpy(&old_qsm, raw + old_qoff, 4u);
+        memcpy(old_qs, raw + old_qoff + 4u, sizeof old_qs);
         fx_reset();
-        for (uint32_t i = 0; i < 5u; i++) memcpy(cs.fx[i], raw + 0x120u + i * 12u, 12u);
-        memcpy(cs.fx_bak, raw + 0x15Cu, 12u);
-        cs.fx_pad = 0u;
+        for (uint32_t i = 0; i < 6u; i++)
+            memcpy(i < 5u ? cs.fx[i] : cs.fx_bak, raw + 0x120u + i * old_n, old_n);
         cs.qs_magic = old_qsm;
         memcpy(cs.qs, old_qs, sizeof cs.qs);
     }

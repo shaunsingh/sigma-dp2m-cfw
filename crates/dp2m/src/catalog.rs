@@ -106,6 +106,8 @@ pub const FILMS: &[Film] = films! {
     BwSilver "kodak-tmax-100" "Kodak T-Max 100";
     BwSilver "rollei-retro-80s" "Rollei Retro 80S";
     SdLut "sd-custom-lut" "SD Custom LUT";
+    FpColor "rich" "Rich";
+    FpColor "calm" "Calm";
 };
 
 macro_rules! papers {
@@ -174,6 +176,7 @@ pub const GRIDS: &[Grid] = &[
     Grid { slug: "frame-4x3", label: "4:3 + Level" },
     Grid { slug: "false-color", label: "False Color (IRE)" },
     Grid { slug: "a-size", label: "A Size + Level" },
+    Grid { slug: "diagonal", label: "Diagonal" },
 ];
 
 pub fn film(slug: &str) -> Option<(usize, &'static Film)> {
@@ -199,7 +202,14 @@ pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
         FilmKind::Negative => PACKED_NEG0 + k * 8 + paper,
         FilmKind::BwSilver => PACKED_BW0 + k * 8 + paper,
         FilmKind::SdLut => PACKED_SD0 + paper,
-        FilmKind::FpColor => PACKED_FP0 + k,
+        FilmKind::FpColor => match f.slug {
+            "powder-blue" => PACKED_FP0,
+            "warm-gold" => PACKED_FP0 + 1,
+            "rich" => PACKED_FP0 + 2,
+            "calm" => PACKED_FP0 + 3,
+            "709-look" => PACKED_FP0 + 4,
+            other => panic!("unexpected FpColor slug: {other}"),
+        },
         FilmKind::Duotone => PACKED_DUOTONE0 + paper,
     }
 }
@@ -213,8 +223,8 @@ pub const PACKED_SD0: u8 = 191;
 pub const PACKED_NEG_FLAT0: u8 = 199;
 pub const PACKED_BW_FLAT0: u8 = 215;
 pub const PACKED_FP0: u8 = 220;
-pub const PACKED_DUOTONE0: u8 = 223;
-pub const PACKED_MAX: u8 = 230;
+pub const PACKED_DUOTONE0: u8 = 225;
+pub const PACKED_MAX: u8 = 232;
 
 /// packed mode for paperless negative output (Flat Scan / Raw Negative)
 pub fn packed_flat_mode(film_idx: usize) -> Option<u8> {
@@ -236,7 +246,7 @@ mod tests {
 
     #[test]
     fn packed_layout_is_dense() {
-        assert_eq!(FILMS.len(), 40);
+        assert_eq!(FILMS.len(), 42);
         // Sigma digital/Quattro/fp/BF modes sit together before True Mono and analog film stocks
         assert_eq!(film("teal-and-orange").unwrap().0, 4);
         assert_eq!(film("powder-blue").unwrap().0, 5);
@@ -257,9 +267,13 @@ mod tests {
         assert_eq!(packed_flat_mode(film("kodak-trix-400").unwrap().0), Some(PACKED_BW_FLAT0));
         assert_eq!(packed_flat_mode(film("rollei-retro-80s").unwrap().0), Some(PACKED_FP0 - 1));
         assert_eq!(packed_flat_mode(film("velvia-100").unwrap().0), None);
+        assert_eq!(film("rich").unwrap().0, 40);
+        assert_eq!(film("calm").unwrap().0, 41);
         assert_eq!(packed_mode(film("powder-blue").unwrap().0, 0), PACKED_FP0);
         assert_eq!(packed_mode(film("warm-gold").unwrap().0, 0), PACKED_FP0 + 1);
-        assert_eq!(packed_mode(film("709-look").unwrap().0, 0), PACKED_FP0 + 2);
+        assert_eq!(packed_mode(film("rich").unwrap().0, 0), PACKED_FP0 + 2);
+        assert_eq!(packed_mode(film("calm").unwrap().0, 0), PACKED_FP0 + 3);
+        assert_eq!(packed_mode(film("709-look").unwrap().0, 0), PACKED_FP0 + 4);
         assert_eq!(packed_mode(film("duotone").unwrap().0, 0), PACKED_DUOTONE0);
         assert_eq!(packed_mode(film("duotone").unwrap().0, 7), PACKED_MAX);
         assert_eq!(packed_flat_mode(film("duotone").unwrap().0), None);

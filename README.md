@@ -19,19 +19,19 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 
 
 - Support for the full Merrill lineup
-- 40 built-in color & film modes w/ physically accurate emulation
+- 42 built-in color & film modes w/ physically accurate emulation
   - custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
   - Print/Darkroom Papers (8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
   - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
-  - Backported Quattro modes & Sigma FP/BF looks
+  - Backported Quattro modes & Sigma fp/BF looks (incl. BF `Rich` & `Calm`)
   - Quartz Date Back Sim
 - Live Preview & Focusing enhancements
-  - 19 Grid/HUD/Aspect modes w/ XPAN & `A Size (√2:1)` crops and Semi-transparent / Black `Outer Frame`
+  - 20 Grid/HUD/Aspect modes w/ XPAN, `A Size (√2:1)`, & `Diagonal` grids, Semi-transparent / Black `Outer Frame`, & `Center Mark` (`Dot` / `Cross`)
   - focus peaking (Always or MF Only), Auto Magnification (`1s`/`2s`/`5s`/`Hold` in MF & AF+MF), `OK` shortcut defaults to Magnify
   - Linear Focus Ring (`Linear Fast`/`Med`/`Fine` velocity-independent throw), adjustable AF Limit (`Screen 0x1C`), live numeric MF Distance / DoF HUD, & `AF-S Priority` (Release / Focus)
   - zebras (90% / 95% / 100% / Dual Hi+Lo / 70% Skin IRE, 4 stripe colors)
-  - RGB histogram
-  - Sigma fp calibrated false color
+  - RGB histogram & Sigma fp calibrated false color
+  - `Stealth LCD Off` (keeps `DISP` Mode 3 LCD dark on shutter/dial/D-pad/MF-ring input while `DISP`/`MENU`/`PLAY`/`QS`/`AEL` wake normally; stock Playback Menu P2 / `OK` shortcut retains built-in hardware `Y >= 240` Exposure Warning)
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit w/ shutter), 5-shot bracketing
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)

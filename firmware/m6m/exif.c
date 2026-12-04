@@ -221,7 +221,7 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
         }
     }
 
-    if (f && f->packed >= 19u && f->packed != (PACKED_FP0 + 2u) && !f->mono && !no_paper)
+    if (f && f->packed >= 19u && f->packed != (PACKED_FP0 + 4u) && !f->mono && !no_paper)
         sb_sep(&b, snap.engine ? "3D Spectral" : "HW");
 
     if (eff - 1u < 10u) {

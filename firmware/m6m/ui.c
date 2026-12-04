@@ -279,8 +279,8 @@ NV_SETTING(grain, NV_GRAIN, 4u, (void)0)
 NV_SETTING(halation, NV_HALATION, 4u, (void)0)
 NV_SETTING(fill, NV_FILL, 3u, (void)0)
 NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
-static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0x3Fu ? v : 0u; }
-static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x3Fu ? v : 0u; }
+static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0xBFu ? v : 0u; }
+static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x7Fu ? v : 0u; }
 static inline uint32_t zebralvl_byte(void) { uint32_t v = REG8(NV_ZEBRALVL); return v <= 0x3Fu ? v : 0u; }
 uint32_t nv_get_peakcol(void) { return peakcol_byte() & 3u; }
 void nv_set_peakcol(uint32_t v) { REG8(NV_PEAKCOL) = (uint8_t)((peakcol_byte() & ~3u) | (v & 3u)); }
@@ -399,13 +399,13 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
         if (!qs_slot_valid(v)) v = def[k];
         slots[k] = v;
     }
-    if (nv_base[0x08u] > 0x3Fu)
+    if (nv_base[0x08u] > 0xBFu)
         nv_base[0x08u] = 0u;
     uint32_t ps = nv_base[0x0Du];
-    if (ps > 0x3Fu) {
+    if (ps > 0x7Fu) {
         nv_base[0x0Du] = 0u;
     } else if (((ps >> 2) & 7u) > 4u) {
-        nv_base[0x0Du] = (uint8_t)(ps & 0x23u);
+        nv_base[0x0Du] = (uint8_t)(ps & 0x63u);
     }
     uint32_t zl = nv_base[0x0Eu];
     if (zl > 0x3Fu) {

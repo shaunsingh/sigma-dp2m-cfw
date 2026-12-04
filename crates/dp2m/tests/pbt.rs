@@ -237,16 +237,16 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
     let img = built_dp2m();
     let mut rng = Rng::from_env(0xF541_0001);
 
-    // 1. Deterministic full-coverage sweep of all 49 color modes (0..=48) + all 4 QS banks + cold reboot
+    // 1. Deterministic full-coverage sweep of all 51 color modes (0..=50) + all 4 QS banks + cold reboot
     {
-        let mut sweep: Vec<FsmAction> = (0u8..=48).map(FsmAction::SetColorMode).collect();
+        let mut sweep: Vec<FsmAction> = (0u8..=50).map(FsmAction::SetColorMode).collect();
         for hops in 0u8..4 {
             sweep.push(FsmAction::QsAutoHideAndRestore(hops));
         }
         sweep.push(FsmAction::FlushAndColdReboot(0xFF));
         sweep.push(FsmAction::CaptureAndPlayback);
         if let Err(e) = run_fsm_sequence(img, &sweep) {
-            panic!("49-color-mode sweep failed: {e}");
+            panic!("51-color-mode sweep failed: {e}");
         }
     }
 
@@ -260,7 +260,7 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
         for _ in 0..len {
             let pick = rng.range_incl(0, 10);
             let act = match pick {
-                0 => FsmAction::SetColorMode(rng.range_incl(0, 48) as u8),
+                0 => FsmAction::SetColorMode(rng.range_incl(0, 50) as u8),
                 1 => FsmAction::SetColorEffect(rng.range_incl(0, 10) as u8),
                 2 => FsmAction::SetColorPaper(rng.range_incl(0, 10) as u8),
                 3 => FsmAction::SetBwPaper(rng.range_incl(0, 10) as u8),

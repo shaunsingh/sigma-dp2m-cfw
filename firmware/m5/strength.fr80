@@ -43,7 +43,7 @@ sbc_go:
     lduh    @(r13, r1), r6              // r6 = alpha_q8 (64..384)
     ldi:32  #SCRATCH_MAT_TMP, r8
 
-    // detect B&W / DuoTone: 151..=190, 215..=219, or >= PACKED_DUOTONE0 (223)
+    // detect B&W / DuoTone: 151..=190, 215..=219, or >= PACKED_DUOTONE0 (225)
     ldi:8   #PACKED_DUOTONE0, r0
     cmp     r0, r5 ; bge sbc_bw
     ldi:8   #PACKED_FP0, r0
@@ -211,7 +211,7 @@ sbm_lp:
 
 // expand 512 B lossless run-length 1D tone LUT (256 x big-endian u16 value counts) into SCRATCH_LUT1D_BUF,
 // then blend in-place against stock baseline when strength != 0
-// in: r4 = packed mode LUT ptr (4B-aligned), r5 = packed_cm (9..230) -> out: r4 = SCRATCH_LUT1D_BUF
+// in: r4 = packed mode LUT ptr (4B-aligned), r5 = packed_cm (9..232) -> out: r4 = SCRATCH_LUT1D_BUF
 .section str_blend_lut1d
     st      r6, @-r15
     st      r7, @-r15
@@ -595,13 +595,13 @@ sss_done:
 sss_ret:
     ret
 
-// configure JobCtx lut (+36) or toner (+40) for FP/BF modes 220..=230
-// in: r4 = packed_cm (220..=230), r5 = &JobCtx, r6 = fx, r7 = cs -> preserves r5..r11, r14, r15, RP
+// configure JobCtx lut (+36) or toner (+40) for FP/BF modes 220..=232
+// in: r4 = packed_cm (220..=232), r5 = &JobCtx, r6 = fx, r7 = cs -> preserves r5..r11, r14, r15, RP
 .section str_fp_spatial
     st      r5, @-r15
     st      RP, @-r15
     ldi:8   #PACKED_DUOTONE0, r0 ; cmp r0, r4 ; bge sfps_duo
-    ldi:8   #221, r0 ; cmp r0, r4 ; bgt sfps_ret
+    ldi:8   #223, r0 ; cmp r0, r4 ; bgt sfps_ret
     ldi:8   #1, r0 ; and r6, r0 ; beq sfps_ret
     mov     r4, r0 ; ldi:8 #PACKED_FP0, r1 ; sub r1, r0
     ldi:20  #LUT3D_STRIDE, r1 ; mul r1, r0 ; mov MDL, r0

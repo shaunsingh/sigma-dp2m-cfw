@@ -113,7 +113,7 @@ chk_bw:
     st_ctx  40, r0
     jmp.far meta_done
 
-// 191..198 -> D:\LUT1.BIN..D:\LUT8.BIN; 199..219 paperless neg -> meta_done; 220..230 -> str_fp_spatial
+// 191..198 -> D:\LUT1.BIN..D:\LUT8.BIN; 199..219 paperless neg -> meta_done; 220..232 -> str_fp_spatial
 load_sd_lut:
     ldi:8   #PACKED_FP0, r0 ; cmp r0, r4 ; blt sd_chk_neg
     mov     r14, r5 ; ldi:8 #160, r0 ; sub r0, r5

@@ -676,10 +676,10 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             Ok(m.u16(s.qs_state + 6))
         };
 
-        // grid (0x200 | menu_grid, 18 rows)
+        // grid (0x200 | menu_grid, 19 rows)
         let qs_grid = 0x200 | s.menu_grid;
         m.call(slot0_set, &[qs_grid])?;
-        for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (17, 10, 7)] {
+        for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (18, 11, 7)] {
             m.w8(s.nv_grid, val);
             m.w16(s.qs_state + 6, 0);
             let scroll = draw_slot0(&mut m)?;
@@ -692,7 +692,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                     && null_calls.get() == 0
                     && hl.len() == 1
                     && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
-                format!("QS Grid ({qs_grid:#x}, 18 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+                format!("QS Grid ({qs_grid:#x}, 19 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
             );
         }
 

@@ -1,10 +1,10 @@
 // fr80 BE address map (m5slave Firm.bin)
 
-.equ MAX_PACKED_MODE,     230
+.equ MAX_PACKED_MODE,     232
 .equ PACKED_NEG_FLAT0,    199
 .equ PACKED_BW_FLAT0,     215
 .equ PACKED_FP0,          220
-.equ PACKED_DUOTONE0,     223
+.equ PACKED_DUOTONE0,     225
 .equ LUT3D_STRIDE,        0x1028
 
 .equ SYM_MDF_OPEN,        0x0048AB80
@@ -116,14 +116,14 @@
 .equ VA_STR_BLEND_TONER,  0x00741880
 .equ VA_STR_SEPIA_SCALE,  0x00741980
 .equ VA_STR_FP_SPATIAL,   0x00741B00
-.equ VA_FP_CMCM_TABLE,    0x00742000  // 11 x 32 B Q10 CMCM (220..=230)
-.equ VA_FP_MCAS_SRGB,     0x00742200  // 2 x 0x200 B MCAS sRGB (220..=221)
-.equ VA_FP_MCAS_ARGB,     0x00742600  // 2 x 0x200 B MCAS AdobeRGB (220..=221)
-.equ VA_FP_TONER,         0x00742A00  // 8 x 512 B DuoTone (dCb, dCr) toner (223..=230)
-.equ VA_FP_LUT3D_SRGB,    0x00743A00  // 2 x 0x1028 B Q1 3D LUT sRGB (220..=221)
-.equ VA_FP_LUT3D_ARGB,    0x00745A50  // 2 x 0x1028 B Q1 3D LUT AdobeRGB (220..=221)
-.equ VA_FP_LUTS_SRGB,     0x00748000  // 11 x 512 B packed 1D LUT sRGB (220..=230)
-.equ VA_FP_LUTS_ARGB,     0x00749600  // 11 x 512 B packed 1D LUT AdobeRGB (220..=230)
+.equ VA_FP_CMCM_TABLE,    0x00755000  // 13 x 32 B Q10 CMCM (220..=232)
+.equ VA_FP_MCAS_SRGB,     0x00755200  // 4 x 0x200 B MCAS sRGB (220..=223)
+.equ VA_FP_MCAS_ARGB,     0x00755A00  // 4 x 0x200 B MCAS AdobeRGB (220..=223)
+.equ VA_FP_LUT3D_SRGB,    0x00756200  // 4 x 0x1028 B Q1 3D LUT sRGB (220..=223)
+.equ VA_FP_LUT3D_ARGB,    0x0075A2A0  // 4 x 0x1028 B Q1 3D LUT AdobeRGB (220..=223)
+.equ VA_FP_LUTS_SRGB,     0x0075E400  // 13 x 512 B packed 1D LUT sRGB (220..=232)
+.equ VA_FP_LUTS_ARGB,     0x0075FE00  // 13 x 512 B packed 1D LUT AdobeRGB (220..=232)
+.equ VA_FP_TONER,         0x00761800  // 8 x 512 B DuoTone (dCb, dCr) toner (225..=232)
 .equ VA_HDF_OPT_LUT,      0x0074AC00  // 256 B GR HDF highlight energy curve
 .equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 72, 148, 255]
 .equ VA_IPC_UNPK_EXT,     0x0074AD20  // ipc_unpack extension: HDF [20:19] + validated quartz date

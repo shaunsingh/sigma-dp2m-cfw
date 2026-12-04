@@ -398,11 +398,12 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
     let setup_p1_ids: Vec<u32> = setup_p1_rows.iter().map(|r| r.id()).collect();
     r.check(
-        setup_p1_ids.len() == 4
+        setup_p1_ids.len() == 5
             && setup_p1_ids[3] == 0x116
             && setup_p1_rows[3].extra() == (b.sym("overlay_screen_open") | 1)
+            && setup_p1_ids[4] == stock::MENU_STEALTH_LCD
             && !setup_p1_rows.iter().any(|row| row.sid() == 428),
-        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays launcher (0x116 -> Screen 0x23)",
+        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays (0x116) + Stealth LCD Off (0x139)",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -668,9 +669,16 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             0x20u8 // upper reserved bit non-zero in NV_EXTRA_FX -> reads as 0
         } else if matches!(
             name.as_str(),
-            "peakcol" | "peaksens" | "zebralvl" | "focus_ring" | "peak_mf_only" | "mf_dof" | "af_priority" | "zebra_col" | "outer_frame"
+            "peakcol" | "focus_ring" | "peak_mf_only" | "mf_dof" | "center_mark"
         ) {
-            0x40u8 // upper reserved bits [7:6] non-zero -> entire packed byte reads as 0
+            0xC0u8 // center_mark==3 (> 0xBF) -> entire NV_PEAKCOL reads as 0
+        } else if matches!(
+            name.as_str(),
+            "peaksens" | "af_priority" | "stealth_lcd"
+        ) {
+            0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS reads as 0
+        } else if matches!(name.as_str(), "zebralvl" | "zebra_col" | "outer_frame") {
+            0x40u8 // upper reserved bits [7:6] non-zero -> entire NV_ZEBRALVL reads as 0
         } else {
             oob as u8
         };
@@ -698,47 +706,55 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         }
         r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion (bits[1:0]) & quartz_date (bits[4:2]) 4x5 cross-product");
     }
-    if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") {
+    if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark") {
         let mut cross_bad = Vec::new();
         for c in 0..=3u32 {
             for fr in 0..=3u32 {
                 for pm in 0..=1u32 {
                     for md in 0..=1u32 {
-                        m.call(b.sym("nv_set_peakcol"), &[c])?;
-                        m.call(b.sym("nv_set_focus_ring"), &[fr])?;
-                        m.call(b.sym("nv_set_peak_mf_only"), &[pm])?;
-                        m.call(b.sym("nv_set_mf_dof"), &[md])?;
-                        let gc = m.call(b.sym("nv_get_peakcol"), &[])?;
-                        let gf = m.call(b.sym("nv_get_focus_ring"), &[])?;
-                        let gp = m.call(b.sym("nv_get_peak_mf_only"), &[])?;
-                        let gd = m.call(b.sym("nv_get_mf_dof"), &[])?;
-                        if (gc, gf, gp, gd) != (c, fr, pm, md) {
-                            cross_bad.push((c, fr, pm, md, gc, gf, gp, gd));
+                        for cm in 0..=2u32 {
+                            m.call(b.sym("nv_set_peakcol"), &[c])?;
+                            m.call(b.sym("nv_set_focus_ring"), &[fr])?;
+                            m.call(b.sym("nv_set_peak_mf_only"), &[pm])?;
+                            m.call(b.sym("nv_set_mf_dof"), &[md])?;
+                            m.call(b.sym("nv_set_center_mark"), &[cm])?;
+                            let gc = m.call(b.sym("nv_get_peakcol"), &[])?;
+                            let gf = m.call(b.sym("nv_get_focus_ring"), &[])?;
+                            let gp = m.call(b.sym("nv_get_peak_mf_only"), &[])?;
+                            let gd = m.call(b.sym("nv_get_mf_dof"), &[])?;
+                            let gm = m.call(b.sym("nv_get_center_mark"), &[])?;
+                            if (gc, gf, gp, gd, gm) != (c, fr, pm, md, cm) {
+                                cross_bad.push((c, fr, pm, md, cm, gc, gf, gp, gd, gm));
+                            }
                         }
                     }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] + mf_dof[5] 4x4x2x2 cross-product");
+        r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] + mf_dof[5] + center_mark[7:6] 4x4x2x2x3 cross-product");
     }
-    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") {
+    if addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("stealth_lcd") {
         let mut cross_bad = Vec::new();
         for ps in 0..=3u32 {
             for me in 0..=4u32 {
                 for ap in 0..=1u32 {
-                    m.call(b.sym("nv_set_peaksens"), &[ps])?;
-                    m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
-                    m.call(b.sym("nv_set_af_priority"), &[ap])?;
-                    let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
-                    let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
-                    let ga = m.call(b.sym("nv_get_af_priority"), &[])?;
-                    if (gp, gm, ga) != (ps, me, ap) {
-                        cross_bad.push((ps, me, ap, gp, gm, ga));
+                    for sl in 0..=1u32 {
+                        m.call(b.sym("nv_set_peaksens"), &[ps])?;
+                        m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
+                        m.call(b.sym("nv_set_af_priority"), &[ap])?;
+                        m.call(b.sym("nv_set_stealth_lcd"), &[sl])?;
+                        let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
+                        let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
+                        let ga = m.call(b.sym("nv_get_af_priority"), &[])?;
+                        let gs = m.call(b.sym("nv_get_stealth_lcd"), &[])?;
+                        if (gp, gm, ga, gs) != (ps, me, ap, sl) {
+                            cross_bad.push((ps, me, ap, sl, gp, gm, ga, gs));
+                        }
                     }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] 4x5x2 cross-product");
+        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] + stealth_lcd[6] 4x5x2x2 cross-product");
     }
     if addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") {
         let mut cross_bad = Vec::new();
@@ -761,8 +777,8 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
-        + 3 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof"))
-        + 2 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority"))
+        + 4 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark"))
+        + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("stealth_lcd"))
         + 2 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame"));
     let expected_uniq = addrs.len() - shared;
     r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_ZEBRALVL, NV_EXTRA_FX)");
@@ -784,9 +800,11 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 "focus_ring" => (raw >> 2) & 3,
                 "peak_mf_only" => (raw >> 4) & 1,
                 "mf_dof" => (raw >> 5) & 1,
+                "center_mark" => (raw >> 6) & 3,
                 "peaksens" => raw & 3,
                 "mf_enlarge" => (raw >> 2) & 7,
                 "af_priority" => (raw >> 5) & 1,
+                "stealth_lcd" => (raw >> 6) & 1,
                 "zebralvl" => raw & 7,
                 "zebra_col" => (raw >> 3) & 3,
                 "outer_frame" => (raw >> 5) & 1,
@@ -1760,8 +1778,8 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         format!("EXIF: burst dev_ring preserves shot 1 settings ('{d7}', X3FillLight=10/10) after NVRAM changed"),
     );
 
-    // 709 Look (PACKED_FP0 + 2) has no 3D LUT in M5 -> omits HW / 3D Spectral suffix
-    let fp709 = b.catalog.films.iter().find(|f| f.packed == b.cat("PACKED_FP0") + 2).ok_or("no 709 Look film")?;
+    // 709 Look (PACKED_FP0 + 4) has no 3D LUT in M5 -> omits HW / 3D Spectral suffix
+    let fp709 = b.catalog.films.iter().find(|f| f.packed == b.cat("PACKED_FP0") + 4).ok_or("no 709 Look film")?;
     m.load_nv_defaults();
     m.w8(addrs["engine"], 1);
     let (_, st8) = run_save1(&mut m, fp709.cm, 4704, 3136, 0x2400, 0, 0, &[8; 8])?;
@@ -2919,6 +2937,11 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     r.check(
         b.img.bl_target(s.grid_draw_sites[0]) == Some(gdraw) && b.img.bl_target(s.grid_draw_sites[1]) == Some(gdraw),
         "both stock_grid_draw call sites -> grid_draw_hook",
+    );
+    r.eq(
+        b.img.bl_target(s.af_box_save_site),
+        Some(b.sym("af_box_save_hook")),
+        "AF box save call site BL -> af_box_save_hook",
     );
 
     let mut m = Machine::new(&b.img, 0);
@@ -4143,6 +4166,85 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         m.wr(crv, &vec![160u8; 320 * 424]);
     }
 
+    // Grid 19 (Diagonal): static widget key (no accel poll), crisp corner-to-corner white + 1px shadow, clean off-diagonal
+    {
+        st.borrow_mut().5 = 0;
+        m.w8(s.nv_grid, 19);
+        let k_diag = m.call(wget, &[])?;
+        draw(&mut m, 19)?;
+        let diag_ok = k_diag == (19 << 16)
+            && st.borrow().5 == 0
+            && px(&m, 0, 0) == 0xFFFC
+            && px(&m, 639, 0) == 0xFFFC
+            && px(&m, 320, 212) == 0xFFFC
+            && px(&m, 0, 423) == 0xFFFC
+            && px(&m, 639, 423) == 0xFFFC
+            && px(&m, 100, 66) == 0xFFFC
+            && px(&m, 100, 67) == 0x0008
+            && px(&m, 320, 40) == 0;
+        r.check(diag_ok, "grid 19 Diagonal: static widget key, white + 1px shadow corner-to-corner lines, clean interior");
+    }
+
+    // Center Mark (NV_PEAKCOL[7:6]: 0=Off, 1=Dot, 2=Cross) across m==0, level+tilt, zebra, diagonal & af_box_save_hook
+    {
+        // m==0 + Dot (1)
+        m.w8(peakcol_addr, 1 << 6);
+        draw(&mut m, 0)?;
+        let dot_ok = px(&m, 318, 210) == 0xFFFE
+            && px(&m, 321, 213) == 0xFFFE
+            && px(&m, 317, 209) == 0x000A
+            && px(&m, 313, 212) == 0;
+        // m==0 + Cross (2)
+        m.w8(peakcol_addr, 2 << 6);
+        draw(&mut m, 0)?;
+        let cross_ok = px(&m, 320, 212) == 0xFFFE
+            && px(&m, 313, 212) == 0xFFFE
+            && px(&m, 327, 212) == 0xFFFE
+            && px(&m, 320, 205) == 0xFFFE
+            && px(&m, 320, 219) == 0xFFFE
+            && px(&m, 314, 213) == 0x000A;
+        // m==0 + Off (0) cleanly erases center mark
+        m.w8(peakcol_addr, 0);
+        draw(&mut m, 0)?;
+        let erase_ok = px(&m, 320, 212) == 0 && px(&m, 313, 212) == 0 && px(&m, 320, 205) == 0;
+        // m==7 (Level) + tilt jitter + Cross: crosshair persists after tilt redraw
+        m.w8(peakcol_addr, 2 << 6);
+        { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
+        bump_tick(&mut m, &mut tick_ms, 60);
+        draw(&mut m, 7)?;
+        { let mut s = st.borrow_mut(); s.2 = 20; s.3 = 64; }
+        bump_tick(&mut m, &mut tick_ms, 60);
+        draw(&mut m, 7)?;
+        let lvl_ok = px(&m, 320, 205) == 0xFFFE && px(&m, 320, 219) == 0xFFFE && px(&m, 313, 212) == 0xFFFE;
+        { let mut s = st.borrow_mut(); s.2 = 0; s.3 = 64; }
+        bump_tick(&mut m, &mut tick_ms, 60);
+        // m==13 (Zebra full-frame) + Dot: dot overlays zebra frame
+        m.w8(peakcol_addr, 1 << 6);
+        m.w8(zebralvl_addr, 0);
+        m.w32(lp + 12, 2);
+        draw(&mut m, 13)?;
+        let zeb_ok = px(&m, 320, 212) == 0xFFFE && px(&m, 317, 209) == 0x000A;
+        // m==19 (Diagonal) + Cross: both diagonals and crosshair present
+        m.w8(peakcol_addr, 2 << 6);
+        draw(&mut m, 19)?;
+        let dcross_ok = px(&m, 0, 0) == 0xFFFC && px(&m, 313, 212) == 0xFFFE && px(&m, 320, 205) == 0xFFFE;
+        // af_box_save_hook re-stamps center mark after AF bracket clears center ARGB_FB
+        let af_hook = b.sym("af_box_save_hook");
+        let af_saves = Rc::new(std::cell::Cell::new(0u32));
+        { let c = af_saves.clone(); m.stub_on(b.sym("stock_af_box_save"), move |_| { c.set(c.get() + 1); Some(0) }); }
+        m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
+        m.call(af_hook, &[SCRATCH])?;
+        let af_on_ok = af_saves.get() == 1 && px(&m, 320, 212) == 0xFFFE && px(&m, 313, 212) == 0xFFFE;
+        m.w8(peakcol_addr, 0);
+        m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
+        m.call(af_hook, &[SCRATCH])?;
+        let af_off_ok = af_saves.get() == 2 && px(&m, 320, 212) == 0;
+        r.check(
+            dot_ok && cross_ok && erase_ok && lvl_ok && zeb_ok && dcross_ok && af_on_ok && af_off_ok,
+            "Center Mark (Dot/Cross/Off) renders & erases across m==0, level+tilt, zebra, diagonal & af_box_save_hook",
+        );
+    }
+
     draw(&mut m, 7)?;
     r.check(
         px(&m, 48, 48) == 0 && px(&m, 160, 120) == 0 && px(&m, 500, 360) == 0 && px(&m, 319, 211) == 0x1F3E,
@@ -5203,18 +5305,20 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             ov_sids[2].as_deref(),
             ov_sids[3].as_deref(),
             ov_sids[4].as_deref(),
+            ov_sids.get(5).and_then(|s| s.as_deref()),
             ov_lens,
         ),
         (
-            5,
+            6,
             Some("Outer Frame"),
             Some("Zebra Level"),
             Some("Zebra Color"),
             Some("Peaking Level"),
             Some("Peaking Color"),
-            vec![2, 5, 4, 4, 4],
+            Some("Center Mark"),
+            vec![2, 5, 4, 4, 4, 3],
         ),
-        "MENU_LV_OVERLAYS (0x135) has 5 rows with option counts [2, 5, 4, 4, 4]",
+        "MENU_LV_OVERLAYS (0x135) has 6 rows with option counts [2, 5, 4, 4, 4, 3]",
     );
 
     // 1c. OK Shortcut factory default -> Magnify (0x0006)
@@ -5232,14 +5336,16 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.w8(nv_zebralvl, 0xFF);
     m.call(san, &[s.nv_block])?;
     r.eq((m.u8(s.nv_peakcol), m.u8(s.nv_peaksens), m.u8(nv_zebralvl)), (0, 0, 0), "qs_sanitize_nv clears 0xFF in NV_PEAKCOL, NV_PEAKSENS, and NV_ZEBRALVL");
-    m.w8(s.nv_peaksens, (1 << 5) | (6 << 2) | 2);
+    m.w8(s.nv_peakcol, (2 << 6) | (1 << 4) | 3);
+    m.w8(s.nv_peaksens, (1 << 6) | (1 << 5) | (6 << 2) | 2);
     m.w8(nv_zebralvl, (1 << 5) | (2 << 3) | 6);
     m.call(san, &[s.nv_block])?;
     r.eq(
-        (m.u8(s.nv_peaksens), m.u8(nv_zebralvl)),
-        ((1 << 5) | 2, (1 << 5) | (2 << 3)),
-        "qs_sanitize_nv clears OOB mf_enlarge=6 and zebralvl=6 while preserving packed upper fields",
+        (m.u8(s.nv_peakcol), m.u8(s.nv_peaksens), m.u8(nv_zebralvl)),
+        ((2 << 6) | (1 << 4) | 3, (1 << 6) | (1 << 5) | 2, (1 << 5) | (2 << 3)),
+        "qs_sanitize_nv clears OOB mf_enlarge=6 and zebralvl=6 while preserving packed upper fields (center_mark, stealth_lcd)",
     );
+    m.w8(s.nv_peakcol, 0);
     m.w8(s.nv_peaksens, 0);
     m.w8(nv_zebralvl, 0);
 
@@ -5700,6 +5806,54 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         (r_rel_nolock, r_foc_nolock, r_foc_locked, r_foc_flags20, r_foc_mf, r_foc_mov, r_not_ready),
         (1, 0, 1, 1, 1, 1, 0),
         "AF-S Priority: Release allows shutter without lock; Focus gates on AF_GetResult()==1 with flags&0x20/MF/Movie bypasses",
+    );
+
+    // 8. Stealth LCD Off: all 5 non-escape TEMP_MODE_WAKE_3S sites -> stealth_temp_wake_hook
+    let stealth_hook = b.sym("stealth_temp_wake_hook");
+    let set_stealth = b.sym("nv_set_stealth_lcd");
+    let all_wired = f.temp_wake_sites.iter().all(|&site| b.img.bl_target(site) == Some(stealth_hook));
+    r.check(all_wired, "all 5 non-escape TEMP_MODE_WAKE_3S call sites BL -> stealth_temp_wake_hook");
+    // Unstubbed real-ROM stock_lv_disp_get check across disp modes 0..3 on a fresh Machine (m has stock_mf_tick_mode stubbed at the same ROM address)
+    let disp_get_sym = b.sym("stock_lv_disp_get");
+    {
+        let mut mu = Machine::new(&b.img, 0);
+        mu.load_nv_defaults();
+        let mut bad_disp = Vec::new();
+        for d in 0..4u8 {
+            mu.w8(s.nv_display_mode, d);
+            let got = mu.call(disp_get_sym, &[])?;
+            if got != u32::from(d) {
+                bad_disp.push((d, got));
+            }
+        }
+        r.eq(bad_disp, vec![], "unstubbed real-ROM stock_lv_disp_get reads NV_DISPLAY_MODE across 0..3");
+    }
+
+    let wake_calls = Rc::new(std::cell::Cell::new(0u32));
+    let ui_scr = Rc::new(std::cell::Cell::new(0x15u32));
+    let lv_disp = Rc::new(std::cell::Cell::new(3u32));
+    { let c = wake_calls.clone(); m.stub_on(b.sym("stock_temp_mode_wake_3s"), move |_| { c.set(c.get() + 1); Some(0) }); }
+    { let c = ui_scr.clone(); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(c.get())); }
+    { let c = lv_disp.clone(); m.stub_on(disp_get_sym, move |_| Some(c.get())); }
+
+    m.call(set_stealth, &[0])?;
+    m.call(stealth_hook, &[])?;
+    let c_off = wake_calls.get();
+    m.call(set_stealth, &[1])?;
+    m.call(stealth_hook, &[])?; // On + SCREEN_LV + disp==3 -> suppressed
+    let c_suppressed = wake_calls.get();
+    lv_disp.set(0);
+    m.call(stealth_hook, &[])?; // On + SCREEN_LV + disp==0 -> calls stock
+    let c_disp0 = wake_calls.get();
+    lv_disp.set(3);
+    ui_scr.set(0x1B);
+    m.call(stealth_hook, &[])?; // On + Menu + disp==3 -> calls stock
+    let c_menu = wake_calls.get();
+    m.call(set_stealth, &[0])?;
+    r.eq(
+        (c_off, c_suppressed, c_disp0, c_menu),
+        (1, 1, 2, 3),
+        "Stealth LCD Off suppresses TEMP_MODE_WAKE_3S only when On && SCREEN_LV && disp==3",
     );
     Ok(())
 }

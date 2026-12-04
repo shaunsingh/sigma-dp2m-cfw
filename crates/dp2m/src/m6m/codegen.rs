@@ -3,11 +3,11 @@
 use std::fmt::Write;
 
 use dp2m_emu::stock::{
-    MENU_AF_PRIORITY, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META, MENU_FILL,
-    MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_LV_OVERLAYS,
-    MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
-    MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE, MENU_SAVED_CROP,
-    MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_AF_PRIORITY, MENU_CENTER_MARK, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META,
+    MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
+    MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
+    MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_SAVED_CROP, MENU_STEALTH_LCD, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -146,7 +146,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             0,
         ]));
     }
-    menus.push((0x09, ".menu.color", color_rows));
+    menus.push((0x09, ".lv2.menu.color", color_rows));
 
     let grid = stock_rows(s3, sm.grid, 2)?;
     let gt = grid[1];
@@ -421,6 +421,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 16 => ("Grid 4:3", "4:3"),
                 17 => ("Grid IRE", "IRE"),
                 18 => ("Grid A Size", "A Size"),
+                19 => ("Grid Diagonal", "Diag"),
                 other => panic!("unexpected grid value {other}"),
             }),
             _ => None,
@@ -560,6 +561,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_lv_overlays = st.add("LV Overlays");
     let t_outer_frame = st.add("Outer Frame");
     let t_zebra_col = st.add("Zebra Color");
+    let t_center_mark = st.add("Center Mark");
+    let t_stealth_lcd = st.add("Stealth LCD Off");
     let outer_frame_rows: Vec<Row> = ["Semi-transparent", "Black"]
         .into_iter()
         .enumerate()
@@ -572,6 +575,18 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("zebra_col")), Fp::Sym(nv_set("zebra_col"))))
         .collect();
     menus.push((MENU_ZEBRA_COL, ".focus.menu", zebra_col_rows));
+    let center_mark_rows: Vec<Row> = ["Off", "Dot", "Cross"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("center_mark")), Fp::Sym(nv_set("center_mark"))))
+        .collect();
+    menus.push((MENU_CENTER_MARK, ".menu", center_mark_rows));
+    let stealth_lcd_rows: Vec<Row> = ["Off", "On"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("stealth_lcd")), Fp::Sym(nv_set("stealth_lcd"))))
+        .collect();
+    menus.push((MENU_STEALTH_LCD, ".menu", stealth_lcd_rows));
     menus.push((
         MENU_LV_OVERLAYS,
         ".menu",
@@ -581,6 +596,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_ZEBRA_COL, t_zebra_col),
             Row::page(MENU_PEAKSENS, t_peaksens),
             Row::page(MENU_PEAKCOL, t_peak),
+            Row::page(MENU_CENTER_MARK, t_center_mark),
         ],
     ));
     let setup_p1_stock = stock_rows(s3, sm.setup_p1, 1)?;
@@ -602,6 +618,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         set: Fp::Null,
         extra: Fp::Sym("overlay_screen_open"),
     });
+    setup_p1_rows.push(Row::page(MENU_STEALTH_LCD, t_stealth_lcd));
     menus.push((0x14, ".data.menu", setup_p1_rows));
     let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
     let fnum_idx = setup_p2_rows
@@ -705,6 +722,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_LV_OVERLAYS", MENU_LV_OVERLAYS),
         ("MENU_OUTER_FRAME", MENU_OUTER_FRAME),
         ("MENU_ZEBRA_COL", MENU_ZEBRA_COL),
+        ("MENU_CENTER_MARK", MENU_CENTER_MARK),
+        ("MENU_STEALTH_LCD", MENU_STEALTH_LCD),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -791,7 +810,7 @@ uint32_t overlay_screen_open(void);").unwrap();
     }
     writeln!(c, "}};").unwrap();
 
-    writeln!(c, "\nconst int8_t dp2m_bw_tint[16][2] __attribute__((section(\".lv\"))) = {{").unwrap();
+    writeln!(c, "\nconst int8_t dp2m_bw_tint[16][2] __attribute__((section(\".lv2\"))) = {{").unwrap();
     for (p, t) in bw_tints.iter().enumerate() {
         writeln!(c, "    {{ {}, {} }}, /* tint {} */", t[0], t[1], p).unwrap();
     }
@@ -912,6 +931,8 @@ fn nv_get(nv: &str) -> &'static str {
         "af_priority" => "nv_get_af_priority",
         "outer_frame" => "nv_get_outer_frame",
         "zebra_col" => "nv_get_zebra_col",
+        "center_mark" => "nv_get_center_mark",
+        "stealth_lcd" => "nv_get_stealth_lcd",
         "none" => "nv_get_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -943,6 +964,8 @@ fn nv_set(nv: &str) -> &'static str {
         "af_priority" => "nv_set_af_priority",
         "outer_frame" => "nv_set_outer_frame",
         "zebra_col" => "nv_set_zebra_col",
+        "center_mark" => "nv_set_center_mark",
+        "stealth_lcd" => "nv_set_stealth_lcd",
         "none" => "nv_set_none",
         other => panic!("unknown NV setting: {other}"),
     }
@@ -988,7 +1011,7 @@ const LV_KNOTS: u8 = 4;
 const LV_MCAS: u8 = 8;
 const LV_TINT: u8 = 16;
 
-/// one look per packed mode 9..=230, plus quantized 12-sector MCAS and B&W/DuoTone tints
+/// one look per packed mode 9..=232, plus quantized 12-sector MCAS and B&W/DuoTone tints
 fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, String> {
     let stock_lv = super::read(s3, lv_gamma_va, 1024);
     let fp = fp_profiles();
@@ -1001,13 +1024,13 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
     let mut out: Vec<Look> = vec![([0; 9], [0; 18], 0, 0); (PACKED_MAX - FILM_MODE0 + 1) as usize];
     let at = |p: u8| (p - FILM_MODE0) as usize;
 
-    let mut mcas: Vec<[i8; 72]> = Vec::with_capacity(1 + pack.color_recipes.len() + 2);
+    let mut mcas: Vec<[i8; 72]> = Vec::with_capacity(1 + pack.color_recipes.len() + 4);
     mcas.push(pack_lv_mcas_q7(&pack.dp2q_to_mcas));
     for r in &pack.color_recipes {
         mcas.push(pack_lv_mcas_q7(&r.mck_srgb_q10));
     }
     let fp_mcas_base = mcas.len() as u8;
-    for c in &fp.color[..2] {
+    for c in &fp.color[..4] {
         mcas.push(pack_lv_mcas_q7(c.mck_srgb_q10.as_ref().unwrap()));
     }
 
@@ -1065,7 +1088,7 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
         let r = &pack.bw_recipes[k * 8];
         out[at(catalog::packed_flat_mode(fi).unwrap())] = with(&r.cmcm_q10, &flat_lut, 0, 0);
     }
-    // Sigma fp & BF color looks (220..=222) and DuoTone palettes (223..=230)
+    // Sigma fp & BF color looks (220..=224) and DuoTone palettes (225..=232)
     for (k, c) in fp.color.iter().enumerate() {
         let (extra, aux) = if c.mck_srgb_q10.is_some() {
             (LV_MCAS, fp_mcas_base + k as u8)
@@ -1118,8 +1141,8 @@ mod tests {
         let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
-        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 40 films");
-        assert!(gen_all.stats.contains("films=40/40 grids=12/12"), "stats={}", gen_all.stats);
+        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 42 films");
+        assert!(gen_all.stats.contains("films=42/42 grids=13/13"), "stats={}", gen_all.stats);
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
@@ -1137,7 +1160,7 @@ mod tests {
               :m6m {:grids {:peaking false :zebras false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=38/40 grids=10/12"), "stats={}", gen_sub.stats);
+        assert!(gen_sub.stats.contains("films=40/42 grids=11/13"), "stats={}", gen_sub.stats);
         all_values.retain(|v| !matches!(v, 21 | 47));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");

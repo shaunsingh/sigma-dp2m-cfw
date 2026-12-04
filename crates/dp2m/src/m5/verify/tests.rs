@@ -485,8 +485,8 @@ fn prop_color_effect_invariants() {
         *got.borrow()
     };
 
-    // 1. Sample 30 modes covering every packed family across 1..=230 (deterministic randomized + boundaries)
-    let mut modes = vec![4u32, 8, 9, 13, 14, 18, 19, 22, 23, 150, 151, 190, 191, 198, 199, 214, 215, 219, 220, 221, 222, 223, 230];
+    // 1. Sample modes covering every packed family across 1..=232 (deterministic randomized + boundaries)
+    let mut modes = vec![4u32, 8, 9, 13, 14, 18, 19, 22, 23, 150, 151, 190, 191, 198, 199, 214, 215, 219, 220, 221, 222, 223, 224, 225, 232];
     for _ in 0..16 {
         modes.push(rng.range(1, u32::from(PACKED_MAX) + 1));
     }
@@ -507,10 +507,10 @@ fn prop_color_effect_invariants() {
     }
 
     // 2. 1D LUT monotonicity + distance-from-baseline monotonicity across randomized film/FP/DuoTone modes x sRGB/AdobeRGB
-    let lut_modes = [19u32, 22, 23, rng.range(23, 151), rng.range(23, 151), 151, rng.range(151, 191), 220, 221, 222, 223, 230];
+    let lut_modes = [19u32, 22, 23, rng.range(23, 151), rng.range(23, 151), 151, rng.range(151, 191), 220, 221, 222, 223, 224, 225, 232];
     for &cm in &lut_modes {
-        let is_bw = (151..=190).contains(&cm) || (223..=230).contains(&cm);
-        let is_duotone = (223..=230).contains(&cm);
+        let is_bw = (151..=190).contains(&cm) || (225..=232).contains(&cm);
+        let is_duotone = (225..=232).contains(&cm);
         for cs in [1u32, 2u32] {
             let base_va = if cs == 2 { VA_ARGB_STD_LUT } else if is_bw { 0x0055_2C94 } else { 0x0054_CC94 };
             let base_lut = &s2[va_off(base_va)..va_off(base_va) + 4096];
@@ -549,7 +549,7 @@ fn prop_color_effect_invariants() {
     }
 
     // 3. MCAS bounds & identity check across randomized color modes x sRGB/AdobeRGB x strengths
-    for &cm in &[19u32, 23, rng.range(23, 151), 220, 221, 222] {
+    for &cm in &[19u32, 23, rng.range(23, 151), 220, 221, 222, 223, 224] {
         for cs in [1u32, 2u32] {
             let m0 = run_mcas(cm, cs, 0).expect("mcas commit at s=0");
             let mut prev_dist = 0u64;
@@ -574,7 +574,7 @@ fn prop_color_effect_invariants() {
     }
 
     // 4. 3D LUT vertex scaling bounds & identity across randomized modes x sRGB/AdobeRGB x strengths
-    for &(cm, is_fp) in &[(19u32, false), (rng.range(23, 151), false), (220u32, true), (221u32, true)] {
+    for &(cm, is_fp) in &[(19u32, false), (rng.range(23, 151), false), (220u32, true), (221u32, true), (222u32, true), (223u32, true)] {
         for cs in [1u32, 2u32] {
             let src_va = if is_fp {
                 (if cs == 2 { VA_FP_LUT3D_ARGB } else { VA_FP_LUT3D_SRGB }) + (cm - 220) * LUT3D_STRIDE as u32
@@ -1212,6 +1212,8 @@ fn pbt_m5_randomized_captures_and_effects() {
         u32::from(PACKED_NEG_FLAT0),
         u32::from(PACKED_FP0),
         u32::from(PACKED_FP0) + 1,
+        u32::from(PACKED_FP0) + 2,
+        u32::from(PACKED_FP0) + 3,
         u32::from(PACKED_DUOTONE0),
         u32::from(PACKED_DUOTONE0) + 4,
     ];

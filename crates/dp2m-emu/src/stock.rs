@@ -46,6 +46,8 @@ pub const MENU_AF_PRIORITY: u32 = 0x134;
 pub const MENU_LV_OVERLAYS: u32 = 0x135;
 pub const MENU_OUTER_FRAME: u32 = 0x136;
 pub const MENU_ZEBRA_COL: u32 = 0x137;
+pub const MENU_CENTER_MARK: u32 = 0x138;
+pub const MENU_STEALTH_LCD: u32 = 0x139;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -73,6 +75,9 @@ pub struct FocusMap {
     pub wid07_draw_hook: u32,
     pub lv_av_ram: u32,
     pub s2_rls_hook: u32,
+    pub temp_wake_sites: [u32; 5],
+    pub temp_wake_old: u32,
+    pub lv_disp_get: u32,
     pub focal_mm: u32,
     pub hard_near: i32,
     pub hard_far: i32,
@@ -419,6 +424,7 @@ pub struct StockMap {
     pub qv_lv_untouched_sites: [u32; 3],
     pub pb_hires_sites: [u32; 2],
     pub grid_draw_sites: [u32; 2],
+    pub af_box_save_site: u32,
     pub qs_key_hook: u32,
     pub qs_close_hook: u32,
     pub qs_draw_open: u32,
@@ -1030,6 +1036,7 @@ pub static DP1M: StockMap = StockMap {
     qv_lv_untouched_sites: [0xA016_63F4, 0xA016_654C, 0xA016_6626],
     pb_hires_sites: [0xA005_2B92, 0xA005_41B2],
     grid_draw_sites: [0xA016_C920, 0xA004_C7C2],
+    af_box_save_site: 0xA004_C816,
     qs_key_hook: 0xA004_45BE,
     qs_close_hook: 0xA004_45D0,
     qs_draw_open: 0xA004_467C,
@@ -1060,6 +1067,9 @@ pub static DP1M: StockMap = StockMap {
         wid07_draw_hook: 0xA016_D09C,
         lv_av_ram: 0xA07D_DE30,
         s2_rls_hook: 0xA001_F6EC,
+        temp_wake_sites: [0xA001_9BD8, 0xA001_F24A, 0xA001_F2B4, 0xA004_0A78, 0xA016_E8E0],
+        temp_wake_old: 0xA004_0B76,
+        lv_disp_get: 0xA016_7A7D,
         focal_mm: 19,
         hard_near: -649,
         hard_far: 133,
@@ -1460,6 +1470,7 @@ pub static DP2M: StockMap = StockMap {
     qv_lv_untouched_sites: [0xA016_61DC, 0xA016_6334, 0xA016_640E],
     pb_hires_sites: [0xA005_297E, 0xA005_3F9E],
     grid_draw_sites: [0xA016_C708, 0xA004_C5AE],
+    af_box_save_site: 0xA004_C602,
     qs_key_hook: 0xA004_43AA,
     qs_close_hook: 0xA004_43BC,
     qs_draw_open: 0xA004_4468,
@@ -1490,6 +1501,9 @@ pub static DP2M: StockMap = StockMap {
         wid07_draw_hook: 0xA016_CE7C,
         lv_av_ram: 0xA07D_D6E0,
         s2_rls_hook: 0xA001_F51C,
+        temp_wake_sites: [0xA001_9B98, 0xA001_F07A, 0xA001_F0E4, 0xA004_0864, 0xA016_E6C0],
+        temp_wake_old: 0xA004_0962,
+        lv_disp_get: 0xA016_7865,
         focal_mm: 30,
         hard_near: -781,
         hard_far: 90,
@@ -1890,6 +1904,7 @@ pub static DP3M: StockMap = StockMap {
     qv_lv_untouched_sites: [0xA016_66FC, 0xA016_6854, 0xA016_692E],
     pb_hires_sites: [0xA005_2E8E, 0xA005_44AE],
     grid_draw_sites: [0xA016_CC6C, 0xA004_CABA],
+    af_box_save_site: 0xA004_CB0E,
     qs_key_hook: 0xA004_48BA,
     qs_close_hook: 0xA004_48CC,
     qs_draw_open: 0xA004_4978,
@@ -1911,6 +1926,9 @@ pub static DP3M: StockMap = StockMap {
         wid07_draw_hook: 0xA016_D3E0,
         lv_av_ram: 0xA07D_E210,
         s2_rls_hook: 0xA001_F9D0,
+        temp_wake_sites: [0xA001_9CE0, 0xA001_F52E, 0xA001_F598, 0xA004_0D74, 0xA016_EC2C],
+        temp_wake_old: 0xA004_0E72,
+        lv_disp_get: 0xA016_7DB9,
         focal_mm: 50,
         hard_near: -2355,
         hard_far: 150,

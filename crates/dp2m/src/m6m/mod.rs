@@ -309,6 +309,13 @@ fn verify_m6m_invariants(c78: &[u8], stock: &[u8], spec: &ModelSpec) -> Result<(
     if be32(s3, spec.shared_literal.0) != spec.shared_literal.1 {
         return Err(format!("CRITICAL: shared literal {:#010x} modified", spec.shared_literal.0));
     }
+    if let Some(&(_, _, looks2_hi)) = spec.regions.iter().find(|r| r.0 == "LOOKS2") {
+        // live Im_DISP epilogue + DISP MMIO literal pool immediately following LOOKS2
+        let expect = [0xE8BD_8070u32, 0x600D_0000u32];
+        if read_u32s::<2>(st, looks2_hi) != expect || read_u32s::<2>(s3, looks2_hi) != expect {
+            return Err(format!("CRITICAL: LOOKS2 boundary literal pool @ {looks2_hi:#010x} modified"));
+        }
+    }
     if c78[..S3_IN_C78] != stock[..S3_IN_C78] {
         return Err("CRITICAL: IPL modified".into());
     }

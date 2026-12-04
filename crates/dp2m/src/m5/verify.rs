@@ -437,7 +437,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     em.rp
                 });
                 e.run(VA_MCAS_HOOK, 20_000)?;
-                let exp_m = if cm == u32::from(PACKED_FP0) || cm == u32::from(PACKED_FP0) + 1 {
+                let exp_m = if (u32::from(PACKED_FP0)..=u32::from(PACKED_FP0) + 3).contains(&cm) {
                     (if cs_val == 2 { VA_FP_MCAS_ARGB } else { VA_FP_MCAS_SRGB })
                         + (cm - u32::from(PACKED_FP0)) * MCAS_STRIDE
                 } else if cm <= 8 || cm >= 151 || no_paper != 0 {
@@ -1139,8 +1139,10 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         (u32::from(PACKED_FP0), false, VA_FP_CMCM_TABLE, 0),
         (u32::from(PACKED_FP0) + 1, false, VA_FP_CMCM_TABLE, 1),
         (u32::from(PACKED_FP0) + 2, false, VA_FP_CMCM_TABLE, 2),
-        (u32::from(PACKED_DUOTONE0), true, VA_FP_CMCM_TABLE, 3),
-        (u32::from(PACKED_MAX), true, VA_FP_CMCM_TABLE, 10),
+        (u32::from(PACKED_FP0) + 3, false, VA_FP_CMCM_TABLE, 3),
+        (u32::from(PACKED_FP0) + 4, false, VA_FP_CMCM_TABLE, 4),
+        (u32::from(PACKED_DUOTONE0), true, VA_FP_CMCM_TABLE, 5),
+        (u32::from(PACKED_MAX), true, VA_FP_CMCM_TABLE, 12),
     ] {
         let off = va_off(base_va + idx * 32);
         let src: [i16; 9] = core::array::from_fn(|k| i16::from_be_bytes([s2[off + k * 2], s2[off + k * 2 + 1]]));
@@ -1398,9 +1400,9 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         return Err("Raw Negative neg_inv must stay invariant across color effect strength".into());
     }
 
-    // sigma fp/BF: Powder Blue (220) & Warm Gold (221) 3D LUT + monotonic strength;
-    // 709 Look (222) HW fast bypass; DuoTone (223..=230) toner + bit-exact strength scaling
-    for fp_cm in [u32::from(PACKED_FP0), u32::from(PACKED_FP0) + 1] {
+    // sigma fp/BF: Powder Blue (220), Warm Gold (221), Rich (222) & Calm (223) 3D LUT + monotonic strength;
+    // 709 Look (224) HW fast bypass; DuoTone (225..=232) toner + bit-exact strength scaling
+    for fp_cm in u32::from(PACKED_FP0)..=u32::from(PACKED_FP0) + 3 {
         let fm5 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(10)))?;
         let f0 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(0)))?;
         let fp5 = run_driver_with_scratch(s2, fp_cm, (1 << 2) | 1, img, None, true, Some(&scratch_with_str(5)))?;
@@ -1417,9 +1419,9 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             return Err(format!("FP cm={fp_cm} 3D LUT strength not monotonic: {dm5:.3} < {d0:.3} < {dp5:.3}"));
         }
     }
-    let l709_fast = run_driver_with_scratch(s2, u32::from(PACKED_FP0) + 2, 1, img, None, true, Some(&scratch_with_str(0)))?;
+    let l709_fast = run_driver_with_scratch(s2, u32::from(PACKED_FP0) + 4, 1, img, None, true, Some(&scratch_with_str(0)))?;
     if l709_fast.call.is_some() || l709_fast.out.as_ref() != Some(img) {
-        return Err("709 Look (222) with fx=0/fill=0 must bypass ycc engine cleanly".into());
+        return Err("709 Look (224) with fx=0/fill=0 must bypass ycc engine cleanly".into());
     }
     for pal in 0..8u32 {
         let d_cm = u32::from(PACKED_DUOTONE0) + pal;

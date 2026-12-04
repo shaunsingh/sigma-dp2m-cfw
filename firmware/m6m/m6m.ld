@@ -48,6 +48,14 @@ SECTIONS {
 
   .lv : { *(.lv .lv.*) } > LOOKS
 
+  .lv2 : {
+    *(.lv2 .lv2.*)
+    */expcomp.o(.rodata .rodata.*)
+    */hud.o(.rodata .rodata.*)
+    */exif.o(.rodata .rodata.*)
+    */labels.o(.rodata .rodata.*)
+  } > LOOKS2
+
   .data : {
     *(.exif_text .exif_text.*)
     *(.rodata .rodata.*)

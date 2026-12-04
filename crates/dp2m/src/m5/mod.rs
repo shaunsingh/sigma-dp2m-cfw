@@ -178,14 +178,6 @@ const VA_STR_BLEND_TONER: u32 = 0x0074_1880;
 const VA_STR_SEPIA_SCALE: u32 = 0x0074_1980;
 const VA_STR_FP_SPATIAL: u32 = 0x0074_1B00;
 const VA_STR_CODE_END: u32 = 0x0074_1C00;
-const VA_FP_CMCM_TABLE: u32 = 0x0074_2000;
-const VA_FP_MCAS_SRGB: u32 = 0x0074_2200;
-const VA_FP_MCAS_ARGB: u32 = 0x0074_2600;
-const VA_FP_TONER: u32 = 0x0074_2A00;
-const VA_FP_LUT3D_SRGB: u32 = 0x0074_3A00;
-const VA_FP_LUT3D_ARGB: u32 = 0x0074_5A50;
-const VA_FP_LUTS_SRGB: u32 = 0x0074_8000;
-const VA_FP_LUTS_ARGB: u32 = 0x0074_9600;
 const VA_HDF_OPT_LUT: u32 = 0x0074_AC00;
 const VA_HDF_LEVELS: u32 = 0x0074_AD00;
 const VA_IPC_UNPK_EXT: u32 = 0x0074_AD20;
@@ -201,10 +193,18 @@ pub(super) const VA_SCATTER_FAST: u32 = 0x0075_2000;
 pub(super) const VA_SCATTER_FAST_END: u32 = 0x0075_3000;
 pub(super) const VA_YCC_SUB: u32 = 0x0075_3000;
 pub(super) const VA_YCC_END: u32 = 0x0075_5000;
+const VA_FP_CMCM_TABLE: u32 = 0x0075_5000;
+const VA_FP_MCAS_SRGB: u32 = 0x0075_5200;
+const VA_FP_MCAS_ARGB: u32 = 0x0075_5A00;
+const VA_FP_LUT3D_SRGB: u32 = 0x0075_6200;
+const VA_FP_LUT3D_ARGB: u32 = 0x0075_A2A0;
+const VA_FP_LUTS_SRGB: u32 = 0x0075_E400;
+const VA_FP_LUTS_ARGB: u32 = 0x0075_FE00;
+const VA_FP_TONER: u32 = 0x0076_1800;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
-const FP_MODE_COUNT: usize = 11; // 3 FP color (220..=222) + 8 DuoTone palettes (223..=230)
-const VA_BANK_A_USED_END: u32 = VA_YCC_END;
+const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
+const VA_BANK_A_USED_END: u32 = 0x0076_2800;
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -281,14 +281,6 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("stock_cmcm_q10", VA_STOCK_CMCM_Q10, STOCK_CMCM_Q10.len() * 32),
         ("argb_std_lut", VA_ARGB_STD_LUT, 4096),
         ("str_helper", VA_STR_CS_SET, (VA_STR_CODE_END - VA_STR_CS_SET) as usize),
-        ("fp_cmcm_table", VA_FP_CMCM_TABLE, FP_MODE_COUNT * 32),
-        ("fp_mcas_srgb", VA_FP_MCAS_SRGB, 2 * MCAS_STRIDE as usize),
-        ("fp_mcas_argb", VA_FP_MCAS_ARGB, 2 * MCAS_STRIDE as usize),
-        ("fp_toner", VA_FP_TONER, 8 * 512),
-        ("fp_lut3d_srgb", VA_FP_LUT3D_SRGB, 2 * LUT3D_STRIDE),
-        ("fp_lut3d_argb", VA_FP_LUT3D_ARGB, 2 * LUT3D_STRIDE),
-        ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
-        ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
         ("hdf_opt_lut", VA_HDF_OPT_LUT, 256),
         ("hdf_levels", VA_HDF_LEVELS, 4),
         ("ipc_unpack_ext", VA_IPC_UNPK_EXT, (VA_SCATTER_BLUR121 - VA_IPC_UNPK_EXT) as usize),
@@ -299,6 +291,14 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("grain_fast", VA_GRAIN_FAST, (VA_GRAIN_FAST_END - VA_GRAIN_FAST) as usize),
         ("scatter_fast", VA_SCATTER_FAST, (VA_SCATTER_FAST_END - VA_SCATTER_FAST) as usize),
         ("ycc", VA_YCC_SUB, (VA_YCC_END - VA_YCC_SUB) as usize),
+        ("fp_cmcm_table", VA_FP_CMCM_TABLE, FP_MODE_COUNT * 32),
+        ("fp_mcas_srgb", VA_FP_MCAS_SRGB, 4 * MCAS_STRIDE as usize),
+        ("fp_mcas_argb", VA_FP_MCAS_ARGB, 4 * MCAS_STRIDE as usize),
+        ("fp_lut3d_srgb", VA_FP_LUT3D_SRGB, 4 * LUT3D_STRIDE),
+        ("fp_lut3d_argb", VA_FP_LUT3D_ARGB, 4 * LUT3D_STRIDE),
+        ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
+        ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
+        ("fp_toner", VA_FP_TONER, 8 * 512),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -702,7 +702,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         write_neg_flat(16 + k, PACKED_BW_FLAT0 + k as u8, r.cmcm_q10, r.meta);
     }
 
-    // Sigma fp & BF color looks (220..=222) and DuoTone palettes (223..=230) in Bank A
+    // Sigma fp & BF color looks (220..=224) and DuoTone palettes (225..=232) in Bank A
     let fp = fp_profiles();
     let write_fp_mode = |s2: &mut [u8], slot: usize, packed: u8, cmcm: [i16; 9], lut_s: &[u8; 4096], lut_a: &[u8; 4096], meta: [u8; 4]| {
         let co = va_off(VA_FP_CMCM_TABLE + (slot as u32) * 32);
@@ -737,7 +737,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     for (k, d) in fp.duotone.iter().enumerate() {
         let ls = calibrate_lut_dp2m(&d.lut_srgb_raw, stock_std_lut);
         let la = calibrate_lut_dp2m(&d.lut_argb_raw, stock_std_lut);
-        write_fp_mode(&mut s2, 3 + k, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &ls, &la, d.meta);
+        write_fp_mode(&mut s2, 5 + k, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &ls, &la, d.meta);
         let to = va_off(VA_FP_TONER + (k as u32) * 512);
         s2[to..to + 512].copy_from_slice(&d.toner_cb_cr);
     }

@@ -22,7 +22,7 @@
     ldi:8   #PACKED_FP0, r0
     cmp     r0, r4
     blt     use_ident
-    ldi:8   #221, r0
+    ldi:8   #223, r0
     cmp     r0, r4
     bgt     use_ident
     ldi:8   #PACKED_FP0, r0

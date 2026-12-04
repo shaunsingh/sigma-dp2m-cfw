@@ -260,7 +260,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.set_color_mode(17); // DuoTone
             cam.press(Key::Shutter);
             let cap_dt = cam.last_capture().expect("DuoTone #8 capture").clone();
-            assert_eq!(cap_dt.packed_cm, 229);
+            assert_eq!(cap_dt.packed_cm, 231);
             assert_eq!(cap_dt.tag59, "DuoTone");
             cam.press(Key::Play);
 

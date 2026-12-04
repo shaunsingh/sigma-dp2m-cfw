@@ -53,7 +53,7 @@ pub struct FocusSpec {
 
 pub struct ModelSpec {
     pub model: CameraModel,
-    pub regions: [(&'static str, u32, u32); 9],
+    pub regions: [(&'static str, u32, u32); 10],
     pub fpga: (u32, u32),
     pub vector_source: (u32, u32),
     pub shared_literal: (u32, u32),
@@ -259,6 +259,8 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_GRID_DRAW1_SITE", 0xA016_C920),
     ("M_GRID_DRAW2_SITE", 0xA004_C7C2),
     ("M_GRID_DRAW_OLD", 0xA004_C600),
+    ("M_AF_BOX_SAVE_SITE", 0xA004_C816),
+    ("M_AF_BOX_SAVE_OLD", 0xA004_C32C),
     ("M_LABELS_BOOT_SITE", 0xA016_8BD6),
     ("M_DISP_INIT_OLD", 0xA016_8F24),
     ("M_BOOT_SD_SITE", 0xA016_5CBA),
@@ -358,6 +360,12 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_WID07_DRAW_OLD", 0xA016_CDFC),
     ("M_S2_RLS_READY_HOOK", 0xA001_F6EC),
     ("M_RLS_READY_OLD", 0xA001_F340),
+    ("M_TEMP_WAKE_RING_SITE", 0xA001_9BD8),
+    ("M_TEMP_WAKE_DIAL1_SITE", 0xA001_F24A),
+    ("M_TEMP_WAKE_DIAL2_SITE", 0xA001_F2B4),
+    ("M_TEMP_WAKE_S1_SITE", 0xA004_0A78),
+    ("M_TEMP_WAKE_KEY_SITE", 0xA016_E8E0),
+    ("M_TEMP_WAKE_OLD", 0xA004_0B76),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -374,6 +382,7 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_get_lv_cc7", 0xA016_35E3),
     ("stock_get_lv_ccn", 0xA016_35B3),
     ("stock_grid_draw", 0xA004_C601),
+    ("stock_af_box_save", 0xA004_C32D),
     ("stock_fill_rect", 0xA004_1BBB),
     ("stock_flush_rect", 0xA004_1E8F),
     ("stock_accel_x", 0xA001_A3CF),
@@ -493,6 +502,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_wid07_clear", 0xA016_D0E9),
     ("stock_rls_ready", 0xA001_F341),
     ("stock_af_get_result", 0xA000_BAD5),
+    ("stock_temp_mode_wake_3s", 0xA004_0B77),
+    ("stock_lv_disp_get", 0xA016_7A7D),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -501,10 +512,11 @@ pub static DP1M: ModelSpec = ModelSpec {
         ("CODE", 0xA005_9F64, 0xA005_DB38),
         ("DATA", 0xA026_5CD0, 0xA026_8ED0),
         ("LOOKS", 0xA009_486C, 0xA009_6AA0),
+        ("LOOKS2", 0xA008_5D4C, 0xA008_7114),
         ("MENU", 0xA07E_D11C, 0xA07E_E35C),
         ("APPLET", 0xA002_AA68, 0xA002_B814),
         ("LVCODE", 0xA014_0EC8, 0xA014_17C8),
-        ("MCAS", 0xA010_A6C8, 0xA010_E250),
+        ("MCAS", 0xA010_9458, 0xA010_E250),
         ("QSMENU", 0xA07F_04DC, 0xA07F_13DC),
         ("FOCUS", 0xA010_7DF0, 0xA010_902C),
     ],
@@ -686,6 +698,8 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_GRID_DRAW1_SITE", 0xA016_C708),
     ("M_GRID_DRAW2_SITE", 0xA004_C5AE),
     ("M_GRID_DRAW_OLD", 0xA004_C3EC),
+    ("M_AF_BOX_SAVE_SITE", 0xA004_C602),
+    ("M_AF_BOX_SAVE_OLD", 0xA004_C118),
     ("M_LABELS_BOOT_SITE", 0xA016_89BE),
     ("M_DISP_INIT_OLD", 0xA016_8D0C),
     ("M_BOOT_SD_SITE", 0xA016_5AA2),
@@ -785,6 +799,12 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_WID07_DRAW_OLD", 0xA016_CBE4),
     ("M_S2_RLS_READY_HOOK", 0xA001_F51C),
     ("M_RLS_READY_OLD", 0xA001_F170),
+    ("M_TEMP_WAKE_RING_SITE", 0xA001_9B98),
+    ("M_TEMP_WAKE_DIAL1_SITE", 0xA001_F07A),
+    ("M_TEMP_WAKE_DIAL2_SITE", 0xA001_F0E4),
+    ("M_TEMP_WAKE_S1_SITE", 0xA004_0864),
+    ("M_TEMP_WAKE_KEY_SITE", 0xA016_E6C0),
+    ("M_TEMP_WAKE_OLD", 0xA004_0962),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -801,6 +821,7 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_get_lv_cc7", 0xA016_33CB),
     ("stock_get_lv_ccn", 0xA016_339B),
     ("stock_grid_draw", 0xA004_C3ED),
+    ("stock_af_box_save", 0xA004_C119),
     ("stock_fill_rect", 0xA004_19A7),
     ("stock_flush_rect", 0xA004_1C7B),
     ("stock_accel_x", 0xA001_A38F),
@@ -920,6 +941,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_wid07_clear", 0xA016_CEC9),
     ("stock_rls_ready", 0xA001_F171),
     ("stock_af_get_result", 0xA000_BAE3),
+    ("stock_temp_mode_wake_3s", 0xA004_0963),
+    ("stock_lv_disp_get", 0xA016_7865),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -928,10 +951,11 @@ pub static DP2M: ModelSpec = ModelSpec {
         ("CODE", 0xA005_9D50, 0xA005_D924),
         ("DATA", 0xA026_5670, 0xA026_8870),
         ("LOOKS", 0xA009_4658, 0xA009_688C),
+        ("LOOKS2", 0xA008_5B38, 0xA008_6F00),
         ("MENU", 0xA07E_C9CC, 0xA07E_DC0C),
         ("APPLET", 0xA002_A834, 0xA002_B5E0),
         ("LVCODE", 0xA014_0CB0, 0xA014_15B0),
-        ("MCAS", 0xA010_A4B0, 0xA010_E038),
+        ("MCAS", 0xA010_9240, 0xA010_E038),
         ("QSMENU", 0xA07E_FD8C, 0xA07F_0C8C),
         ("FOCUS", 0xA010_7BD8, 0xA010_8E14),
     ],
@@ -1113,6 +1137,8 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_GRID_DRAW1_SITE", 0xA016_CC6C),
     ("M_GRID_DRAW2_SITE", 0xA004_CABA),
     ("M_GRID_DRAW_OLD", 0xA004_C8F8),
+    ("M_AF_BOX_SAVE_SITE", 0xA004_CB0E),
+    ("M_AF_BOX_SAVE_OLD", 0xA004_C624),
     ("M_LABELS_BOOT_SITE", 0xA016_8F22),
     ("M_DISP_INIT_OLD", 0xA016_9270),
     ("M_BOOT_SD_SITE", 0xA016_5FC2),
@@ -1212,6 +1238,12 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_WID07_DRAW_OLD", 0xA016_D148),
     ("M_S2_RLS_READY_HOOK", 0xA001_F9D0),
     ("M_RLS_READY_OLD", 0xA001_F624),
+    ("M_TEMP_WAKE_RING_SITE", 0xA001_9CE0),
+    ("M_TEMP_WAKE_DIAL1_SITE", 0xA001_F52E),
+    ("M_TEMP_WAKE_DIAL2_SITE", 0xA001_F598),
+    ("M_TEMP_WAKE_S1_SITE", 0xA004_0D74),
+    ("M_TEMP_WAKE_KEY_SITE", 0xA016_EC2C),
+    ("M_TEMP_WAKE_OLD", 0xA004_0E72),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1228,6 +1260,7 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_get_lv_cc7", 0xA016_38EB),
     ("stock_get_lv_ccn", 0xA016_38BB),
     ("stock_grid_draw", 0xA004_C8F9),
+    ("stock_af_box_save", 0xA004_C625),
     ("stock_fill_rect", 0xA004_1EB7),
     ("stock_flush_rect", 0xA004_218B),
     ("stock_accel_x", 0xA001_A4D7),
@@ -1345,6 +1378,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_wid07_clear", 0xA016_D42D),
     ("stock_rls_ready", 0xA001_F625),
     ("stock_af_get_result", 0xA000_BAD9),
+    ("stock_temp_mode_wake_3s", 0xA004_0E73),
+    ("stock_lv_disp_get", 0xA016_7DB9),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -1353,10 +1388,11 @@ pub static DP3M: ModelSpec = ModelSpec {
         ("CODE", 0xA005_A274, 0xA005_DE48),
         ("DATA", 0xA026_60B0, 0xA026_92B0),
         ("LOOKS", 0xA009_4B74, 0xA009_6DA8),
+        ("LOOKS2", 0xA008_6054, 0xA008_741C),
         ("MENU", 0xA07E_D4FC, 0xA07E_E73C),
         ("APPLET", 0xA002_AD4C, 0xA002_BAF8),
         ("LVCODE", 0xA014_11D0, 0xA014_1AD0),
-        ("MCAS", 0xA010_A9D0, 0xA010_E558),
+        ("MCAS", 0xA010_9760, 0xA010_E558),
         ("QSMENU", 0xA07F_08BC, 0xA07F_17BC),
         ("FOCUS", 0xA010_80F8, 0xA010_9334),
     ],
@@ -1442,9 +1478,9 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // all 9 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all 10 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
-            assert_eq!(sorted.len(), 9);
+            assert_eq!(sorted.len(), 10);
             assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
             assert!(spec.focus.k_fast > spec.focus.k_med && spec.focus.k_med > spec.focus.k_fine && spec.focus.k_fine > 0);
             sorted.sort_by_key(|r| r.1);

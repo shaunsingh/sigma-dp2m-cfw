@@ -612,8 +612,8 @@ fn extreme_combined_fx_m5_capture_fuzz() {
     }
 
     // 3. randomized combined-fx fuzz pbt across extreme synthetic scenes (64 trials)
-    // packed 3d spectral color films (19..=150) + fp profiles (220..=221) + standard (3)
-    let film_pool: &[u32] = &[3, 19, 27, 43, 67, 91, 115, 139, 150, 220, 221];
+    // packed 3d spectral color films (19..=150) + fp/bf profiles (220..=223) + standard (3)
+    let film_pool: &[u32] = &[3, 19, 27, 43, 67, 91, 115, 139, 150, 220, 221, 222, 223];
     let scenes = [
         ExtremeScene::Black,
         ExtremeScene::White,

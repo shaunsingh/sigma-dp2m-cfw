@@ -2,42 +2,59 @@
 #include "catalog.h"
 
 #define FOCUS_ROWS   6u
-#define OVERLAY_ROWS 5u
+#define OVERLAY_ROWS 6u
+#define MCAS_TEXT    __attribute__((section(".lv_mcas")))
 
-/* nvram bitfields packed into reserved upper bits of NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E) */
-static __attribute__((noinline)) uint32_t focus_nv_get(uint32_t addr, uint32_t shift, uint32_t mask) {
+/* nvram bitfields packed into global NV_PEAKCOL (+0x08, <=0xBF), NV_PEAKSENS (+0x0D, <=0x7F), NV_ZEBRALVL (+0x0E, <=0x3F) */
+static MCAS_TEXT __attribute__((noinline)) uint32_t focus_nv_get(uint32_t addr, uint32_t hi, uint32_t shift, uint32_t mask) {
     uint32_t b = REG8(addr);
-    return b <= 0x3Fu ? ((b >> shift) & mask) : 0u;
+    return b <= hi ? ((b >> shift) & mask) : 0u;
 }
 
-static __attribute__((noinline)) void focus_nv_set(uint32_t addr, uint32_t shift, uint32_t mask, uint32_t v) {
+static MCAS_TEXT __attribute__((noinline)) void focus_nv_set(uint32_t addr, uint32_t hi, uint32_t shift, uint32_t mask, uint32_t v) {
     uint32_t b = REG8(addr);
-    if (b > 0x3Fu) b = 0u;
+    if (b > hi) b = 0u;
     REG8(addr) = (uint8_t)((b & ~(mask << shift)) | ((v & mask) << shift));
 }
 
-uint32_t nv_get_focus_ring(void) { return focus_nv_get(NV_PEAKCOL, 2u, 3u); }
-void nv_set_focus_ring(uint32_t v) { focus_nv_set(NV_PEAKCOL, 2u, 3u, v); }
-uint32_t nv_get_peak_mf_only(void) { return focus_nv_get(NV_PEAKCOL, 4u, 1u); }
-void nv_set_peak_mf_only(uint32_t v) { focus_nv_set(NV_PEAKCOL, 4u, 1u, v); }
-uint32_t nv_get_mf_dof(void) { return focus_nv_get(NV_PEAKCOL, 5u, 1u); }
-void nv_set_mf_dof(uint32_t v) { focus_nv_set(NV_PEAKCOL, 5u, 1u, v); }
+uint32_t nv_get_focus_ring(void) { return focus_nv_get(NV_PEAKCOL, 0xBFu, 2u, 3u); }
+void nv_set_focus_ring(uint32_t v) { focus_nv_set(NV_PEAKCOL, 0xBFu, 2u, 3u, v); }
+uint32_t nv_get_peak_mf_only(void) { return focus_nv_get(NV_PEAKCOL, 0xBFu, 4u, 1u); }
+void nv_set_peak_mf_only(uint32_t v) { focus_nv_set(NV_PEAKCOL, 0xBFu, 4u, 1u, v); }
+uint32_t nv_get_mf_dof(void) { return focus_nv_get(NV_PEAKCOL, 0xBFu, 5u, 1u); }
+void nv_set_mf_dof(uint32_t v) { focus_nv_set(NV_PEAKCOL, 0xBFu, 5u, 1u, v); }
+MCAS_TEXT uint32_t nv_get_center_mark(void) { return focus_nv_get(NV_PEAKCOL, 0xBFu, 6u, 3u); }
+MCAS_TEXT void nv_set_center_mark(uint32_t v) { focus_nv_set(NV_PEAKCOL, 0xBFu, 6u, 3u, v <= 2u ? v : 0u); }
 
 uint32_t nv_get_mf_enlarge(void) {
-    uint32_t v = focus_nv_get(NV_PEAKSENS, 2u, 7u);
+    uint32_t v = focus_nv_get(NV_PEAKSENS, 0x7Fu, 2u, 7u);
     return v <= 4u ? v : 0u;
 }
 
 void nv_set_mf_enlarge(uint32_t v) {
-    focus_nv_set(NV_PEAKSENS, 2u, 7u, v <= 4u ? v : 0u);
+    focus_nv_set(NV_PEAKSENS, 0x7Fu, 2u, 7u, v <= 4u ? v : 0u);
 }
 
-uint32_t nv_get_af_priority(void) { return focus_nv_get(NV_PEAKSENS, 5u, 1u); }
-void nv_set_af_priority(uint32_t v) { focus_nv_set(NV_PEAKSENS, 5u, 1u, v); }
-uint32_t nv_get_zebra_col(void) { return focus_nv_get(NV_ZEBRALVL, 3u, 3u); }
-void nv_set_zebra_col(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 3u, 3u, v); }
-uint32_t nv_get_outer_frame(void) { return focus_nv_get(NV_ZEBRALVL, 5u, 1u); }
-void nv_set_outer_frame(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 5u, 1u, v); }
+uint32_t nv_get_af_priority(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 5u, 1u); }
+void nv_set_af_priority(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 5u, 1u, v); }
+MCAS_TEXT uint32_t nv_get_stealth_lcd(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 6u, 1u); }
+MCAS_TEXT void nv_set_stealth_lcd(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 6u, 1u, v); }
+uint32_t nv_get_zebra_col(void) { return focus_nv_get(NV_ZEBRALVL, 0x3Fu, 3u, 3u); }
+void nv_set_zebra_col(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x3Fu, 3u, 3u, v); }
+uint32_t nv_get_outer_frame(void) { return focus_nv_get(NV_ZEBRALVL, 0x3Fu, 5u, 1u); }
+void nv_set_outer_frame(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x3Fu, 5u, 1u, v); }
+
+/* suppress 3s temporary wake on S1/shutter, dial, focus ring & D-pad in DISP Mode 3 while DISP/MENU/PLAY/QS wake immediately */
+MCAS_TEXT void stealth_temp_wake_hook(void) {
+    if (nv_get_stealth_lcd() && stock_ui_screen_id() == SCREEN_LV && stock_lv_disp_get() == 3u)
+        return;
+    stock_temp_mode_wake_3s();
+}
+HOOK_CALL(M_TEMP_WAKE_RING_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_DIAL1_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_DIAL2_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_S1_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
+HOOK_CALL(M_TEMP_WAKE_KEY_SITE, stealth_temp_wake_hook, M_TEMP_WAKE_OLD);
 
 /* shared submenu engine for Focusing (Screen 0x22) and LV Overlays (Screen 0x23) */
 static struct {

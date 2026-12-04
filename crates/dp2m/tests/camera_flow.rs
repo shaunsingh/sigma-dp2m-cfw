@@ -188,19 +188,19 @@ fn film_menu_selects_end_of_full_catalog() {
     cam.press(Key::Down); // row 0 = Color Mode
     cam.press(Key::Right);
 
-    // Standard starts the menu, followed by seven stock modes & 40 custom looks/films
-    for _ in 0..47 {
+    // Standard starts the menu, followed by seven stock modes & 42 custom looks/films
+    for _ in 0..49 {
         cam.press(Key::Down);
         assert!(cam.cpu().last_error.is_none(), "Color Mode scroll failed: {:?}", cam.cpu().last_error);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 48, "SD Custom LUT must be selectable at the end of the full menu");
+    assert_eq!(cam.color_mode(), 50, "Calm must be selectable at the end of the full menu");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 
-    cam.press(Key::Right); // reopen at SD Custom LUT
+    cam.press(Key::Right); // reopen at Calm
     cam.press(Key::Up);
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 47, "Rollei Retro 80S must be selectable");
+    assert_eq!(cam.color_mode(), 49, "Rich must be selectable");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 }
 
@@ -212,12 +212,12 @@ fn quick_set_wraps_to_end_of_full_catalog() {
     }
     assert_eq!(cam.screen_id(), 0x1A);
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 48, "QS must wrap from Standard to SD Custom LUT");
+    assert_eq!(cam.color_mode(), 50, "QS must wrap from Standard to Calm");
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 47, "QS must reach Rollei Retro 80S");
+    assert_eq!(cam.color_mode(), 49, "QS must reach Rich");
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
-    assert_eq!(cam.color_mode(), 47);
+    assert_eq!(cam.color_mode(), 49);
     assert!(cam.cpu().last_error.is_none(), "QS selection failed: {:?}", cam.cpu().last_error);
 }
 
@@ -709,7 +709,7 @@ fn corrupt_nvram_first_boot_fuzz() {
         cam.press(Key::Shutter);
         assert!(cam.cpu().last_error.is_none(), "fuzz #{idx} capture failed: {:?}", cam.cpu().last_error);
         let cap = cam.last_capture().expect("fuzz capture").clone();
-        assert!(cap.packed_cm >= 1 && cap.packed_cm <= 230, "fuzz #{idx} OOB packed_cm={}", cap.packed_cm);
+        assert!(cap.packed_cm >= 1 && cap.packed_cm <= 232, "fuzz #{idx} OOB packed_cm={}", cap.packed_cm);
         assert!(cap.width >= 1024 && cap.width <= 4704 && cap.height >= 1024 && cap.height <= 3136, "fuzz #{idx} OOB dims {}x{}", cap.width, cap.height);
         cam.press(Key::Play);
         assert_eq!(cam.screen_id(), 0x15);
@@ -1294,10 +1294,23 @@ fn af_limit_screen_and_clamp_flow() {
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_ZEBRALVL), 4 | (2 << 3) | (1 << 5), "NV_ZEBRALVL must pack lvl=4, col=2, outer_frame=1");
+    for _ in 0..3 {
+        cam.press(Key::Down); // row 3: Peaking Level -> row 4: Peaking Color -> row 5: Center Mark
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // Dot (1)
+    cam.press(Key::Down); // Cross (2)
+    cam.press(Key::Ok);
+    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "LV Overlays row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
 
-    // MENU pops Screen 0x23 -> Menu 0x1B -> Live View 0x15
+    // MENU pops Screen 0x23 -> Menu 0x1B (Setup P1 row 3); Down -> row 4 (Stealth LCD Off) -> On (1)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x23 must pop back to Menu 0x1B");
+    cam.press(Key::Down); // row 4: Stealth LCD Off
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // On (1)
+    cam.press(Key::Ok);
+    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Setup P1 row 4 (Stealth LCD Off) must set NV_PEAKSENS[6]=1");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
@@ -1445,14 +1458,40 @@ fn fp_bf_color_looks_and_duotone_flow() {
         "Warm Gold capture must be warmer than Powder Blue: wg={m_wg:?}, pb={m_pb:?}"
     );
 
-    // 3. 709 Look (cm = 16, packed = 222): preserves neutral gray balance on a neutral scene
+    // 3. Rich (cm = 49, packed = 222) & Calm (cm = 50, packed = 223): neutral gray balance + 3D Spectral + strength
     let gray_scene = vec![128u8; LCD_W * 424 * 4];
     cam.set_scene_rgba(&gray_scene, LCD_W, 424);
+    for (cm, exp_packed, exp_name) in [(49u32, 222u8, "Rich"), (50u32, 223u8, "Calm")] {
+        cam.cpu_mut().w8(NV_ENGINE, 1);
+        cam.cpu_mut().w8(NV_CM_EFFECT, 0);
+        cam.set_color_mode(cm);
+        cam.press(Key::Shutter);
+        let cap0 = cam.last_capture().expect("BF 3D capture").clone();
+        assert_eq!(cap0.packed_cm, exp_packed);
+        assert_eq!(cap0.tag59, exp_name);
+        assert_eq!(u32::from(cap0.decoded_cm), cm);
+        let m0 = mean_cap(&cap0.rgba);
+        assert!(
+            (m0[0] - m0[1]).abs() <= 3.0 && (m0[1] - m0[2]).abs() <= 3.0,
+            "{exp_name} must preserve neutral gray balance: {m0:?}"
+        );
+        cam.press(Key::Play);
+
+        cam.cpu_mut().w8(NV_CM_EFFECT, 5);
+        cam.set_color_mode(cm);
+        cam.press(Key::Shutter);
+        let cap5 = cam.last_capture().expect("BF +5 capture").clone();
+        assert_ne!(cap0.rgba, cap5.rgba, "{exp_name} +5 must differ from strength 0");
+        cam.press(Key::Play);
+        cam.cpu_mut().w8(NV_CM_EFFECT, 0);
+    }
+
+    // 4. 709 Look (cm = 16, packed = 224): preserves neutral gray balance on a neutral scene
     cam.cpu_mut().w8(NV_ENGINE, 0);
     cam.set_color_mode(16);
     cam.press(Key::Shutter);
     let cap_709 = cam.last_capture().expect("709 Look capture").clone();
-    assert_eq!(cap_709.packed_cm, 222);
+    assert_eq!(cap_709.packed_cm, 224);
     assert_eq!(cap_709.tag59, "709 Look");
     assert_eq!(cap_709.decoded_cm, 16);
     let m_709 = mean_cap(&cap_709.rgba);
@@ -1462,13 +1501,13 @@ fn fp_bf_color_looks_and_duotone_flow() {
     );
     cam.press(Key::Play);
 
-    // 4. DuoTone (cm = 17, packed = 223..=230): QS dial-only auto-hide + palette stepping + distinct palettes + strength
+    // 5. DuoTone (cm = 17, packed = 225..=232): QS dial-only auto-hide + palette stepping + distinct palettes + strength
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Paper / DuoTone Palette
     cam.set_color_mode(17);
     assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0); // Auto (#1 Navy/Orange)
     cam.press(Key::Shutter);
     let cap_d1 = cam.last_capture().expect("DuoTone #1 capture").clone();
-    assert_eq!(cap_d1.packed_cm, 223);
+    assert_eq!(cap_d1.packed_cm, 225);
     assert_eq!(cap_d1.tag59, "DuoTone");
     assert_eq!(cap_d1.decoded_cm, 17);
     cam.press(Key::Play);
@@ -1498,7 +1537,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
 
     cam.press(Key::Shutter);
     let cap_d8 = cam.last_capture().expect("DuoTone #8 Cyanotype capture").clone();
-    assert_eq!(cap_d8.packed_cm, 229);
+    assert_eq!(cap_d8.packed_cm, 231);
     let m_d8 = mean_cap(&cap_d8.rgba);
     assert!(m_d8[2] > m_d8[0] + 15.0, "DuoTone #8 Cyanotype capture must have strong blue/cyan cast: {m_d8:?}");
     cam.press(Key::Play);

@@ -511,7 +511,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         extra: Fp::Sym("focus_screen_open"),
     });
     menus.push((0x11, ".menu", shoot_p4_rows));
-    let focus_ring_rows: Vec<Row> = ["Non-linear", "Linear Fast", "Linear Med", "Linear Fine"]
+    let focus_ring_rows: Vec<Row> = ["Standard", "Linear Fast", "Linear Med", "Linear Fine"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("focus_ring")), Fp::Sym(nv_set("focus_ring"))))

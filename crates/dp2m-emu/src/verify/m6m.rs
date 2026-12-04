@@ -5160,7 +5160,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     fmode.set(4);
     m.call(set_enlarge, &[0])?;
 
-    // 4. Linear Focus Ring hooks (#2): Non-linear delegation, atomic SVC #7/#6 drain, pure-MF deadband bypass, clamping
+    // 4. Linear Focus Ring hooks (#2): Standard delegation, atomic SVC #7/#6 drain, pure-MF deadband bypass, clamping
     let ring_open = b.sym("focus_ring_open_hook");
     let ring_clr = b.sym("focus_ring_clear_hook");
     let ring_get = b.sym("focus_ring_drain_count");
@@ -5188,7 +5188,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     { let p = cur_pos.clone(); m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(p.get() as u32)); }
 
-    // Non-linear (0): delegates 100% to stock
+    // Standard (0): delegates 100% to stock
     m.call(set_ring, &[0])?;
     m.call(ring_clr, &[])?;
     let g_stock = m.call(ring_get, &[])?;
@@ -5197,7 +5197,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (stock_calls.borrow().1, stock_calls.borrow().2, g_stock, db_stock, stock_calls.borrow().4.clone()),
         (1, 1, 7, 1, vec![5]),
-        "Focus Ring Non-linear (0): delegates clear/get/deadband/move to stock",
+        "Focus Ring Standard (0): delegates clear/get/deadband/move to stock",
     );
 
     // Linear Fast/Med/Fine (1..3): open zeroes stale count, clear is no-op, drain atomically swaps to 0, pure-MF bypasses deadband

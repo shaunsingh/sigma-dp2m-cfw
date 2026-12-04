@@ -217,7 +217,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `FOCUS` | `0xA0107BD8..0xA0108E14` | 4,668 B | `focus.o`, `.focus.text*`, `.focus.menu.str` | orphaned `CODE_107` zero-xref `fj_gpio` HAL fns |
 | `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss`, not cleared at boot | unreferenced SDRAM |
 
-- `REGIONS` in `crates/dp2m/src/m6m/model.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions. Total 9-cave utilization is `67,630 / 71,096 B` (`3,466 B` free) on DP1M, `67,626 / 71,096 B` (`3,470 B` free) on DP2M, & `67,450 / 71,096 B` (`3,646 B` free) on DP3M, w/ `0` linker veneers, `0` forbidden ARMv6+ opcodes, 8-byte SP alignment across all audited hot hooks, & `<= 240 B` max call-chain stack depth (`grid_draw_hook`). The builder rejects sections outside them & rejects executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS` overlaps `Camera`'s HLE driver stub range)
+- `REGIONS` in `crates/dp2m/src/m6m/model.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions. Total 9-cave utilization is `67,626 / 71,096 B` (`3,470 B` free) on DP1M, `67,622 / 71,096 B` (`3,474 B` free) on DP2M, & `67,446 / 71,096 B` (`3,650 B` free) on DP3M, w/ `0` linker veneers, `0` forbidden ARMv6+ opcodes, 8-byte SP alignment across all audited hot hooks, & `<= 240 B` max call-chain stack depth (`grid_draw_hook`). The builder rejects sections outside them & rejects executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS` overlaps `Camera`'s HLE driver stub range)
 - Screen vtable slot 33 (`0xA07DEBAC`) hosts `SCREEN_DOOM` (`doom_screen`) when `:doom` is enabled; slot 34 (`0xA07DEBB0`) hosts `SCREEN_FOCUSING` (`focus_screen`, `0x22`); slots 35..49 (`0xA07DEBB4..0xA07DEBEF`) are set to `dp2m_ret0`, after checking that each still points into `CODE`
 - Stock functions are absolute symbols in `firmware/m6m/stock.S` w/ bit 0 set for Thumb, so lld picks BL or BLX
 - `crates/dp2m/src/m6m/codegen.rs` generates `catalog.c` / `catalog.h`: strings, menu tables, the film table & the live-view looks
@@ -243,7 +243,7 @@ Block `0xA0939684`: `0x44C` B in RAM, initialised from ROM defaults `0xA07F9E68`
 | `0xA0939689` | `+0x05` | 3D spectral engine | 0 HW (Fast), 1 3D Spectral (Slow, Quality) (fx bit 0) |
 | `0xA093968A` | `+0x06` | X3 fill | 0 Off, 1 +0.5, 2 +1.0, 3 -0.5 |
 | `0xA093968B` | `+0x07` | ISO-auto min shutter | 0..6 |
-| `0xA093968C` | `+0x08` | peaking color / focus (`NV_PEAKCOL`) | `bits[1:0]` = peaking color (0 red, 1 yellow, 2 white, 3 black), `bits[3:2]` = Focus Ring Control (0 Non-linear, 1 Linear Fast, 2 Linear Med, 3 Linear Fine), `bit[4]` = Peaking Display (0 Always, 1 MF Only) |
+| `0xA093968C` | `+0x08` | peaking color / focus (`NV_PEAKCOL`) | `bits[1:0]` = peaking color (0 red, 1 yellow, 2 white, 3 black), `bits[3:2]` = Focus Ring Control (0 Standard, 1 Linear Fast, 2 Linear Med, 3 Linear Fine), `bit[4]` = Peaking Display (0 Always, 1 MF Only) |
 | `0xA093968D` | `+0x09` | grain | 0 Off, 1 Auto (per-stock), 2 Low, 3 Medium, 4 High (fx bit 1 + `grain_lvl`) |
 | `0xA093968E` | `+0x0A` | halation | 0 Off, 1 Auto (per-stock), 2 Low, 3 Medium, 4 High (fx bit 2 + `halo_lvl`) |
 | `0xA093968F` | `+0x0B` | B&W darkroom paper | 0 = Auto, 1..8, 9 = Flat Scan (neutral paperless B&W), 10 = Raw Negative (inverted B&W silver negative) |

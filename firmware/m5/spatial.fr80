@@ -1,4 +1,4 @@
-// spatial driver @ 0x4D738E
+// spatial driver @ 0x4D7222 (runs before async HW resizer 0x4D7DE2)
 
 .include "m5_addrs.inc"
 
@@ -10,11 +10,10 @@
     ld      @(r14, #-160 + \off), \dst
 .endm
 
-    st      r4, @-r15
-    st      r5, @-r15
-    st      r6, @-r15
-    st      r7, @-r15
     st      RP, @-r15
+    // r4 = (int16)slot_id; SYM_GET_JOB_LDC returns r4 = is_wide (0 or 1), preserves r8..r11, r14, r15
+    ldi:32  #SYM_GET_JOB_LDC, r12 ; call @r12
+    st      r4, @-r15
 
     // stock SYM_GET_JOB_CM (0x4DD702) only clobbers r0, r1, r4, r12, r13
     ld      @(r14, #8), r4 ; extsh r4
@@ -35,17 +34,13 @@
     ldi:32  #SCRATCH_STRENGTH, r1 ; ld @r1, r0 ; cmp #0, r0 ; bne do_work
 
 fast_stock:
-    ld      @r15+, RP
-    ld      @r15+, r7
-    ld      @r15+, r6
-    ld      @r15+, r5
     ld      @r15+, r4
-    ldi:32  #SYM_HW_JPEG_ENCODE, r12
-    jmp     @r12
+    ld      @r15+, RP
+    ret
 
 do_work:
-    ld      @(r15, #20), r0
-    ld      @(r15, #8), r4
+    ld      @r15, r0               // is_wide
+    ld      @(r14, #-52), r4       // size_mode from stage[4] frame
     st      r8, @-r15
     st      r9, @-r15
     st      r10, @-r15
@@ -203,7 +198,9 @@ done_exit:
     ld      @r15+, r10
     ld      @r15+, r9
     ld      @r15+, r8
-    jmp.far fast_stock
+    ld      @r15+, r4
+    ld      @r15+, RP
+    ret
 
 has_work:
     ldi:8   #0, r4 ; ld @(r14, #-16), r5 ; ldi:32 #SYM_GET_IMG_DIM, r12 ; call @r12 ; st_ctx 12, r4
@@ -225,7 +222,8 @@ str_3:
 str_done:
     st_ctx  20, r4 ; lsr #1, r4 ; st_ctx 24, r4
 
-    ld      @(r14, #36), r8
+    ld      @r14, r8               // stage[4] caller_r14
+    ldi:8   #168, r0 ; sub r0, r8  // &{Y, Cb, Cr} at caller_r14 - 168
     ld      @r8, r0
     ldi:8   #4, r13 ; ld @(r13, r8), r1
     ldi:8   #8, r13 ; ld @(r13, r8), r2

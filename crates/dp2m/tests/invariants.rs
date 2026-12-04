@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use dp2m::pbt::Rng;
-use dp2m_emu::fr80::{self, Emulator as Fr80Emu};
+use dp2m_emu::fr80::Emulator as Fr80Emu;
 use dp2m_emu::image::{load_syms, Sym};
 use dp2m_emu::sim::{Camera, Key, LCD_W, LV_H};
 
@@ -23,11 +23,13 @@ const M6M_CMD_VA: u32 = 0xA2B0_0100;
 const M5_DELTA: u32 = 0x0003_BF80;
 const M5_IPC_UNPK_HOOK: u32 = 0x005D_0340;
 const M5_CS_SET_HOOK: u32 = 0x005D_0300;
-const M5_SPATIAL_DRV_SITE: u32 = 0x004D_738E;
+const M5_SPATIAL_DRV_SITE: u32 = 0x004D_7222;
+const M5_HW_JPEG_CALL_SITE: u32 = 0x004D_738E;
 const M5_SPATIAL_DRV_DEFAULT: u32 = 0x005D_1500;
 const M5_VA_YCC_SUB: u32 = 0x0075_3000;
 const M5_SYM_ORIG_IPC: u32 = 0x004D_CC48;
 const M5_SYM_ORIG_CS: u32 = 0x0049_7674;
+const M5_SYM_GET_JOB_LDC: u32 = 0x004D_D55C;
 const M5_SYM_GET_CM: u32 = 0x004D_D702;
 const M5_SYM_GET_P1D: u32 = 0x004D_D72A;
 const M5_SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
@@ -39,7 +41,6 @@ const M5_SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const M5_SCRATCH_LEN: usize = 0x13A00;
 const M5_EMU_FP: u32 = 0x8008_0200;
 const M5_EMU_SP: u32 = 0x8008_0100;
-const M5_EMU_PLANES: u32 = 0x8009_0000;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 const M5_GUARDS: [(u32, usize, u8); 3] = [
     (0x80FB_0580, 0x1000, 0x5A),
@@ -147,15 +148,25 @@ fn run_m5_spatial(firm: &[u8], frame: &YccPlanes<'_>, job: M5Job) -> Result<M5Ru
     }
 
     for (i, va) in M5_IMG_VA.into_iter().enumerate() {
-        e.w32(M5_EMU_PLANES + 4 * i as u32, va);
+        e.w32(M5_EMU_FP - 168 + 4 * i as u32, va);
     }
     e.r[14] = M5_EMU_FP;
     e.r[15] = M5_EMU_SP;
     e.w32(M5_EMU_FP + 8, 3);
-    e.w32(M5_EMU_SP, 0);
-    let args = [M5_EMU_PLANES, 0x8050_E000, 1, 1];
-    e.r[4..8].copy_from_slice(&args);
+    e.w32(M5_EMU_FP - 52, 1);
+    e.r[4] = 3;
+    let saved = [0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
+    e.r[8..12].copy_from_slice(&saved);
 
+    let ldc_arg = Rc::new(Cell::new(None));
+    {
+        let lc = Rc::clone(&ldc_arg);
+        e.set_handler(M5_SYM_GET_JOB_LDC, move |em| {
+            lc.set(Some(em.r[4]));
+            em.r[4] = 0;
+            em.rp
+        });
+    }
     e.set_handler(M5_SYM_GET_P1D, move |em| {
         em.r[4] = p1d;
         em.rp
@@ -194,15 +205,9 @@ fn run_m5_spatial(firm: &[u8], frame: &YccPlanes<'_>, job: M5Job) -> Result<M5Ru
         });
     }
 
-    let tail = Rc::new(Cell::new(None));
-    {
-        let tc = Rc::clone(&tail);
-        e.set_handler(M5_SYM_HW_JPEG_ENCODE, move |em| {
-            tc.set(Some(([em.r[4], em.r[5], em.r[6], em.r[7]], em.r[15], em.rp)));
-            em.rp
-        });
+    if e.r16(M5_HW_JPEG_CALL_SITE) != 0x9F8C || e.r32(M5_HW_JPEG_CALL_SITE + 2) != M5_SYM_HW_JPEG_ENCODE {
+        return Err("0x4D738E no longer holds stock SYM_HW_JPEG_ENCODE call".into());
     }
-
     let drv_va = if e.r16(M5_SPATIAL_DRV_SITE) == 0x9F8C {
         e.r32(M5_SPATIAL_DRV_SITE + 2)
     } else {
@@ -212,8 +217,8 @@ fn run_m5_spatial(firm: &[u8], frame: &YccPlanes<'_>, job: M5Job) -> Result<M5Ru
     if ycc_err.get() {
         return Err(format!("ycc.fr80 trapped or unbalanced stack (cm={cm} p1d={p1d:#x})"));
     }
-    if tail.get() != Some((args, M5_EMU_SP, fr80::RETURN)) {
-        return Err(format!("unbalanced tail call into HW JPEG (cm={cm} p1d={p1d:#x})"));
+    if ldc_arg.get() != Some(3) || e.r[4] != 0 || e.r[14] != M5_EMU_FP || e.r[15] != M5_EMU_SP || e.r[8..12] != saved {
+        return Err(format!("0x4D7222 ABI mismatch (cm={cm} p1d={p1d:#x})"));
     }
     for &(va, _, fill) in &M5_GUARDS {
         let reg = e.sdram.iter().find(|r| r.base == va).expect("guard region");

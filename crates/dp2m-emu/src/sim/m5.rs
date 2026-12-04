@@ -16,9 +16,10 @@ const M5_LUTSEL_HOOK: u32 = 0x005D_0180;
 const M5_MCAS_HOOK: u32 = 0x005D_0200;
 const M5_CS_SET_HOOK: u32 = 0x005D_0300;
 const M5_IPC_UNPK_HOOK: u32 = 0x005D_0340;
-const M5_SPATIAL_DRV_SITE: u32 = 0x004D_738E;
+const M5_SPATIAL_DRV_SITE: u32 = 0x004D_7222;
 const M5_SPATIAL_DRV_DEFAULT: u32 = 0x005D_1500;
 
+const M5_SYM_GET_JOB_LDC: u32 = 0x004D_D55C;
 const M5_SYM_GET_CM: u32 = 0x004D_D702;
 const M5_SYM_GET_P1D: u32 = 0x004D_D72A;
 const M5_SYM_ORIG_IPC: u32 = 0x004D_CC48;
@@ -33,7 +34,6 @@ const M5_SYM_MDF_OPEN: u32 = 0x0048_AB80;
 const M5_SYM_MDF_CLOSE: u32 = 0x0048_ABAA;
 const M5_SYM_MDF_READ: u32 = 0x0048_ABD0;
 const M5_SYM_STRIDE_DEFAULT: u32 = 0x0049_07CA;
-const M5_SYM_HW_JPEG_ENCODE: u32 = 0x004D_3E82;
 const M5_SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
 const M5_RAM_CC_ACTIVE: u32 = 0x8000_CC44;
 const M5_RAM_CS_FLAG: u32 = 0x8000_1B88;
@@ -305,16 +305,19 @@ impl Camera {
 
         let emu_fp: u32 = 0x8008_0200;
         let emu_sp: u32 = 0x8008_0100;
-        let emu_planes: u32 = 0x8009_0000;
         for (i, &va) in M5_IMG_VA.iter().enumerate() {
-            drv.w32(emu_planes + (i as u32) * 4, va);
+            drv.w32(emu_fp - 168 + (i as u32) * 4, va);
         }
         drv.r[14] = emu_fp;
         drv.r[15] = emu_sp;
         drv.w32(emu_fp + 8, 3);
-        drv.w32(emu_sp, 0);
-        drv.r[4..8].copy_from_slice(&[emu_planes, 0x8050_E000, 1, 1]);
+        drv.w32(emu_fp - 52, 1);
+        drv.r[4] = 3;
 
+        drv.set_handler(M5_SYM_GET_JOB_LDC, |e| {
+            e.r[4] = 0;
+            e.rp
+        });
         drv.set_handler(M5_SYM_GET_P1D, move |e| {
             e.r[4] = job_p1d;
             e.rp
@@ -331,7 +334,6 @@ impl Camera {
             e.r[4] = LCD_W as u32;
             e.rp
         });
-        drv.set_handler(M5_SYM_HW_JPEG_ENCODE, |e| e.rp);
 
         let sd_files = self.sd_luts.clone();
         let open_slot = Rc::new(Cell::new(None));
@@ -421,16 +423,16 @@ impl Camera {
         };
         match crop_mode {
             1 | 2 => {
-                let bar_h = if crop_mode == 1 { 74 } else { 32 };
+                let bar_h = if crop_mode == 1 { 78 } else { 36 };
                 for y in (0..bar_h).chain(LV_H - bar_h..LV_H) {
                     rgba[y * LCD_W * 4..(y + 1) * LCD_W * 4].as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
                 }
             }
             3..=5 => {
                 let bar_w = match crop_mode {
-                    3 => 108,
-                    4 => 70,
-                    _ => 38,
+                    3 => 114,
+                    4 => 76,
+                    _ => 40,
                 };
                 for y in 0..LV_H {
                     let row = rgba[y * LCD_W * 4..(y + 1) * LCD_W * 4].as_chunks_mut::<4>().0;

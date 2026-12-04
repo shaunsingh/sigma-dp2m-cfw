@@ -1,4 +1,5 @@
 use super::*;
+use dp2m_emu::fr80;
 
 static FIRM: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

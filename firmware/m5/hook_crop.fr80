@@ -114,10 +114,10 @@ ce_run:
     beq     cp_4_3
     bra     cp_ret
 cp_21_9:
-    ldi:8   #102, r10
+    ldi:8   #106, r10
     bra     cp_horiz
 cp_16_9:
-    ldi:8   #60, r10
+    ldi:8   #64, r10
 cp_horiz:
     ldi:20  #640, r9
     ldi:20  #480, r11
@@ -126,13 +126,13 @@ cp_horiz:
     mov     MDL, r11
     bra     cp_paint
 cp_1_1:
-    ldi:8   #108, r9
+    ldi:8   #114, r9
     bra     cp_vert
 cp_7_6:
-    ldi:8   #70, r9
+    ldi:8   #76, r9
     bra     cp_vert
 cp_4_3:
-    ldi:8   #38, r9
+    ldi:8   #40, r9
 cp_vert:
     ldi:20  #480, r10
     ldi:20  #640, r11

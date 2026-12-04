@@ -1,6 +1,6 @@
 use super::*;
 use crate::{catalog::{PACKED_MAX, PACKED_NEG0}, lut::D2ML_LEN};
-use dp2m_emu::fr80::{self, Emulator};
+use dp2m_emu::fr80::Emulator;
 
 #[cfg(test)]
 mod tests;
@@ -15,7 +15,7 @@ const SYM_MDF_OPEN: u32 = 0x0048_AB80;
 const SYM_MDF_CLOSE: u32 = 0x0048_ABAA;
 const SYM_MDF_READ: u32 = 0x0048_ABD0;
 const SYM_STRIDE_DEFAULT: u32 = 0x0049_07CA;
-const SYM_HW_JPEG_ENCODE: u32 = 0x004D_3E82;
+const SYM_GET_JOB_LDC: u32 = 0x004D_D55C;
 const SYM_HW_JPEG_RUN: u32 = 0x004D_8496;
 const SYM_PREV_BARS: u32 = 0x004D_38AA;
 const SYM_MEMSET_RECT: u32 = 0x0053_88E0;
@@ -36,10 +36,9 @@ const SCRATCH_SAK_VERTS_LEN: usize = 17 * 9 * 9 * 8;
 const CPU_SRAM_T01_BASE: u32 = 0x0000_8F3C;
 const CPU_SRAM_T01_LEN: usize = 0x7B0;
 
-// emulated capture job: caller frame (job id @ +8), stack, {Y, Cb, Cr} table, planes, ctx for direct engine runs
+// emulated capture job: stage[4] frame (job id @ +8, size_mode @ -52, {Y, Cb, Cr} @ -168), stack, ctx for direct engine runs
 const EMU_FP: u32 = 0x8008_0200;
 const EMU_SP: u32 = 0x8008_0100;
-const EMU_PLANES: u32 = 0x8009_0000;
 const EMU_CTX: u32 = 0x8008_5000;
 const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 pub(super) const SCRATCH_LEN: usize = 0x13A00;
@@ -124,25 +123,47 @@ fn emu_out(e: &Emulator, planes: [usize; 3], img: &Ycc) -> Result<Ycc, String> {
     Ok(Ycc { w: img.w, h: img.h, p: planes.map(|k| e.sdram[k].data.clone()) })
 }
 
-/// runs the 0x4D738E hook as the stock caller does; `sd` serves `D:\LUTn.BIN`, `engine = false` skips the ycc pass
+/// runs the 0x4D7222 hook as the stock stage[4] caller does; `sd` serves `D:\LUTn.BIN`, `engine = false` skips the ycc pass
 pub(super) fn run_driver(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool) -> Result<Shot, String> {
-    run_driver_with_scratch(s2, cm, p1d, img, sd, engine, None)
+    run_driver_with_options(s2, cm, p1d, img, sd, engine, None, 0)
 }
 
 pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool, scratch: Option<&[u8]>) -> Result<Shot, String> {
+    run_driver_with_options(s2, cm, p1d, img, sd, engine, scratch, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_driver_with_options(
+    s2: &[u8],
+    cm: u32,
+    p1d: u32,
+    img: &Ycc,
+    sd: Option<&[u8]>,
+    engine: bool,
+    scratch: Option<&[u8]>,
+    is_wide: u32,
+) -> Result<Shot, String> {
     use std::{cell::RefCell, rc::Rc};
     let (mut e, planes, si) = emu_job(s2, img);
     if let Some(bytes) = scratch {
         e.sdram[si].data.copy_from_slice(bytes);
     }
     for (i, va) in IMG_VA.into_iter().enumerate() {
-        e.w32(EMU_PLANES + 4 * i as u32, va);
+        e.w32(EMU_FP - 168 + 4 * i as u32, va);
     }
     e.w32(EMU_FP + 8, 3);
-    e.w32(EMU_SP, 0);
-    let args = [EMU_PLANES, 0x8050_E000, 1, 1];
-    e.r[4..8].copy_from_slice(&args);
+    e.w32(EMU_FP - 52, 1);
+    e.r[4] = 3;
+    let saved = [0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
+    e.r[8..12].copy_from_slice(&saved);
     let (w, h) = (img.w, img.h);
+    let ldc_arg = Rc::new(std::cell::Cell::new(None));
+    let lc = ldc_arg.clone();
+    e.set_handler(SYM_GET_JOB_LDC, move |em| {
+        lc.set(Some(em.r[4]));
+        em.r[4] = is_wide;
+        em.rp
+    });
     e.set_handler(SYM_GET_JOB_1D, move |em| { em.r[4] = p1d; em.rp });
     e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
     e.set_handler(SYM_GET_IMG_DIM, move |em| { em.r[4] = if em.r[4] == 0 { w } else { h }; em.rp });
@@ -191,15 +212,21 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
     if !engine {
         e.set_handler(VA_NEG_INV_SUB, |em| em.rp);
     }
-    let tail = Rc::new(std::cell::Cell::new(None));
-    let tc = tail.clone();
-    e.set_handler(SYM_HW_JPEG_ENCODE, move |em| {
-        tc.set(Some(([em.r[4], em.r[5], em.r[6], em.r[7]], em.r[15], em.rp)));
-        em.rp
-    });
     let steps = e.run(VA_SPATIAL_DRV, EMU_STEPS)?;
-    if tail.get() != Some((args, EMU_SP, fr80::RETURN)) {
-        return Err(format!("cm={} p1d={:#x}: no balanced tail call into stock HW JPEG", cm, p1d));
+    if ldc_arg.get() != Some(3)
+        || e.r[4] != is_wide
+        || e.r[14] != EMU_FP
+        || e.r[15] != EMU_SP
+        || e.r[8..12] != saved
+    {
+        return Err(format!(
+            "cm={} p1d={:#x}: 0x4D7222 ABI mismatch (ldc={:?} r4={} fp={:#x} sp={:#x} r8..11={:#x?})",
+            cm, p1d, ldc_arg.get(), e.r[4], e.r[14], e.r[15], &e.r[8..12]
+        ));
+    }
+    let exp_crop = (p1d >> 8) & 7;
+    if e.r32(SCRATCH_CROP_MODE) != exp_crop {
+        return Err(format!("cm={} p1d={:#x}: SCRATCH_CROP_MODE={} != {}", cm, p1d, e.r32(SCRATCH_CROP_MODE), exp_crop));
     }
     let call = call.borrow_mut().take().transpose()?;
     let out = if engine {
@@ -263,6 +290,12 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         return Err(format!("checksum mismatch: hdr={hdr_sum:#x} full={full_sum:#x} nor8={nor8_sum:#x}"));
     }
     check_stock_instructions(s2)?;
+    let hook_off = va_off(0x004D_7222);
+    let mut exp_hook = [0x9F, 0x8C, 0, 0, 0, 0];
+    exp_hook[2..6].copy_from_slice(&VA_SPATIAL_DRV.to_be_bytes());
+    if s2[hook_off..hook_off + 6] != exp_hook {
+        return Err(format!("0x4D7222 spatial hook mismatch: {:02X?}", &s2[hook_off..hook_off + 6]));
+    }
 
     let teal_off = va_off(VA_CMCM_TABLE + 4 * 32);
     let teal: [i16; 9] = core::array::from_fn(|k| i16::from_be_bytes(s2[teal_off + k * 2..teal_off + k * 2 + 2].try_into().unwrap()));
@@ -596,11 +629,11 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         }
         if crop_v != 0 {
             let (rw, rh, off) = match crop_v {
-                1 => (640, 102, 378 * 640),
-                2 => (640, 60, 420 * 640),
-                3 => (108, 480, 532),
-                4 => (70, 480, 570),
-                5 => (38, 480, 602),
+                1 => (640, 106, 374 * 640),
+                2 => (640, 64, 416 * 640),
+                3 => (114, 480, 526),
+                4 => (76, 480, 564),
+                5 => (40, 480, 600),
                 _ => unreachable!(),
             };
             let exp = vec![
@@ -613,6 +646,44 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             ];
             if *got != exp {
                 return Err(format!("crop_prev rects mismatch for crop={}: {:?} != {:?}", crop_v, *got, exp));
+            }
+            // confirm preview matte bars fully cover unprocessed margins outside VA_CROP_TABLE across all 4 sizes
+            for &(orig_w, orig_h) in &[(4704u16, 3136u16), (3264, 2176), (2336, 1568), (1632, 1088)] {
+                let [cx, cy, cw, ch] = crop_rect(orig_w, orig_h, crop_v).unwrap();
+                if crop_v <= 2 {
+                    let max_m = u32::from(cy).max(u32::from(orig_h - cy - ch));
+                    let need_h = 28 + (424 * max_m).div_ceil(u32::from(orig_h));
+                    if rh < need_h {
+                        return Err(format!("crop_prev bar_h={} < {} for {}x{} crop={}", rh, need_h, orig_w, orig_h, crop_v));
+                    }
+                } else {
+                    let max_m = u32::from(cx).max(u32::from(orig_w - cx - cw));
+                    let need_w = (640 * max_m).div_ceil(u32::from(orig_w));
+                    if rw < need_w {
+                        return Err(format!("crop_prev bar_w={} < {} for {}x{} crop={}", rw, need_w, orig_w, orig_h, crop_v));
+                    }
+                }
+            }
+        }
+    }
+
+    // 0x4D7222 ABI: is_wide in {0, 1} across fast_stock bypass and do_work (including 0x0E700 wide-mode offset)
+    {
+        let mini = Ycc::synth(64, 32);
+        for is_wide in [0u32, 1u32] {
+            let bypass = run_driver_with_options(s2, 3, (2 << 8) | 1, &mini, None, false, None, is_wide)?;
+            if bypass.call.is_some() {
+                return Err(format!("fast_stock bypass ran ycc engine for is_wide={is_wide}"));
+            }
+            let work = run_driver_with_options(s2, COLOR_TEST_MODE, (1 << 2) | 1, &mini, None, false, None, is_wide)?;
+            let c = work.call.ok_or("0x4D7222 ABI check: expected ycc call")?;
+            let (exp_y, exp_cb, exp_cr, exp_ys) = if is_wide == 1 {
+                (IMG_VA[0] + 0x0E700, IMG_VA[1] + 0x07380, IMG_VA[2] + 0x07380, mini.w + 32)
+            } else {
+                (IMG_VA[0], IMG_VA[1], IMG_VA[2], mini.w)
+            };
+            if c.ctx[0] != exp_y || c.ctx[1] != exp_cb || c.ctx[2] != exp_cr || c.ctx[5] != exp_ys || c.ctx[6] != exp_ys / 2 {
+                return Err(format!("0x4D7222 is_wide={is_wide} plane/stride mismatch: {:?}", &c.ctx[..7]));
             }
         }
     }

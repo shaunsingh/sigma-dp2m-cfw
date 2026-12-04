@@ -97,7 +97,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 Concurrency & buffer constraints (from stock `Firm.bin` static analysis):
 - **Never place scratch or cross-shot state in `0x81046580..0x8105A580`**: background EXIF task (`0x4E9714`) DMAs thumbnail pixels over `0x81046580..0x81050580` concurrently on back-to-back shots
 - **Keep `0x4D3EC8` at stock `0.70f` (`0x3F333333`)**: `W * H * factor` JPEG byte-budget multiplier; at `4704×3136`, `0.70f` caps output at `9.85 MB` (`<= 0x80EE71EC`, `824 KB` below `PREVIEW_Y`). Raising it to `0.80f` (`11.80 MB`) overflows into `0x80FB0580` (`PREVIEW_Y`)
-- **Keep `0x4D7398` (`call 0x004D7F9E`) untouched**: `0x4D7F9E` waits on both async hardware resizer DMA channels (`ch=0` Preview, `ch=1` Thumb via `0x4A88CA`). Stock `0x4D7DE2` generates gallery previews & EXIF thumbnails directly from the hardware B2Y output (`CCMatrix + 1D LUT + 12-Sector MCAS`)
+- **Keep `0x4D738E` (`call 0x004D3E82`) and `0x4D7398` (`call 0x004D7F9E`) untouched**: `spatial.fr80` hooks `0x4D7222` (`0x004DD55C`, `is_wide`) before stock async hardware resizer `0x4D7DE2` so `PREVIEW_Y`, EXIF/X3F thumbnails, and Quick Review inherit all spatial effects with zero DMA-vs-CPU race; `0x4D7F9E` waits on both resizer DMA channels (`ch=0` Y, `ch=1` Cb/Cr via `0x4A88CA`)
 
 ### 2.4 Stock Symbols & Hook Table
 
@@ -111,7 +111,7 @@ Concurrency & buffer constraints (from stock `Firm.bin` static analysis):
 | `0x004E2862` | `0x004DCC48` (IPC cmd 0x20) | `0x005D0340` | `firmware/m5/hook_ipc_exif.fr80` |
 | `0x005147C4` | `0x00512E30` (JPEG EXIF CS & dim) | `0x005D4C80` | `firmware/m5/hook_ipc_exif.fr80` |
 | `0x00514680` | inline 22 B (X3F EXIF CS) | inline | `crates/dp2m/src/m5/mod.rs` |
-| `0x004D738E` | `0x004D3E82` (HW JPEG enc) | `0x005D1500` | `firmware/m5/spatial.fr80` |
+| `0x004D7222` | `0x004DD55C` (get job LDC) | `0x005D1500` | `firmware/m5/spatial.fr80` |
 | `0x004D4120` | `0x004D8496` (HW JPEG run / crop) | `0x005D4A40` | `firmware/m5/hook_crop.fr80` |
 | `0x004D73D2` | `0x004D38AA` (640×480 prev bars) | `0x005D4B40` | `firmware/m5/hook_crop.fr80` |
 

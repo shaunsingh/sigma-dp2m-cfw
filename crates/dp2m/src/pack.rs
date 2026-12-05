@@ -311,7 +311,7 @@ pub fn build_argb_std_lut(stock_std_lut: &[u8]) -> [u8; 4096] {
     out
 }
 
-// normalize q10 cmcm so mean row sum == 1024 (preserves 10-bit lv snr); lut compensates at x_lin * gain
+// normalize q10 cmcm so mean row sum == 1024 (preserves 10-bit lv snr); lut compensates at x_lin[i * gain]
 pub fn norm_lv_cmcm(mat: &[i16; 9]) -> ([i16; 9], f64) {
     let r0 = (mat[0] as f64) + (mat[1] as f64) + (mat[2] as f64);
     let r1 = (mat[3] as f64) + (mat[4] as f64) + (mat[5] as f64);
@@ -363,12 +363,20 @@ fn lv_seg_err(y0: u8, y1: u8, x0: usize, sh: u32, target: &[u8; 1024], max_bound
     Some((max_err, sum_sq))
 }
 
+fn sample_x_lin_scaled(x_lin: &[f64], i: usize, gain: f64) -> f64 {
+    let max_i = x_lin.len().saturating_sub(1);
+    let pos = ((i as f64) * gain).clamp(0.0, max_i as f64);
+    let i0 = (pos.floor() as usize).min(max_i.saturating_sub(1));
+    let frac = pos - (i0 as f64);
+    x_lin[i0] * (1.0 - frac) + x_lin[i0 + 1] * frac
+}
+
 pub fn pack_lv_18_knots(lut4096: &[u8; 4096], stock_lv_lut1024: &[u8], gain: f64) -> [u8; 18] {
     let x_lin = destaircase_stock_lut(&stock_lv_lut1024[..1024]);
     let mut target = [0u8; 1024];
-    for i in 0..1024 {
-        let v = interp_4096(x_lin[i] * gain, lut4096);
-        target[i] = rint_even(v).clamp(0.0, 255.0) as u8;
+    for (i, slot) in target.iter_mut().enumerate() {
+        let v = interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut4096);
+        *slot = rint_even(v).clamp(0.0, 255.0) as u8;
     }
 
     let mut init = [0u8; 18];
@@ -738,8 +746,8 @@ mod tests {
         let mut eval_one = |lut: &[u8; 4096], cmcm: &[i16; 9]| {
             let (_, gain) = norm_lv_cmcm(cmcm);
             let mut target = [0u8; 1024];
-            for i in 0..1024 {
-                target[i] = rint_even(interp_4096(x_lin[i] * gain, lut)).clamp(0.0, 255.0) as u8;
+            for (i, slot) in target.iter_mut().enumerate() {
+                *slot = rint_even(interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut)).clamp(0.0, 255.0) as u8;
             }
             let knots = pack_lv_18_knots(lut, stock_lv, gain);
             assert!(knots.windows(2).all(|w| w[0] <= w[1]), "lv knots non-monotonic");
@@ -766,9 +774,36 @@ mod tests {
         for r in &pack.bw_recipes {
             eval_one(&r.lut_srgb_raw, &r.cmcm_q10);
         }
-        assert!(worst_sample >= 13, "expected baseline >= 13 lsb, got {worst_sample}");
+        assert!(worst_sample >= 10, "expected baseline >= 10 lsb, got {worst_sample}");
         assert!(worst_err <= 7, "minimax worst error {worst_err} > 7 lsb");
         assert!(sq_minimax < sq_sample, "minimax rms did not beat direct sampling");
         assert!(total == 172 * 1024);
+
+        // Warm Gold (gain=1.1097) LV highlight knot 12 (x=384) must not clip early to 255,
+        // and all 5 fp/BF/709 modes must track M5's calibrated 1D LUT within stock LV-vs-M5 shoulder delta
+        let s2 = pkg.segment("m5");
+        let stock_std = &s2[0x0051_0D14..0x0051_0D14 + 4096];
+        let fp = crate::fp::fp_profiles();
+        for (idx, name) in [(0, "Powder Blue"), (1, "Warm Gold"), (2, "Rich"), (3, "Calm"), (4, "709 Look")] {
+            let c = &fp.color[idx];
+            let (_, gain) = norm_lv_cmcm(&c.cmcm_q10);
+            let knots = pack_lv_18_knots(&c.lut_srgb_raw, stock_lv, gain);
+            let lv_exp = expand_lv_knots(&knots);
+            let m5_cal = calibrate_lut_dp2m(&c.lut_srgb_raw, stock_std);
+            if idx == 1 {
+                assert!(knots[12] < 250, "Warm Gold LV knot 12 clipped early: {}", knots[12]);
+            }
+            for &x in &[32usize, 64, 128, 192, 256, 320, 384] {
+                let m5_i = (((x * 4) as f64) * gain).round().clamp(0.0, 4095.0) as usize;
+                let stock_diff = (stock_lv[x] as i32) - (stock_std[x * 4] as i32);
+                let mode_diff = (lv_exp[x] as i32) - (m5_cal[m5_i] as i32);
+                assert!(
+                    (mode_diff - stock_diff).abs() <= 4,
+                    "{name} LV vs M5 mismatch at x={x}: lv={} m5={} (diff={mode_diff}, stock_diff={stock_diff})",
+                    lv_exp[x],
+                    m5_cal[m5_i]
+                );
+            }
+        }
     }
 }

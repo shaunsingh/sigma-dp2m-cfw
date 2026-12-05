@@ -1,4 +1,4 @@
-// matrix hook @ 0x4D3782: 1..3/191..198 stock, 4..8 stock (or blended when strength!=0),
+// matrix hook @ 0x4D3770 & 0x4D3782: 1..3/191..198 stock (0x53BEF0), 4..8 stock (0x53C178, or CC @ CMCM when strength!=0),
 // 14..18 mono q7, 199..219 flat neg CMCM, else q10 CMCM @ q7 CCMatrix
 
 .include "m5_addrs.inc"
@@ -11,19 +11,24 @@
     ble     in_range
     ldi:8   #PACKED_NEG_FLAT0, r1
     cmp     r1, r0
-    blt.far stock
+    blt     stock
     ldi:8   #MAX_PACKED_MODE, r1
     cmp     r1, r0
-    bgt.far stock
+    bgt     stock
     bra     in_range
 
 chk_stock_cm:
     cmp     #4, r0
-    blt.far stock
+    blt     stock
     ldi:32  #SCRATCH_STRENGTH, r1
     ld      @r1, r1
     cmp     #0, r1
-    beq.far stock
+    bne     in_range
+    ldi:32  #SYM_STOCK_MATRIX_CM, r12
+    jmp     @r12
+stock:
+    ldi:32  #SYM_STOCK_MATRIX, r12
+    jmp     @r12
 
 in_range:
     st      r6, @-r15
@@ -44,13 +49,12 @@ in_range:
     bra     leftmul_r8
 
 chk_neg:
-    ldi:8   #PACKED_NEG_FLAT0, r1
-    cmp     r1, r0
-    blt     chk_mono
     ldi:8   #PACKED_FP0, r1
     cmp     r1, r0
     bge     fp_cmcm
     ldi:8   #PACKED_NEG_FLAT0, r1
+    cmp     r1, r0
+    blt     chk_mono
     sub     r1, r0
     lsl     #5, r0
     ldi:32  #VA_NEG_CMCM_TABLE, r8
@@ -93,10 +97,26 @@ leftmul_r8:
     call    @r12
     ldi:32  #SYM_CC_MATRIX_Q7, r9
 
-    addsp   #-24
+    addsp   #-40
     mov     r15, r10
     ldi:20  #0x00200, r5
     sth     r5, @r10
+    ldi:8   #20, r0
+    mov     r10, r4
+    add     r0, r4
+    ldi:8   #16, r13
+cc_sext:
+    lduh    @(r13, r9), r3 ; lsl2 #20, r3 ; asr2 #20, r3
+    sth     r3, @(r13, r4)
+    add2    #-2, r13 ; bge cc_sext
+
+    mov     r4, r9
+    cmp     #9, r6
+    bge     mul_go
+    mov     r8, r0
+    mov     r9, r8
+    mov     r0, r9
+mul_go:
     mov     r10, r4
     add     #2, r4
     ldi:20  #0x007FF, r6
@@ -108,15 +128,15 @@ loop_i:
     ldi:8   #3, r0
 loop_j:
     lduh    @r8, r2 ; extsh r2
-    lduh    @r12, r3 ; lsl2 #20, r3 ; asr2 #20, r3
+    lduh    @r12, r3 ; extsh r3
     mul     r2, r3 ; mov MDL, r11
 
     ldi:8   #2, r13 ; lduh @(r13, r8), r2 ; extsh r2
-    ldi:8   #6, r13 ; lduh @(r13, r12), r3 ; lsl2 #20, r3 ; asr2 #20, r3
+    ldi:8   #6, r13 ; lduh @(r13, r12), r3 ; extsh r3
     mul     r2, r3 ; mov MDL, r2 ; add r2, r11
 
     ldi:8   #4, r13 ; lduh @(r13, r8), r2 ; extsh r2
-    ldi:8   #12, r13 ; lduh @(r13, r12), r3 ; lsl2 #20, r3 ; asr2 #20, r3
+    ldi:8   #12, r13 ; lduh @(r13, r12), r3 ; extsh r3
     mul     r2, r3 ; mov MDL, r2 ; add r2, r11
 
     add     r5, r11
@@ -126,19 +146,19 @@ loop_j:
 hi_ok:
     cmp     r7, r11 ; bge lo_ok ; mov r7, r11
 lo_ok:
-    ldi:20  #0x00FFF, r2 ; and r2, r11
+    lsl2    #20, r11 ; lsr2 #20, r11
     sth     r11, @r4
     add     #2, r4
     add     #2, r12
-    add2    #-1, r0 ; cmp #0, r0 ; bgt loop_j
+    add2    #-1, r0 ; bne loop_j
 
     add     #6, r8
-    add2    #-1, r1 ; cmp #0, r1 ; bgt loop_i
+    add2    #-1, r1 ; bne loop_i
 
     mov     r10, r4
     ldi:32  #SYM_COMMIT_CCMAT, r12
     call    @r12
-    addsp   #24
+    addsp   #40
 
 epilogue:
     ld      @r15+, RP
@@ -149,7 +169,3 @@ epilogue:
     ld      @r15+, r7
     ld      @r15+, r6
     ret
-
-stock:
-    ldi:32  #SYM_STOCK_MATRIX, r12
-    jmp     @r12

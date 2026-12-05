@@ -103,6 +103,21 @@ fn lv_matrix(cmcm: &[i32; 9], flags: u32, cc: &[i32; 9]) -> [u16; 14] {
     m
 }
 
+fn lv_rmatrix(cc: &[i32; 9], cmcm: &[i32; 9]) -> [u16; 14] {
+    let mut m = [0u16; 14];
+    m[9] = 0x004D;
+    m[10] = 0x0096;
+    m[11] = 0x001D;
+    m[12] = 0x0200;
+    for i in 0..3 {
+        for j in 0..3 {
+            let s = (cc[i * 3] * cmcm[j] + cc[i * 3 + 1] * cmcm[3 + j] + cc[i * 3 + 2] * cmcm[6 + j] + 512) >> 10;
+            m[i * 3 + j] = (s.clamp(-2047, 2047) as u16) & 0x0FFF;
+        }
+    }
+    m
+}
+
 fn check_invariants(b: &Build, r: &mut Report) {
     let s = b.img.stock();
     let fpga = b.img.fpga();
@@ -1947,6 +1962,142 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         r.check(ok && qv_calls.borrow().len() == 1, format!("qv_crop_fill {label} (grid={grid}, bar={s})"));
     }
 
+    // DuoTone 2-color Quick View chroma pass (uncropped, cropped, strength -5/+5, non-DuoTone no-op, insn budget)
+    if let Some(df) = b.catalog.films.iter().find(|f| f.paper_cls == 4) {
+        let nv_duo = s.nv_block + 0x11; // NV_DUOTONE_PAL
+        let nv_ce = s.nv_block + 0x10;  // NV_CM_EFFECT
+        let lut_va = b.sym("dp2m_duotone_lut");
+        let lut_bytes = b.img.rd(lut_va, 8 * 17 * 2);
+        let knot = |pal: usize, k: usize| -> (i32, i32) {
+            let off = (pal * 17 + k) * 2;
+            (lut_bytes[off] as i8 as i32, lut_bytes[off + 1] as i8 as i32)
+        };
+        let exp_cbcr = |pal: usize, y: usize, alpha: i32, scale: bool| -> (u8, u8) {
+            let k = (y >> 4).min(15);
+            let s_idx = y & 15;
+            let t = if k == 15 && s_idx == 15 { 16 } else { s_idx as i32 };
+            let (cb0, cr0) = knot(pal, k);
+            let (cb1, cr1) = knot(pal, k + 1);
+            let mut dcb = cb0 + (((cb1 - cb0) * t + 8) >> 4);
+            let mut dcr = cr0 + (((cr1 - cr0) * t + 8) >> 4);
+            if scale {
+                dcb = (dcb * alpha + 128) >> 8;
+                dcr = (dcr * alpha + 128) >> 8;
+            }
+            ((128 + dcb.clamp(-127, 127)) as u8, (128 + dcr.clamp(-127, 127)) as u8)
+        };
+
+        // build 640x426 test Y frame: left half dark Y=32 (navy), right half bright Y=224 (orange),
+        // plus row 0..1 col 0..3 alternating (32,32,224,224) to verify big-endian SWAR pair ordering,
+        // and row 2..3 col 0..3 with interpolated Y=40 and endpoint Y=255
+        let write_duo_y = |m: &mut Machine| {
+            let mut ybuf = vec![0u8; 640 * 480];
+            for row in 0..426 {
+                let r0 = row * 640;
+                ybuf[r0..r0 + 320].fill(32);
+                ybuf[r0 + 320..r0 + 640].fill(224);
+            }
+            for row in 0..2 {
+                let r0 = row * 640;
+                ybuf[r0] = 32; ybuf[r0 + 1] = 32;
+                ybuf[r0 + 2] = 224; ybuf[r0 + 3] = 224;
+            }
+            for row in 2..4 {
+                let r0 = row * 640;
+                ybuf[r0] = 40; ybuf[r0 + 1] = 40;
+                ybuf[r0 + 2] = 255; ybuf[r0 + 3] = 255;
+            }
+            m.wr(qv_y0, &ybuf);
+            m.wr(qv_cb0, &vec![0x80u8; 320 * 240]);
+            m.wr(qv_cr0, &vec![0x80u8; 320 * 240]);
+        };
+
+        // 1. DuoTone #1 (Navy/Orange) uncropped: measure exact emulated insn count + verify 2-color gradient
+        m.w8(nv_saved_crop, 0);
+        *grid_val.borrow_mut() = 0;
+        m.w8(s.nv_cm, df.cm as u8);
+        m.w8(nv_duo, 1); // palette 0 = DuoTone #1 Navy/Orange
+        m.w8(nv_ce, 0);
+        write_duo_y(&mut m);
+        qv_calls.borrow_mut().clear();
+        let (_, duo_insns) = m.cpu.call(qv_fn | 1, &[planes, 640, 54], &[], sp, 3_000_000)?;
+        let (cb_dk, cr_dk) = exp_cbcr(0, 32, 256, false);
+        let (cb_br, cr_br) = exp_cbcr(0, 224, 256, false);
+        let (cb_mid, cr_mid) = exp_cbcr(0, 40, 256, false);
+        let (cb_hi, cr_hi) = exp_cbcr(0, 255, 256, false);
+        r.check(
+            cb_dk > 128 && cr_dk < 128 && cb_br < 128 && cr_br > 128,
+            format!("DuoTone #1 LUT: dark Y=32 navy ({cb_dk},{cr_dk}), bright Y=224 orange ({cb_br},{cr_br})"),
+        );
+        r.eq(
+            (
+                m.u8(qv_cb0 + 100 * 320 + 10), m.u8(qv_cr0 + 100 * 320 + 10),
+                m.u8(qv_cb0 + 100 * 320 + 200), m.u8(qv_cr0 + 100 * 320 + 200),
+                m.u8(qv_cb0), m.u8(qv_cr0),
+                m.u8(qv_cb0 + 1), m.u8(qv_cr0 + 1),
+                m.u8(qv_cb0 + 320), m.u8(qv_cr0 + 320),
+                m.u8(qv_cb0 + 320 + 1), m.u8(qv_cr0 + 320 + 1),
+            ),
+            (cb_dk, cr_dk, cb_br, cr_br, cb_dk, cr_dk, cb_br, cr_br, cb_mid, cr_mid, cb_hi, cr_hi),
+            format!("qv_crop_fill DuoTone #1 uncropped 2-color chroma + SWAR pair order ({duo_insns} insns)"),
+        );
+        r.check(duo_insns < 1_500_000, format!("qv_crop_fill DuoTone 640x426 insn budget ({duo_insns} < 1.5M)"));
+
+        // 2. DuoTone #1 cropped (21:9): interior gets 2-color gradient, top/bottom bars stay Y=0, Cb=0x80, Cr=0x80
+        m.w8(nv_saved_crop, 1);
+        *grid_val.borrow_mut() = 8; // 21:9 (74px top/bottom bars)
+        write_duo_y(&mut m);
+        m.run_slice(qv_crop_site, qv_crop_site + 4, 3_000_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+        r.eq(
+            (
+                m.u8(qv_y0), m.u8(qv_cb0), m.u8(qv_cr0),
+                m.u8(qv_y0 + 425 * 640 + 639), m.u8(qv_cb0 + 212 * 320 + 319), m.u8(qv_cr0 + 212 * 320 + 319),
+                m.u8(qv_cb0 + 100 * 320 + 10), m.u8(qv_cr0 + 100 * 320 + 10),
+                m.u8(qv_cb0 + 100 * 320 + 200), m.u8(qv_cr0 + 100 * 320 + 200),
+            ),
+            (0, 0x80, 0x80, 0, 0x80, 0x80, cb_dk, cr_dk, cb_br, cr_br),
+            "qv_crop_fill DuoTone #1 + 21:9 crop: interior 2-color, crop bars exact Y=0/Cb=0x80/Cr=0x80",
+        );
+
+        // 3. DuoTone #1 Effect Strength -5 (0.25x) and +5 (1.5x) scale chroma deltas around 128
+        m.w8(nv_saved_crop, 0);
+        *grid_val.borrow_mut() = 0;
+        for (str_nv, alpha, lbl) in [(10u8, 64i32, "-5"), (5u8, 384i32, "+5")] {
+            m.w8(nv_ce, str_nv);
+            write_duo_y(&mut m);
+            m.run_slice(qv_crop_site, qv_crop_site + 4, 3_000_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+            let (ecb_dk, ecr_dk) = exp_cbcr(0, 32, alpha, true);
+            let (ecb_br, ecr_br) = exp_cbcr(0, 224, alpha, true);
+            r.eq(
+                (
+                    m.u8(qv_cb0 + 100 * 320 + 10), m.u8(qv_cr0 + 100 * 320 + 10),
+                    m.u8(qv_cb0 + 100 * 320 + 200), m.u8(qv_cr0 + 100 * 320 + 200),
+                ),
+                (ecb_dk, ecr_dk, ecb_br, ecr_br),
+                format!("qv_crop_fill DuoTone #1 strength {lbl} scales chroma deltas around 128"),
+            );
+        }
+
+        // 4. Non-DuoTone custom film with crop=0 leaves Cb/Cr untouched
+        if let Some(cf) = b.catalog.films.iter().find(|f| f.paper_cls != 4) {
+            m.w8(s.nv_cm, cf.cm as u8);
+            m.w8(nv_ce, 0);
+            reset_qv(&mut m);
+            m.run_slice(qv_crop_site, qv_crop_site + 4, 200_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+            r.eq(
+                (m.u8(qv_y0), m.u8(qv_cb0), m.u8(qv_cr0)),
+                (0x55, 0x33, 0xCC),
+                format!("qv_crop_fill non-DuoTone cm={} crop=0 leaves Y/Cb/Cr untouched", cf.cm),
+            );
+        }
+
+        // restore defaults before playback resize checks
+        m.w8(s.nv_cm, 3);
+        m.w8(nv_duo, 0);
+        m.w8(nv_ce, 0);
+        m.w8(nv_saved_crop, 1);
+    }
+
     // stage-2 sharp playback resize: stub clear_buf and HW resizer w/ 16B alignment check
     type ResizeCall = (u16, u16, u16, u32, u32, u32);
     let clears: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
@@ -2663,7 +2814,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             }
         };
 
-        // 1. Stock cm=4..8: strength 0 uses stock path, strength +5/-5 blends STOCK_CMCM_Q10 x live CCMatrix
+        // 1. Stock cm=4..8: strength 0 uses stock path, strength +5/-5 right-multiplies live CCMatrix @ blended STOCK_CMCM_Q10
         let mut bad_stock_ce = Vec::new();
         for cm in 4u32..=8 {
             m.w8(nv_ce, 0);
@@ -2673,13 +2824,14 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             for s in [5usize, 10] {
                 m.w8(nv_ce, s as u8);
                 let bcm = blend_cmcm(&STOCK_CMCM[(cm - 4) as usize], s, false);
-                let exp = lv_matrix(&bcm, LV_CMCM, &ccn);
-                if call_lv(&mut m, "lv_cmcm_hook", &[1, cm])? != vec![LvCall::Mat(exp)] {
+                let exp = lv_rmatrix(&ccn, &bcm);
+                let left = lv_matrix(&bcm, LV_CMCM, &ccn);
+                if exp == left || call_lv(&mut m, "lv_cmcm_hook", &[1, cm])? != vec![LvCall::Mat(exp)] {
                     bad_stock_ce.push((cm, s));
                 }
             }
         }
-        r.eq(bad_stock_ce, vec![], "LV stock cm=4..8: strength 0 -> stock, +5/-5 -> blended CMCM x live CCMatrix");
+        r.eq(bad_stock_ce, vec![], "LV stock cm=4..8: strength 0 -> stock, +5/-5 -> live CCMatrix @ blended stock CMCM");
 
         // 2. Stock cm=2 (B&W) & cm=3 (Standard): clean no-op at +5/-5
         m.w8(nv_ce, 5);

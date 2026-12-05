@@ -414,6 +414,7 @@ fn prop_color_effect_invariants() {
         let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
         let gc = got.clone();
         e.set_handler(0x0053_BEF0, |em| em.rp);
+        e.set_handler(0x0053_C178, |em| em.rp);
         e.set_handler(0x004B_1F20, move |em| {
             let mut row = [0i32; 9];
             for (k, dst) in row.iter_mut().enumerate() {
@@ -505,6 +506,11 @@ fn prop_color_effect_invariants() {
             }
         }
     }
+
+    // verify stock cm=4..8 right-multiply (CC @ CMCM) differs from left-multiply (CMCM @ CC) on non-commuting FOV Classic Blue (cm=8)
+    let fcb_m1 = run_matrix(8, 6).expect("stock cm=8 str=-1 commit");
+    let fcb_p1 = run_matrix(8, 1).expect("stock cm=8 str=+1 commit");
+    assert_ne!(fcb_m1, fcb_p1, "stock cm=8 must vary across strength");
 
     // 2. 1D LUT monotonicity + distance-from-baseline monotonicity across randomized film/FP/DuoTone modes x sRGB/AdobeRGB
     let lut_modes = [19u32, 22, 23, rng.range(23, 151), rng.range(23, 151), 151, rng.range(151, 191), 220, 221, 222, 223, 224, 225, 232];

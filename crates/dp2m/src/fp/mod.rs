@@ -4,7 +4,6 @@ use std::sync::OnceLock;
 
 mod data;
 use data as raw;
-use crate::lut::fit_ycc_3dlut_q1;
 use crate::pack::rint_even;
 
 pub struct FpColorProfile {
@@ -296,6 +295,39 @@ fn bf_mac_sector(rgb: [f64; 3]) -> usize {
     11
 }
 
+/// exact dp2m b2y MCAS 12-sector selector matching stock MCID & MCB ([0x800, 0x512, 0x2ED, 0x2ED])
+/// sector s covers post-CMCM BT.601 CbCr hue wedge ((s-1)*30, s*30] deg (s=0: 330..360, s=5: 120..150)
+fn dp2m_mcas_sector(rgb: [f64; 3]) -> usize {
+    const MCID: [usize; 20] = [0, 1, 2, 3, 3, 3, 4, 5, 6, 6, 6, 7, 8, 9, 9, 9, 10, 11, 0, 0];
+    let cb = -0.168736 * rgb[0] - 0.331264 * rgb[1] + 0.5 * rgb[2];
+    let cr = 0.5 * rgb[0] - 0.418688 * rgb[1] - 0.081312 * rgb[2];
+    let (acb, acr) = (cb.abs(), cr.abs());
+    let denom = acb + acr;
+    if denom < 1e-12 {
+        return 0;
+    }
+    let (q, num) = if cb >= 0.0 && cr >= 0.0 {
+        (0usize, acb)
+    } else if cb < 0.0 && cr >= 0.0 {
+        (1usize, acr)
+    } else if cb < 0.0 && cr < 0.0 {
+        (2usize, acb)
+    } else {
+        (3usize, acr)
+    };
+    let ratio = num / denom;
+    let bin = if ratio >= 1.0 - 1e-9 {
+        0usize
+    } else if ratio >= (0x0512 as f64) / 2048.0 {
+        1usize
+    } else if ratio >= (0x02ED as f64) / 2048.0 {
+        2usize
+    } else {
+        4usize
+    };
+    MCID[q * 5 + bin]
+}
+
 struct BfModeCtx {
     std_c: [f64; 65],
     std_cc0_inv: [[f64; 3]; 3],
@@ -317,6 +349,19 @@ impl BfModeCtx {
     fn rel_sectors(&self, mode_cc0: [[f64; 3]; 3], mode_mac: &[[[f64; 3]; 3]; 12]) -> [[[f64; 3]; 3]; 12] {
         std::array::from_fn(|g| mat_mul3(mat_mul3(mode_cc0, mode_mac[g]), mat_mul3(self.std_mac_inv[g], self.std_cc0_inv)))
     }
+
+    /// resolve BF M20V sector and pre-MAC sensor vector from linear standard RGB
+    fn resolve_sector(&self, y_lin: [f64; 3]) -> (usize, [f64; 3]) {
+        let v_std = mat_vec(self.std_cc0_inv, y_lin);
+        for (g, &mac_inv) in self.std_mac_inv.iter().enumerate() {
+            let cand = mat_vec(mac_inv, v_std);
+            if bf_mac_sector(cand) == g {
+                return (g, cand);
+            }
+        }
+        let g = bf_mac_sector(v_std);
+        (g, mat_vec(self.std_mac_inv[g], v_std))
+    }
 }
 
 /// sigma bf relative-to-standard transform in sRGB `[0, 1]^3` (exact Fr2y MAC -> CC0 -> sRGB -> Tone order)
@@ -333,21 +378,7 @@ fn eval_bf_rel_srgb(
         inv_curve65(&ctx.std_c, rgb[2]),
     ];
     let y_lin = [srgb_eotf(g_in[0]), srgb_eotf(g_in[1]), srgb_eotf(g_in[2])];
-    let v_std = mat_vec(ctx.std_cc0_inv, y_lin);
-    let mut s_vec = None;
-    let mut g_hit = 0usize;
-    for (g, &mac_inv) in ctx.std_mac_inv.iter().enumerate() {
-        let cand = mat_vec(mac_inv, v_std);
-        if bf_mac_sector(cand) == g {
-            s_vec = Some(cand);
-            g_hit = g;
-            break;
-        }
-    }
-    let s = s_vec.unwrap_or_else(|| {
-        g_hit = bf_mac_sector(v_std);
-        mat_vec(ctx.std_mac_inv[g_hit], v_std)
-    });
+    let (g_hit, s) = ctx.resolve_sector(y_lin);
     let y_m = mat_vec(mode_cc0, mat_vec(mode_mac[g_hit], s));
     [
         eval_curve65(mode_c, srgb_oetf(y_m[0])),
@@ -397,13 +428,18 @@ fn quantize_mcas_row(row: [f64; 3], r: usize) -> [i16; 3] {
     out
 }
 
-/// factor 12-sector M_rel into CMCM = M_avg and residual MCAS = M_rel[g] * CMCM^-1 (exact Q10 row sum 1024)
-fn bf_factor_cmcm_mck(sectors: &[[[f64; 3]; 3]; 12]) -> ([i16; 9], [i16; 108]) {
+/// factor BF M_rel into CMCM and residual MCAS remapped onto dp2m's uniform 30-deg post-CMCM sectors
+fn bf_factor_cmcm_mck(ctx: &BfModeCtx, sectors: &[[[f64; 3]; 3]; 12]) -> ([i16; 9], [i16; 108]) {
     let mut avg = [[0.0; 3]; 3];
-    for s in sectors {
+    const N_ANG: usize = 360;
+    for deg in 0..N_ANG {
+        let rad = (deg as f64 + 0.5).to_radians();
+        let (cb, cr) = (0.25 * rad.cos(), 0.25 * rad.sin());
+        let y_lin = [0.5 + 1.402 * cr, 0.5 - 0.344136 * cb - 0.714136 * cr, 0.5 + 1.772 * cb];
+        let (g, _) = ctx.resolve_sector(y_lin);
         for r in 0..3 {
             for c in 0..3 {
-                avg[r][c] += s[r][c] / 12.0;
+                avg[r][c] += sectors[g][r][c] / (N_ANG as f64);
             }
         }
     }
@@ -418,10 +454,28 @@ fn bf_factor_cmcm_mck(sectors: &[[[f64; 3]; 3]; 12]) -> ([i16; 9], [i16; 108]) {
     }
     let cmcm_inv = mat_inv3(cmcm_f);
     let mut mck_q10 = [0i16; 108];
-    for (s, sec) in sectors.iter().enumerate() {
-        let res = mat_mul3(*sec, cmcm_inv);
+    const N_SUB: usize = 30;
+    for s in 0..12 {
+        // dp2m sector s covers post-CMCM angles ((s-1)*30, s*30] mod 360
+        let a0 = ((s as f64 - 1.0) * 30.0).rem_euclid(360.0);
+        let mut acc = [[0.0; 3]; 3];
+        for k in 0..N_SUB {
+            let deg = (a0 + (k as f64 + 0.5) * (30.0 / N_SUB as f64)).rem_euclid(360.0);
+            let rad = deg.to_radians();
+            let (cb, cr) = (0.25 * rad.cos(), 0.25 * rad.sin());
+            let v_post = [0.5 + 1.402 * cr, 0.5 - 0.344136 * cb - 0.714136 * cr, 0.5 + 1.772 * cb];
+            debug_assert_eq!(dp2m_mcas_sector(v_post), s);
+            let y_lin = mat_vec(cmcm_inv, v_post);
+            let (g, _) = ctx.resolve_sector(y_lin);
+            let res = mat_mul3(sectors[g], cmcm_inv);
+            for r in 0..3 {
+                for c in 0..3 {
+                    acc[r][c] += res[r][c] / (N_SUB as f64);
+                }
+            }
+        }
         for r in 0..3 {
-            let q = quantize_mcas_row(res[r], r);
+            let q = quantize_mcas_row(acc[r], r);
             for c in 0..3 {
                 mck_q10[s * 9 + r * 3 + c] = q[c];
             }
@@ -429,6 +483,149 @@ fn bf_factor_cmcm_mck(sectors: &[[[f64; 3]; 3]; 12]) -> ([i16; 9], [i16; 108]) {
     }
     (cmcm_q10, mck_q10)
 }
+
+fn mat3_from_q10(m: &[i16; 9]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|r| std::array::from_fn(|c| m[r * 3 + c] as f64 / 1024.0))
+}
+
+fn mck_from_q10(m: &[i16; 108]) -> [[[f64; 3]; 3]; 12] {
+    std::array::from_fn(|s| std::array::from_fn(|r| std::array::from_fn(|c| m[s * 9 + r * 3 + c] as f64 / 1024.0)))
+}
+
+fn eval_lut4096_f64(lut: &[u8; 4096], x: f64) -> f64 {
+    let pos = x * 2048.0;
+    if pos <= 0.0 {
+        return lut[0] as f64 / 255.0;
+    }
+    if pos >= 4095.0 {
+        return lut[4095] as f64 / 255.0;
+    }
+    let i0 = pos.floor() as usize;
+    let f = pos - i0 as f64;
+    (lut[i0] as f64 * (1.0 - f) + lut[i0 + 1] as f64 * f) / 255.0
+}
+
+fn inv_lut4096_f64(lut: &[u8; 4096], y: f64) -> f64 {
+    let target = (y * 255.0).clamp(0.0, 255.0);
+    if target <= lut[0] as f64 {
+        return 0.0;
+    }
+    if target >= lut[2048] as f64 {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (0usize, 2048usize);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if (lut[mid] as f64) < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 {
+        return 0.0;
+    }
+    let (y0, y1) = (lut[lo - 1] as f64, lut[lo] as f64);
+    if y1 <= y0 {
+        return lo as f64 / 2048.0;
+    }
+    ((lo - 1) as f64 + (target - y0) / (y1 - y0)) / 2048.0
+}
+
+/// fit 12-sector Q10 MCAS aligned to dp2m's uniform 30-deg post-CMCM sectors for an fp mode
+fn fit_fp_mcas_dp2m(
+    cmcm_q10: &[i16; 9],
+    lut_raw: &[u8; 4096],
+    eval_ref: impl Fn([f64; 3]) -> [f64; 3],
+) -> [i16; 108] {
+    let cmcm = mat3_from_q10(cmcm_q10);
+    let mut bins: [Vec<([f64; 3], [f64; 3])>; 12] = std::array::from_fn(|_| Vec::new());
+    for ir in 1..16 {
+        for ig in 1..16 {
+            for ib in 1..16 {
+                let rgb = [ir as f64 / 16.0, ig as f64 / 16.0, ib as f64 / 16.0];
+                let v = mat_vec(cmcm, [srgb_eotf(rgb[0]), srgb_eotf(rgb[1]), srgb_eotf(rgb[2])]);
+                if v[0].min(v[1]).min(v[2]) < 0.005 || v[0].max(v[1]).max(v[2]) > 0.98 {
+                    continue;
+                }
+                let cb = -0.168736 * v[0] - 0.331264 * v[1] + 0.5 * v[2];
+                let cr = 0.5 * v[0] - 0.418688 * v[1] - 0.081312 * v[2];
+                if cb * cb + cr * cr < 1e-4 {
+                    continue;
+                }
+                let tgt = eval_ref(rgb);
+                let tl = [
+                    inv_lut4096_f64(lut_raw, tgt[0]),
+                    inv_lut4096_f64(lut_raw, tgt[1]),
+                    inv_lut4096_f64(lut_raw, tgt[2]),
+                ];
+                bins[dp2m_mcas_sector(v)].push((v, tl));
+            }
+        }
+    }
+    let mut mck = [0i16; 108];
+    const LAM: f64 = 0.08;
+    for (s, samples) in bins.iter().enumerate() {
+        for r in 0..3 {
+            let (c0, c1) = match r {
+                0 => (1, 2),
+                1 => (0, 2),
+                _ => (0, 1),
+            };
+            let (mut a00, mut a01, mut a11, mut b0, mut b1) = (LAM, 0.0, LAM, 0.0, 0.0);
+            for &(v, tl) in samples {
+                let (d0, d1, rhs) = (v[c0] - v[r], v[c1] - v[r], tl[r] - v[r]);
+                a00 += d0 * d0;
+                a01 += d0 * d1;
+                a11 += d1 * d1;
+                b0 += d0 * rhs;
+                b1 += d1 * rhs;
+            }
+            let det = a00 * a11 - a01 * a01;
+            let (o0, o1) = if det.abs() > 1e-12 {
+                ((a11 * b0 - a01 * b1) / det, (a00 * b1 - a01 * b0) / det)
+            } else {
+                (0.0, 0.0)
+            };
+            let mut row = [0.0; 3];
+            row[c0] = o0;
+            row[c1] = o1;
+            row[r] = 1.0 - o0 - o1;
+            let q = quantize_mcas_row(row, r);
+            for c in 0..3 {
+                mck[s * 9 + r * 3 + c] = q[c];
+            }
+        }
+    }
+    mck
+}
+
+/// evaluate quantized m5 HW stage (EOTF -> CMCM -> dp2m 12-sector MCAS -> 4096-pt 1D LUT)
+fn eval_hw_stage(
+    rgb: [f64; 3],
+    is_argb: bool,
+    cmcm: &[[f64; 3]; 3],
+    mck: &[[[f64; 3]; 3]; 12],
+    lut_raw: &[u8; 4096],
+) -> ([f64; 3], bool) {
+    let lin = if is_argb {
+        [argb_eotf(rgb[0]), argb_eotf(rgb[1]), argb_eotf(rgb[2])]
+    } else {
+        [srgb_eotf(rgb[0]), srgb_eotf(rgb[1]), srgb_eotf(rgb[2])]
+    };
+    let v = mat_vec(*cmcm, lin);
+    let vm = mat_vec(mck[dp2m_mcas_sector(v)], v);
+    let clipped = vm[0].min(vm[1]).min(vm[2]) < 0.0 || vm[0].max(vm[1]).max(vm[2]) > 1.0;
+    (
+        [
+            eval_lut4096_f64(lut_raw, vm[0]),
+            eval_lut4096_f64(lut_raw, vm[1]),
+            eval_lut4096_f64(lut_raw, vm[2]),
+        ],
+        clipped,
+    )
+}
+
 
 /// pin neutral-axis spine (Cb=128, Cr=128 -> icb=4, icr=4) to zero chroma delta for exact gray invariance
 fn pin_neutral_spine(mut lut: [u8; 4131]) -> [u8; 4131] {
@@ -498,16 +695,96 @@ fn build_profiles() -> FpProfiles {
     let bf_rich_rel = bf_ctx.rel_sectors(bf_rich_cc0, &bf_rich_mac);
     let bf_calm_rel = bf_ctx.rel_sectors(bf_calm_cc0, &bf_calm_mac);
 
-    // solve all 8 17x9x9x3 Q1 3D LUTs in parallel (PB, WG, Rich, Calm x sRGB & AdobeRGB)
+    // build quantized HW stages (CMCM + dp2m 30-deg MCAS + 1D LUT) before fitting residual 3D LUTs
+    let (rich_cmcm, rich_mck_s) = bf_factor_cmcm_mck(&bf_ctx, &bf_rich_rel);
+    let (calm_cmcm, calm_mck_s) = bf_factor_cmcm_mck(&bf_ctx, &bf_calm_rel);
+    let rich_lut_257 = bf_lut_srgb_257(&bf_ctx.std_c, &bf_rich_c);
+    let calm_lut_257 = bf_lut_srgb_257(&bf_ctx.std_c, &bf_calm_c);
+
+    let pb_lut_s = upsample_257_to_4096(&raw::POWDER_BLUE_LUT_SRGB_257);
+    let pb_lut_a = upsample_257_to_4096_argb(&raw::POWDER_BLUE_LUT_SRGB_257);
+    let wg_lut_s = upsample_257_to_4096(&raw::WARM_GOLD_LUT_SRGB_257);
+    let wg_lut_a = upsample_257_to_4096_argb(&raw::WARM_GOLD_LUT_SRGB_257);
+    let rich_lut_s = upsample_257_to_4096(&rich_lut_257);
+    let rich_lut_a = upsample_257_to_4096_argb(&rich_lut_257);
+    let calm_lut_s = upsample_257_to_4096(&calm_lut_257);
+    let calm_lut_a = upsample_257_to_4096_argb(&calm_lut_257);
+    let l709_lut_s = upsample_257_to_4096(&raw::LOOK_709_LUT_SRGB_257);
+
+    let pb_mck_s = fit_fp_mcas_dp2m(&raw::POWDER_BLUE_CMCM_Q10, &pb_lut_s, |rgb| {
+        eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB)
+    });
+    let pb_mck_a = mcas_srgb_to_argb(&pb_mck_s);
+    let wg_mck_s = fit_fp_mcas_dp2m(&raw::WARM_GOLD_CMCM_Q10, &wg_lut_s, |rgb| {
+        eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG)
+    });
+    let wg_mck_a = mcas_srgb_to_argb(&wg_mck_s);
+    let rich_mck_a = mcas_srgb_to_argb(&rich_mck_s);
+    let calm_mck_a = mcas_srgb_to_argb(&calm_mck_s);
+
+    let pb_cmcm_f = mat3_from_q10(&raw::POWDER_BLUE_CMCM_Q10);
+    let wg_cmcm_f = mat3_from_q10(&raw::WARM_GOLD_CMCM_Q10);
+    let rich_cmcm_f = mat3_from_q10(&rich_cmcm);
+    let calm_cmcm_f = mat3_from_q10(&calm_cmcm);
+    let pb_mck_sf = mck_from_q10(&pb_mck_s);
+    let pb_mck_af = mck_from_q10(&pb_mck_a);
+    let wg_mck_sf = mck_from_q10(&wg_mck_s);
+    let wg_mck_af = mck_from_q10(&wg_mck_a);
+    let rich_mck_sf = mck_from_q10(&rich_mck_s);
+    let rich_mck_af = mck_from_q10(&rich_mck_a);
+    let calm_mck_sf = mck_from_q10(&calm_mck_s);
+    let calm_mck_af = mck_from_q10(&calm_mck_a);
+
+    // solve all 8 17x9x9x3 Q1 residual 3D LUTs on top of HW stage in parallel (PB, WG, Rich, Calm x sRGB & AdobeRGB)
     let (pb_3d_s, pb_3d_a, wg_3d_s, wg_3d_a, rich_3d_s, rich_3d_a, calm_3d_s, calm_3d_a) = std::thread::scope(|s| {
-        let h0 = s.spawn(|| fit_ycc_3dlut_q1(|rgb| eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB)));
-        let h1 = s.spawn(|| fit_ycc_3dlut_q1(|rgb| eval_fp_rel_argb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB)));
-        let h2 = s.spawn(|| fit_ycc_3dlut_q1(|rgb| eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG)));
-        let h3 = s.spawn(|| fit_ycc_3dlut_q1(|rgb| eval_fp_rel_argb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG)));
-        let h4 = s.spawn(|| pin_neutral_spine(fit_ycc_3dlut_q1(|rgb| eval_bf_rel_srgb(rgb, &bf_ctx, &bf_rich_c, bf_rich_cc0, &bf_rich_mac))));
-        let h5 = s.spawn(|| pin_neutral_spine(fit_ycc_3dlut_q1(|rgb| eval_bf_rel_argb(rgb, &bf_ctx, &bf_rich_c, bf_rich_cc0, &bf_rich_mac))));
-        let h6 = s.spawn(|| pin_neutral_spine(fit_ycc_3dlut_q1(|rgb| eval_bf_rel_srgb(rgb, &bf_ctx, &bf_calm_c, bf_calm_cc0, &bf_calm_mac))));
-        let h7 = s.spawn(|| pin_neutral_spine(fit_ycc_3dlut_q1(|rgb| eval_bf_rel_argb(rgb, &bf_ctx, &bf_calm_c, bf_calm_cc0, &bf_calm_mac))));
+        let h0 = s.spawn(|| {
+            crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, false, &pb_cmcm_f, &pb_mck_sf, &pb_lut_s),
+                |rgb| eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB),
+            )
+        });
+        let h1 = s.spawn(|| {
+            crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, true, &pb_cmcm_f, &pb_mck_af, &pb_lut_a),
+                |rgb| eval_fp_rel_argb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB),
+            )
+        });
+        let h2 = s.spawn(|| {
+            crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, false, &wg_cmcm_f, &wg_mck_sf, &wg_lut_s),
+                |rgb| eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG),
+            )
+        });
+        let h3 = s.spawn(|| {
+            crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, true, &wg_cmcm_f, &wg_mck_af, &wg_lut_a),
+                |rgb| eval_fp_rel_argb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG),
+            )
+        });
+        let h4 = s.spawn(|| {
+            pin_neutral_spine(crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, false, &rich_cmcm_f, &rich_mck_sf, &rich_lut_s),
+                |rgb| eval_bf_rel_srgb(rgb, &bf_ctx, &bf_rich_c, bf_rich_cc0, &bf_rich_mac),
+            ))
+        });
+        let h5 = s.spawn(|| {
+            pin_neutral_spine(crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, true, &rich_cmcm_f, &rich_mck_af, &rich_lut_a),
+                |rgb| eval_bf_rel_argb(rgb, &bf_ctx, &bf_rich_c, bf_rich_cc0, &bf_rich_mac),
+            ))
+        });
+        let h6 = s.spawn(|| {
+            pin_neutral_spine(crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, false, &calm_cmcm_f, &calm_mck_sf, &calm_lut_s),
+                |rgb| eval_bf_rel_srgb(rgb, &bf_ctx, &bf_calm_c, bf_calm_cc0, &bf_calm_mac),
+            ))
+        });
+        let h7 = s.spawn(|| {
+            pin_neutral_spine(crate::lut::fit_ycc_residual_3dlut_q1(
+                |rgb| eval_hw_stage(rgb, true, &calm_cmcm_f, &calm_mck_af, &calm_lut_a),
+                |rgb| eval_bf_rel_argb(rgb, &bf_ctx, &bf_calm_c, bf_calm_cc0, &bf_calm_mac),
+            ))
+        });
         (
             h0.join().unwrap(),
             h1.join().unwrap(),
@@ -520,34 +797,23 @@ fn build_profiles() -> FpProfiles {
         )
     });
 
-    let (rich_cmcm, rich_mck_s) = bf_factor_cmcm_mck(&bf_rich_rel);
-    let (calm_cmcm, calm_mck_s) = bf_factor_cmcm_mck(&bf_calm_rel);
-    let rich_lut_257 = bf_lut_srgb_257(&bf_ctx.std_c, &bf_rich_c);
-    let calm_lut_257 = bf_lut_srgb_257(&bf_ctx.std_c, &bf_calm_c);
-
-    let pb_lut_s = upsample_257_to_4096(&raw::POWDER_BLUE_LUT_SRGB_257);
-    let wg_lut_s = upsample_257_to_4096(&raw::WARM_GOLD_LUT_SRGB_257);
-    let rich_lut_s = upsample_257_to_4096(&rich_lut_257);
-    let calm_lut_s = upsample_257_to_4096(&calm_lut_257);
-    let l709_lut_s = upsample_257_to_4096(&raw::LOOK_709_LUT_SRGB_257);
-
     let color = [
         FpColorProfile {
             cmcm_q10: raw::POWDER_BLUE_CMCM_Q10,
-            mck_srgb_q10: Some(raw::POWDER_BLUE_MCK_SRGB_Q10),
-            mck_argb_q10: Some(mcas_srgb_to_argb(&raw::POWDER_BLUE_MCK_SRGB_Q10)),
+            mck_srgb_q10: Some(pb_mck_s),
+            mck_argb_q10: Some(pb_mck_a),
             lut_srgb_raw: pb_lut_s,
-            lut_argb_raw: upsample_257_to_4096_argb(&raw::POWDER_BLUE_LUT_SRGB_257),
+            lut_argb_raw: pb_lut_a,
             lut3d_srgb_q1: Some(pb_3d_s),
             lut3d_argb_q1: Some(pb_3d_a),
             meta: [22, 0, 56, 1],
         },
         FpColorProfile {
             cmcm_q10: raw::WARM_GOLD_CMCM_Q10,
-            mck_srgb_q10: Some(raw::WARM_GOLD_MCK_SRGB_Q10),
-            mck_argb_q10: Some(mcas_srgb_to_argb(&raw::WARM_GOLD_MCK_SRGB_Q10)),
+            mck_srgb_q10: Some(wg_mck_s),
+            mck_argb_q10: Some(wg_mck_a),
             lut_srgb_raw: wg_lut_s,
-            lut_argb_raw: upsample_257_to_4096_argb(&raw::WARM_GOLD_LUT_SRGB_257),
+            lut_argb_raw: wg_lut_a,
             lut3d_srgb_q1: Some(wg_3d_s),
             lut3d_argb_q1: Some(wg_3d_a),
             meta: [26, 0, 72, 2],
@@ -555,9 +821,9 @@ fn build_profiles() -> FpProfiles {
         FpColorProfile {
             cmcm_q10: rich_cmcm,
             mck_srgb_q10: Some(rich_mck_s),
-            mck_argb_q10: Some(mcas_srgb_to_argb(&rich_mck_s)),
+            mck_argb_q10: Some(rich_mck_a),
             lut_srgb_raw: rich_lut_s,
-            lut_argb_raw: upsample_257_to_4096_argb(&rich_lut_257),
+            lut_argb_raw: rich_lut_a,
             lut3d_srgb_q1: Some(rich_3d_s),
             lut3d_argb_q1: Some(rich_3d_a),
             meta: [24, 0, 56, 1],
@@ -565,9 +831,9 @@ fn build_profiles() -> FpProfiles {
         FpColorProfile {
             cmcm_q10: calm_cmcm,
             mck_srgb_q10: Some(calm_mck_s),
-            mck_argb_q10: Some(mcas_srgb_to_argb(&calm_mck_s)),
+            mck_argb_q10: Some(calm_mck_a),
             lut_srgb_raw: calm_lut_s,
-            lut_argb_raw: upsample_257_to_4096_argb(&calm_lut_257),
+            lut_argb_raw: calm_lut_a,
             lut3d_srgb_q1: Some(calm_3d_s),
             lut3d_argb_q1: Some(calm_3d_a),
             meta: [22, 0, 48, 1],
@@ -686,23 +952,52 @@ mod tests {
         let pb_c = [&raw::FP_CURVE_PB_65; 3];
         let wg_c = [&raw::FP_CURVE_WG_R_65, &raw::FP_CURVE_WG_G_65, &raw::FP_CURVE_WG_B_65];
 
-        // powder blue & warm gold 3D LUT CC24 accuracy
-        let mut pb_sum = 0.0;
-        let mut wg_sum = 0.0;
+        let eval_prof_hw = |prof: &FpColorProfile, rgb: [f64; 3], is_argb: bool| -> [f64; 3] {
+            let cmcm = mat3_from_q10(&prof.cmcm_q10);
+            let mck = mck_from_q10(if is_argb {
+                prof.mck_argb_q10.as_ref().unwrap()
+            } else {
+                prof.mck_srgb_q10.as_ref().unwrap()
+            });
+            let lut = if is_argb { &prof.lut_argb_raw } else { &prof.lut_srgb_raw };
+            eval_hw_stage(rgb, is_argb, &cmcm, &mck, lut).0
+        };
+        let eval_prof_3d = |prof: &FpColorProfile, rgb: [f64; 3], is_argb: bool| -> [f64; 3] {
+            let hw = eval_prof_hw(prof, rgb, is_argb);
+            let l3 = if is_argb {
+                prof.lut3d_argb_q1.as_ref().unwrap()
+            } else {
+                prof.lut3d_srgb_q1.as_ref().unwrap()
+            };
+            eval_ycc_3dlut(hw, l3)
+        };
+
+        // powder blue & warm gold: full HW + residual 3D LUT CC24 accuracy (sRGB & AdobeRGB) + zero double-application
+        let (mut pb_s, mut pb_a, mut wg_s, mut wg_a) = (0.0, 0.0, 0.0, 0.0);
         for c in CC24 {
             let rgb = [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0];
-            let pb_tgt = eval_fp_rel_srgb(rgb, m_rel_pb, pb_c, &raw::FP_HSV_PB);
-            let pb_got = eval_ycc_3dlut(rgb, p.color[0].lut3d_srgb_q1.as_ref().unwrap());
-            pb_sum += delta_e(pb_got, pb_tgt);
-
-            let wg_tgt = eval_fp_rel_srgb(rgb, m_rel_wg, wg_c, &raw::FP_HSV_WG);
-            let wg_got = eval_ycc_3dlut(rgb, p.color[1].lut3d_srgb_q1.as_ref().unwrap());
-            wg_sum += delta_e(wg_got, wg_tgt);
+            pb_s += delta_e(eval_prof_3d(&p.color[0], rgb, false), eval_fp_rel_srgb(rgb, m_rel_pb, pb_c, &raw::FP_HSV_PB));
+            pb_a += delta_e(eval_prof_3d(&p.color[0], rgb, true), eval_fp_rel_argb(rgb, m_rel_pb, pb_c, &raw::FP_HSV_PB));
+            wg_s += delta_e(eval_prof_3d(&p.color[1], rgb, false), eval_fp_rel_srgb(rgb, m_rel_wg, wg_c, &raw::FP_HSV_WG));
+            wg_a += delta_e(eval_prof_3d(&p.color[1], rgb, true), eval_fp_rel_argb(rgb, m_rel_wg, wg_c, &raw::FP_HSV_WG));
         }
-        assert!(pb_sum / 24.0 < 4.5, "Powder Blue 3D LUT mean dE = {:.2}", pb_sum / 24.0);
-        assert!(wg_sum / 24.0 < 4.5, "Warm Gold 3D LUT mean dE = {:.2}", wg_sum / 24.0);
+        assert!(pb_s / 24.0 < 4.5, "Powder Blue sRGB HW+3D mean dE = {:.2}", pb_s / 24.0);
+        assert!(pb_a / 24.0 < 4.5, "Powder Blue ARGB HW+3D mean dE = {:.2}", pb_a / 24.0);
+        assert!(wg_s / 24.0 < 4.5, "Warm Gold sRGB HW+3D mean dE = {:.2}", wg_s / 24.0);
+        assert!(wg_a / 24.0 < 5.2, "Warm Gold ARGB HW+3D mean dE = {:.2}", wg_a / 24.0);
 
-        // sigma bf Rich & Calm: neutral-gray invariance, curve anchors, Q10 bounds, and 3D LUT CC24 accuracy
+        // mid-gray double-application guard (PB luma lift & WG warm chroma must not double)
+        let pb_mid_ref = crate::lut::rgb_to_ycbcr(eval_fp_rel_srgb([0.5; 3], m_rel_pb, pb_c, &raw::FP_HSV_PB));
+        let pb_mid_got = crate::lut::rgb_to_ycbcr(eval_prof_3d(&p.color[0], [0.5; 3], false));
+        assert!((pb_mid_got[0] - pb_mid_ref[0]).abs() < 4.0, "PB mid-gray Y double-applied: got={} ref={}", pb_mid_got[0], pb_mid_ref[0]);
+        let wg_mid_ref = crate::lut::rgb_to_ycbcr(eval_fp_rel_srgb([0.5; 3], m_rel_wg, wg_c, &raw::FP_HSV_WG));
+        let wg_mid_got = crate::lut::rgb_to_ycbcr(eval_prof_3d(&p.color[1], [0.5; 3], false));
+        assert!(
+            (wg_mid_got[1] - wg_mid_ref[1]).abs() < 4.0 && (wg_mid_got[2] - wg_mid_ref[2]).abs() < 4.0,
+            "WG mid-gray chroma double-applied: got={wg_mid_got:?} ref={wg_mid_ref:?}"
+        );
+
+        // sigma bf Rich & Calm: neutral-gray invariance, curve anchors, DP2M MCAS sector parity, and HW+3D CC24 accuracy
         let bf_std_c = norm_bf_curve(&raw::BF_CURVE_STD_RAW_65);
         let bf_rich_c = norm_bf_curve(&raw::BF_CURVE_RICH_RAW_65);
         let bf_calm_c = norm_bf_curve(&raw::BF_CURVE_CALM_RAW_65);
@@ -722,27 +1017,52 @@ mod tests {
         let bf_calm_cc0 = norm_mat3_i16(&raw::BF_CALM_CC0_Q8);
         let bf_rich_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_RICH_MAC_LV1_Q10[s]));
         let bf_calm_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_CALM_MAC_LV1_Q10[s]));
-        for (idx, name, curve, cc0, mac) in [
-            (2usize, "Rich", &bf_rich_c, bf_rich_cc0, &bf_rich_mac),
-            (3usize, "Calm", &bf_calm_c, bf_calm_cc0, &bf_calm_mac),
+
+        // bright orange (186, 110, 16) in Calm HW must stay warm muted orange (never B > G pink)
+        let chair = [186.0 / 255.0, 110.0 / 255.0, 16.0 / 255.0];
+        let calm_chair_ref = eval_bf_rel_srgb(chair, &bf_ctx, &bf_calm_c, bf_calm_cc0, &bf_calm_mac);
+        let calm_chair_hw = eval_prof_hw(&p.color[3], chair, false);
+        assert!(
+            calm_chair_hw[0] > calm_chair_hw[1] && calm_chair_hw[1] > calm_chair_hw[2],
+            "Calm HW orange chair turned non-orange: {:?}",
+            calm_chair_hw.map(|v| v * 255.0)
+        );
+        for ch in 0..3 {
+            assert!(
+                (calm_chair_hw[ch] - calm_chair_ref[ch]).abs() * 255.0 < 6.0,
+                "Calm HW chair ch {ch} mismatch: hw={:.1} ref={:.1}",
+                calm_chair_hw[ch] * 255.0,
+                calm_chair_ref[ch] * 255.0
+            );
+        }
+
+        for (idx, name, curve, cc0, mac, hw_ring_lim) in [
+            (2usize, "Rich", &bf_rich_c, bf_rich_cc0, &bf_rich_mac, 12.0f64),
+            (3usize, "Calm", &bf_calm_c, bf_calm_cc0, &bf_calm_mac, 5.0f64),
         ] {
             let prof = &p.color[idx];
-            // neutral gray invariance across 0..1 in both sRGB & AdobeRGB
+            // neutral gray invariance across 0..1 in both sRGB & AdobeRGB (full HW + 3D LUT)
             for step in 0..=16 {
                 let g = step as f64 / 16.0;
                 let os = eval_bf_rel_srgb([g, g, g], &bf_ctx, curve, cc0, mac);
                 let oa = eval_bf_rel_argb([g, g, g], &bf_ctx, curve, cc0, mac);
                 assert!((os[0] - os[1]).abs() < 1e-12 && (os[1] - os[2]).abs() < 1e-12, "BF {name} sRGB gray cast at {g}: {os:?}");
                 assert!((oa[0] - oa[1]).abs() < 1e-5 && (oa[1] - oa[2]).abs() < 1e-5, "BF {name} ARGB gray cast at {g}: {oa:?}");
-                let l3s = eval_ycc_3dlut([g, g, g], prof.lut3d_srgb_q1.as_ref().unwrap());
-                let l3a = eval_ycc_3dlut([g, g, g], prof.lut3d_argb_q1.as_ref().unwrap());
+                let l3s = eval_prof_3d(prof, [g, g, g], false);
+                let l3a = eval_prof_3d(prof, [g, g, g], true);
                 assert!(
                     (l3s[0] - l3s[1]).abs() <= 0.01 && (l3s[1] - l3s[2]).abs() <= 0.01,
-                    "BF {name} sRGB 3D LUT gray cast at {g}: {l3s:?}"
+                    "BF {name} sRGB HW+3D gray cast at {g}: {l3s:?}"
                 );
                 assert!(
                     (l3a[0] - l3a[1]).abs() <= 0.01 && (l3a[1] - l3a[2]).abs() <= 0.01,
-                    "BF {name} ARGB 3D LUT gray cast at {g}: {l3a:?}"
+                    "BF {name} ARGB HW+3D gray cast at {g}: {l3a:?}"
+                );
+                assert!(
+                    (l3s[0] - os[0]).abs() * 255.0 < 5.0,
+                    "BF {name} sRGB gray luma double-applied at {g}: got={:.1} ref={:.1}",
+                    l3s[0] * 255.0,
+                    os[0] * 255.0
                 );
             }
             // CMCM row sums == 1024
@@ -750,24 +1070,50 @@ mod tests {
                 let sum: i32 = (0..3).map(|col| prof.cmcm_q10[row * 3 + col] as i32).sum();
                 assert_eq!(sum, 1024, "BF {name} CMCM row {row} sum = {sum}");
             }
-            // 3D LUT CC24 accuracy on both sRGB & AdobeRGB
+            // 36-hue ring across all 12 DP2M sectors (sRGB HW path matches BF reference)
+            let mut ring_err = 0.0;
+            for step in 0..36 {
+                let rad = (step as f64 * 10.0).to_radians();
+                let (cb, cr) = (0.22 * rad.cos(), 0.22 * rad.sin());
+                let rgb = [
+                    (0.5 + 1.402 * cr).clamp(0.0, 1.0),
+                    (0.5 - 0.344136 * cb - 0.714136 * cr).clamp(0.0, 1.0),
+                    (0.5 + 1.772 * cb).clamp(0.0, 1.0),
+                ];
+                let r = eval_bf_rel_srgb(rgb, &bf_ctx, curve, cc0, mac);
+                let h = eval_prof_hw(prof, rgb, false);
+                ring_err += ((h[0] - r[0]).powi(2) + (h[1] - r[1]).powi(2) + (h[2] - r[2]).powi(2)).sqrt() * 255.0;
+            }
+            assert!(
+                ring_err / 36.0 < hw_ring_lim,
+                "BF {name} HW 36-hue ring mean RGB err = {:.2} >= {hw_ring_lim}",
+                ring_err / 36.0
+            );
+            // full HW + residual 3D LUT CC24 accuracy on both sRGB & AdobeRGB
             let (mut de_s, mut de_a, mut max_s, mut max_a) = (0.0, 0.0, 0.0f64, 0.0f64);
             for c in CC24 {
                 let rgb = [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0];
-                let ts = eval_bf_rel_srgb(rgb, &bf_ctx, curve, cc0, mac);
-                let gs = eval_ycc_3dlut(rgb, prof.lut3d_srgb_q1.as_ref().unwrap());
-                let ds = delta_e(gs, ts);
+                let ds = delta_e(eval_prof_3d(prof, rgb, false), eval_bf_rel_srgb(rgb, &bf_ctx, curve, cc0, mac));
                 de_s += ds;
                 max_s = max_s.max(ds);
 
-                let ta = eval_bf_rel_argb(rgb, &bf_ctx, curve, cc0, mac);
-                let ga = eval_ycc_3dlut(rgb, prof.lut3d_argb_q1.as_ref().unwrap());
-                let da = delta_e(ga, ta);
+                let da = delta_e(eval_prof_3d(prof, rgb, true), eval_bf_rel_argb(rgb, &bf_ctx, curve, cc0, mac));
                 de_a += da;
                 max_a = max_a.max(da);
             }
-            assert!(de_s / 24.0 < 4.5, "BF {name} sRGB 3D LUT mean dE = {:.2} (max {max_s:.2})", de_s / 24.0);
-            assert!(de_a / 24.0 < 4.5, "BF {name} ARGB 3D LUT mean dE = {:.2} (max {max_a:.2})", de_a / 24.0);
+            assert!(de_s / 24.0 < 3.5, "BF {name} sRGB HW+3D mean dE = {:.2} (max {max_s:.2})", de_s / 24.0);
+            assert!(de_a / 24.0 < 3.5, "BF {name} ARGB HW+3D mean dE = {:.2} (max {max_a:.2})", de_a / 24.0);
+        }
+
+        // residual 3D LUTs must stay predominantly unsaturated (well inside Q1 +-63 clamp)
+        for (idx, name) in [(0, "PB"), (1, "WG"), (2, "Rich"), (3, "Calm")] {
+            for (tag, lut) in [
+                ("sRGB", p.color[idx].lut3d_srgb_q1.as_ref().unwrap()),
+                ("ARGB", p.color[idx].lut3d_argb_q1.as_ref().unwrap()),
+            ] {
+                let clamped = lut.iter().filter(|&&b| (b as i8).unsigned_abs() >= 126).count();
+                assert!(clamped < 60, "{name} {tag} residual 3D LUT over-clamped: {clamped} entries at +-63");
+            }
         }
 
         // 709 look neutral gray + BT.709 OETF

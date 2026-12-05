@@ -358,13 +358,21 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             }
             let tag = std::rc::Rc::new(std::cell::Cell::new(0u32));
             let t1 = tag.clone();
+            let t1c = tag.clone();
             let t2 = tag.clone();
             e.set_handler(0x0053_BEF0, move |em| { t1.set(1); em.rp });
+            e.set_handler(0x0053_C178, move |em| { t1c.set(2); em.rp });
             e.set_handler(0x004B_1F20, move |em| { t2.set(em.r16(em.r[4]) as u32); em.rp });
             e.run(VA_MATRIX_HOOK, 10_000)?;
-            let exp = if cm <= 8 || (191..=198).contains(&cm) { 1 } else { 0x0200 };
+            let exp = if (4..=8).contains(&cm) {
+                2
+            } else if cm <= 3 || (191..=198).contains(&cm) {
+                1
+            } else {
+                0x0200
+            };
             if e.r[15] != 0x8008_0100 || tag.get() != exp {
-                return Err(format!("matrix mode {} failed (got {:#x})", cm, tag.get()));
+                return Err(format!("matrix mode {} failed (got {:#x}, expected {:#x})", cm, tag.get(), exp));
             }
 
             let mut e = Emulator::new(s2, DELTA);
@@ -1053,7 +1061,21 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
         out
     };
-    let run_matrix = |cm: u32, strength: u32| -> Result<Option<[i32; 9]>, String> {
+    let rightmul_cc = |cmcm: &[i16; 9]| -> [i32; 9] {
+        let mut out = [0i32; 9];
+        for i in 0..3 {
+            for j in 0..3 {
+                let s = (cc_real[i * 3] as i32 * cmcm[j] as i32
+                    + cc_real[i * 3 + 1] as i32 * cmcm[3 + j] as i32
+                    + cc_real[i * 3 + 2] as i32 * cmcm[6 + j] as i32
+                    + 512)
+                    >> 10;
+                out[i * 3 + j] = s.clamp(-2047, 2047);
+            }
+        }
+        out
+    };
+    let run_matrix = |cm: u32, strength: u32| -> Result<(u8, Option<[i32; 9]>), String> {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         e.r[14] = 0x8008_0200;
@@ -1064,10 +1086,14 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
         }
         let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
-        let hit_stock = Rc::new(Cell::new(false));
-        let (gc, hs) = (got.clone(), hit_stock.clone());
+        let hit_stock = Rc::new(Cell::new(0u8)); // 1 = 0x53BEF0, 2 = 0x53C178
+        let (gc, hs, hsc) = (got.clone(), hit_stock.clone(), hit_stock.clone());
         e.set_handler(0x0053_BEF0, move |em| {
-            hs.set(true);
+            hs.set(1);
+            em.rp
+        });
+        e.set_handler(0x0053_C178, move |em| {
+            hsc.set(2);
             em.rp
         });
         e.set_handler(0x004B_1F20, move |em| {
@@ -1084,31 +1110,114 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             return Err(format!("hook_matrix SP unbalanced for cm={cm} str={strength}"));
         }
         let res = *got.borrow();
-        if hit_stock.get() && res.is_some() {
+        if hit_stock.get() != 0 && res.is_some() {
             return Err(format!("hook_matrix hit both stock and commit for cm={cm} str={strength}"));
         }
-        Ok(res)
+        Ok((hit_stock.get(), res))
     };
 
-    // stock 1..3 no-op at all strengths; stock 4..8 blend STOCK_CMCM_Q10 at str != 0
+    // stock 1..3 delegate to 0x53BEF0 at all strengths; stock 4..8 delegate to 0x53C178 at str=0 and blend STOCK_CMCM_Q10 at str!=0
     for cm in 1u32..=3 {
         for s in [0u32, 5, 10] {
-            if run_matrix(cm, s)?.is_some() {
-                return Err(format!("stock cm={cm} str={s} should delegate to stock matrix"));
+            let (stock_hit, committed) = run_matrix(cm, s)?;
+            if stock_hit != 1 || committed.is_some() {
+                return Err(format!("stock cm={cm} str={s} should delegate to 0x53BEF0 (got hit={stock_hit})"));
             }
         }
     }
     for cm in 4u32..=8 {
-        if run_matrix(cm, 0)?.is_some() {
-            return Err(format!("stock cm={cm} str=0 should delegate to stock matrix"));
+        let (stock_hit, committed) = run_matrix(cm, 0)?;
+        if stock_hit != 2 || committed.is_some() {
+            return Err(format!("stock cm={cm} str=0 should delegate to 0x53C178 (got hit={stock_hit})"));
         }
         for s in [1u32, 5, 6, 10] {
-            let exp = leftmul_cc(&ref_blend_cmcm(&STOCK_CMCM_Q10[(cm - 4) as usize], s as usize, false));
-            let got = run_matrix(cm, s)?.ok_or_else(|| format!("stock cm={cm} str={s} did not commit"))?;
+            let exp = rightmul_cc(&ref_blend_cmcm(&STOCK_CMCM_Q10[(cm - 4) as usize], s as usize, false));
+            let (stock_hit, committed) = run_matrix(cm, s)?;
+            if stock_hit != 0 {
+                return Err(format!("stock cm={cm} str={s} unexpectedly hit stock target {stock_hit}"));
+            }
+            let got = committed.ok_or_else(|| format!("stock cm={cm} str={s} did not commit"))?;
             if got != exp {
                 return Err(format!("stock cm={cm} str={s} matrix mismatch: {got:?} != {exp:?}"));
             }
         }
+    }
+
+    // caller-level dispatcher check from stock entry 0x4D3748 (proves both 0x4D3770 and 0x4D3782 sites route cleanly)
+    type DispatchRes = (u8, [u32; 3], Option<[i32; 9]>);
+    let run_dispatcher = |cs: u32, cm: u32, arg2: u32, strength: u32| -> Result<DispatchRes, String> {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0100;
+        e.r[4] = cs;
+        e.r[5] = cm;
+        e.r[6] = arg2;
+        e.w32(SCRATCH_STRENGTH, strength);
+        for (k, &v) in cc_real.iter().enumerate() {
+            e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
+        }
+        let target = Rc::new(Cell::new(0u8)); // 1 = 0x53BEF0, 2 = 0x53C178, 3 = 0x4B1F20
+        let regs = Rc::new(Cell::new([0u32; 3]));
+        let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
+        let reached_join = Rc::new(Cell::new(false));
+        let (t1, r1, t2, r2, t3, g3, rj) = (
+            target.clone(), regs.clone(), target.clone(), regs.clone(), target.clone(), got.clone(), reached_join.clone(),
+        );
+        e.set_handler(0x0053_BEF0, move |em| {
+            t1.set(1);
+            r1.set([em.r[4], em.r[5], em.r[6]]);
+            em.rp
+        });
+        e.set_handler(0x0053_C178, move |em| {
+            t2.set(2);
+            r2.set([em.r[4], em.r[5], em.r[6]]);
+            em.rp
+        });
+        e.set_handler(0x004B_1F20, move |em| {
+            t3.set(3);
+            let mut row = [0i32; 9];
+            for (k, dst) in row.iter_mut().enumerate() {
+                let raw = em.r16(em.r[4] + 2 + (k as u32) * 2) as i32;
+                *dst = if raw & 0x800 != 0 { raw - 4096 } else { raw };
+            }
+            *g3.borrow_mut() = Some(row);
+            em.rp
+        });
+        e.set_handler(0x004D_378A, move |em| {
+            rj.set(true);
+            em.r32(em.r[14] + 4) // saved initial RETURN sentinel from st RP, @-r15 at 0x4D374A
+        });
+        e.run(0x004D_3748, 20_000)?;
+        if !reached_join.get() {
+            return Err(format!("0x4D3748 dispatcher never reached 0x4D378A for cm={cm} str={strength}"));
+        }
+        // stm0 (r4,r5,r6) [-12], st RP [-4], enter #0x18 (st r14 [-4], r14=SP, SP-=20) -> r14=0x800800EC, SP=0x800800D8
+        if e.r[14] != 0x8008_00EC || e.r[15] != 0x8008_00D8 {
+            return Err(format!("0x4D3748 dispatcher frame/SP corrupt for cm={cm} str={strength}: fp={:#x} sp={:#x}", e.r[14], e.r[15]));
+        }
+        Ok((target.get(), regs.get(), *got.borrow()))
+    };
+
+    for cm in 4u32..=8 {
+        let (tgt, regs, committed) = run_dispatcher(1, cm, 0x2A, 0)?;
+        if tgt != 2 || regs != [1, cm, 0x2A] || committed.is_some() {
+            return Err(format!("0x4D3748 cm={cm} str=0 expected 0x53C178 with (1,{cm},0x2A), got tgt={tgt} regs={regs:?}"));
+        }
+        for s in 1u32..=10 {
+            let exp = rightmul_cc(&ref_blend_cmcm(&STOCK_CMCM_Q10[(cm - 4) as usize], s as usize, false));
+            let (tgt, _, committed) = run_dispatcher(1, cm, 0x2A, s)?;
+            if tgt != 3 || committed != Some(exp) {
+                return Err(format!("0x4D3748 cm={cm} str={s} expected CC@CMCM commit, got tgt={tgt} mat={committed:?}"));
+            }
+        }
+    }
+    let (tgt1, regs1, committed1) = run_dispatcher(1, 1, 0x2A, 0)?;
+    if tgt1 != 1 || regs1[0] != 1 || regs1[1] != 0x2A || committed1.is_some() {
+        return Err(format!("0x4D3748 cm=1 expected 0x53BEF0 with (1,0x2A), got tgt={tgt1} regs={regs1:?}"));
+    }
+    let (tgt223, _, committed223) = run_dispatcher(1, 223, 0x2A, 0)?;
+    if tgt223 != 3 || committed223.is_none() {
+        return Err(format!("0x4D3748 cm=223 expected commit via 0x4D3782, got tgt={tgt223}"));
     }
 
     // optical mono 14..18 blend Q7 weights toward BT.601 [38, 75, 15]
@@ -1122,7 +1231,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             let w2 = (15 + ((a * (w2_src - 15) + 128) >> 8)).clamp(0, 128 - w0);
             let w1 = 128 - w0 - w2;
             let exp = [w0, w1, w2, w0, w1, w2, w0, w1, w2];
-            let got = run_matrix(cm, s)?.ok_or_else(|| format!("mono cm={cm} str={s} did not commit"))?;
+            let got = run_matrix(cm, s)?.1.ok_or_else(|| format!("mono cm={cm} str={s} did not commit"))?;
             if got != exp || got[0] + got[1] + got[2] != 128 {
                 return Err(format!("mono cm={cm} str={s} mismatch: {got:?} != {exp:?}"));
             }
@@ -1152,7 +1261,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
                 return Err(format!("B&W silver cm={cm} str={s} broke monochrome purity: {bcm:?}"));
             }
             let exp = leftmul_cc(&bcm);
-            let got = run_matrix(cm, s)?.ok_or_else(|| format!("cm={cm} str={s} did not commit"))?;
+            let got = run_matrix(cm, s)?.1.ok_or_else(|| format!("cm={cm} str={s} did not commit"))?;
             if got != exp {
                 return Err(format!("cm={cm} str={s} matrix mismatch: {got:?} != {exp:?}"));
             }

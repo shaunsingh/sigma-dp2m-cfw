@@ -816,6 +816,23 @@ uint32_t overlay_screen_open(void);").unwrap();
     }
     writeln!(c, "}};").unwrap();
 
+    const DUO_KNOT_YS: [usize; 17] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
+    let fp = fp_profiles();
+    writeln!(c, "\nconst int8_t dp2m_duotone_lut[8][17][2] __attribute__((section(\".lv2\"))) = {{").unwrap();
+    for (k, d) in fp.duotone.iter().enumerate() {
+        c.push_str("    { ");
+        for (i, &y) in DUO_KNOT_YS.iter().enumerate() {
+            if i != 0 {
+                c.push_str(", ");
+            }
+            let cb = d.toner_cb_cr[y * 2] as i8;
+            let cr = d.toner_cb_cr[y * 2 + 1] as i8;
+            write!(c, "{{{cb},{cr}}}").unwrap();
+        }
+        writeln!(c, " }}, /* duotone {} */", k).unwrap();
+    }
+    writeln!(c, "}};").unwrap();
+
     const STD_KNOT_XS: [usize; 18] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 320, 384, 512, 640, 768, 896, 1023];
     let stock_lv_g = super::read(s3, sm.lv_gamma, 1024);
     let std_knots: [u8; 18] = STD_KNOT_XS.map(|x| stock_lv_g[x]);

@@ -276,6 +276,8 @@ extern const uint32_t dp2m_film_count;
 extern const struct lv_look dp2m_lv_looks[];
 extern const int8_t dp2m_lv_mcas[][72];
 extern const int8_t dp2m_bw_tint[16][2];
+extern const int8_t dp2m_duotone_lut[8][17][2];
+extern const uint16_t dp2m_effect_alpha_q8[11];
 extern const uint8_t dp2m_lv_std_knots[18];
 extern const char *const dp2m_strings[];
 extern const uint32_t dp2m_string_count;

@@ -25,6 +25,7 @@ const M5_SYM_GET_P1D: u32 = 0x004D_D72A;
 const M5_SYM_ORIG_IPC: u32 = 0x004D_CC48;
 const M5_SYM_ORIG_CS: u32 = 0x0049_7674;
 const M5_SYM_ORIG_CC: u32 = 0x0053_BEF0;
+const M5_SYM_ORIG_CC_CM: u32 = 0x0053_C178;
 const M5_SYM_ORIG_LUT: u32 = 0x0049_50E0;
 const M5_SYM_COMMIT_CC: u32 = 0x004B_1F20;
 const M5_SYM_ORIG_MCAS: u32 = 0x004B_3546;
@@ -107,6 +108,7 @@ impl Camera {
         let committed_cc = Rc::new(RefCell::new(wb_mat));
         if has_m5_hooks {
             emu.set_handler(M5_SYM_ORIG_CC, |e| e.rp);
+            emu.set_handler(M5_SYM_ORIG_CC_CM, |e| e.rp);
             {
                 let cc_c = Rc::clone(&committed_cc);
                 emu.set_handler(M5_SYM_COMMIT_CC, move |e| {

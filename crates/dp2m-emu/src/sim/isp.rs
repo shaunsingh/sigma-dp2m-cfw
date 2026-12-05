@@ -122,27 +122,40 @@ pub(crate) fn invert_monotonic_lut(lut: &[u8], max_domain: u16) -> [u16; 256] {
     inv
 }
 
-/// Maps linear `(r, g, b)` to the 12-sector MCAS hue wheel (`0..11`, 30° per sector).
+// map linear (r, g, b) to physical Milbeaut B2Y 12-sector MCAS wheel (0..11, 30 deg/sector)
+// using integer BT.601 (Cb, Cr) quadrant L1 ratios against MCID and MCB = [0x800, 0x512, 0x2ED, 0x2ED]
 #[inline]
 pub(crate) fn hue_sector_12(r: i32, g: i32, b: i32) -> usize {
-    let mx = r.max(g).max(b);
-    let mn = r.min(g).min(b);
-    let d = mx - mn;
-    if d <= 8 {
+    const MCID: [usize; 20] = [0, 1, 2, 3, 3, 3, 4, 5, 6, 6, 6, 7, 8, 9, 9, 9, 10, 11, 0, 0];
+    // exact Milbeaut B2Y MCYC Q8 BT.601 coefficients [0x1D5, 0x1AB, 0x080, 0x080, 0x195, 0x1EB]
+    let cb = -43i64 * (r as i64) - 85 * (g as i64) + 128 * (b as i64);
+    let cr = 128i64 * (r as i64) - 107 * (g as i64) - 21 * (b as i64);
+    let acb = cb.abs();
+    let acr = cr.abs();
+    let denom = acb + acr;
+    if denom == 0 {
         return 0;
     }
-    let h2 = if mx == r {
-        let mut t = 2 * (g - b) / d;
-        if t < 0 {
-            t += 12;
-        }
-        t
-    } else if mx == g {
-        4 + 2 * (b - r) / d
+    let (q, num) = if cb >= 0 && cr >= 0 {
+        (0usize, acb)
+    } else if cb < 0 && cr >= 0 {
+        (1usize, acr)
+    } else if cb < 0 && cr < 0 {
+        (2usize, acb)
     } else {
-        8 + 2 * (r - g) / d
+        (3usize, acr)
     };
-    (h2.rem_euclid(12)) as usize
+    let lhs = num * 0x0800;
+    let bin = if lhs >= denom * 0x0800 {
+        0usize
+    } else if lhs >= denom * 0x0512 {
+        1usize
+    } else if lhs >= denom * 0x02ED {
+        2usize
+    } else {
+        4usize
+    };
+    MCID[q * 5 + bin]
 }
 
 pub(crate) fn read_cstr(cpu: &Cpu, va: u32, max_len: usize) -> String {

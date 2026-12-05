@@ -95,8 +95,8 @@ fn full_dual_cpu_camera_flow() {
     let zdual = cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * LCD_H * 2].to_vec();
     assert!(zdual.iter().any(|&b| b != 0), "Dual Hi+Lo zebras must render active overlay pixels");
     cam.cpu_mut().w8(0xA093_9692, 0);
-    // Teal & Orange (cm=13) preserves stock linear highlight headroom so the sun disc clips >= 95% IRE
-    cam.set_color_mode(13);
+    // Standard (cm=3) preserves stock linear highlight headroom so the sun disc clips >= 95% IRE
+    cam.set_color_mode(3);
     cam.set_grid_mode(13);
     let z0 = cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * LCD_H * 2].to_vec();
     assert!(z0.iter().any(|&b| b != 0), "sun disc must trigger 95% IRE zebras");

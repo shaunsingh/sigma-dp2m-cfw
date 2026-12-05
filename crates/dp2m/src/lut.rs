@@ -10,7 +10,7 @@ const NCR: usize = 9;
 const N_VERT: usize = NY * NCB * NCR;
 pub const D2ML_LEN: usize = 0x1040;
 
-fn rgb_to_ycbcr(rgb: [f64; 3]) -> [f64; 3] {
+pub(crate) fn rgb_to_ycbcr(rgb: [f64; 3]) -> [f64; 3] {
     let (r, g, b) = (rgb[0] * 255.0, rgb[1] * 255.0, rgb[2] * 255.0);
     [
         (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 255.0),
@@ -171,10 +171,15 @@ struct System {
     aniso_nbrs: Vec<Vec<(usize, f64)>>,
     deg_w: Vec<f64>,
     diag: Vec<f64>,
+    lambda_membrane: f64,
 }
 
 impl System {
     fn new(samples: &[([f64; 3], f64)]) -> Self {
+        Self::new_with_lambda(samples, LAMBDA_MEMBRANE)
+    }
+
+    fn new_with_lambda(samples: &[([f64; 3], f64)], lambda_membrane: f64) -> Self {
         let rows: Vec<_> = samples
             .iter()
             .map(|&(ycc, sw)| {
@@ -212,9 +217,9 @@ impl System {
             }
         }
         for u in 0..N_VERT {
-            diag[u] += LAMBDA_MEMBRANE * deg_w[u] + LAMBDA_TIKHONOV;
+            diag[u] += lambda_membrane * deg_w[u] + LAMBDA_TIKHONOV;
         }
-        Self { rows, aniso_nbrs, deg_w, diag }
+        Self { rows, aniso_nbrs, deg_w, diag, lambda_membrane }
     }
 
     fn apply(&self, x: &[f64], out: &mut [f64]) {
@@ -230,7 +235,7 @@ impl System {
             for &(v, ew) in &self.aniso_nbrs[u] {
                 s -= ew * x[v];
             }
-            out[u] += LAMBDA_MEMBRANE * s + LAMBDA_TIKHONOV * x[u];
+            out[u] += self.lambda_membrane * s + LAMBDA_TIKHONOV * x[u];
         }
     }
 
@@ -275,10 +280,14 @@ pub struct FitStats {
     pub gray_mae: f64,
 }
 
-/// fit 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) for RGB->RGB transform
-pub(crate) fn fit_ycc_3dlut_q1(eval_rgb: impl Fn([f64; 3]) -> [f64; 3]) -> [u8; N_VERT * 3] {
+/// fit 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) on forward (HW(rgb), REF(rgb)) pairs
+pub(crate) fn fit_ycc_residual_3dlut_q1(
+    eval_hw: impl Fn([f64; 3]) -> ([f64; 3], bool),
+    eval_ref: impl Fn([f64; 3]) -> [f64; 3],
+) -> [u8; N_VERT * 3] {
     const N_GRID: usize = 17;
     const N_GRAY: usize = 65;
+    const LAMBDA_RESIDUAL: f64 = 0.04;
     let mut ycc_in = Vec::with_capacity(N_GRID * N_GRID * N_GRID + N_GRAY);
     let mut ycc_out = Vec::with_capacity(N_GRID * N_GRID * N_GRID + N_GRAY);
     for ir in 0..N_GRID {
@@ -289,18 +298,20 @@ pub(crate) fn fit_ycc_3dlut_q1(eval_rgb: impl Fn([f64; 3]) -> [f64; 3]) -> [u8; 
                     ig as f64 / (N_GRID - 1) as f64,
                     ib as f64 / (N_GRID - 1) as f64,
                 ];
-                ycc_in.push((rgb_to_ycbcr(rgb), 1.0));
-                ycc_out.push(rgb_to_ycbcr(eval_rgb(rgb)));
+                let (hw, clipped) = eval_hw(rgb);
+                ycc_in.push((rgb_to_ycbcr(hw), if clipped { 0.15 } else { 1.0 }));
+                ycc_out.push(rgb_to_ycbcr(eval_ref(rgb)));
             }
         }
     }
     for k in 0..N_GRAY {
         let g = k as f64 / (N_GRAY - 1) as f64;
         let rgb = [g, g, g];
-        ycc_in.push((rgb_to_ycbcr(rgb), 2.5));
-        ycc_out.push(rgb_to_ycbcr(eval_rgb(rgb)));
+        let (hw, _) = eval_hw(rgb);
+        ycc_in.push((rgb_to_ycbcr(hw), 2.5));
+        ycc_out.push(rgb_to_ycbcr(eval_ref(rgb)));
     }
-    let sys = System::new(&ycc_in);
+    let sys = System::new_with_lambda(&ycc_in, LAMBDA_RESIDUAL);
     let mut out = [0u8; N_VERT * 3];
     for ch in 0..3 {
         let mut rhs = vec![0.0f64; N_VERT];

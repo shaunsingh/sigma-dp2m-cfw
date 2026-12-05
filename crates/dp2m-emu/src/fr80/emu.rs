@@ -942,6 +942,26 @@ impl<'a> Emulator<'a> {
                     self.ilm = lo8 & 0x1F;
                 }
                 0x8B => r[n0] = r[n1],
+                0x8C | 0x8D => {
+                    let base = if hi8 == 0x8C { 0 } else { 8 };
+                    for i in 0..8usize {
+                        if lo8 & (1 << (7 - i)) != 0 {
+                            let a = r[15];
+                            r[base + i] = rd32!(a);
+                            r[15] = r[15].wrapping_add(4);
+                        }
+                    }
+                }
+                0x8E | 0x8F => {
+                    let base = if hi8 == 0x8E { 0 } else { 8 };
+                    for i in (0..8usize).rev() {
+                        if lo8 & (1 << (7 - i)) != 0 {
+                            let val = r[base + i];
+                            r[15] = r[15].wrapping_sub(4);
+                            wr32!(r[15], val);
+                        }
+                    }
+                }
                 0x92 => {
                     r[n0] |= r[n1];
                     set_nz!(r[n0]);

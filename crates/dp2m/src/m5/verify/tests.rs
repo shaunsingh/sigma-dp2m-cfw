@@ -16,21 +16,24 @@ fn tetrahedral_vertices_follow_the_active_lut() {
     };
     let check_vertices = |shot: &EngineCall, bytes: &[u8], bias: u8| {
         const N: usize = 17 * 9 * 9;
-        let verts = &shot.scratch[0xC800..0xC800 + N * 8];
-        assert_eq!(verts.len(), N * 8);
-        for (p, v) in bytes[..N * 3].as_chunks::<3>().0.iter().zip(verts.as_chunks::<8>().0) {
-            assert_eq!(*v, [0, p[0] ^ bias, 0, p[1] ^ bias, 0, 0, 0, p[2] ^ bias]);
+        let ycb = &shot.scratch[0xC800..0xC800 + N * 4];
+        let cr = &shot.scratch[0xC800 + N * 4..0xC800 + N * 5];
+        assert_eq!(shot.sak_verts_sram[..N * 5], shot.scratch[0xC800..0xC800 + N * 5]);
+        assert!(shot.sak_cache_sram.iter().all(|&b| b == 0), "Work-SRAM Sakamoto cache must be zeroed");
+        for (i, p) in bytes[..N * 3].as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(&ycb[i * 4..i * 4 + 4], &[0, p[0] ^ bias, 0, p[1] ^ bias]);
+            assert_eq!(cr[i], p[2] ^ bias);
         }
     };
     let mut cold = capture(COLOR_TEST_MODE, 1, None, None);
     check_vertices(&cold, &FIRM[va_off(cold.ctx[9])..], 0);
-    cold.scratch[0x4800..0x4804].fill(0xA5);
+    // warm hit skips re-expansion of SDRAM vertices (sentinel stays intact)
+    cold.scratch[0xC800..0xC804].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
     let warm = capture(COLOR_TEST_MODE, 1, None, Some(&cold.scratch));
-    assert_eq!(&warm.scratch[0x4800..], &cold.scratch[0x4800..]);
+    assert_eq!(&warm.scratch[0xC800..0xC804], &[0xDE, 0xAD, 0xBE, 0xEF]);
     let switched = capture(COLOR_TEST_MODE, 2, None, Some(&warm.scratch));
     assert_ne!(cold.ctx[9], switched.ctx[9]);
     check_vertices(&switched, &FIRM[va_off(switched.ctx[9])..], 0);
-    assert_eq!(&switched.scratch[0x4800..0x4804], &[0; 4]);
 
     let mut sd = vec![0; D2ML_LEN];
     sd[..5].copy_from_slice(b"D2ML\x01");
@@ -59,16 +62,16 @@ fn effect_alpha_and_sak_strength_cache_invariants() {
     let str_off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
     sc0[str_off..str_off + 4].copy_from_slice(&0u32.to_be_bytes());
     let mut c0 = run_driver_with_scratch(&FIRM, COLOR_TEST_MODE, 4 | 1, &img, None, false, Some(&sc0)).unwrap().call.unwrap();
-    c0.scratch[0x4800..0x4804].fill(0xA5);
-    // same strength -> cache stays hot (0xA5 sentinel untouched)
+    c0.scratch[0xC800..0xC804].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    // same strength -> cache stays hot (vertex sentinel untouched)
     let warm = run_driver_with_scratch(&FIRM, COLOR_TEST_MODE, 4 | 1, &img, None, false, Some(&c0.scratch)).unwrap().call.unwrap();
-    assert_eq!(&warm.scratch[0x4800..0x4804], &[0xA5; 4]);
-    // change strength 0 -> 5 (+5) on identical lut3d VA -> cache cleared and vertices re-scaled
+    assert_eq!(&warm.scratch[0xC800..0xC804], &[0xDE, 0xAD, 0xBE, 0xEF]);
+    // change strength 0 -> 5 (+5) on identical lut3d VA -> vertices re-scaled
     let mut sc5 = warm.scratch.clone();
     sc5[str_off..str_off + 4].copy_from_slice(&5u32.to_be_bytes());
     let scaled = run_driver_with_scratch(&FIRM, COLOR_TEST_MODE, 4 | 1, &img, None, false, Some(&sc5)).unwrap().call.unwrap();
-    assert_eq!(&scaled.scratch[0x4800..0x4804], &[0; 4]);
-    assert_ne!(&scaled.scratch[0xC800..0xC800 + 17 * 9 * 9 * 8], &warm.scratch[0xC800..0xC800 + 17 * 9 * 9 * 8]);
+    assert_ne!(&scaled.scratch[0xC800..0xC804], &[0xDE, 0xAD, 0xBE, 0xEF]);
+    assert_ne!(&scaled.scratch[0xC800..0xC800 + 17 * 9 * 9 * 5], &warm.scratch[0xC800..0xC800 + 17 * 9 * 9 * 5]);
 }
 
 #[test]
@@ -599,8 +602,12 @@ fn prop_color_effect_invariants() {
                 assert_eq!(e.r[15], 0x8008_0100, "str_sak_expand SP unbalanced");
                 let alpha = i32::from(EFFECT_ALPHA_Q8[s as usize]);
                 for v in 0..(17 * 9 * 9) {
-                    let base = 0x8010_C800 + (v as u32) * 8;
-                    let got = [e.r8(base + 1), e.r8(base + 3), e.r8(base + 7)];
+                    let ycb_sdram = 0x8010_C800 + (v as u32) * 4;
+                    let cr_sdram = 0x8010_DD84 + (v as u32);
+                    let got = [e.r8(ycb_sdram + 1), e.r8(ycb_sdram + 3), e.r8(cr_sdram)];
+                    let ycb_sram = 0x6A01_9D00 + (v as u32) * 4;
+                    let cr_sram = 0x6A01_B284 + (v as u32);
+                    assert_eq!([e.r8(ycb_sram + 1), e.r8(ycb_sram + 3), e.r8(cr_sram)], got, "sak sram mirror mismatch v={v}");
                     for c in 0..3 {
                         let raw_s8 = (src_bytes[v * 3 + c] ^ 0x80) as i8 as i32;
                         let exp_s8 = if s == 0 {
@@ -1335,9 +1342,13 @@ fn sakamoto_ref_deltas(verts: &[u8], y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
     } else {
         (p0 + 9, p0 + 90, 32 - fy, fy - fx, fx - fz, fz)
     };
-    let at = |idx: usize, off: usize| i32::from(verts[idx * 8 + off]);
-    let eval = |off: usize| (w0 * at(p0, off) + w1 * at(p1, off) + w2 * at(p2, off) + w3 * at(p3, off) - 4096 + 32) >> 6;
-    (eval(1), eval(3), eval(7))
+    const N: usize = 17 * 9 * 9;
+    let at_ycb = |idx: usize, off: usize| i32::from(verts[idx * 4 + off]);
+    let at_cr = |idx: usize| i32::from(verts[N * 4 + idx]);
+    let dy = (w0 * at_ycb(p0, 1) + w1 * at_ycb(p1, 1) + w2 * at_ycb(p2, 1) + w3 * at_ycb(p3, 1) - 4096 + 32) >> 6;
+    let dcb = (w0 * at_ycb(p0, 3) + w1 * at_ycb(p1, 3) + w2 * at_ycb(p2, 3) + w3 * at_ycb(p3, 3) - 4096 + 32) >> 6;
+    let dcr = (w0 * at_cr(p0) + w1 * at_cr(p1) + w2 * at_cr(p2) + w3 * at_cr(p3) - 4096 + 32) >> 6;
+    (dy, dcb, dcr)
 }
 
 #[test]

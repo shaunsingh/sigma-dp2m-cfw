@@ -165,12 +165,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             1 => b.stock.bl_target(site) == Some(expect & !1),
             2 | 3 => b.stock.u32(site) == expect,
             4 => b.stock.u16(site) as u32 == expect,
+            5 => b.stock.arm_bl_target(site) == Some(expect),
             _ => false,
         };
         let im_ok = match kind {
             1 | 2 => b.img.bl_target(site) == Some(target & !1) && (b.img.u16(site + 2) & 0xF800) == 0xF800,
             3 => b.img.u32(site) == target,
             4 => b.img.u16(site) == (target as u16),
+            5 => (target & 1) == 0 && b.img.arm_bl_target(site) == Some(target),
             _ => false,
         };
         if !st_ok {
@@ -182,6 +184,30 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     r.eq(bad_stock, vec![], format!(".dp2m.hooks expect values match stock across all {n} sites"));
     r.eq(bad_img, vec![], format!(".dp2m.hooks patches applied in {} across all {n} sites", b.pkg.model.m6m_filename()));
+
+    // svc #5 privileged idle WFI hook: ARM BL target, 4B alignment, WB drain + WFI execution, callee-saved regs
+    let wfi_fn = b.sym("m6m_idle_wfi");
+    r.check(
+        (wfi_fn & 3) == 0
+            && b.stock.arm_bl_target(s.idle_wfi_site) == Some(s.idle_wfi_old)
+            && b.img.arm_bl_target(s.idle_wfi_site) == Some(wfi_fn),
+        format!("svc #5 ARM BL @ {:#x} -> m6m_idle_wfi ({wfi_fn:#x})", s.idle_wfi_site),
+    );
+    let mut wm = Machine::new(&b.img, 0);
+    let saved = [0x1111_2222u32, 0x3333_4444, 0x5555_6666, 0x7777_8888, 0x9999_AAAA, 0xBBBB_CCCC, 0xDDDD_EEEE, 0x1234_5678];
+    for (i, &v) in saved.iter().enumerate() {
+        wm.cpu.r[4 + i] = v;
+    }
+    wm.cpu.r[13] = STACK.1 - 0x100;
+    wm.cpu.r[14] = 0xDEAD_BEE0;
+    wm.cpu.r[0] = 0xCAFE_BABE;
+    wm.cpu.branch_exchange(wfi_fn);
+    wm.cpu.run(0xDEAD_BEE0, 64)?;
+    r.eq(
+        (wm.cpu.wb_drain_count, wm.cpu.wfi_count, wm.cpu.r[4..12].to_vec(), wm.cpu.r[13]),
+        (1, 1, saved.to_vec(), STACK.1 - 0x100),
+        "m6m_idle_wfi drains write buffer, executes CP15 WFI, and preserves r4..r11 & sp",
+    );
 
     let ret0 = b.sym("dp2m_ret0") | 1;
     let doom_scr = b.syms.get("doom_screen").map(|s| s.va() | 1);
@@ -1866,9 +1892,10 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     for site in s.qv_crop_sites {
         r.eq(b.img.bl_target(site), Some(qv_fn), format!("BL @ {site:#x} -> qv_crop_fill (post-capture QV)"));
     }
-    // live view frame renderers keep stock_qv_black so LV stays translucent via draw_mask
-    for site in s.qv_lv_untouched_sites {
-        r.eq(b.img.bl_target(site), Some(s.qv_black_fn), format!("BL @ {site:#x} -> stock_qv_black (LV untouched)"));
+    // live view frame renderers hook lv_duotone_hook (tear-free 2-color DuoTone before DISP flip)
+    let lv_duo_fn = b.sym("lv_duotone_hook");
+    for site in s.lv_duotone_sites {
+        r.eq(b.img.bl_target(site), Some(lv_duo_fn), format!("BL @ {site:#x} -> lv_duotone_hook (LV DuoTone)"));
     }
     for site in s.pb_hires_sites {
         r.eq(
@@ -2090,6 +2117,49 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
                 format!("qv_crop_fill non-DuoTone cm={} crop=0 leaves Y/Cb/Cr untouched", cf.cm),
             );
         }
+
+        // 5. Tear-free LV DuoTone hook (all 3 LV sites): 2-color chroma, cached LUT speed, no QV crop bars, DISP==3 skip, non-DuoTone no-op
+        let lv_duo_fn = b.sym("lv_duotone_hook");
+        let lv_duo_site = s.lv_duotone_sites[0];
+        let nv_disp = s.nv_display_mode;
+        m.w8(s.nv_cm, df.cm as u8);
+        m.w8(nv_duo, 1); // palette 0 (#1 Navy/Orange)
+        m.w8(nv_ce, 0);
+        m.w8(nv_saved_crop, 1);
+        *grid_val.borrow_mut() = 8; // 21:9 crop active: LV must NOT draw opaque QV crop bars
+        m.w8(nv_disp, 0);
+        write_duo_y(&mut m);
+        let (_, lv_duo_insns) = m.cpu.call(lv_duo_fn | 1, &[planes, 640, 54], &[], sp, 1_000_000)?;
+        r.eq(
+            (
+                m.u8(qv_y0), m.u8(qv_cb0 + 100 * 320 + 10), m.u8(qv_cr0 + 100 * 320 + 10),
+                m.u8(qv_cb0 + 100 * 320 + 200), m.u8(qv_cr0 + 100 * 320 + 200),
+            ),
+            (32, cb_dk, cr_dk, cb_br, cr_br),
+            format!("lv_duotone_hook DuoTone #1: exact 2-color shadow/highlight chroma & no QV crop bars ({lv_duo_insns} insns)"),
+        );
+        r.check(lv_duo_insns < 450_000, format!("lv_duotone_hook cached-LUT LV budget ({lv_duo_insns} < 450k)"));
+
+        // DISP == 3 (LCD Off): lv_duotone_hook must skip chroma pass
+        m.w8(nv_disp, 3);
+        write_duo_y(&mut m);
+        m.run_slice(lv_duo_site, lv_duo_site + 4, 200_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+        r.eq(
+            (m.u8(qv_cb0 + 100 * 320 + 10), m.u8(qv_cr0 + 100 * 320 + 200)),
+            (0x80, 0x80),
+            "lv_duotone_hook skips chroma pass in DISP 3 (LCD Off)",
+        );
+        m.w8(nv_disp, 0);
+
+        // non-DuoTone mode: lv_duotone_hook leaves LV planes untouched
+        m.w8(s.nv_cm, 3);
+        reset_qv(&mut m);
+        m.run_slice(lv_duo_site, lv_duo_site + 4, 200_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+        r.eq(
+            (m.u8(qv_y0), m.u8(qv_cb0), m.u8(qv_cr0)),
+            (0x55, 0x33, 0xCC),
+            "lv_duotone_hook non-DuoTone mode leaves LV Y/Cb/Cr untouched",
+        );
 
         // restore defaults before playback resize checks
         m.w8(s.nv_cm, 3);
@@ -3153,14 +3223,44 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     let mut fkeys = Vec::new();
     let mut fexp = Vec::new();
     for mode in [11u32, 12, 13, 14, 17] {
+        let sh = if mode == 13 || mode == 14 { 2u32 } else { 1u32 };
         m.w8(s.nv_grid, mode as u8);
-        for fc in [4u32, 5, 6] {
+        for fc in [4u32, 5, 6, 8] {
             m.w32(lp + 12, fc);
             fkeys.push(m.call(wget, &[])?);
-            fexp.push((mode << 16) | (fc >> 1));
+            fexp.push((mode << 16) | (fc >> sh));
         }
     }
-    r.eq(fkeys, fexp, "grid_widget_get modes 11..14 & 17 key on fcnt >> 1");
+    r.eq(fkeys, fexp, "grid_widget_get: 11/12/17 key on fcnt >> 1 (15 Hz), 13/14 key on fcnt >> 2 (7.5 Hz)");
+
+    // DISP == 3 (LCD Off): widget returns raw mode m and grid_draw_hook writes zero ARGB
+    let nv_disp = s.nv_display_mode;
+    m.w8(nv_disp, 3);
+    m.w8(s.nv_grid, 13);
+    m.cpu.start_write_log(&[STACK]);
+    let k_disp3 = m.call(wget, &[])?;
+    m.call(gdraw, &[SCRATCH])?;
+    let disp3_log = m.cpu.stop_write_log();
+    r.check(k_disp3 == 13 && disp3_log.is_empty(), "HUD gated off in DISP 3 (LCD Off): key=m, zero ARGB writes");
+    m.w8(nv_disp, 0);
+
+    // MF-Only peaking in AF mode: GRID_PEAK returns static key (0 Hz) and executes 0 SWI 10 wipes
+    m.w8(peakcol_addr, 0x10); // peak_mf_only = 1
+    m.w8(s.nv_block + 0x3CF, 0); // MF_SPOT_ACTIVE = 0
+    m.w8(s.nv_grid, 11);
+    m.w32(lp + 12, 4);
+    let k_mf0 = m.call(wget, &[])?;
+    m.w32(lp + 12, 8);
+    let k_mf1 = m.call(wget, &[])?;
+    m.call(gdraw, &[SCRATCH])?; // initial clear on mode change
+    m.cpu.start_cache_log();
+    m.call(gdraw, &[SCRATCH])?; // steady-state AF call
+    let af_swi10 = m.cpu.stop_cache_log().into_iter().filter(|&(n, _, _)| n == 10).count();
+    r.check(
+        k_mf0 == ((11 << 16) | 0x8000) && k_mf1 == k_mf0 && af_swi10 == 0,
+        format!("MF-Only peaking in AF: static 0 Hz key ({k_mf0:#x}) & zero SWI 10 wipes ({af_swi10})"),
+    );
+    m.w8(peakcol_addr, 0);
 
     m.wr(lp, &[0u8; 16]);
     m.w8(s.nv_grid, 11);
@@ -3182,8 +3282,8 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         }
     }
     m.wr(yv, &y_plane);
-    m.wr(cbv, &vec![110u8; 320 * 424]);
-    m.wr(crv, &vec![160u8; 320 * 424]);
+    m.wr(cbv, &vec![110u8; 320 * 240]);
+    m.wr(crv, &vec![160u8; 320 * 240]);
     let mut lp_init = Vec::with_capacity(16);
     for v in [yv, cbv, crv, 4] {
         lp_init.extend_from_slice(&v.to_be_bytes());
@@ -3549,7 +3649,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     m.w32(lp + 12, 0);
     draw(&mut m, 13)?;
     let z0 = px(&m, 48, 48);
-    m.w32(lp + 12, 2);
+    m.w32(lp + 12, 8);
     draw(&mut m, 13)?;
     let z2 = px(&m, 48, 48);
     r.check(
@@ -3684,7 +3784,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     let mut hi_grid_bad = Vec::new();
     for (lvl, thresh) in [(0u8, 242u8), (1, 230), (2, 252)] {
         m.w8(zebralvl_addr, lvl);
-        m.w32(lp + 12, u32::from(lvl) + 1);
+        m.w32(lp + 12, (u32::from(lvl) + 1) << 2);
         draw(&mut m, 13)?;
         let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
         let exp = hi_zebra_expected(&ab_y, u32::from(lvl) + 1, thresh, None);
@@ -3726,7 +3826,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     m.wr(yv, &noisy_y);
     m.w8(zebralvl_addr, 3);
     for phase in 0..8u32 {
-        m.w32(lp + 12, phase);
+        m.w32(lp + 12, phase << 2);
         draw(&mut m, 13)?;
         let mut got = vec![0u8; 640 * 424 * 2];
         m.cpu.read_bytes(stock::ARGB_FB, &mut got);
@@ -3739,7 +3839,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     for (name, frame_y) in [("all-low", &low_y), ("low/midtone", &low_mid_y)] {
         m.wr(yv, frame_y);
         for phase in 0..8u32 {
-            m.w32(lp + 12, phase);
+            m.w32(lp + 12, phase << 2);
             draw(&mut m, 13)?;
             let mut got = vec![0u8; 640 * 424 * 2];
             m.cpu.read_bytes(stock::ARGB_FB, &mut got);
@@ -3832,7 +3932,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         // Through Grid 13 with NV_ZEBRALVL = (col << 3) | 4
         m.call(b.sym("hud_qs_clear"), &[])?;
         m.w8(zebralvl_addr, (2 << 3) | 4); // Yellow + 70% Skin
-        m.w32(lp + 12, 3);
+        m.w32(lp + 12, 3 << 2);
         draw(&mut m, 13)?;
         let got_g13 = m.rd(stock::ARGB_FB, 640 * 424 * 2);
         let exp_g13 = band_expected(&skin_y, 3, 2, None);
@@ -4070,8 +4170,8 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
                 for row in 0..52usize {
                     for col in 0..79usize {
                         let yv = i32::from(y[(4 + row * 8) * 640 + 4 + col * 8]);
-                        let cbv = i32::from(cb[(4 + row * 8) * 320 + 2 + col * 4]) - 128;
-                        let crv = i32::from(cr[(4 + row * 8) * 320 + 2 + col * 4]) - 128;
+                        let cbv = i32::from(cb[(2 + row * 4) * 320 + 2 + col * 4]) - 128;
+                        let crv = i32::from(cr[(2 + row * 4) * 320 + 2 + col * 4]) - 128;
                         let r = (yv + ((crv * 359) >> 8)).clamp(0, 255) as usize >> 2;
                         let g = (yv - ((cbv * 88 + crv * 183) >> 8)).clamp(0, 255) as usize >> 2;
                         let b = (yv + ((cbv * 454) >> 8)).clamp(0, 255) as usize >> 2;
@@ -4155,16 +4255,16 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     {
         // Extreme chroma corners: exercises every negative & positive out-of-range padded bin
         let mut ext_y = vec![0u8; 640 * 424];
-        let mut ext_cb = vec![128u8; 320 * 424];
-        let mut ext_cr = vec![128u8; 320 * 424];
+        let mut ext_cb = vec![128u8; 320 * 240];
+        let mut ext_cr = vec![128u8; 320 * 240];
         let y_vals = [0u8, 1, 64, 128, 192, 254, 255];
         let c_vals = [0u8, 1, 64, 128, 192, 254, 255];
         for row in 0..52usize {
             for col in 0..79usize {
                 let idx = row * 79 + col;
                 ext_y[(4 + row * 8) * 640 + 4 + col * 8] = y_vals[idx % y_vals.len()];
-                ext_cb[(4 + row * 8) * 320 + 2 + col * 4] = c_vals[(idx / 7) % c_vals.len()];
-                ext_cr[(4 + row * 8) * 320 + 2 + col * 4] = c_vals[(idx / 49) % c_vals.len()];
+                ext_cb[(2 + row * 4) * 320 + 2 + col * 4] = c_vals[(idx / 7) % c_vals.len()];
+                ext_cr[(2 + row * 4) * 320 + 2 + col * 4] = c_vals[(idx / 49) % c_vals.len()];
             }
         }
         m.wr(yv, &ext_y);
@@ -4183,25 +4283,25 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         let mut hist_bad = Vec::new();
         // 1. Mixed color/Cr-neutral/gray with varied bins
         let mut mix_hy = vec![0u8; 640 * 424];
-        let mut mix_cb = vec![128u8; 320 * 424];
-        let mut mix_cr = vec![128u8; 320 * 424];
+        let mut mix_cb = vec![128u8; 320 * 240];
+        let mut mix_cr = vec![128u8; 320 * 240];
         for row in 0..52usize {
             for col in 0..79usize {
                 let idx = row * 79 + col;
                 mix_hy[(4 + row * 8) * 640 + 4 + col * 8] = ((idx * 17) & 255) as u8;
                 match idx % 3 {
                     0 => {} // gray (Cb=128, Cr=128)
-                    1 => mix_cb[(4 + row * 8) * 320 + 2 + col * 4] = ((idx * 31) & 255) as u8, // Cr=128, Cb!=128
+                    1 => mix_cb[(2 + row * 4) * 320 + 2 + col * 4] = ((idx * 31) & 255) as u8, // Cr=128, Cb!=128
                     _ => {
-                        mix_cb[(4 + row * 8) * 320 + 2 + col * 4] = ((idx * 23) & 255) as u8;
-                        mix_cr[(4 + row * 8) * 320 + 2 + col * 4] = ((idx * 41) & 255) as u8;
+                        mix_cb[(2 + row * 4) * 320 + 2 + col * 4] = ((idx * 23) & 255) as u8;
+                        mix_cr[(2 + row * 4) * 320 + 2 + col * 4] = ((idx * 41) & 255) as u8;
                     }
                 }
             }
         }
         // 2. Pure neutral gray
-        let gray_cb = vec![128u8; 320 * 424];
-        let gray_cr = vec![128u8; 320 * 424];
+        let gray_cb = vec![128u8; 320 * 240];
+        let gray_cr = vec![128u8; 320 * 240];
         // 3 & 4. Clip-bar exact threshold: 60 white gray samples -> hr[63]+hg[63]+hb[63]=180 (off) vs 61 -> 183 (on)
         let make_clip = |n_white: usize| {
             let mut fy = vec![128u8; 640 * 424];
@@ -4236,6 +4336,32 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         }
         r.eq(hist_bad, vec![], "Histogram full-frame scalar oracle: mixed/Cr-neutral/gray, pure gray, luma-only & clip-bar 180/183");
 
+        // YUV420 bottom-half chroma regression: real hardware packs Cr immediately after 320x240 Cb (+0x12C00)
+        // put bright red (Cb=40, Cr=240) in y=260..400 (chroma rows 130..200) and opposite blue in Cr+0x12C00;
+        // a YUV422 stride bug would overrun Cb into Cr and corrupt bottom-half RGB bins
+        {
+            let (y_va, cb_va, cr_va) = (0xA260_0000u32, 0xA264_B000u32, 0xA265_DC00u32);
+            let ry = vec![128u8; 640 * 480];
+            let mut rcb = vec![128u8; 320 * 240];
+            let mut rcr = vec![128u8; 320 * 240];
+            for row in 130..200usize {
+                rcb[row * 320..(row + 1) * 320].fill(40);
+                rcr[row * 320..(row + 1) * 320].fill(240);
+            }
+            m.wr(y_va, &ry);
+            m.wr(cb_va, &rcb);
+            m.wr(cr_va, &rcr);
+            m.wr(cr_va + 0x1_2C00, &vec![20u8; 320 * 240]);
+            m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
+            m.cpu.call(b.sym("draw_histogram_arm"), &[y_va, cb_va, cr_va], &[], STACK.1, 100_000_000)?;
+            let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
+            let exp = hist_expected(&ry, Some(&rcb), Some(&rcr));
+            r.check(
+                got == exp,
+                "Histogram YUV420 bottom-half chroma (y=260..400) matches exact 320x240 layout without Cb->Cr overrun",
+            );
+        }
+
         // Torn-read regression: simulate lv_ycap_hook rotating all 4 lv_planes fields to a new
         // buffer triple right before the cb load or right before the cr load inside draw_histogram.
         {
@@ -4243,11 +4369,11 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             let (ya, cba, cra) = (0xA240_0000u32, 0xA245_0000u32, 0xA248_0000u32);
             let (yb, cbb, crb) = (0xA250_0000u32, 0xA255_0000u32, 0xA258_0000u32);
             let y_a = vec![64u8; 640 * 424];
-            let cb_a = vec![128u8; 320 * 424];
-            let cr_a = vec![128u8; 320 * 424];
+            let cb_a = vec![128u8; 320 * 240];
+            let cr_a = vec![128u8; 320 * 240];
             let y_b = vec![180u8; 640 * 424];
-            let cb_b = vec![40u8; 320 * 424];
-            let cr_b = vec![220u8; 320 * 424];
+            let cb_b = vec![40u8; 320 * 240];
+            let cr_b = vec![220u8; 320 * 240];
             let exp_b = hist_expected(&y_b, Some(&cb_b), Some(&cr_b));
             let hist_box = |fb: &[u8]| -> Vec<u8> {
                 let mut box_px = Vec::with_capacity(136 * 58 * 2);

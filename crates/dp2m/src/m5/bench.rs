@@ -6,15 +6,15 @@ use std::path::Path;
 use dp2m_emu::fr80;
 
 use super::verify::{
-    run_driver, run_driver_with_scratch, run_engine, verify_m5, Ycc, COLOR_TEST_MODE, SCRATCH_BASE, SCRATCH_LEN,
-    SCRATCH_STRENGTH,
+    run_driver, run_driver_with_scratch, run_engine, run_post, verify_m5, Ycc, COLOR_TEST_MODE, SCRATCH_BASE,
+    SCRATCH_LEN, SCRATCH_STRENGTH,
 };
 use super::{
     m5_checksum, pack_lut1d_512, stored_checksum, unpack_lut1d_512, va_off, CHECKSUM_START, FP_MODE_COUNT,
     NEG_FLAT_COUNT, NOR_END_OFF, S2_LEN, VA_BANK_A_START, VA_BANK_A_USED_END, VA_NOR_END,
     VA_GRAIN_FAST, VA_GRAIN_FAST_END, VA_SCATTER_FAST, VA_SCATTER_FAST_END, VA_YCC_END, VA_YCC_SUB,
 };
-use crate::catalog::{PACKED_BW0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
+use crate::catalog::{PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
 use crate::fp::fp_profiles;
 use crate::pack::{
     build_flat_neg_lut_argb, build_flat_neg_lut_srgb, calibrate_lut_dp2m, FilmPack,
@@ -369,13 +369,17 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         ("Film + Halation (Auto)", COLOR_TEST_MODE, (4 << 2) | 1, 0),
         ("GR HDF 1/4 (Standalone)", COLOR_TEST_MODE, (2 << 19) | 1, 0),
         ("Halation + GR HDF 1/4", COLOR_TEST_MODE, (2 << 19) | (4 << 2) | 1, 0),
+        ("GR HDF 1/4 + Grain", COLOR_TEST_MODE, (2 << 19) | (2 << 2) | 1, 0),
         ("Film + Halo + Grain (HW)", COLOR_TEST_MODE, (6 << 2) | 1, 0),
         ("3D Spectral Slow (fx=1)", COLOR_TEST_MODE, (1 << 2) | 1, 0),
         ("3D + Halo + Grain (fx=7)", COLOR_TEST_MODE, (7 << 2) | 1, 0),
         ("3D + Halo + Grain + Fill", COLOR_TEST_MODE, (1 << 5) | (7 << 2) | 1, 0),
         ("Raw Negative (C-41)", u32::from(PACKED_NEG_FLAT0), (1 << 7) | (1 << 2) | 1, 0),
+        ("Raw Negative (B&W)", u32::from(PACKED_BW_FLAT0), (1 << 7) | (1 << 2) | 1, 0),
+        ("Stock Sepia + Eff +5", 1, 1, 5),
         ("Color Effect +5 (3D)", COLOR_TEST_MODE, (1 << 2) | 1, 5),
         ("DuoTone #1 +5", u32::from(PACKED_DUOTONE0), 1, 5),
+        ("DuoTone #1 + Grain", u32::from(PACKED_DUOTONE0), (2 << 2) | 1, 0),
     ];
 
     let mut rows = Vec::with_capacity(cases.len());
@@ -384,18 +388,28 @@ pub fn bench_m5_captures(firm: &[u8], asm_dir: &Path) -> Result<M5BenchSuite, St
         let str_off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
         sc[str_off..str_off + 4].copy_from_slice(&strength.to_be_bytes());
         let drv = run_driver_with_scratch(firm, cm, p1d, &img, None, false, Some(&sc)).map_err(|e| format!("{label} drv: {e}"))?;
-        let (eng_insns, sdram, rom, sram) = if let Some(call) = &drv.call {
+        let (mut eng_insns, mut sdram, mut rom, mut sram) = (0u64, 0u64, 0u64, 0u64);
+        if let Some(call) = &drv.call {
             let (_, steps, mem) = run_engine(firm, call, &img, None).map_err(|e| format!("{label} eng: {e}"))?;
-            (steps, mem[0], mem[1], mem[2])
-        } else {
-            (0, 0, 0, 0)
-        };
+            eng_insns += steps;
+            sdram += mem[0];
+            rom += mem[1];
+            sram += mem[2];
+        }
+        if let Some(post) = &drv.post {
+            let (_, steps, mem) = run_post(firm, post, &img).map_err(|e| format!("{label} post: {e}"))?;
+            eng_insns += steps;
+            sdram += mem[0];
+            rom += mem[1];
+            sram += mem[2];
+        }
         let ipp = eng_insns as f64 / pairs;
         let srpp = sram as f64 / pairs;
         let spp = sdram as f64 / pairs;
         let rpp = rom as f64 / pairs;
+        let has_pass = drv.call.is_some() || drv.post.is_some();
         // extrapolate to 4704x3136: engine scales with pixel-pairs, driver pyramid scales ~3x (772k insns)
-        let full_res_m = (ipp * FULL_RES_PAIRS + 772_506.0 * f64::from(u8::from(drv.call.is_some()))) / 1e6;
+        let full_res_m = (ipp * FULL_RES_PAIRS + 772_506.0 * f64::from(u8::from(has_pass))) / 1e6;
         rows.push(M5BenchRow {
             label,
             driver_insns: drv.steps,

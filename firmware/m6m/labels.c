@@ -218,7 +218,7 @@ static uint8_t *render(const struct cls *c, const char *src) {
     struct box b1, b2 = { 0, 0, 0, 0 };
     uint32_t w1, h1, w2 = 0, h2 = 0, tot;
     uint32_t have_ref = 1u;
-    for (px = min(max(px, PX_MIN), PX_MAX);; px--) {
+    for (px = min(max(px, PX_MIN), PX_MAX);;) {
         r = px >= PX_RING2 ? c->ring : 1u;
         bold = (c->flags & BOLD) || (px >= PX_BOLD0 && px < PX_BOLD1);
         aw = c->w - 2u * (c->mx + r) - bold;
@@ -238,7 +238,12 @@ static uint8_t *render(const struct cls *c, const char *src) {
             h2 = min(b2.y1 - b2.y0, c->h);
             tot += r + 1u + h2;
         }
-        if ((max(w1, w2) <= aw && tot <= ah) || px <= PX_MIN) break;
+        uint32_t mw = max(w1, w2);
+        if ((mw <= aw && tot <= ah) || px <= PX_MIN) break;
+        uint32_t next = px - 1u;
+        if (mw > aw) next = min(next, (px * aw) / mw);
+        if (tot > ah) next = min(next, (px * ah) / tot);
+        px = max(next, PX_MIN);
     }
 
     uint8_t *t = alloc(c->w * c->h);

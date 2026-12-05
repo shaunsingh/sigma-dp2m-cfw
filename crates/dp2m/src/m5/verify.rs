@@ -30,9 +30,10 @@ pub(super) const SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const SCRATCH_SAK_STR: u32 = 0x8010_47F4;
 const SCRATCH_LUT1D_BUF: u32 = 0x8011_0000;
 const SCRATCH_TONER_BUF: u32 = 0x6A01_0000;
-const SCRATCH_SAK_CACHE_SRAM: u32 = 0x6A01_0200;
 const SCRATCH_SAK_VERTS_SRAM: u32 = 0x6A01_9D00;
-const SCRATCH_SAK_VERTS_LEN: usize = 17 * 9 * 9 * 8;
+const SCRATCH_SAK_VERTS_LEN: usize = 6888;
+const SCRATCH_SAK_CACHE_SRAM: u32 = 0x6A01_B800;
+const SCRATCH_SAK_CACHE_LEN: usize = 4096;
 const CPU_SRAM_T01_BASE: u32 = 0x0000_8F3C;
 const CPU_SRAM_T01_LEN: usize = 0x7B0;
 
@@ -88,9 +89,18 @@ pub(super) struct EngineCall {
     pub(super) sak_verts_sram: Vec<u8>,
 }
 
+pub(super) struct PostCall {
+    pub(super) va: u32,
+    pub(super) arg_r5: u32,
+    pub(super) ctx: [u32; 24],
+    pub(super) scratch: Vec<u8>,
+    pub(super) cpu_sram_t01: Vec<u8>,
+}
+
 pub(super) struct Shot {
     pub(super) out: Option<Ycc>,
     pub(super) call: Option<EngineCall>,
+    pub(super) post: Option<PostCall>,
     pub(super) steps: u64,
 }
 
@@ -197,7 +207,7 @@ fn run_driver_with_options(
         let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
         let toner_sram = em.work_sram[toner_off..toner_off + 512].to_vec();
         let sc_off = (SCRATCH_SAK_CACHE_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
-        let sak_cache_sram = em.work_sram[sc_off..sc_off + 512].to_vec();
+        let sak_cache_sram = em.work_sram[sc_off..sc_off + SCRATCH_SAK_CACHE_LEN].to_vec();
         let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
         let sak_verts_sram = em.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].to_vec();
         let result = if engine { em.run(VA_YCC_SUB, EMU_STEPS) } else { Ok(0) };
@@ -209,8 +219,19 @@ fn run_driver_with_options(
         }));
         ret
     });
+    let post = Rc::new(RefCell::new(None::<PostCall>));
     if !engine {
-        e.set_handler(VA_NEG_INV_SUB, |em| em.rp);
+        for post_va in [VA_NEG_INV_SUB, VA_STR_SEPIA_SCALE] {
+            let pc = post.clone();
+            e.set_handler(post_va, move |em| {
+                let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
+                let scratch = em.sdram[si].data.clone();
+                let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
+                let cpu_sram_t01 = em.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].to_vec();
+                *pc.borrow_mut() = Some(PostCall { va: post_va, arg_r5: em.r[5], ctx, scratch, cpu_sram_t01 });
+                em.rp
+            });
+        }
     }
     let steps = e.run(VA_SPATIAL_DRV, EMU_STEPS)?;
     if ldc_arg.get() != Some(3)
@@ -229,13 +250,33 @@ fn run_driver_with_options(
         return Err(format!("cm={} p1d={:#x}: SCRATCH_CROP_MODE={} != {}", cm, p1d, e.r32(SCRATCH_CROP_MODE), exp_crop));
     }
     let call = call.borrow_mut().take().transpose()?;
+    let post = post.borrow_mut().take();
     let out = if engine {
         Some(emu_out(&e, planes, img)?)
     } else {
         emu_check_guards(&e)?;
         None
     };
-    Ok(Shot { out, call, steps })
+    Ok(Shot { out, call, post, steps })
+}
+
+/// runs a captured full-frame post-pass (`VA_NEG_INV_SUB` or `VA_STR_SEPIA_SCALE`) on `img`
+pub(super) fn run_post(s2: &[u8], post: &PostCall, img: &Ycc) -> Result<(Ycc, u64, [u64; 3]), String> {
+    let (mut e, planes, si) = emu_job(s2, img);
+    e.sdram[si].data.copy_from_slice(&post.scratch);
+    let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
+    e.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].copy_from_slice(&post.cpu_sram_t01);
+    let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
+    for (i, v) in planes_and_dims.into_iter().chain(post.ctx[7..].iter().copied()).enumerate() {
+        e.w32(EMU_CTX + 4 * i as u32, v);
+    }
+    e.r[4] = EMU_CTX;
+    e.r[5] = post.arg_r5;
+    let steps = e.run(post.va, EMU_STEPS)?;
+    if e.r[15] != EMU_SP {
+        return Err(format!("post-pass {:#08x} stack imbalance", post.va));
+    }
+    Ok((emu_out(&e, planes, img)?, steps, e.mem))
 }
 
 /// runs the ycc engine on `img` with a captured driver ctx & scratch (planes, dims & strides rebound to `img`);
@@ -261,7 +302,7 @@ pub(super) fn run_engine_range(
     let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
     e.work_sram[toner_off..toner_off + 512].copy_from_slice(&call.toner_sram);
     let sc_off = (SCRATCH_SAK_CACHE_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
-    e.work_sram[sc_off..sc_off + 512].copy_from_slice(&call.sak_cache_sram);
+    e.work_sram[sc_off..sc_off + SCRATCH_SAK_CACHE_LEN].copy_from_slice(&call.sak_cache_sram);
     let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
     e.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].copy_from_slice(&call.sak_verts_sram);
     let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];

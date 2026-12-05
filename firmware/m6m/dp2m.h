@@ -183,11 +183,25 @@ static inline void hw_icache_inv_all(void) {
     __asm__ volatile("svc #15" ::: "lr", "memory");
 }
 
+/* ITCM SWI 11 (0x28C, image 0xA07FBEA8): invalidate 32-byte D-cache lines over r0..r0+r1 */
+static inline void hw_dcache_inv_range(const void *p, uint32_t n) {
+    register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
+    register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
+    if (n) __asm__ volatile("svc #11" : "+r"(a), "+r"(z) :: "lr", "memory");
+}
+
 /* ITCM SWI 12 (0x2B0, image 0xA07FBECC): clean 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
 static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
     register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
     register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
     if (n) __asm__ volatile("svc #12" : "+r"(a), "+r"(z) :: "lr", "memory");
+}
+
+/* ITCM SWI 13 (0x2D8, image 0xA07FBEF4): clean + invalidate 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
+static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
+    register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
+    register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
+    if (n) __asm__ volatile("svc #13" : "+r"(a), "+r"(z) :: "lr", "memory");
 }
 
 #define REG8(a)  (*(volatile uint8_t *)(a))
@@ -284,6 +298,7 @@ extern const uint32_t dp2m_string_count;
 extern const uint32_t dp2m_tv_min_q16[7];
 struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
 extern const struct menu_map dp2m_menus[];
+extern const uint32_t dp2m_menu_count;
 extern struct menu_row m_qs_slot_tmpl[];
 extern const uint32_t dp2m_qs_slot_gs[8][2];
 struct qs_copy_desc { uint16_t id; uint16_t off; };
@@ -306,8 +321,9 @@ struct dp2m_hook {
 };
 #define HK_CALL 1 /* retarget the BL/BLX at site; expect = original callee */
 #define HK_BL   2 /* write a BL at site over 4 stock bytes `expect` */
-#define HK_WORD 3 /* 32-bit value over `expect` */
-#define HK_HALF 4 /* 16-bit value over `expect` */
+#define HK_WORD     3 /* 32-bit value over `expect` */
+#define HK_HALF     4 /* 16-bit value over `expect` */
+#define HK_ARM_CALL 5 /* retarget ARM 32-bit BL at site; expect = original ARM callee */
 
 #define DP2M_CAT_(a, b) a##b
 #define DP2M_CAT(a, b) DP2M_CAT_(a, b)
@@ -317,6 +333,9 @@ struct dp2m_hook {
 #define HOOK_BL(site, fn, stock) DP2M_HOOK(HK_BL, site, fn, stock)
 #define HOOK_WORD(site, val, stock) DP2M_HOOK(HK_WORD, site, val, stock)
 #define HOOK_HALF(site, val, stock) DP2M_HOOK(HK_HALF, site, val, stock)
+#define HOOK_ARM_CALL(site, fn, old) DP2M_HOOK(HK_ARM_CALL, site, fn, old)
+
+void duotone_yuv420_arm(const uint8_t *y, uint8_t *cb, uint8_t *cr, const uint32_t *lut);
 
 /* live-view YCC plane pointers & frame count written by lv_ycap_hook (hooks.S) */
 struct lv_planes { uint32_t y, cb, cr, fcnt; };

@@ -871,7 +871,7 @@ uint32_t overlay_screen_open(void);").unwrap();
     writeln!(c, "}};").unwrap();
 
     let mut rows_total = 0;
-    let mut map = String::from("\nconst struct menu_map dp2m_menus[] = {\n");
+    let mut map_entries: Vec<(u32, String)> = Vec::new();
     for (id, section, rows) in &menus {
         let name = if *id == 0 {
             section
@@ -901,10 +901,15 @@ uint32_t overlay_screen_open(void);").unwrap();
         writeln!(c, "    {{ 0 }},\n}};").unwrap();
         rows_total += rows.len() + 1;
         if *id != 0 {
-            writeln!(map, "    {{ {id:#X}, 0, m_{name} }},").unwrap();
+            map_entries.push((*id, name));
         }
     }
-    map.push_str("    { 0, 0, 0 },\n};\n");
+    map_entries.sort_by_key(|(id, _)| *id);
+    let mut map = String::from("\nconst struct menu_map dp2m_menus[] = {\n");
+    for (id, name) in &map_entries {
+        writeln!(map, "    {{ {id:#X}, 0, m_{name} }},").unwrap();
+    }
+    writeln!(map, "    {{ 0, 0, 0 }},\n}};\nconst uint32_t dp2m_menu_count = {}u;", map_entries.len()).unwrap();
     c.push_str(&map);
     c.push('\n');
     c.push_str(&hooks);

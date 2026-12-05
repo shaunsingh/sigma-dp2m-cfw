@@ -28,8 +28,8 @@ pub(crate) const PKG_C78_LEN: usize = IPL_LEN + S3_LEN;
 pub(crate) const OSD_OFF: usize = (OSD - SDRAM_BASE) as usize;
 pub(crate) const ARGB_OFF: usize = (ARGB_FB - SDRAM_BASE) as usize;
 pub(crate) const LV_Y_VA: u32 = 0xA2A0_0000;
-pub(crate) const LV_CB_VA: u32 = 0xA2A5_0000;
-pub(crate) const LV_CR_VA: u32 = 0xA2A8_0000;
+pub(crate) const LV_CB_VA: u32 = LV_Y_VA + 0x4_B000;
+pub(crate) const LV_CR_VA: u32 = LV_CB_VA + 0x1_2C00;
 pub(crate) const LV_Y_OFF: usize = (LV_Y_VA - SDRAM_BASE) as usize;
 pub(crate) const LV_CB_OFF: usize = (LV_CB_VA - SDRAM_BASE) as usize;
 pub(crate) const LV_CR_OFF: usize = (LV_CR_VA - SDRAM_BASE) as usize;
@@ -614,9 +614,10 @@ impl Camera {
         }
         let grid = self.grid_mode();
         if grid == 13 {
-            // Advance by 2 frames so grid_widget_get's (fcnt >> 1) dirty key triggers redraw
-            self.step_lv_ycap();
-            self.step_lv_ycap();
+            // advance by 4 frames so grid_widget_get's (fcnt >> 2) dirty key triggers redraw
+            for _ in 0..4 {
+                self.step_lv_ycap();
+            }
             self.hw.borrow_mut().events.push_back((4, 3));
             self.drain_events();
             self.lcd_dirty = true;
@@ -790,6 +791,7 @@ impl Camera {
         }
         self.develop_lv_planes(exp);
         insns += self.step_lv_ycap();
+        insns += self.step_lv_duotone();
         insns
     }
 
@@ -822,65 +824,66 @@ impl Camera {
 
         let inv = &self.lv_inv_lut;
         let sdram = self.cpu.sdram_mut();
-        for y in 0..LV_H {
-            let row_px = y * LCD_W;
-            let y_row = LV_Y_OFF + y * LCD_W;
-            let c_row = y * (LCD_W / 2);
+        for by in (0..LV_H).step_by(2) {
+            let c_row = (by >> 1) * (LCD_W / 2);
             for pair in 0..(LCD_W / 2) {
-                let mut ys = [0i32; 2];
                 let mut rs = 0i32;
                 let mut gs = 0i32;
                 let mut bs = 0i32;
-                for (k, y_out) in ys.iter_mut().enumerate() {
-                    let px_idx = row_px + pair * 2 + k;
-                    let srgb = self.scene_srgb[px_idx];
-                    let mut r_in = ((inv[srgb[0] as usize] as i32) * exp.gain_q8 + 128) >> 8;
-                    let mut g_in = ((inv[srgb[1] as usize] as i32) * exp.gain_q8 + 128) >> 8;
-                    let mut b_in = ((inv[srgb[2] as usize] as i32) * exp.gain_q8 + 128) >> 8;
-                    if exp.noise_amp > 0 {
-                        let [nr, ng, nb] = sensor_noise_rgb(px_idx as u32, exp.noise_amp);
-                        r_in += nr >> 2;
-                        g_in += ng >> 2;
-                        b_in += nb >> 2;
-                    }
-                    r_in = r_in.clamp(0, 1023);
-                    g_in = g_in.clamp(0, 1023);
-                    b_in = b_in.clamp(0, 1023);
+                for dy in 0..2 {
+                    let y = by + dy;
+                    let row_px = y * LCD_W;
+                    let y_row = LV_Y_OFF + y * LCD_W;
+                    for k in 0..2 {
+                        let px_idx = row_px + pair * 2 + k;
+                        let srgb = self.scene_srgb[px_idx];
+                        let mut r_in = ((inv[srgb[0] as usize] as i32) * exp.gain_q8 + 128) >> 8;
+                        let mut g_in = ((inv[srgb[1] as usize] as i32) * exp.gain_q8 + 128) >> 8;
+                        let mut b_in = ((inv[srgb[2] as usize] as i32) * exp.gain_q8 + 128) >> 8;
+                        if exp.noise_amp > 0 {
+                            let [nr, ng, nb] = sensor_noise_rgb(px_idx as u32, exp.noise_amp);
+                            r_in += nr >> 2;
+                            g_in += ng >> 2;
+                            b_in += nb >> 2;
+                        }
+                        r_in = r_in.clamp(0, 1023);
+                        g_in = g_in.clamp(0, 1023);
+                        b_in = b_in.clamp(0, 1023);
 
-                    let mut r_m = ((mat[0] * r_in + mat[1] * g_in + mat[2] * b_in + 64) >> 7).clamp(0, 1023);
-                    let mut g_m = ((mat[3] * r_in + mat[4] * g_in + mat[5] * b_in + 64) >> 7).clamp(0, 1023);
-                    let mut b_m = ((mat[6] * r_in + mat[7] * g_in + mat[8] * b_in + 64) >> 7).clamp(0, 1023);
-                    if mcas_en {
-                        let m = &mcas[hue_sector_12(r_m, g_m, b_m)];
-                        let rm = ((m[0] * r_m + m[1] * g_m + m[2] * b_m + 512) >> 10).clamp(0, 1023);
-                        let gm = ((m[3] * r_m + m[4] * g_m + m[5] * b_m + 512) >> 10).clamp(0, 1023);
-                        let bm = ((m[6] * r_m + m[7] * g_m + m[8] * b_m + 512) >> 10).clamp(0, 1023);
-                        r_m = rm;
-                        g_m = gm;
-                        b_m = bm;
-                    }
+                        let mut r_m = ((mat[0] * r_in + mat[1] * g_in + mat[2] * b_in + 64) >> 7).clamp(0, 1023);
+                        let mut g_m = ((mat[3] * r_in + mat[4] * g_in + mat[5] * b_in + 64) >> 7).clamp(0, 1023);
+                        let mut b_m = ((mat[6] * r_in + mat[7] * g_in + mat[8] * b_in + 64) >> 7).clamp(0, 1023);
+                        if mcas_en {
+                            let m = &mcas[hue_sector_12(r_m, g_m, b_m)];
+                            let rm = ((m[0] * r_m + m[1] * g_m + m[2] * b_m + 512) >> 10).clamp(0, 1023);
+                            let gm = ((m[3] * r_m + m[4] * g_m + m[5] * b_m + 512) >> 10).clamp(0, 1023);
+                            let bm = ((m[6] * r_m + m[7] * g_m + m[8] * b_m + 512) >> 10).clamp(0, 1023);
+                            r_m = rm;
+                            g_m = gm;
+                            b_m = bm;
+                        }
 
-                    let mut r = gamma[r_m as usize] as i32;
-                    let mut g = gamma[g_m as usize] as i32;
-                    let mut b = gamma[b_m as usize] as i32;
-                    if contrast_q8 != 256 {
-                        r = apply_contrast_u8(r, contrast_q8);
-                        g = apply_contrast_u8(g, contrast_q8);
-                        b = apply_contrast_u8(b, contrast_q8);
+                        let mut r = gamma[r_m as usize] as i32;
+                        let mut g = gamma[g_m as usize] as i32;
+                        let mut b = gamma[b_m as usize] as i32;
+                        if contrast_q8 != 256 {
+                            r = apply_contrast_u8(r, contrast_q8);
+                            g = apply_contrast_u8(g, contrast_q8);
+                            b = apply_contrast_u8(b, contrast_q8);
+                        }
+                        let yv = (77 * r + 150 * g + 29 * b + 128) >> 8;
+                        sdram[y_row + pair * 2 + k] = yv.clamp(0, 255) as u8;
+                        rs += r;
+                        gs += g;
+                        bs += b;
                     }
-                    *y_out = (77 * r + 150 * g + 29 * b + 128) >> 8;
-                    rs += r;
-                    gs += g;
-                    bs += b;
                 }
-                sdram[y_row + pair * 2] = ys[0].clamp(0, 255) as u8;
-                sdram[y_row + pair * 2 + 1] = ys[1].clamp(0, 255) as u8;
                 let (cb, cr) = if mono_en {
                     (128 + mono_cb as i32, 128 + mono_cr as i32)
                 } else {
-                    let r_avg = (rs + 1) >> 1;
-                    let g_avg = (gs + 1) >> 1;
-                    let b_avg = (bs + 1) >> 1;
+                    let r_avg = (rs + 2) >> 2;
+                    let g_avg = (gs + 2) >> 2;
+                    let b_avg = (bs + 2) >> 2;
                     let mut cb_d = (-43 * r_avg - 85 * g_avg + 128 * b_avg + 128) >> 8;
                     let mut cr_d = (128 * r_avg - 107 * g_avg - 21 * b_avg + 128) >> 8;
                     if chroma_q8 != 256 {
@@ -893,6 +896,10 @@ impl Camera {
                 sdram[LV_CR_OFF + c_row + pair] = cr.clamp(0, 255) as u8;
             }
         }
+        // rows 424..426 match real 640x426 active LV buffer before stock_qv_black zeroes 426..480
+        sdram[LV_Y_OFF + LV_H * LCD_W..LV_Y_OFF + 426 * LCD_W].fill(0);
+        sdram[LV_CB_OFF + (LV_H / 2) * (LCD_W / 2)..LV_CB_OFF + 213 * (LCD_W / 2)].fill(128);
+        sdram[LV_CR_OFF + (LV_H / 2) * (LCD_W / 2)..LV_CR_OFF + 213 * (LCD_W / 2)].fill(128);
         if sharp != 5 {
             apply_luma_sharpness(&mut sdram[LV_Y_OFF..LV_Y_OFF + LCD_W * LV_H], LCD_W, LV_H, sharp - 5, &mut self.luma_src);
         }
@@ -907,6 +914,22 @@ impl Camera {
         let s = self.model.stock();
         self.cpu.branch_exchange(s.lv_ycap | 1);
         self.cpu.run(s.lv_ycap_end, 10_000).unwrap_or(0)
+    }
+
+    fn step_lv_duotone(&mut self) -> u64 {
+        let s = self.model.stock();
+        let site = s.lv_duotone_sites[0];
+        let hi = self.cpu.r16_be(site) as u32;
+        let lo = self.cpu.r16_be(site + 2) as u32;
+        if (hi & 0xF800) != 0xF000 || (lo & 0xF800) != 0xF800 {
+            return 0;
+        }
+        let off = (((hi & 0x7FF) << 12 | (lo & 0x7FF) << 1) as i32) << 9 >> 9;
+        let target = site.wrapping_add(4).wrapping_add(off as u32);
+        self.cpu.w32(SCRATCH_VA, LV_Y_VA + 0x4_2900);
+        self.cpu.w32(SCRATCH_VA + 4, LV_CB_VA + 0x1_0A40);
+        self.cpu.w32(SCRATCH_VA + 8, LV_CR_VA + 0x1_0A40);
+        self.cpu.call(target | 1, &[SCRATCH_VA, 640, 54], &[], CALL_SP, 2_000_000).map_or(0, |(_, n)| n)
     }
 
     /// Runs selected M6M and M5 capture routines and presents the simulated frame in playback.
@@ -1117,7 +1140,7 @@ impl Camera {
                 None
             };
             let video_rows = if show_lv_video && y < LV_H {
-                let c_row = y * (LCD_W / 2);
+                let c_row = (y >> 1) * (LCD_W / 2);
                 Some((
                     &sdram[LV_Y_OFF + row_px..LV_Y_OFF + row_px + LCD_W],
                     &sdram[LV_CB_OFF + c_row..LV_CB_OFF + c_row + LCD_W / 2],

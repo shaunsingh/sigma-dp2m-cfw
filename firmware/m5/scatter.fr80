@@ -3,7 +3,7 @@
 .include "m5_addrs.inc"
 .equ SCRATCH_HALO_1D_R0, SCRATCH_BLUR_LINE
 .equ SCRATCH_HALO_1D_R1, SCRATCH_BLUR_LINE + 164
-.equ SCRATCH_C41_TAB,    SCRATCH_BLUR_LINE + 328
+.equ SCRATCH_C41_TAB,    SCRATCH_C41_WORK
 
 .equ SCRATCH_HALO_1D, SCRATCH_BLUR_LINE
 
@@ -555,9 +555,17 @@ sf_gy0:
     mov     r0, r3 ; add #1, r3
     cmp     r2, r3 ; ble sf_gy1 ; mov r2, r3
 sf_gy1:
+    ld      @(r14, #-64), r1
+    cmp     r1, r0 ; beq sf_hrc_hit
+    st      r0, @(r14, #-64)
     ld      @(r14, #-32), r1
-    muluh   r1, r0 ; ldi:20 #SCRATCH_HALO_1D, r9 ; mov MDL, r4
-    muluh   r1, r3 ; ldi:32 #SCRATCH_HALO_GRID, r0 ; mov MDL, r5
+    muluh   r1, r0 ; mov MDL, r4
+    muluh   r1, r3 ; mov MDL, r5
+    ldi:32  #SCRATCH_HALO_GRID, r0 ; ldi:32 #SCRATCH_SF_ROW_CACHE, r2
+    call.far sf_cache_2rows
+sf_hrc_hit:
+    ldi:8   #0, r4 ; ldi:8 #80, r5
+    ldi:32  #SCRATCH_SF_ROW_CACHE, r0 ; ldi:20 #SCRATCH_HALO_1D, r9
     call.far sf_vblend_q4
     ldi:8   #32, r2 ; cmp r2, r1 ; blt.far sf_row_next
 
@@ -1153,11 +1161,11 @@ sfq_s:
     ldi:8   #4, r13 ; ld @(r13, r12), r1 ; or r1, r0
     ldi:8   #8, r13 ; ld @(r13, r12), r1 ; or r1, r0
     ldi:8   #3, r1 ; and r1, r0 ; bne.far gf_fail
-    // r5 != 0 (fx=6): fused single-pass 8x2 halation+grain when ctx[88]==0 & gw>=2 & gh>=2, else 2-pass HDF+grain
+    // r5 != 0 (fx=6): single-pass 8x2 halation+grain (ctx[88]==0) or single-pass 8x1 HDF+grain (ctx[88]!=0)
     cmp     #0, r5 ; beq gf_no_scat
-    ldi:8   #88, r13 ; ld @(r13, r12), r0 ; cmp #0, r0 ; bne gf_2pass_hdf
     ldi:8   #64, r13 ; ld @(r13, r12), r0 ; cmp #2, r0 ; blt gf_2pass_hdf
     ldi:8   #68, r13 ; ld @(r13, r12), r0 ; cmp #2, r0 ; blt gf_2pass_hdf
+    ldi:8   #88, r13 ; ld @(r13, r12), r0 ; cmp #0, r0 ; bne.far fg_hdf_grain
     jmp.far fg_halo_grain
 gf_2pass_hdf:
     ldi:32  #VA_SCATTER_FAST, r12 ; call @r12
@@ -1224,17 +1232,8 @@ gf_no_scat:
 // apply 32-bit SWAR chroma word in r0 (bytes in [24..40], centered at 32) to @ptr_reg
 .macro gf_c_word ptr_reg, slow_lbl, done_lbl
     ld      @\ptr_reg, r5
-    ld      @(r14, #-44), r13
-    mov     r5, r1 ; sub r4, r1
-    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
-    and     r13, r5 ; bne \slow_lbl
-    add     r0, r1
-    bra:d   \done_lbl
+    call    gf_c_inreg
     st      r1, @\ptr_reg
-\slow_lbl:
-    call    gf_y_clamp_reg
-    st      r1, @\ptr_reg
-\done_lbl:
 .endm
 
 gf_row_lp:
@@ -1276,7 +1275,7 @@ gf_tile_lp:
     ld      @(r14, #-24), r1 ; cmp #0, r1 ; beq.far gf_skip_c
     add     #2, r11 ; lsr #2, r11
     cmp     #2, r11 ; blt.far gf_skip_c
-    ldi:20  #SCRATCH_C41_TAB, r12
+    ldi:32  #SCRATCH_C41_TAB, r12
     mov     r11, r13 ; lsl #3, r13
     ld      @(r13, r12), r7        // r7 = r_word (preserved by gf_c_word)
     add     #4, r13
@@ -1331,67 +1330,6 @@ gf_exit:
     ret:d
     ld      @r15+, r8
 
-// placed mid-section so every caller uses strict 2-byte call/bne without .far r12 clobber
-// in-register triangular grain: in r5=Y_word, r2=PRNG, r3=g_bias, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF, r11=scale
-// out: r1=clamped Y_word, r2=updated PRNG; preserves r3,r4,r6,r7,r8..r12
-gf_grain_4px_reg:
-    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
-    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
-    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
-    mov     r2, r0 ; and r6, r0
-    mov     r2, r1 ; lsr #4, r1 ; and r6, r1
-    add     r1, r0
-    mov     r0, r1 ; and r7, r1
-    sub     r1, r0 ; lsr #8, r0
-    mul     r11, r1 ; mov MDL, r1 ; add r3, r1 ; lsr #5, r1 ; and r7, r1
-    mul     r11, r0 ; mov MDL, r0 ; add r3, r0 ; lsr #5, r0 ; and r7, r0 ; lsl #8, r0
-    or      r1, r0
-gf_c_inreg:
-    mov     r5, r1 ; sub r4, r1
-    ld      @(r14, #-44), r13
-    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
-    and     r13, r5 ; bne gf_y_clamp_reg
-    ret:d
-    add     r0, r1
-
-// pure-register 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020)
-gf_y_clamp_reg:
-    mov     r1, r5 ; add r4, r5
-    st      r12, @-r15
-    st      r3, @-r15
-    ldi:8   #32, r3
-    ldi:8   #255, r12
-    mov     r5, r13 ; lsr2 #24, r13 ; mov r0, r1 ; lsr2 #24, r1 ; add r13, r1 ; sub r3, r1
-    cmp     #0, r1 ; bge gfc_l3h ; ldi:8 #0, r1
-gfc_l3h:
-    cmp     r12, r1 ; ble gfc_l3d ; mov r12, r1
-gfc_l3d:
-    lsl     #8, r1 ; mov r1, r13
-    mov     r5, r1 ; lsr2 #16, r1 ; extub r1 ; mov r0, r12 ; lsr2 #16, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
-    ldi:8   #255, r12
-    cmp     #0, r1 ; bge gfc_l2h ; ldi:8 #0, r1
-gfc_l2h:
-    cmp     r12, r1 ; ble gfc_l2d ; mov r12, r1
-gfc_l2d:
-    or      r1, r13 ; lsl #8, r13
-    mov     r5, r1 ; lsr #8, r1 ; extub r1 ; mov r0, r12 ; lsr #8, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
-    ldi:8   #255, r12
-    cmp     #0, r1 ; bge gfc_l1h ; ldi:8 #0, r1
-gfc_l1h:
-    cmp     r12, r1 ; ble gfc_l1d ; mov r12, r1
-gfc_l1d:
-    or      r1, r13 ; lsl #8, r13
-    mov     r5, r1 ; extub r1 ; mov r0, r12 ; extub r12 ; add r12, r1 ; sub r3, r1
-    ldi:8   #255, r12
-    cmp     #0, r1 ; bge gfc_l0h ; ldi:8 #0, r1
-gfc_l0h:
-    cmp     r12, r1 ; ble gfc_l0d ; mov r12, r1
-gfc_l0d:
-    or      r13, r1
-    ld      @r15+, r3
-    ld      @r15+, r12
-    ret
-
 // fused single-pass 8x2 fx=6 (Q6 halation + 0-DC grain + 1-mul SWAR C-41)
 fg_halo_grain:
     ldi:20  #SCRATCH_FAST_FRAME, r14
@@ -1427,6 +1365,7 @@ fg_halo_grain:
     ld      @(r14, #-20), r0 ; lsl #1, r0 ; st r0, @(r14, #-144) // 2*c_str
     call    gf_init_seed
     st      r2, @(r14, #-68)       // PRNG state
+    ldi:8   #0xFF, r0 ; extsb r0 ; st r0, @(r14, #-116)
     ldi:8   #0, r0 ; st r0, @(r14, #-52) // y = 0
 
 fgh_row_lp:
@@ -1528,7 +1467,7 @@ fgh_y_done:
 fgh_sc_set:
     st      r11, @(r14, #-132)
     cmp     #0, r11 ; beq fgh_c_nosc
-    ldi:20  #SCRATCH_C41_TAB, r12
+    ldi:32  #SCRATCH_C41_TAB, r12
     mov     r11, r13 ; lsl #3, r13
     ld      @(r13, r12), r0 ; st r0, @(r14, #-96)  // r_word
     add     #4, r13
@@ -1584,7 +1523,7 @@ fgh_no_halo:
     // optional C-41 chroma on all 4 words
     ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fgh_nh_end
     add     #2, r11 ; lsr #2, r11 ; cmp #2, r11 ; blt fgh_nh_end
-    ldi:20  #SCRATCH_C41_TAB, r12
+    ldi:32  #SCRATCH_C41_TAB, r12
     mov     r11, r13 ; lsl #3, r13
     ld      @(r13, r12), r0 ; st r0, @(r14, #-96)
     add     #4, r13
@@ -1612,8 +1551,44 @@ fgh_done:
 // helpers shared by grain_fast & fg_halo_grain
 
 // precompute SCRATCH_C41_TAB[0..16] (SCRATCH_GRAIN_SCALE pre-scaled once in spatial)
+// placed mid-section so every caller in grain_fast, fg_halo_grain, and fg_hdf_grain uses 2-byte short call
+// in-register triangular grain: in r5=Y_word, r2=PRNG, r3=g_bias, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF, r11=scale
+// out: r1=clamped Y_word, r2=updated PRNG; preserves r3,r4,r6,r7,r8..r12
+gf_grain_4px_reg:
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    mov     r2, r0 ; and r6, r0
+    mov     r2, r1 ; lsr #4, r1 ; and r6, r1
+    add     r1, r0
+    mov     r0, r1 ; and r7, r1
+    sub     r1, r0 ; lsr #8, r0
+    mul     r11, r1 ; mov MDL, r1 ; add r3, r1 ; lsr #5, r1 ; and r7, r1
+    mul     r11, r0 ; mov MDL, r0 ; add r3, r0 ; lsr #5, r0 ; and r7, r0 ; lsl #8, r0
+    or      r1, r0
+gf_c_inreg:
+    mov     r5, r1 ; sub r4, r1
+    ld      @(r14, #-44), r13
+    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
+    and     r13, r5 ; bne gf_y_clamp_reg
+    ret:d
+    add     r0, r1
+
+// 1-cycle SRAM LUT 4-byte clamp: r1 = sat_u8(r5 + r0 - 0x20202020); preserves r2..r4,r6..r12
+gf_y_clamp_reg:
+    mov     r1, r5 ; add r4, r5
+    st      r12, @-r15 ; st r7, @-r15
+    ldi:20  #SCRATCH_CLAMP_CENTER - 32, r12 ; ldi:8 #4, r7
+gfyc_lp:
+    mov     r5, r13 ; lsr2 #24, r13 ; mov r0, r1 ; lsr2 #24, r1 ; add r1, r13
+    ldub    @(r13, r12), r1 ; lsl #8, r5 ; or r1, r5 ; lsl #8, r0
+    add2    #-1, r7 ; cmp #0, r7 ; bgt gfyc_lp
+    mov     r5, r1
+    ld      @r15+, r7 ; ld @r15+, r12
+    ret
+
 gf_pre_tables:
-    ldi:20  #SCRATCH_C41_TAB, r5
+    ldi:32  #SCRATCH_C41_TAB, r5
     ldi:32  #0x01010101, r4
     ldi:8   #0, r2
 gfpt_c:
@@ -1627,7 +1602,7 @@ gfpt_c:
     add     #1, r2 ; ldi:8 #17, r0 ; cmp r0, r2 ; blt gfpt_c
     ret
 
-// build 1D Q4 halo row at r9 from row index r0 -> r1 = OR of all entries
+// build 1D Q4 halo row at r9 from row index r0 -> r1 = OR of all entries (Work-SRAM cached)
 gf_build_halo_row:
     st      RP, @-r15
     ld      @(r14, #-40), r1 ; mul r1, r0 ; mov MDL, r0
@@ -1639,10 +1614,17 @@ gfbh0:
     mov     r0, r3 ; add #1, r3
     cmp     r2, r3 ; ble gfbh1 ; mov r2, r3
 gfbh1:
+    ld      @(r14, #-116), r1
+    cmp     r1, r0 ; beq gfbh_hit
+    st      r0, @(r14, #-116)
     ld      @(r14, #-28), r1
     muluh   r1, r0 ; mov MDL, r4
     muluh   r1, r3 ; mov MDL, r5
     ld      @(r14, #-4), r12 ; ldi:8 #76, r13 ; ld @(r13, r12), r0
+    ldi:32  #SCRATCH_SF_ROW_CACHE, r2 ; call.far gf_cache_2rows
+gfbh_hit:
+    ldi:8   #0, r4 ; ldi:8 #80, r5
+    ldi:32  #SCRATCH_SF_ROW_CACHE, r0
     call    gf_vblend_q4
     ld      @r15+, RP
     ret
@@ -1656,47 +1638,23 @@ gf_xorshift_step:
     ret:d
     st      r2, @(r14, #-68)
 
-// pure C-41 8x2 (4 Cb/Cr words, leaf on hot path)
+// pure C-41 8x2 (4 Cb/Cr words)
 gf_c41_8x2_only:
+    st      RP, @-r15
     ld      @(r14, #-108), r6 ; ld @(r14, #-112), r4
     ld      @(r14, #-96), r7 ; ld @(r14, #-100), r3
-    ld      @(r14, #-68), r2
-    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
-    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
-    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    call    gf_xorshift_step
     mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
-    ld      @r9, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc0s
-    add     r0, r1 ; st r1, @r9 ; bra fgc0d
-fgc0s:
-    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r9
-fgc0d:
+    ld      @r9, r5 ; call gf_c_inreg ; st r1, @r9
     mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
-    ld      @(r14, #-20), r12 ; add r9, r12
-    ld      @r12, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc1s
-    add     r0, r1 ; st r1, @r12 ; bra fgc1d
-fgc1s:
-    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r12
-fgc1d:
-    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
-    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
-    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
-    st      r2, @(r14, #-68)
+    ld      @(r14, #-20), r12 ; add r9, r12 ; ld @r12, r5 ; call gf_c_inreg ; st r1, @r12
+    call    gf_xorshift_step
     mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
-    ld      @r10, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc2s
-    add     r0, r1 ; st r1, @r10 ; bra fgc2d
-fgc2s:
-    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r10
-fgc2d:
+    ld      @r10, r5 ; call gf_c_inreg ; st r1, @r10
     mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
-    ld      @(r14, #-20), r12 ; add r10, r12
-    ld      @r12, r5 ; ld @(r14, #-44), r13 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne fgc3s
-    add     r0, r1
-    ret:d
-    st      r1, @r12
-fgc3s:
-    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP
-    ret:d
-    st      r1, @r12
+    ld      @(r14, #-20), r12 ; add r10, r12 ; ld @r12, r5 ; call gf_c_inreg ; st r1, @r12
+    ld      @r15+, RP
+    ret
 
 // fused single-load/store Cb word (leaf on hot path): r12=ptr, r0=h_sum4, r7=shift(0 or 4)
 gf_fused_cb_word:
@@ -1754,26 +1712,7 @@ gf_fused_cr_word:
     mov     r5, r2 ; and r1, r2 ; or r1, r5
     mov     r2, r1 ; lsr #7, r1 ; sub r1, r2 ; or r2, r5
 gfcr_c41:
-    cmp     #0, r11 ; beq gfcr_st
-    ld      @(r14, #-68), r2 ; ld @(r14, #-108), r6 ; ld @(r14, #-96), r1 ; ld @(r14, #-100), r3
-    cmp     #0, r7 ; beq gfcr_lo ; lsr #4, r2
-gfcr_lo:
-    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r1, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
-    ld      @(r14, #-112), r4
-    mov     r5, r1 ; sub r4, r1
-    ld      @(r14, #-44), r13
-    mov     r1, r5 ; lsl #1, r5 ; and r1, r5
-    and     r13, r5 ; bne gfcr_cl
-    add     r0, r1
-    ret:d
-    st      r1, @r12
-gfcr_cl:
-    st      RP, @-r15 ; call gf_y_clamp_reg ; ld @r15+, RP
-    ret:d
-    st      r1, @r12
-gfcr_st:
-    ret:d
-    st      r5, @r12
+    bra     gfcb_c41
 // 4-point frame-hashed xorshift32 seed -> r2 (reads @(r14,#-8/-12/-16), r8=Y)
 gf_init_seed:
     ld      @(r14, #-8), r4 ; lsr #1, r4
@@ -1857,8 +1796,10 @@ gfvq_lp:
     mov     r7, r13
     ldub    @(r13, r3), r2
     ldub    @(r13, r0), r12
-    sub     r2, r12 ; mulh r6, r12 ; lsl #4, r2 ; mov MDL, r12 ; add #8, r12 ; asr #4, r12
-    add     r12, r2
+    sub     r2, r12 ; beq:d gfvq_eq
+    lsl     #4, r2
+    mulh    r6, r12 ; mov MDL, r12 ; add #8, r12 ; asr #4, r12 ; add r12, r2
+gfvq_eq:
     lsl     #1, r13 ; sth r2, @(r13, r9)
     cmp     #0, r7 ; bgt:d gfvq_lp
     or      r2, r1
@@ -1876,3 +1817,397 @@ gfq_s:
     lsr     #1, r3 ; cmp #0, r3 ; bgt:d gfq_lp
     lsr     #1, r1
     ret
+
+// fused single-pass 8x1 GR HDF + 0-DC SWAR grain (reuses gf_* helpers + SCRATCH_C41_WORK): 2.0 SDRAM/pair
+// frame @(r14): -4 &ctx, -8 W, -12 H, -16 y_str, -20 c_str, -24 color_dye, -28 gw, -32 gh,
+//   -36 step8, -40 y_step, -44 0x80808080, -48 0x00FF00FF, -52 y, -56 fy, -60 Y_end, -64 ha,
+//   -68 prng, -72 row_non_neut, -76 row_has, -80 hdf_cb_grid, -84 va_cbcr, -88 vc_cbcr,
+//   -92 Y0/ih_save, -96 Y1/pcr_save, -100 s_c, -104 0x00100010, -108 0x0F0F0F0F, -112 0x20202020,
+//   -116 gy0_cached, -120 0x01FF01FF, -124 0x01000100, -128 0x00800080, -132 0x00010001, -136 x_acc, -140 ih
+fg_hdf_grain:
+    ldi:20  #SCRATCH_FAST_FRAME, r14
+    mov     r8, r12
+    st      r12, @(r14, #-4)
+    ldi:8   #12, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-8)
+    ldi:8   #16, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-12)
+    ldi:8   #20, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-16)
+    ldi:8   #24, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-20)
+    ldi:8   #52, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-24)
+    ldi:8   #64, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-28)
+    ldi:8   #68, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-32)
+    ldi:8   #88, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-80)
+
+    // step8 = 4 * ((gw - 1) << 13) / (W / 2), y_step = ((gh - 1) << 13) / H
+    ld      @(r14, #-28), r0 ; add2 #-1, r0 ; ld @(r14, #-8), r1 ; lsr #1, r1
+    call    gf_q13_div ; lsl #2, r2 ; st r2, @(r14, #-36)
+    ld      @(r14, #-32), r0 ; add2 #-1, r0 ; ld @(r14, #-12), r1
+    call    gf_q13_div ; st r2, @(r14, #-40)
+
+    call.far gf_pre_tables
+    ldi:32  #0x80808080, r0 ; st r0, @(r14, #-44)
+    ldi:32  #0x00FF00FF, r0 ; st r0, @(r14, #-48)
+    ldi:32  #0x00100010, r0 ; st r0, @(r14, #-104)
+    ldi:32  #0x0F0F0F0F, r0 ; st r0, @(r14, #-108)
+    ldi:32  #0x20202020, r0 ; st r0, @(r14, #-112)
+    ldi:32  #0x01FF01FF, r0 ; st r0, @(r14, #-120)
+    ldi:32  #0x01000100, r0 ; st r0, @(r14, #-124)
+    ldi:32  #0x00800080, r0 ; st r0, @(r14, #-128)
+    ldi:32  #0x00010001, r0 ; st r0, @(r14, #-132)
+    ldi:8   #0xFF, r0 ; extsb r0 ; st r0, @(r14, #-116)
+
+    ld      @(r14, #-4), r12 ; ld @r12, r8
+    call.far gf_init_seed
+    st      r2, @(r14, #-68)
+    ldi:8   #0, r0 ; st r0, @(r14, #-52)
+
+fhg_row_lp:
+    ld      @(r14, #-52), r0 ; ld @(r14, #-12), r1
+    cmp     r1, r0 ; bge.far fgh_done
+
+    ld      @(r14, #-40), r2 ; mul r2, r0 ; ld @(r14, #-32), r2 ; mov MDL, r0
+    mov     r0, r3 ; lsr #5, r3 ; extub r3 ; st r3, @(r14, #-56)
+    lsr     #13, r0 ; add2 #-1, r2
+    cmp     r2, r0 ; ble fhg_gy0 ; mov r2, r0
+fhg_gy0:
+    mov     r0, r3 ; add #1, r3
+    cmp     r2, r3 ; ble fhg_gy1 ; mov r2, r3
+fhg_gy1:
+    ld      @(r14, #-116), r1
+    cmp     r1, r0 ; beq fhg_chit
+    st      r0, @(r14, #-116)
+    ld      @(r14, #-28), r1
+    muluh   r1, r0 ; mov MDL, r4
+    muluh   r1, r3 ; mov MDL, r5
+    ldi:32  #SCRATCH_HALO_GRID, r0 ; ldi:32 #SCRATCH_SF_ROW_CACHE, r2 ; call gf_cache_2rows
+    ld      @(r14, #-80), r0 ; ldi:32 #SCRATCH_SF_ROW_CACHE + 160, r2 ; call gf_cache_2rows
+    ld      @(r14, #-4), r12 ; ldi:8 #92, r13 ; ld @(r13, r12), r0
+    ldi:32  #SCRATCH_SF_ROW_CACHE + 320, r2 ; call gf_cache_2rows
+fhg_chit:
+    ldi:8   #0, r4 ; ldi:8 #80, r5
+    ldi:32  #SCRATCH_SF_ROW_CACHE, r0 ; ldi:20 #SCRATCH_HALO_1D, r9
+    call    gf_vblend_q4
+    st      r1, @(r14, #-76)
+
+    // blend Cb/Cr row before computing r8/r9/r10 (gf_vblend_cbcr_q1 uses r8,r9)
+    ld      @(r14, #-76), r0 ; ldi:8 #8, r2 ; cmp r2, r0 ; blt fhg_ptrs
+    call    gf_vblend_cbcr_q1
+    st      r1, @(r14, #-72)
+fhg_ptrs:
+    ld      @(r14, #-52), r1
+    ld      @(r14, #-16), r0 ; ld @(r14, #-4), r12
+    mul     r1, r0 ; ld @r12, r2 ; mov MDL, r8 ; add r2, r8
+    ld      @(r14, #-8), r0 ; ld @(r14, #-20), r2
+    add     r8, r0 ; st r0, @(r14, #-60)
+    mul     r1, r2 ; ldi:8 #4, r13 ; mov MDL, r9 ; mov r9, r10
+    ld      @(r13, r12), r0 ; ldi:8 #8, r13 ; add r0, r9
+    ld      @(r13, r12), r0 ; add r0, r10
+
+    ld      @(r14, #-76), r0 ; ldi:8 #8, r2 ; cmp r2, r0 ; blt.far fhg_dark_row
+    ldi:20  #SCRATCH_HALO_1D, r12 ; lduh @r12, r0 ; st r0, @(r14, #-64)
+    ldi:20  #SCRATCH_SF_CBCR_1D, r12 ; ld @r12, r0 ; st r0, @(r14, #-84)
+    ldi:8   #0, r11
+
+fhg_lp:
+    ld      @(r14, #-36), r0 ; add r0, r11
+    mov     r11, r4 ; lsr #13, r4 ; lsl #1, r4
+    mov     r11, r5 ; lsr #5, r5 ; extub r5
+    ldi:20  #SCRATCH_HALO_1D, r12
+    mov     r4, r13 ; lduh @(r13, r12), r0 ; add #2, r13 ; lduh @(r13, r12), r1
+    cmp     r0, r1 ; beq fhg_yeq
+    sub     r0, r1 ; mulh r5, r1 ; mov MDL, r1 ; asr #8, r1 ; add r0, r1
+fhg_yeq:
+    ld      @(r14, #-64), r2
+    st      r1, @(r14, #-64)
+    mov     r2, r0 ; or r1, r0
+    ldi:8   #8, r12 ; cmp r12, r0 ; blt.far fhg_zblk
+
+    ld      @(r14, #-72), r12 ; cmp #0, r12 ; beq fhg_ygo
+    mov     r1, r3 ; call gf_interp_vc ; st r1, @(r14, #-88) ; mov r3, r1
+fhg_ygo:
+    st      r11, @(r14, #-136)
+    // in-register 8px Q7 HDF: 2 calls to gf_hdf_4px_inreg (0 SDRAM stores yet)
+    sub     r2, r1 ; lsl #3, r2    // r1=dh (Q7), r2=ha<<3 (Q7)
+    ld      @r8, r0 ; call gf_hdf_4px_inreg ; st r0, @(r14, #-92) ; lsl2 #16, r3 ; st r3, @(r14, #-140)
+    ldi:8   #4, r13 ; ld @(r13, r8), r0 ; call gf_hdf_4px_inreg ; st r0, @(r14, #-96)
+    ld      @(r14, #-140), r6 ; or r3, r6 ; st r6, @(r14, #-140)
+
+    // apply 0-DC grain to Y0 (@-92) & Y1 (@-96), store ONCE to @r8 & @(4,r8), compute s_c in r11
+    ld      @(r14, #-92), r5
+    ldi:20  #SCRATCH_GRAIN_SCALE, r12 ; mov r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r11
+    cmp     #0, r11 ; beq fhg_ynog
+    ldi:8   #15, r0 ; muluh r11, r0 ; mov MDL, r0
+    ldi:20  #1040, r3 ; sub r0, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
+    ld      @(r14, #-68), r2
+    ld      @(r14, #-112), r4 ; ld @(r14, #-108), r6 ; ld @(r14, #-48), r7
+    call    gf_grain_4px_reg ; st r1, @r8
+    ld      @(r14, #-96), r5
+    call    gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r8)
+    st      r2, @(r14, #-68)
+    ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fhg_zsc
+    add     #2, r11 ; lsr #2, r11 ; cmp #2, r11 ; bge fhg_scok
+fhg_zsc:
+    ldi:8   #0, r11
+    bra     fhg_scok
+fhg_ynog:
+    st      r5, @r8
+    ld      @(r14, #-96), r0 ; ldi:8 #4, r13 ; st r0, @(r13, r8)
+    ldi:8   #0, r11
+fhg_scok:
+    ld      @(r14, #-72), r0 ; cmp #0, r0 ; beq fhg_cneut
+    ld      @(r14, #-140), r6 ; cmp #0, r6 ; beq fhg_cneut
+    ld      @(r14, #-84), r0
+    ld      @(r14, #-88), r1 ; st r1, @(r14, #-84)
+    ld      @(r14, #-128), r7
+    cmp     r0, r1 ; beq fhg_cconst
+    ld      @(r14, #-132), r3 ; ld @(r14, #-120), r12
+    mov     r0, r2 ; add r1, r2 ; add r3, r2 ; lsr #1, r2 ; and r12, r2
+    add     r2, r1 ; add r3, r1 ; lsr #1, r1 ; and r12, r1
+    mov     r0, r3 ; add r2, r0 ; lsr #1, r0 ; and r12, r0
+    bra     fhg_cmuls
+fhg_cconst:
+    ld      @(r14, #-124), r4 ; cmp r4, r0 ; beq fhg_cneut
+    mov     r0, r3 ; mov r0, r2
+fhg_cmuls:
+    st      r11, @(r14, #-100)
+    mov     r6, r13 ; lsr2 #24, r13 ; sfac_mul_p0 r13, r3
+    mov     r6, r3 ; lsr2 #16, r3 ; extub r3 ; sfac_mul_p r3, r0
+    mov     r6, r0 ; lsr #8, r0 ; extub r0 ; sfac_mul_p r0, r2
+    mov     r6, r0 ; extub r0 ; sfac_mul_p r0, r1
+    st      r5, @(r14, #-96)
+    ld      @(r14, #-44), r0
+    mov     r9, r12 ; call gf_hdf_plane_inreg ; st r5, @(r14, #-92)
+    ld      @(r14, #-96), r4 ; ld @(r14, #-44), r0 ; mov r10, r12 ; call gf_hdf_plane_inreg
+    ld      @(r14, #-100), r11 ; cmp #0, r11 ; beq fhg_cst_both
+    call    gf_c41_inreg
+    bra     fhg_next
+fhg_cst_both:
+    ld      @(r14, #-92), r0 ; st r0, @r9 ; st r5, @r10
+    bra     fhg_next
+fhg_cneut:
+    cmp     #0, r11 ; beq fhg_next
+    call    gf_c41_8x1_pair
+fhg_next:
+    ld      @(r14, #-136), r11
+    ld      @(r14, #-60), r0
+    add     #8, r8 ; add #4, r9 ; add #4, r10
+    cmp     r0, r8 ; blo.far fhg_lp
+
+fhg_row_next:
+    ld      @(r14, #-52), r0 ; add #1, r0 ; st r0, @(r14, #-52)
+    jmp.far fhg_row_lp
+
+fhg_zblk:
+    ld      @(r14, #-72), r0 ; cmp #0, r0 ; beq fhg_zg
+    call    gf_interp_vc ; st r1, @(r14, #-84)
+fhg_zg:
+    st      r11, @(r14, #-136)
+    ld      @r8, r5
+    ldi:20  #SCRATCH_GRAIN_SCALE, r12 ; mov r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r11
+    cmp     #0, r11 ; beq fhg_next
+    ldi:8   #15, r0 ; muluh r11, r0 ; mov MDL, r0
+    ldi:20  #1040, r3 ; sub r0, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
+    ld      @(r14, #-68), r2
+    ld      @(r14, #-112), r4 ; ld @(r14, #-108), r6 ; ld @(r14, #-48), r7
+    call    gf_grain_4px_reg ; st r1, @r8
+    ldi:8   #4, r13 ; ld @(r13, r8), r5
+    call    gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r8)
+    st      r2, @(r14, #-68)
+    ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fhg_next
+    add     #2, r11 ; lsr #2, r11 ; cmp #2, r11 ; blt fhg_next
+    call    gf_c41_8x1_pair
+    bra     fhg_next
+
+// dark-row fast path: keeps r2=PRNG, r4=0x20202020, r6=0x0F0F0F0F, r7=0x00FF00FF live across row
+fhg_dark_row:
+    ld      @(r14, #-68), r2
+    ld      @(r14, #-112), r4 ; ld @(r14, #-108), r6 ; ld @(r14, #-48), r7
+fhg_dr_lp:
+    ld      @r8, r5
+    ldi:20  #SCRATCH_GRAIN_SCALE, r12 ; mov r5, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r11
+    cmp     #0, r11 ; beq fhg_dr_next
+    ldi:8   #15, r0 ; muluh r11, r0 ; mov MDL, r0
+    ldi:20  #1040, r3 ; sub r0, r3 ; mov r3, r0 ; lsl2 #16, r0 ; or r0, r3
+    call    gf_grain_4px_reg ; st r1, @r8
+    ldi:8   #4, r13 ; ld @(r13, r8), r5
+    call    gf_grain_4px_reg ; ldi:8 #4, r13 ; st r1, @(r13, r8)
+    ld      @(r14, #-24), r0 ; cmp #0, r0 ; beq fhg_dr_next
+    add     #2, r11 ; lsr #2, r11 ; cmp #2, r11 ; blt fhg_dr_next
+    st      r2, @(r14, #-68)
+    call    gf_c41_8x1_pair
+    ld      @(r14, #-68), r2 ; ld @(r14, #-48), r7
+fhg_dr_next:
+    ld      @(r14, #-60), r0
+    add     #8, r8 ; add #4, r9 ; add #4, r10
+    cmp     r0, r8 ; blo fhg_dr_lp
+    st      r2, @(r14, #-68)
+    bra     fhg_row_next
+
+// leaf 1-mul SWAR C-41 chroma grain (r11=s_c >= 2) to @r9 (Cb) and @r10 (Cr); stack push only on rare clamp
+gf_c41_8x1_pair:
+    ld      @r9, r0 ; st r0, @(r14, #-92)
+    ld      @r10, r5
+// entry with Cb in @(r14,#-92) and Cr in r5
+gf_c41_inreg:
+    st      r5, @(r14, #-96)
+    ldi:32  #SCRATCH_C41_WORK, r12 ; mov r11, r13 ; lsl #3, r13
+    ld      @(r13, r12), r7 ; add #4, r13 ; ld @(r13, r12), r3
+    ld      @(r14, #-68), r2
+    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
+    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
+    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
+    st      r2, @(r14, #-68)
+    ld      @(r14, #-108), r6 ; ld @(r14, #-112), r4
+    ld      @(r14, #-44), r13
+    mov     r2, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @(r14, #-92), r5 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne gfc8_c0
+    add     r0, r1 ; st r1, @r9 ; bra gfc8_cr
+gfc8_c0:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP ; st r1, @r9 ; ld @(r14, #-44), r13
+gfc8_cr:
+    mov     r2, r0 ; lsr #4, r0 ; and r6, r0 ; mul r11, r0 ; mov MDL, r0 ; add r7, r0 ; lsr #4, r0 ; and r6, r0 ; add r3, r0
+    ld      @(r14, #-96), r5 ; mov r5, r1 ; sub r4, r1 ; mov r1, r5 ; lsl #1, r5 ; and r1, r5 ; and r13, r5 ; bne gfc8_c1
+    add     r0, r1
+    ret:d
+    st      r1, @r10
+gfc8_c1:
+    st      RP, @-r15 ; call.far gf_y_clamp_reg ; ld @r15+, RP
+    ret:d
+    st      r1, @r10
+
+// 4-pixel in-register Q7 HDF: r0=[Y0..3], r2=h_q7 (updated +=4*r1), r1=dh_q7 -> r0=diffused, r3=(ih0<<8)|ih1
+gf_hdf_4px_inreg:
+    ldi:8   #0xFF, r4 ; extsb r4 ; eor r0, r4
+    beq     gfh4i_z
+    ldi:20  #16384, r6
+    mov     r4, r12 ; lsr2 #24, r12 ; muluh r2, r12 ; add r1, r2
+    mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
+    mov     r4, r7 ; lsr2 #16, r7 ; extub r7 ; muluh r2, r7 ; add r1, r2
+    mov     MDL, r7 ; add r6, r7 ; lsr #15, r7 ; or r12, r7 ; lsl2 #16, r7
+    mov     r4, r12 ; lsr #8, r12 ; extub r12 ; muluh r2, r12 ; add r1, r2
+    mov     MDL, r12 ; add r6, r12 ; lsr #15, r12 ; lsl #8, r12
+    mov     r4, r5 ; extub r5 ; muluh r2, r5 ; add r1, r2
+    mov     MDL, r5 ; add r6, r5 ; lsr #15, r5
+    or      r12, r5 ; or r7, r5
+    beq     gfh4i_inv
+    ld      @(r14, #-44), r13
+    mov     r5, r7 ; and r13, r7 ; bne gfh4i_cl
+    mov     r0, r7 ; and r13, r7 ; eor r7, r0 ; add r5, r0
+    mov     r0, r12 ; and r7, r12 ; or r7, r0
+    mov     r12, r7 ; lsr #7, r7 ; sub r7, r12 ; or r12, r0
+gfh4i_inv:
+    mov     r4, r3 ; lsr2 #25, r3 ; lsl #8, r3
+    lsr     #8, r4 ; extub r4 ; lsr #1, r4
+    ret:d
+    or      r4, r3
+gfh4i_z:
+    mov     r1, r7 ; lsl #2, r7 ; add r7, r2
+    ret:d
+    ldi:8   #0, r3
+gfh4i_cl:
+    ldi:20  #SCRATCH_CLAMP_CENTER, r6
+    ldi:8   #4, r7
+gfh4i_clp:
+    mov     r0, r13 ; lsr2 #24, r13 ; mov r5, r12 ; lsr2 #24, r12 ; add r12, r13
+    ldub    @(r13, r6), r12 ; lsl #8, r0 ; or r12, r0 ; lsl #8, r5
+    add2    #-1, r7 ; cmp #0, r7 ; bgt gfh4i_clp
+    bra     gfh4i_inv
+
+// interpolate Q1 vc_cbcr from SCRATCH_SF_CBCR_1D: in r4=gx<<1, r5=fx -> r1=vc; preserves r3,r8..r11
+gf_interp_vc:
+    ldi:20  #SCRATCH_SF_CBCR_1D, r12 ; lsl #1, r4 ; mov r4, r13
+    ld      @(r13, r12), r0 ; add #4, r13 ; ld @(r13, r12), r1
+    cmp     r0, r1 ; beq gfiv_ret
+    lsr     #3, r5 ; ldi:8 #32, r6 ; sub r5, r6
+    mul     r6, r0 ; mov MDL, r7
+    mul     r5, r1 ; ld @(r14, #-104), r6 ; mov MDL, r13
+    add     r13, r7 ; add r6, r7 ; lsr #5, r7
+    ld      @(r14, #-120), r1 ; and r7, r1
+gfiv_ret:
+    ret
+
+// in-register HDF chroma plane: r0=0x80808080, r4=p, r6=ih, r12=ptr -> r5=sat_u8(@r12 + p - ih)
+gf_hdf_plane_inreg:
+    ld      @r12, r5
+    cmp     r6, r4 ; beq gfhpi_ret
+    mov     r4, r7 ; sub r6, r7
+    mov     r4, r2 ; and r0, r2 ; eor r0, r2 ; and r7, r2 ; bne gfhpi_neg
+    mov     r5, r2 ; and r0, r2 ; eor r2, r5 ; add r7, r5
+    mov     r5, r3 ; and r2, r3 ; or r2, r5
+    mov     r3, r2 ; lsr #7, r2 ; sub r2, r3
+    ret:d
+    or      r3, r5
+gfhpi_neg:
+    mov     r6, r7 ; sub r4, r7
+    mov     r7, r2 ; or r4, r2 ; and r0, r2 ; bne gfhpi_slow
+    ldi:8   #0xFF, r1 ; extsb r1 ; eor r1, r5
+    mov     r5, r2 ; and r0, r2 ; eor r2, r5 ; add r7, r5
+    mov     r5, r3 ; and r2, r3 ; or r2, r5
+    mov     r3, r2 ; lsr #7, r2 ; sub r2, r3 ; or r3, r5
+    ret:d
+    eor     r1, r5
+gfhpi_slow:
+    ldi:20  #SCRATCH_CLAMP_CENTER, r3
+    ldi:8   #4, r7
+gfhpi_slp:
+    mov     r5, r13 ; lsr2 #24, r13 ; mov r4, r2 ; lsr2 #24, r2 ; add r2, r13
+    mov     r6, r2 ; lsr2 #24, r2 ; sub r2, r13 ; ldub @(r13, r3), r1
+    lsl     #8, r5 ; or r1, r5 ; lsl #8, r4 ; lsl #8, r6
+    add2    #-1, r7 ; cmp #0, r7 ; bgt gfhpi_slp
+    ret
+gfhpi_ret:
+    ret
+
+// copy 2 grid rows (gw bytes) from SDRAM r0+(r4,r5) -> Work SRAM r2+(0,80); preserves r4,r5
+gf_cache_2rows:
+    ld      @(r14, #-28), r7
+    mov     r0, r1 ; add r4, r1 ; mov r0, r3 ; add r5, r3
+    ldi:8   #80, r6 ; add r2, r6
+    mov     r1, r12 ; or r3, r12 ; ldi:8 #3, r13 ; and r13, r12 ; bne gfc2_b
+    ldi:8   #4, r12
+gfc2_w:
+    cmp     r12, r7 ; blt gfc2_b
+    ld      @r1, r0 ; st r0, @r2 ; ld @r3, r0 ; st r0, @r6
+    add     #4, r1 ; add #4, r2 ; add #4, r3 ; add #4, r6
+    bra:d   gfc2_w
+    add2    #-4, r7
+gfc2_b:
+    cmp     #0, r7 ; ble gfc2_ret
+    ldub    @r1, r0 ; stb r0, @r2 ; ldub @r3, r0 ; stb r0, @r6
+    add     #1, r1 ; add #1, r2 ; add #1, r3 ; add #1, r6
+    bra:d   gfc2_b
+    add2    #-1, r7
+gfc2_ret:
+    ret
+
+// fused vblend H_Cb & H_Cr from Work-SRAM cache -> Q1 packed (cb<<16)|cr in SCRATCH_SF_CBCR_1D
+gf_vblend_cbcr_q1:
+    ldi:32  #SCRATCH_SF_ROW_CACHE + 160, r3
+    ldi:20  #SCRATCH_SF_CBCR_1D, r9
+    ld      @(r14, #-28), r7
+    ld      @(r14, #-56), r6
+    ldi:8   #0, r1 ; ldi:8 #64, r5 ; ldi:8 #80, r0
+    ld      @(r14, #-124), r8
+gfvbc_lp:
+    add2    #-1, r7
+    mov     r7, r13 ; ldub @(r13, r3), r2
+    add     r0, r13 ; ldub @(r13, r3), r12
+    sub     r2, r12 ; beq:d gfvbc_cbe
+    lsl     #1, r2
+    mulh    r6, r12 ; mov MDL, r12 ; add r5, r12 ; asr #7, r12 ; add r12, r2
+gfvbc_cbe:
+    lsl2    #16, r2
+    add     r0, r13 ; ldub @(r13, r3), r4
+    add     r0, r13 ; ldub @(r13, r3), r12
+    sub     r4, r12 ; beq:d gfvbc_cre
+    lsl     #1, r4
+    mulh    r6, r12 ; mov MDL, r12 ; add r5, r12 ; asr #7, r12 ; add r12, r4
+gfvbc_cre:
+    or      r4, r2
+    mov     r7, r13 ; lsl #2, r13 ; st r2, @(r13, r9)
+    eor     r8, r2
+    cmp     #0, r7 ; bgt:d gfvbc_lp
+    or      r2, r1
+    ld      @(r14, #-28), r7 ; add2 #-1, r7 ; lsl #2, r7 ; mov r7, r13
+    ld      @(r13, r9), r2 ; add #4, r13
+    ret:d
+    st      r2, @(r13, r9)

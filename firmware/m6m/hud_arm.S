@@ -117,9 +117,9 @@ arm_fn hud_hist_accum
     beq     .Lha_luma
     add     r4, r1, #0xA00          // Yp + 4 * 640 + 4
     add     r4, r4, #4
-    add     r5, r2, #0x500          // Cb + 4 * 320 + 2
+    add     r5, r2, #0x280          // Cb + 2 * 320 + 2 (YUV420: y=4 -> chroma row 2)
     add     r5, r5, #2
-    add     r6, r3, #0x500          // Cr + 4 * 320 + 2
+    add     r6, r3, #0x280          // Cr + 2 * 320 + 2
     add     r6, r6, #2
     add     r8, r0, #HIST_OFF_R
     add     r9, r0, #HIST_OFF_G
@@ -192,9 +192,9 @@ arm_fn hud_hist_accum
     ldr     r0, [sp, #12]
     add     r4, r4, #0x1100         // 8 * 640 - 79 * 8 = 4488 (0x1188)
     add     r4, r4, #0x88
-    add     r5, r5, #0x8C0          // 8 * 320 - 79 * 4 = 2244 (0x8C4)
+    add     r5, r5, #0x3C0          // 4 * 320 - 79 * 4 = 964 (0x3C4, YUV420)
     add     r5, r5, #4
-    add     r6, r6, #0x8C0
+    add     r6, r6, #0x3C0
     add     r6, r6, #4
     subs    r0, r0, #1
     strne   r0, [sp, #12]
@@ -732,6 +732,41 @@ arm_fn zebra_load_hi, .focus.text.zebra_load_hi
 zebra_hi_col:
     .word   0xF40EF40E, 0xF11EF11E, 0xFE1EFE1E, 0xFFFEFFFE
     .size zebra_load_hi, . - zebra_load_hi
+
+// big-endian ARM YUV420 2-color chroma remap over 640x426 (2x1 Y subsample, 4 chroma blocks / iter)
+// r0=y (640x426, 4B aligned), r1=cb (320x213, 4B aligned), r2=cr (320x213, 4B aligned), r3=lut[256] ((cb<<16)|cr)
+arm_fn duotone_yuv420_arm, .lv_mcas.duotone_yuv420_arm
+    stmfd   sp!, {r4-r9, r11, lr}
+    mov     r11, #0xFF
+    mov     r12, #213
+.Ldt_row:
+    mov     lr, #80
+.Ldt_col:
+    ldmia   r0!, {r4, r5}
+    mov     r6, r4, lsr #24
+    and     r7, r11, r4, lsr #8
+    mov     r8, r5, lsr #24
+    and     r9, r11, r5, lsr #8
+    ldr     r4, [r3, r6, lsl #2]
+    ldr     r5, [r3, r7, lsl #2]
+    ldr     r6, [r3, r8, lsl #2]
+    ldr     r7, [r3, r9, lsl #2]
+    orr     r4, r5, r4, lsl #8      // p01 = cb0|cb1|cr0|cr1
+    orr     r6, r7, r6, lsl #8      // p23 = cb2|cb3|cr2|cr3
+    mov     r5, r4, lsl #16         // cr  = cr0|cr1|0|0
+    eor     r4, r4, r5, lsr #16     // p01 = cb0|cb1|0|0
+    orr     r4, r4, r6, lsr #16     // cb  = cb0|cb1|cb2|cb3
+    eor     r6, r6, r4, lsl #16     // p23 = 0|0|cr2|cr3
+    orr     r5, r5, r6              // cr  = cr0|cr1|cr2|cr3
+    str     r4, [r1], #4
+    str     r5, [r2], #4
+    subs    lr, lr, #1
+    bne     .Ldt_col
+    add     r0, r0, #0x280          // skip odd luma row (+640 B)
+    subs    r12, r12, #1
+    bne     .Ldt_row
+    ldmfd   sp!, {r4-r9, r11, pc}
+    .size duotone_yuv420_arm, . - duotone_yuv420_arm
 
 // uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint32_t col)
 // 8-word (32 B cache-line) OR-reject scan + zero-spill 8-word stmia bursts

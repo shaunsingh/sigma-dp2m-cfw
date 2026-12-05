@@ -44,6 +44,8 @@ pub struct Cpu {
     cpsr_low: u32,
     sdram: Box<[u8; SDRAM_SIZE]>,
     pub total_steps: u64,
+    pub wfi_count: u64,
+    pub wb_drain_count: u64,
     pub last_error: Option<String>,
     pub watch_hits: Vec<(u32, u32, u32)>,
     watch_range: Option<(u32, u32)>,
@@ -78,6 +80,8 @@ impl Cpu {
             cpsr_low: 0x13,
             sdram: vec![0u8; SDRAM_SIZE].into_boxed_slice().try_into().unwrap(),
             total_steps: 0,
+            wfi_count: 0,
+            wb_drain_count: 0,
             last_error: None,
             watch_hits: Vec::new(),
             watch_range: None,
@@ -978,6 +982,10 @@ impl Cpu {
                     if rd != 15 {
                         self.r[rd] = 0;
                     }
+                } else if (insn & 0x0FFF_0FFF) == 0x0E07_0F90 {
+                    self.wfi_count += 1;
+                } else if (insn & 0x0FFF_0FFF) == 0x0E07_0F9A {
+                    self.wb_drain_count += 1;
                 }
             }
             _ => unreachable!(),

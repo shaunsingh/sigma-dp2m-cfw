@@ -42,10 +42,32 @@ static int plane_ok(uint32_t a) {
     return !(a & 3u) && (a - SDRAM_LV_MIN <= SDRAM_LV_SPAN - FB_W * LV_H);
 }
 
+static MCAS_TEXT HUD_CTRL uint32_t peak_suppressed(void) {
+    return nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE);
+}
+
+// clean ARGB_FB sub-box via SWI 12 when < 384 cache lines (~12 KB), else SWI 9
+static MCAS_TEXT HUD_CTRL void clean_argb_box(uint32_t x, uint32_t y0, uint32_t w, uint32_t y1) {
+    if (y0 >= y1 || !w) return;
+    uint32_t bytes = w * 2u;
+    if ((y1 - y0) * ((bytes + 63u) >> 5) < 384u) {
+        for (uint32_t y = y0; y < y1; y++)
+            hw_dcache_clean_range(&ARGB_FB[y * FB_W + x], bytes);
+    } else {
+        hw_dcache_clean();
+    }
+}
+
 // 16-byte aligned zero rects hit the Milbeaut 2D DMA fast path (0xA00B1870) inside stock_fill_rect
 static LV_TEXT __attribute__((noinline)) void clear_dma(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     const uint16_t rect[4] = { x, y, w, h }, zero[4] = { 0, 0, 0, 0 };
-    hw_dcache_sync();
+    if ((uint32_t)w * (uint32_t)h <= 4096u) {
+        uint32_t bytes = (uint32_t)w * 2u;
+        for (uint32_t r = y; r < (uint32_t)y + h; r++)
+            hw_dcache_clean_inv_range(&ARGB_FB[r * FB_W + x], bytes);
+    } else {
+        hw_dcache_sync();
+    }
     stock_fill_rect(rect, zero);
 }
 
@@ -127,19 +149,25 @@ static MCAS_TEXT HUD_CTRL struct tilt read_tilt(void) {
     return (struct tilt){ portrait, slope };
 }
 
-// widget 0x14 dirty key: tilt for level modes, half-rate frame count for per-frame overlays, static for diagonal, mixed with center mark
+// widget 0x14 dirty key: tilt for level, 15 Hz peaking/false-color, 7.5 Hz zebra/hist, 0 Hz suppressed MF-only peaking, static diagonal
 MCAS_TEXT __attribute__((minsize))
 uint32_t grid_widget_get(void) {
     uint32_t m = stock_get_grid();
-    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u)
+    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u)
         return m;
     uint32_t cm = nv_get_center_mark();
     if (m - GRID_LEVEL > GRID_LAST - GRID_LEVEL)
         return cm ? ((cm << 24) | m) : m;
     if (m == GRID_DIAGONAL)
         return (cm << 24) | (m << 16);
-    if (is_frame_grid(m))
-        return (cm << 24) | (m << 16) | ((lv_planes.fcnt >> 1) & 0xFFFFu);
+    if (is_frame_grid(m)) {
+        if ((m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed()) {
+            if (m == GRID_PEAK) return (cm << 24) | (m << 16) | 0x8000u;
+        } else {
+            uint32_t sh = (m == GRID_ZEBRA || m == GRID_HIST) ? 2u : 1u;
+            return (cm << 24) | (m << 16) | ((lv_planes.fcnt >> sh) & 0x7FFFu);
+        }
+    }
     struct tilt t = read_tilt();
     return (cm << 24) | (m << 16) | (t.portrait << 8) | (uint32_t)((t.slope + 64) & 0xFF);
 }
@@ -155,17 +183,20 @@ static MCAS_TEXT HUD_CTRL void erase_level_box(uint32_t portrait) {
 }
 
 static APPLET_TEXT HUD_CTRL void flush_level_box(uint32_t portrait, uint32_t ny0, uint32_t ny1) {
+    if (!portrait && hud.lvl_port != 1u) {
+        uint32_t fy0 = hud.lvl_y0 < ny0 ? hud.lvl_y0 : ny0;
+        uint32_t fy1 = hud.lvl_y1 > ny1 ? hud.lvl_y1 : ny1;
+        clean_argb_box(208u, fy0, 224u, fy1);
+        stock_flush_rect(208, (int32_t)fy0, 432, (int32_t)fy1);
+        return;
+    }
     hw_dcache_clean();
     if (hud.lvl_port == 0u && portrait)
         stock_flush_rect(208, (int32_t)hud.lvl_y0, 432, (int32_t)hud.lvl_y1);
     if (portrait || hud.lvl_port == 1u)
         stock_flush_rect(256, 108, 384, 316);
-    if (!portrait) {
-        uint32_t cy0 = hud.lvl_port == 1u ? ny0 : hud.lvl_y0;
-        uint32_t cy1 = hud.lvl_port == 1u ? ny1 : hud.lvl_y1;
-        stock_flush_rect(208, (int32_t)(cy0 < ny0 ? cy0 : ny0),
-                         432, (int32_t)(cy1 > ny1 ? cy1 : ny1));
-    }
+    if (!portrait)
+        stock_flush_rect(208, (int32_t)ny0, 432, (int32_t)ny1);
 }
 
 static HUD_CTRL uint32_t draw_level(uint32_t clear, uint32_t force) {
@@ -425,7 +456,7 @@ uint32_t draw_peaking_arm(const uint8_t *Y, uint32_t on, uint32_t thresh) {
 }
 
 static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
-    if (nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE))
+    if (peak_suppressed())
         return 0u;
     static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E }; /* red, yellow, white, black */
     uint32_t pcol_raw = REG8(NV_PEAKCOL);
@@ -444,7 +475,7 @@ static MCAS_TEXT HUD_CTRL uint32_t draw_zebras(const uint8_t *Y) {
     uint32_t lvl = raw & 7u;
     if (lvl > 4u) lvl = 0u;
     uint32_t col = (raw >> 3) & 3u;
-    uint32_t phase = lv_planes.fcnt & 7u;
+    uint32_t phase = (lv_planes.fcnt >> 2) & 7u;
     if (lvl == 4u) return draw_zebras_band_arm(Y, phase, col);
     if (lvl == 3u) return draw_zebras_dual_arm(Y, phase, col);
     uint32_t thresh = lvl == 1u ? 230u : lvl == 2u ? 252u : ZEBRA_THRESH;
@@ -513,6 +544,12 @@ static MCAS_TEXT HUD_CTRL void draw_diagonal(uint32_t cm, uint32_t force) {
     stock_flush_rect(0, 0, FB_W, LV_H);
 }
 
+static MCAS_TEXT HUD_CTRL void flush_center_mark(uint32_t cm) {
+    draw_center_mark(cm);
+    clean_argb_box(312u, 204u, 20u, 222u);
+    stock_flush_rect(312, 204, 332, 222);
+}
+
 static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t cm) {
     hud_ensure();
     if (m == GRID_DIAGONAL) {
@@ -520,26 +557,56 @@ static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t 
         return;
     }
     if (!is_full_frame_grid(m)) {
-        uint32_t dirty = draw_mask(m, changed);
+        (void)draw_mask(m, changed);
         uint32_t lvl_dirty = draw_level(!changed, changed);
-        dirty |= lvl_dirty;
-        if (cm && (lvl_dirty || changed)) {
-            draw_center_mark(cm);
-            hw_dcache_clean();
-            stock_flush_rect(312, 204, 332, 222);
-        }
-        if (m == GRID_HIST) {
+        if (cm && (lvl_dirty || changed))
+            flush_center_mark(cm);
+        if (m == GRID_HIST)
             draw_histogram();
-        } else if (dirty && changed && !cm) {
-            hw_dcache_clean();
+        return;
+    }
+    uint32_t sup = (m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed();
+    uint32_t py0 = changed ? 0u : hud.ov_y0;
+    uint32_t py1 = changed ? LV_H : hud.ov_y1;
+    if (sup) {
+        if (m == GRID_PEAK_LVL && !changed && py0 >= py1) {
+            uint32_t lvl_dirty = draw_level(1u, 0u);
+            if (cm && lvl_dirty) flush_center_mark(cm);
+            return;
+        }
+        uint32_t band = 0u;
+        if (py0 < py1)
+            clear_dma(0u, (uint16_t)py0, FB_W, (uint16_t)(py1 - py0));
+        if (m == GRID_PEAK_LVL) {
+            draw_level(0u, 1u);
+            uint32_t ly0 = hud.lvl_port ? 108u : hud.lvl_y0;
+            uint32_t ly1 = hud.lvl_port ? 316u : hud.lvl_y1;
+            band = (ly0 << 16) | ly1;
+        }
+        hud.ov_y0 = 0u;
+        hud.ov_y1 = 0u;
+        if (cm) {
+            draw_center_mark(cm);
+            band = union_band(band, (204u << 16) | 222u);
+        }
+        uint32_t u = union_band((py0 << 16) | py1, band);
+        uint32_t uy0 = u >> 16, uy1 = u & 0xFFFFu;
+        if (uy0 < uy1) {
+            if (band && py0 >= py1 && m == GRID_PEAK)
+                clean_argb_box(312u, 204u, 20u, 222u);
+            else if (band)
+                hw_dcache_clean();
+            stock_flush_rect(0, (int32_t)uy0, FB_W, (int32_t)uy1);
         }
         return;
     }
     uint32_t y = lv_planes.y;
     if (!plane_ok(y)) return;
     const uint8_t *Yp = (const uint8_t *)y;
-    uint32_t py0 = changed ? 0u : hud.ov_y0;
-    uint32_t py1 = changed ? LV_H : hud.ov_y1;
+    if (m == GRID_PEAK_LVL && py0 >= py1 && hud.lvl_port != 0xFFu) {
+        py0 = hud.lvl_port ? 108u : hud.lvl_y0;
+        py1 = hud.lvl_port ? 316u : hud.lvl_y1;
+    }
     if (py0 < py1)
         clear_dma(0u, (uint16_t)py0, FB_W, (uint16_t)(py1 - py0));
     else
@@ -578,7 +645,7 @@ void hud_boot_reset(void) {
     hud_reset_state();
 }
 
-static MCAS_TEXT HUD_CTRL void draw_stock_grid(uint32_t m) {
+static MCAS_TEXT HUD_CTRL void draw_stock_grid(uint32_t m, uint32_t cm) {
     uint32_t n = (m + 1u) >> 1;
     uint32_t dx = 636u / (n + 1u), dy = LV_H / (n + 1u);
     uint32_t thick = (m & 1u) ? 4u : 2u;
@@ -592,6 +659,7 @@ static MCAS_TEXT HUD_CTRL void draw_stock_grid(uint32_t m) {
             fill_argb(x + 2u, 0, 2u, LV_H, 0x0008u);
         }
     }
+    if (cm) draw_center_mark(cm);
     hw_dcache_clean();
 }
 
@@ -604,14 +672,10 @@ MCAS_TEXT __attribute__((minsize)) void hud_qs_preview(void) {
         clear_dma(0, 0, FB_W, LV_H);
         if (cm) {
             draw_center_mark(cm);
-            hw_dcache_clean();
+            clean_argb_box(312u, 204u, 20u, 222u);
         }
     } else if (m < GRID_LEVEL) {
-        draw_stock_grid(m);
-        if (cm) {
-            draw_center_mark(cm);
-            hw_dcache_clean();
-        }
+        draw_stock_grid(m, cm);
     } else if (m <= GRID_LAST) {
         if (!is_full_frame_grid(m))
             clear_dma(0, 0, FB_W, LV_H);
@@ -653,18 +717,14 @@ void grid_draw_hook(uint32_t arg) {
             }
             hud.prev_cm = (uint8_t)cm;
             stock_grid_draw(arg);
-            if (cm) {
-                draw_center_mark(cm);
-                hw_dcache_clean();
-                stock_flush_rect(312, 204, 332, 222);
-            }
+            if (cm) flush_center_mark(cm);
             return;
         }
         stock_grid_draw(arg);
         return;
     }
-    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u) return;
-    if (is_full_frame_grid(m) && !plane_ok(lv_planes.y)) return;
+    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u) return;
+    if (is_full_frame_grid(m) && !((m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed()) && !plane_ok(lv_planes.y)) return;
     hud_ensure();
     uint32_t changed = (m != prev_grid || cm != hud.prev_cm);
     if (changed) {
@@ -685,10 +745,7 @@ MCAS_TEXT __attribute__((minsize))
 void af_box_save_hook(const uint16_t *rect) {
     stock_af_box_save(rect);
     uint32_t cm = nv_get_center_mark();
-    if (cm && stock_ui_screen_id() == SCREEN_LV && stock_lv_active() == 1u) {
-        draw_center_mark(cm);
-        hw_dcache_clean();
-        stock_flush_rect(312, 204, 332, 222);
-    }
+    if (cm && stock_ui_screen_id() == SCREEN_LV && stock_lv_active() == 1u)
+        flush_center_mark(cm);
 }
 HOOK_CALL(M_AF_BOX_SAVE_SITE, af_box_save_hook, M_AF_BOX_SAVE_OLD);

@@ -332,6 +332,15 @@ impl Image {
         Some(if (lo & 0xF800) == 0xE800 { t & !3 } else { t })
     }
 
+    pub fn arm_bl_target(&self, va: u32) -> Option<u32> {
+        let w = self.u32(va);
+        if (w & 0xFF00_0000) != 0xEB00_0000 {
+            return None;
+        }
+        let off = (((w & 0x00FF_FFFF) as i32) << 8) >> 6;
+        Some(va.wrapping_add(8).wrapping_add(off as u32))
+    }
+
     pub fn text_at(&self, va: u32, min_len: usize) -> Option<String> {
         if !(BASE..END).contains(&va) {
             return None;

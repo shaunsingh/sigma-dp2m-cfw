@@ -86,10 +86,12 @@ static EXIF_TEXT void sync_exif_dims(uint8_t *job) {
     const uint8_t *buf = *(const uint8_t *const *)job;
     uint32_t len = *(const uint32_t *)(job + 4);
     if (!buf || len < 16u) return;
-    /* m5/dma wrote buf in cacheable SDRAM; invalidate D-cache before scanning the header */
-    hw_dcache_sync();
+    /* m5/dma wrote buf in cacheable SDRAM; clean+invalidate only header marker lines */
+    hw_dcache_clean_inv_range(buf, len < 32u ? len : 32u);
     uint32_t p = (buf[0] == 0xFFu && buf[1] == 0xD8u) ? 2u : 0u;
     for (uint32_t steps = 0; p + 2u <= len && steps < 64u; steps++) {
+        uint32_t rem = len - p;
+        hw_dcache_clean_inv_range(buf + p, rem < 16u ? rem : 16u);
         if (buf[p] != 0xFFu) break;
         while (p < len && buf[p] == 0xFFu) p++;
         if (p >= len) break;
@@ -148,58 +150,39 @@ static LV_TEXT __attribute__((noinline)) void qv_bar_pair(uint8_t *p, uint32_t s
     fill_plane(p + off2, stride, bw, bh, val);
 }
 
-static uint8_t qv_cb_lut[256];
-static uint8_t qv_cr_lut[256];
+#define DUO_LUT_MAGIC 0x44554F31u
+static volatile uint32_t duo_lut_magic;
+static uint32_t duo_lut_key;
+static uint32_t duo_lut[256]; /* (cb << 16) | cr */
 
-// fast big-endian ARM YUV420 2-color chroma remap over 640x426 QV frame (2 chroma blocks / iter)
-static __attribute__((noinline, target("arm"), section(".lv_mcas"))) void qv_duotone_arm(
-    const uint8_t * restrict y, uint8_t * restrict cb, uint8_t * restrict cr,
-    const uint8_t * restrict cb_lut, const uint8_t * restrict cr_lut) {
-    const uint32_t mask = 0x00FF00FFu;
-    const uint32_t two = 0x00020002u;
-    for (uint32_t row = 0; row < 213u; row++, y += 1280u, cb += 320u, cr += 320u) {
-        const uint32_t *y0 = (const uint32_t *)(const void *)y;
-        const uint32_t *y1 = (const uint32_t *)(const void *)(y + 640u);
-        uint16_t *cbp = (uint16_t *)(void *)cb;
-        uint16_t *crp = (uint16_t *)(void *)cr;
-        for (uint32_t col = 0; col < 160u; col++) {
-            uint32_t a = y0[col];
-            uint32_t b = y1[col];
-            uint32_t s = (a & mask) + ((a >> 8) & mask)
-                       + (b & mask) + ((b >> 8) & mask) + two;
-            uint32_t i0 = s >> 18;
-            uint32_t i1 = (s >> 2) & 0xFFu;
-            cbp[col] = (uint16_t)(((uint32_t)cb_lut[i0] << 8) | cb_lut[i1]);
-            crp[col] = (uint16_t)(((uint32_t)cr_lut[i0] << 8) | cr_lut[i1]);
-        }
-    }
-}
-
-static __attribute__((noinline, minsize, section(".lv_mcas"))) void qv_duotone_apply(
+static __attribute__((noinline, minsize, section(".lv_mcas"))) void duotone_apply_yuv420(
     uint32_t pal, const uint8_t *y, uint8_t *cb, uint8_t *cr) {
     uint32_t str = REG8(NV_CM_EFFECT);
     if (str > 10u) str = 0u;
-    int32_t alpha = (int32_t)dp2m_effect_alpha_q8[str];
-    const int8_t (*knots)[2] = dp2m_duotone_lut[pal];
-    for (uint32_t k = 0; k < 16u; k++) {
-        int32_t cb0 = knots[k][0], cb1 = knots[k + 1u][0];
-        int32_t cr0 = knots[k][1], cr1 = knots[k + 1u][1];
-        for (uint32_t s = 0; s < 16u; s++) {
-            uint32_t t = (k == 15u && s == 15u) ? 16u : s;
-            int32_t dcb = cb0 + (((cb1 - cb0) * (int32_t)t + 8) >> 4);
-            int32_t dcr = cr0 + (((cr1 - cr0) * (int32_t)t + 8) >> 4);
-            if (str) {
-                dcb = (dcb * alpha + 128) >> 8;
-                dcr = (dcr * alpha + 128) >> 8;
+    uint32_t key = (pal << 8) | str;
+    if (duo_lut_magic != DUO_LUT_MAGIC || duo_lut_key != key) {
+        int32_t alpha = (int32_t)dp2m_effect_alpha_q8[str];
+        const int8_t (*knots)[2] = dp2m_duotone_lut[pal];
+        for (uint32_t k = 0; k < 16u; k++) {
+            int32_t cb0 = knots[k][0], cb1 = knots[k + 1u][0];
+            int32_t cr0 = knots[k][1], cr1 = knots[k + 1u][1];
+            for (uint32_t s = 0; s < 16u; s++) {
+                uint32_t t = (k == 15u && s == 15u) ? 16u : s;
+                int32_t dcb = cb0 + (((cb1 - cb0) * (int32_t)t + 8) >> 4);
+                int32_t dcr = cr0 + (((cr1 - cr0) * (int32_t)t + 8) >> 4);
+                if (str) {
+                    dcb = (dcb * alpha + 128) >> 8;
+                    dcr = (dcr * alpha + 128) >> 8;
+                }
+                if (dcb > 127) dcb = 127; else if (dcb < -127) dcb = -127;
+                if (dcr > 127) dcr = 127; else if (dcr < -127) dcr = -127;
+                duo_lut[(k << 4) + s] = ((uint32_t)(uint8_t)(128 + dcb) << 16) | (uint8_t)(128 + dcr);
             }
-            if (dcb > 127) dcb = 127; else if (dcb < -127) dcb = -127;
-            if (dcr > 127) dcr = 127; else if (dcr < -127) dcr = -127;
-            uint32_t idx = (k << 4) + s;
-            qv_cb_lut[idx] = (uint8_t)(128 + dcb);
-            qv_cr_lut[idx] = (uint8_t)(128 + dcr);
         }
+        duo_lut_key = key;
+        duo_lut_magic = DUO_LUT_MAGIC;
     }
-    qv_duotone_arm(y, cb, cr, qv_cb_lut, qv_cr_lut);
+    duotone_yuv420_arm(y, cb, cr, duo_lut);
 }
 
 // matte post-capture quick-preview 640x426 YUV420 frame to match active LV crop mask & DuoTone 2-color toner
@@ -214,7 +197,7 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     uint8_t *cr = (uint8_t *)(planes[2] - QV_C_BYTES);
     hw_dcache_sync();
     if (duo < 8u && !((planes[0] | planes[1] | planes[2]) & 3u))
-        qv_duotone_apply(duo, y, cb, cr);
+        duotone_apply_yuv420(duo, y, cb, cr);
     if (crop) {
         static const struct { uint8_t vert, size; } bars[6] = {
             { 0, 74 }, { 0, 32 }, { 1, 108 }, { 1, 70 }, { 1, 38 }, { 1, 20 },
@@ -232,6 +215,22 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
 }
 HOOK_CALL(M_QV_CROP1_SITE, qv_crop_fill, M_QV_BLACK_OLD);
 HOOK_CALL(M_QV_CROP2_SITE, qv_crop_fill, M_QV_BLACK_OLD);
+
+// tear-free live view DuoTone 2-color chroma remap on quiescent YUV420 back-buffer before DISP flip
+__attribute__((section(".lv_mcas"))) void lv_duotone_hook(const uint32_t *planes, uint32_t w, uint32_t h) {
+    stock_qv_black(planes, w, h);
+    uint32_t duo = packed_cm(stock_get_cm()) - PACKED_DUOTONE0;
+    if (duo >= 8u || stock_lv_disp_get() == 3u || !planes || w != 640u || h != 54u) return;
+    if (planes[0] < SDRAM_LV_MIN + QV_Y_BYTES || planes[1] < SDRAM_LV_MIN + QV_C_BYTES || planes[2] < SDRAM_LV_MIN + QV_C_BYTES) return;
+    if ((planes[0] | planes[1] | planes[2]) & 3u) return;
+    hw_dcache_sync();
+    duotone_apply_yuv420(duo, (const uint8_t *)(planes[0] - QV_Y_BYTES),
+                         (uint8_t *)(planes[1] - QV_C_BYTES), (uint8_t *)(planes[2] - QV_C_BYTES));
+    hw_dcache_clean();
+}
+HOOK_CALL(M_LV_DUO1_SITE, lv_duotone_hook, M_QV_BLACK_OLD);
+HOOK_CALL(M_LV_DUO2_SITE, lv_duotone_hook, M_QV_BLACK_OLD);
+HOOK_CALL(M_LV_DUO3_SITE, lv_duotone_hook, M_QV_BLACK_OLD);
 
 static LV_TEXT __attribute__((noinline)) void fill_rect_ycc(
     const struct ycc_desc *d, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -544,8 +543,16 @@ const struct menu_row *menu_lookup(uint32_t id) {
         const struct menu_row *q = qs_copy_table(id);
         if (q) return q;
     }
-    for (const struct menu_map *m = dp2m_menus; m->rows; m++)
-        if (m->id == id) return m->rows;
+    uint32_t hi = dp2m_menu_count;
+    if (!hi || id < dp2m_menus[0].id || id > dp2m_menus[hi - 1u].id) return 0;
+    uint32_t lo = 0u;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) >> 1;
+        uint32_t mid_id = dp2m_menus[mid].id;
+        if (mid_id == id) return dp2m_menus[mid].rows;
+        if (mid_id < id) lo = mid + 1u;
+        else hi = mid;
+    }
     return 0;
 }
 

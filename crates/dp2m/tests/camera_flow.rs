@@ -1501,10 +1501,43 @@ fn fp_bf_color_looks_and_duotone_flow() {
     );
     cam.press(Key::Play);
 
-    // 5. DuoTone (cm = 19, packed = 225..=232): QS dial-only auto-hide + palette stepping + distinct palettes + strength
+    // 5. DuoTone (cm = 19, packed = 225..=232): 2-color tear-free LV + QS dial-only auto-hide + palette stepping + strength
+    let mut split_scene = vec![0u8; LCD_W * 424 * 4];
+    for y in 0..424usize {
+        let v = if y < 212 { 40u8 } else { 220u8 };
+        for x in 0..LCD_W {
+            let i = (y * LCD_W + x) * 4;
+            split_scene[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    cam.set_scene_rgba(&split_scene, LCD_W, 424);
     cam.cpu_mut().w32(0xA093_9794, 0x320); // QS1 RIGHT = Paper / DuoTone Palette
     cam.set_color_mode(19);
     assert_eq!(cam.cpu().r8(NV_DUOTONE_PAL), 0); // Auto (#1 Navy/Orange)
+    {
+        let lcd = cam.render_lcd();
+        let region_rgb = |ys: std::ops::Range<usize>| -> [f64; 3] {
+            let (mut r, mut g, mut b, mut n) = (0.0, 0.0, 0.0, 0.0);
+            for y in ys {
+                for x in 100..540usize {
+                    let i = (y * LCD_W + x) * 4;
+                    r += lcd[i] as f64;
+                    g += lcd[i + 1] as f64;
+                    b += lcd[i + 2] as f64;
+                    n += 1.0;
+                }
+            }
+            [r / n, g / n, b / n]
+        };
+        let sh = region_rgb(60..140);
+        let hi = region_rgb(280..360);
+        assert!(
+            sh[2] > sh[0] + 15.0 && hi[0] > hi[2] + 15.0,
+            "DuoTone #1 LV must show 2-color Navy shadows (B>R) + Orange highlights (R>B): sh={sh:?}, hi={hi:?}"
+        );
+    }
+    cam.set_scene_rgba(&gray_scene, LCD_W, 424);
+    cam.set_color_mode(19);
     cam.press(Key::Shutter);
     let cap_d1 = cam.last_capture().expect("DuoTone #1 capture").clone();
     assert_eq!(cap_d1.packed_cm, 225);

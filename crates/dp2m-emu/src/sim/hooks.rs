@@ -618,6 +618,32 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         });
     }
 
+    // stock_qv_black: black-fill bottom 54 rows of 640x480 YUV420 frame
+    cpu.add_hook(sm.qv_black_fn, |c| {
+        let planes = c.r[0];
+        let w = c.r[1] as usize;
+        let h = c.r[2] as usize;
+        if planes >= SDRAM_BASE && w > 0 && h > 0 {
+            let y_va = c.r32_be(planes);
+            let cb_va = c.r32_be(planes + 4);
+            let cr_va = c.r32_be(planes + 8);
+            let sdram = c.sdram_mut();
+            let y_len = w * h;
+            let c_len = (w / 2) * (h / 2);
+            if y_va >= SDRAM_BASE && (y_va - SDRAM_BASE) as usize + y_len <= sdram.len() {
+                let o = (y_va - SDRAM_BASE) as usize;
+                sdram[o..o + y_len].fill(0);
+            }
+            for va in [cb_va, cr_va] {
+                if va >= SDRAM_BASE && (va - SDRAM_BASE) as usize + c_len <= sdram.len() {
+                    let o = (va - SDRAM_BASE) as usize;
+                    sdram[o..o + c_len].fill(0x80);
+                }
+            }
+        }
+        HookAction::Return(Some(0))
+    });
+
     // Milbeaut IIP YCbCr420 -> planar RGB888 converter (`0xA0054AB2`) for SCREEN_PB R/G/B histograms
     cpu.add_hook(sm.pb_ycbcr_to_rgb_planar, |c| {
         let y_va = c.r[0];

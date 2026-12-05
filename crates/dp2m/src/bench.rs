@@ -22,10 +22,13 @@ use crate::{load_config, read, Args};
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 200_000_000;
 
-/// physical DP2M stopwatch anchor (14.8 MP JPEG L, shutter click -> green LED off):
-/// stock Standard 8.53 s, Standard + Halation Auto 11.00 s (+2.47 s)
+/// physical DP2M stopwatch anchors (14.8 MP JPEG L, shutter click -> green LED off):
+/// stock Standard 8.53 s, sparse Halation Auto 11.00 s (+2.47 s), dense pre-SWAR Grain Med 18.88 s (+10.35 s)
 const HW_STOCK_BASE_SECS: f64 = 8.53;
 const HW_HALO_DELTA_SECS: f64 = 2.47;
+const HW_PRE_SWAR_GRAIN_DELTA_SECS: f64 = 10.35;
+/// ROM-verified M5Slave FR80 CPU clock (0x00482C58: 132.0 MHz CPU, 66.0 MHz bus, D-cache OFF)
+const FR80_CPU_MHZ: f64 = 132.0;
 
 /// uncached FR80 memory cycle weights (D-cache permanently OFF, I-cache ON)
 const WEIGHT_SRAM: f64 = 1.0;
@@ -225,16 +228,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let seams = measure_halation_mcu_discontinuity(firm)?;
     let hdf_quality = measure_hdf_mcu_discontinuity(firm)?;
 
-    // calibrate SDRAM-weighted FR80 wall-time model against physical DP2M Halation Auto delta (+2.47 s)
-    let halo_w_m_cyc = m5_rows
+    // anchor dense full-frame FR80 wall time to physical 132.0 MHz CPU clock (bus 66.0 MHz, D-cache OFF)
+    let halo_dense_s = m5_rows
         .iter()
         .find(|r| r.label == "Film + Halation (Auto)")
-        .map_or(1.0, |r| {
+        .map_or(HW_HALO_DELTA_SECS, |r| {
             weighted_cyc_per_pair(r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair)
                 * FULL_RES_PAIRS
-                / 1e6
+                / (FR80_CPU_MHZ * 1e6)
         });
-    let eff_mhz = halo_w_m_cyc / HW_HALO_DELTA_SECS;
+    let halo_sparse_pct = 100.0 * HW_HALO_DELTA_SECS / halo_dense_s.max(0.01);
 
     let mut md = String::new();
     let _ = writeln!(md, "# Merrill Firmware Benchmarks\n");
@@ -245,7 +248,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     );
     let _ = writeln!(
         md,
-        "- Physical DP2M stopwatch benchmarks (14.8 MP JPEG L, shutter click -> green LED off): Stock Standard **{HW_STOCK_BASE_SECS:.2} s**, Vision 500T HW **8.67 s** (+0.14 s), Standard + Halation Auto **11.00 s** (+{HW_HALO_DELTA_SECS:.2} s), Standard + Grain Med **18.88 s** (+10.35 s, 4.2× slower than Halation).\n- SDRAM-weighted FR80 wall-time model (D-cache OFF: `insns + {WEIGHT_SRAM:.0}×SRAM + {WEIGHT_SDRAM:.0}×SDRAM + {WEIGHT_NOR:.0}×NOR` cyc/pair, calibrated to Halation Auto +{HW_HALO_DELTA_SECS:.2} s => **{eff_mhz:.1} eff. MHz** + {HW_STOCK_BASE_SECS:.2} s stock base).\n"
+        "- Physical DP2M stopwatch anchors (14.8 MP JPEG L, shutter click -> green LED off): Stock Standard **{HW_STOCK_BASE_SECS:.2} s**, Vision 500T HW **8.67 s** (+0.14 s), Standard + Halation Auto **11.00 s** (+{HW_HALO_DELTA_SECS:.2} s, sparse scene), Standard + Grain Med pre-SWAR **18.88 s** (+{HW_PRE_SWAR_GRAIN_DELTA_SECS:.2} s, dense).\n- SDRAM-weighted FR80 wall-time model (D-cache OFF: `insns + {WEIGHT_SRAM:.0}×SRAM + {WEIGHT_SDRAM:.0}×SDRAM + {WEIGHT_NOR:.0}×NOR` cyc/pair at physical **{FR80_CPU_MHZ:.1} MHz** + {HW_STOCK_BASE_SECS:.2} s stock base; dense worst-case on highlight-saturated `Ycc::synth`, whereas sparse highlight-only modes skip dark tiles on typical scenes: Halation Auto +{HW_HALO_DELTA_SECS:.2} s ≈ {halo_sparse_pct:.0}% active vs dense +{halo_dense_s:.2} s).\n"
     );
 
     // 1. M6M flash caves & static hardware-constraint audit
@@ -363,7 +366,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     for r in &m5_rows {
         let w_cyc = weighted_cyc_per_pair(r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair);
         let (est_delta, est_wall) = if r.insns_per_pair > 0.0 {
-            let delta = (w_cyc * FULL_RES_PAIRS / 1e6) / eff_mhz;
+            let delta = (w_cyc * FULL_RES_PAIRS / 1e6) / FR80_CPU_MHZ;
             (format!("+{delta:.2} s"), format!("{:.2} s", HW_STOCK_BASE_SECS + delta))
         } else {
             ("+0.00 s (HW)".to_owned(), format!("{HW_STOCK_BASE_SECS:.2} s"))

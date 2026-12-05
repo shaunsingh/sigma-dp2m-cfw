@@ -12,6 +12,7 @@
 .equ HOOK_BL, 2
 .equ HOOK_WORD, 3
 .equ HOOK_HALF, 4
+.equ HOOK_ARM_CALL, 5
 
 .macro fn name
     .section .text.\name, "ax", %progbits
@@ -20,6 +21,20 @@
     .thumb_func
 \name:
 .endm
+
+// svc #5 idle stub (SVC mode, CPSR.I=1): drain write buffer and gate ARM946E-S GCLK until IRQ
+    .section .text.m6m_idle_wfi, "ax", %progbits
+    .arm
+    .balign 4
+    .globl m6m_idle_wfi
+    .type m6m_idle_wfi, %function
+m6m_idle_wfi:
+    mov  r0, #0
+    mcr  p15, 0, r0, c7, c10, 4
+    mcr  p15, 0, r0, c7, c0, 4
+    bx   lr
+    .thumb
+    hook HOOK_ARM_CALL, M_IDLE_WFI_SITE, m6m_idle_wfi, M_IDLE_WFI_OLD
 
 // stub for retired factory screen vtable slots
 fn dp2m_ret0

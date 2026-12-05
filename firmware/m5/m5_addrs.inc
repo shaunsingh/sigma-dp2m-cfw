@@ -49,11 +49,12 @@
 
 // Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
 .equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200)
-.equ SCRATCH_SAK_CACHE_SRAM, 0x6A010200 // 512 B (64 x 8 B) Work-SRAM Sakamoto cache (ends 0x6A010400)
-.equ SCRATCH_SF_ROW_CACHE, 0x6A010200 // 480 B (6 x 80 B) active grid-row cache for scatter_fast (idle when lut3d==0)
+.equ SCRATCH_SF_ROW_CACHE, 0x6A010200 // 480 B (6 x 80 B) active grid-row cache for scatter_fast / ycc (ends 0x6A0103E0)
 .equ SCRATCH_C41_WORK,    0x6A010400  // 136 B (17 x 8 B) precomputed C-41 table for ycc (ends 0x6A010488)
-// ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 364 B margin)
-.equ SCRATCH_SAK_VERTS_SRAM, 0x6A019D00 // 11,016 B (17x9x9x8) hot Sakamoto vertices (ends 0x6A01C808)
+// ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 372 B margin)
+.equ SCRATCH_SAK_VERTS_SRAM, 0x6A019D00 // 5,508 B (17x9x9x4) hot Sakamoto Y:Cb words (ends 0x6A01B284)
+.equ SCRATCH_SAK_CR_SRAM,    0x6A01B284 // 1,377 B (17x9x9x1) hot Sakamoto Cr bytes (ends 0x6A01B7E5)
+.equ SCRATCH_SAK_CACHE_SRAM, 0x6A01B800 // 4,096 B (512 x 8 B) Work-SRAM Sakamoto cache (ends 0x6A01C800)
 
 // SDRAM scratch 0x80100000..0x80113500 (> .bss 0x800F4C60, < HW JPEG 0x8050E000; avoids async EXIF THUMB 0x81046580..0x8105A580)
 .equ SCRATCH_HALO_GRID,   0x80100000
@@ -67,8 +68,8 @@
 .equ SCRATCH_SD_PATH,     0x80104550
 .equ SCRATCH_SAK_STR,     0x801047F4  // cached strength for SCRATCH_SAK_VERTS
 .equ SCRATCH_SAK_MAGIC,   0x801047F8  // +0 magic 'SAK2', +4 cached lut3d VA
-.equ SCRATCH_SAK_CACHE,   0x80104800  // 4096 x 8 B = 32 KB (ends 0x8010C800)
-.equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 vertices, two words each: Y:Cb in 16-bit lanes, then Cr
+.equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 x 4 B Y:Cb words (5,508 B, ends 0x8010DD84)
+.equ SCRATCH_SAK_CR,      0x8010DD84  // 17 x 9 x 9 x 1 B Cr bytes (1,377 B, ends 0x8010E2E5)
 .equ SCRATCH_LUT1D_BUF,   0x80110000  // 4096 B blended 1D tone LUT
 .equ SCRATCH_MAT_TMP,     0x80111200  // 32 B blended Q10 CMCM or Q7 mono commit block
 .equ SCRATCH_HDF_CB,      0x80111300  // 4352 B 128-biased 80x53 HDF Cb grid

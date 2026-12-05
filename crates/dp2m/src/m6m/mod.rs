@@ -33,6 +33,7 @@ const HOOK_CALL: u32 = 1;
 const HOOK_BL: u32 = 2;
 const HOOK_WORD: u32 = 3;
 const HOOK_HALF: u32 = 4;
+const HOOK_ARM_CALL: u32 = 5;
 
 fn s3_off(va: u32) -> usize {
     (va - VA_BASE) as usize
@@ -71,6 +72,22 @@ fn thumb_call_target(src: u32, w: u32) -> Option<u32> {
     let off = (((hi & 0x7FF) << 12 | (lo & 0x7FF) << 1) as i32) << 9 >> 9;
     let t = (src + 4).wrapping_add(off as u32);
     Some(if lo & 0xF800 == 0xE800 { t & !3 } else { t })
+}
+
+fn arm_bl(src: u32, dst: u32) -> Result<[u8; 4], String> {
+    let d = dst as i64 - (src as i64 + 8);
+    if !(-(1 << 25)..(1 << 25)).contains(&d) || src & 3 != 0 || dst & 3 != 0 {
+        return Err(format!("ARM BL {src:#x} -> {dst:#x} out of range or unaligned"));
+    }
+    Ok((0xEB00_0000 | (((d >> 2) as u32) & 0x00FF_FFFF)).to_be_bytes())
+}
+
+fn arm_bl_target(src: u32, w: u32) -> Option<u32> {
+    if (w & 0xFF00_0000) != 0xEB00_0000 {
+        return None;
+    }
+    let off = (((w & 0x00FF_FFFF) as i32) << 8) >> 6;
+    Some(src.wrapping_add(8).wrapping_add(off as u32))
 }
 
 struct Toolchain<'a> {
@@ -248,6 +265,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         };
         let ok = match kind {
             HOOK_CALL => thumb_call_target(site, cur) == Some(expect & !1),
+            HOOK_ARM_CALL => site & 3 == 0 && arm_bl_target(site, cur) == Some(expect),
             HOOK_BL | HOOK_WORD | HOOK_HALF => cur == expect,
             _ => return Err(format!("unknown hook kind {kind} @ {site:#x}")),
         };
@@ -256,6 +274,12 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         }
         match kind {
             HOOK_CALL | HOOK_BL => write(s3, site, &thumb_bl(site, target & !1)?),
+            HOOK_ARM_CALL => {
+                if target & 1 != 0 {
+                    return Err(format!("ARM hook @ {site:#010x} target {target:#010x} is Thumb"));
+                }
+                write(s3, site, &arm_bl(site, target)?);
+            }
             HOOK_WORD => write(s3, site, &target.to_be_bytes()),
             _ => write(s3, site, &(target as u16).to_be_bytes()),
         }

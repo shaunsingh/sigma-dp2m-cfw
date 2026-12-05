@@ -267,7 +267,7 @@ void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
     int32_t cb = 0, cr = 0, do_tint = 0;
     if (orig_cm == 1u && str) {
         cb = -20; cr = 20; do_tint = 1;
-    } else if (l && (l->flags & LV_TINT)) {
+    } else if (l && (l->flags & LV_TINT) && packed < PACKED_DUOTONE0) {
         const int8_t *t = dp2m_bw_tint[l->aux];
         cb = t[0]; cr = t[1]; do_tint = 1;
     }

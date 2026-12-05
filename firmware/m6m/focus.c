@@ -61,6 +61,7 @@ static struct {
     uint16_t full_redraw;
     uint16_t in_picker;
     uint16_t sel_row;
+    uint16_t prev_sel;
     uint16_t picker_cnt;
     uint16_t picker_sel;
     uint16_t menu_id;
@@ -111,7 +112,8 @@ static void sub_draw_picker(void) {
 
 static void sub_draw_list(void) {
     uint32_t lang = stock_get_lang();
-    if (sub_scr.full_redraw == 1u) {
+    uint32_t full = sub_scr.full_redraw == 1u;
+    if (full) {
         stock_osd_clear_bg(0x98u);
         stock_draw_title_bar(stock_ui_string(sub_scr.title_sid, lang), 0x24u, 0x25u);
         stock_qs_draw_bar_bg(6u, 0u);
@@ -119,11 +121,13 @@ static void sub_draw_list(void) {
     }
     const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
     for (uint32_t i = 0u; i < sub_scr.n_rows; i++) {
+        if (!full && i != sub_scr.sel_row && i != sub_scr.prev_sel) continue;
         const char *lbl = stock_ui_string(tbl[i].sid >> 16, lang);
         const char *val = stock_menu_val_str(tbl, i);
         uint32_t icon = stock_menu_row_icon(tbl, i);
         stock_draw_menu_row(i, i == sub_scr.sel_row ? 1u : 0u, 1u, 1u, lbl, val, icon, 4u, 0u);
     }
+    sub_scr.prev_sel = sub_scr.sel_row;
     stock_osd_commit();
 }
 

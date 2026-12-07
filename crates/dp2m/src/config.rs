@@ -19,7 +19,7 @@ pub struct Config {
     pub out_dir: Option<PathBuf>,
     pub pack: Option<PathBuf>,
     pub verify: bool,
-    /// `major.minor` shown by stock updater & "Current version"; must be >= 1.05
+    /// `major.minor` shown by stock updater & "Current version" (`>= model stock version`, `<= 9.99`)
     pub version: String,
     pub films: BTreeMap<String, FilmCfg>,
     pub m5: M5Cfg,
@@ -217,10 +217,10 @@ impl Config {
     }
 
     fn version_pair_min(&self, min: (u8, u8)) -> Result<(u8, u8), String> {
-        let bad = || format!("version '{}' must be 'major.minor' >= {}.{:02} (e.g. \"2.00\")", self.version, min.0, min.1);
+        let bad = || format!("version '{}' must be 'major.minor' in {}.{:02}..=9.99 (e.g. \"2.00\")", self.version, min.0, min.1);
         let (a, b) = self.version.split_once('.').ok_or_else(bad)?;
         let v = (a.parse::<u8>().map_err(|_| bad())?, b.parse::<u8>().map_err(|_| bad())?);
-        if v < min || b.len() != 2 {
+        if v < min || v.0 > 9 || b.len() != 2 {
             return Err(bad());
         }
         Ok(v)
@@ -375,6 +375,7 @@ mod tests {
         assert!(load_str("{:films {:kodak-trix-400 {:paper :kodak-2383}}}").is_err());
         assert!(load_str("{:films {:kodak-trix-400 {:paper :selenium-tone}}}").is_ok());
         assert!(load_str("{:version \"1.01\"}").is_err());
+        assert!(load_str("{:version \"10.00\"}").is_err());
         let v104 = load_str("{:version \"1.04\"}").unwrap();
         assert!(v104.version_pair_for(CameraModel::Dp1m).is_ok());
         assert!(v104.version_pair_for(CameraModel::Dp2m).is_err());

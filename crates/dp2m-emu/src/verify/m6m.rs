@@ -209,6 +209,856 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         "m6m_idle_wfi drains write buffer, executes CP15 WFI, and preserves r4..r11 & sp",
     );
 
+    // usb msc-bot phase 1: descriptor fixes (ep3 hidden without nulling ptrs, bulk-in bInterval=0, hs-out kept 0x0A)
+    let ep3_ptrs_kept = s.usb_msc_ep3_ptrs.iter().all(|&va| b.img.u32(va) == b.stock.u32(va) && b.img.u32(va) != 0);
+    r.eq(
+        (
+            b.img.u16(s.usb_msc_cfg_len),
+            b.img.u16(s.usb_msc_oth_len),
+            b.img.u16(s.usb_msc_nep),
+            b.img.u16(s.usb_msc_fsin_int),
+            b.img.u16(s.usb_msc_hsin_int),
+            b.img.u8(s.usb_msc_hsout_int),
+            ep3_ptrs_kept,
+        ),
+        (0x2000, 0x2000, 0x0208, 0x0000, 0x0000, 0x0A, true),
+        "USB MSC-BOT descriptors hide EP3 (wTotalLength=32, bNumEndpoints=2), zero Bulk-IN bInterval, keep HS-OUT=0x0A & EP3 ptrs intact",
+    );
+
+    // usb msc-bot phase 1: default unsupported-opcode hook (BOT 6.7.1 Case 1 Hn/Hi/Ho) & 0x1E PREVENT/ALLOW
+    let usb_def_fn = b.sym("usb_scsi_default_hook");
+    let usb_prev_fn = b.sym("usb_scsi_prevent_hook");
+    let prev_vt_ok = (0..4u32).all(|i| {
+        let slot = s.usb_scsi_prev_vt + i * 0x30;
+        b.stock.u32(slot) == s.usb_scsi_prev_fn && b.img.u32(slot) == (usb_prev_fn | 1)
+    });
+    r.check(
+        b.stock.bl_target(s.usb_scsi_def_bl) == Some(s.usb_scsi_def_fn)
+            && b.img.bl_target(s.usb_scsi_def_bl) == Some(usb_def_fn)
+            && prev_vt_ok,
+        format!("USB SCSI hooks wired: def BL @ {:#x} -> {usb_def_fn:#x}, 4x 0x1E vtable -> {usb_prev_fn:#x}", s.usb_scsi_def_bl),
+    );
+    {
+        let mut um = Machine::new(&b.img, 0);
+        let stalls: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
+        let senses: Rc<RefCell<Vec<[u32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let st = stalls.clone();
+            um.stub_on(b.sym("stock_usb_stall_ep"), move |c| {
+                st.borrow_mut().push(c.r[0]);
+                Some(0)
+            });
+        }
+        {
+            let sn = senses.clone();
+            um.stub_on(b.sym("stock_usb_set_sense"), move |c| {
+                sn.borrow_mut().push([c.r[0], c.r[1], c.r[2], c.r[3]]);
+                Some(0)
+            });
+        }
+        let cdb_va = 0xA1BF_0000u32;
+        let cbw_va = 0xA1BF_0020u32;
+        let res_va = 0xA1BF_0040u32;
+        let lun_va = 0xA1BF_0060u32;
+        let run_def = |um: &mut Machine, len: u32, flags: u8| -> Result<u32, String> {
+            um.cpu.w32(res_va, len);
+            um.cpu.w8(cbw_va + 0x0C, flags);
+            let sp = STACK.1 - 0x200;
+            um.cpu.w32(sp, cdb_va);
+            um.cpu.w32(sp + 4, cbw_va);
+            um.cpu.r[0] = cdb_va;
+            um.cpu.r[1] = lun_va;
+            um.cpu.r[2] = res_va;
+            um.cpu.r[13] = sp;
+            um.cpu.r[14] = 0xDEAD_BEE1;
+            um.cpu.branch_exchange(usb_def_fn | 1);
+            um.cpu.run(0xDEAD_BEE0, 256)?;
+            if um.cpu.r[13] != sp {
+                return Err(format!("usb_scsi_default_hook SP drift: {:#x} != {sp:#x}", um.cpu.r[13]));
+            }
+            Ok(um.cpu.r[0])
+        };
+
+        // Hn (0x35 SYNCHRONIZE CACHE(10), len=0, IN & OUT): must NOT stall Bulk IN
+        let r_hn_out = run_def(&mut um, 0, 0x00)?;
+        let r_hn_in = run_def(&mut um, 0, 0x80)?;
+        // Ho (len=512, OUT): must NOT stall Bulk IN (caller stalls Bulk OUT)
+        let r_ho = run_def(&mut um, 512, 0x00)?;
+        // Hi (len=36, IN): MUST stall EP 5 (Bulk IN)
+        let r_hi = run_def(&mut um, 36, 0x80)?;
+        r.eq(
+            (r_hn_out, r_hn_in, r_ho, r_hi, stalls.borrow().clone(), senses.borrow().clone()),
+            (
+                1,
+                1,
+                1,
+                1,
+                vec![5],
+                vec![[lun_va, 5, 0x20, 0]; 4],
+            ),
+            "usb_scsi_default_hook: Hn & Ho never stall EP5, Hi stalls EP5, all set sense 05/20/00 & fail",
+        );
+
+        // 0x1E PREVENT ALLOW MEDIUM REMOVAL: no-data ALLOW -> GOOD + sense cleared (0/0/0); PREVENT or nonzero residue -> stock 05/24/00
+        stalls.borrow_mut().clear();
+        senses.borrow_mut().clear();
+        um.cpu.w32(res_va, 0);
+        um.cpu.w8(cdb_va + 4, 0x00); // ALLOW
+        let r_allow = um.call(usb_prev_fn, &[cdb_va, lun_va, res_va])?;
+        um.cpu.w8(cdb_va + 4, 0x01); // PREVENT
+        let r_prevent = um.call(usb_prev_fn, &[cdb_va, lun_va, res_va])?;
+        um.cpu.w32(res_va, 4);
+        um.cpu.w8(cdb_va + 4, 0x00); // ALLOW with unexpected data phase
+        let r_bad_len = um.call(usb_prev_fn, &[cdb_va, lun_va, res_va])?;
+        r.eq(
+            (r_allow, r_prevent, r_bad_len, stalls.borrow().clone(), senses.borrow().clone()),
+            (0, 1, 1, vec![], vec![[lun_va, 0, 0, 0], [lun_va, 5, 0x24, 0], [lun_va, 5, 0x24, 0]]),
+            "usb_scsi_prevent_hook: valid no-data ALLOW -> GOOD + NO SENSE; PREVENT & nonzero residue -> stock 05/24/00",
+        );
+
+        // end-to-end through the real stock CBW dispatcher (real stack frame, real stock_usb_set_sense, real EP1 OUT stall)
+        let mut dm = Machine::new(&b.img, 0);
+        let dstalls: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let st = dstalls.clone();
+            dm.stub_on(b.sym("stock_usb_stall_ep"), move |c| {
+                st.borrow_mut().push(c.r[0]);
+                Some(0)
+            });
+        }
+        let dispatch_va = s.usb_scsi_def_bl - 0x214;
+        let vtbl_hdr = s.usb_scsi_prev_vt - 0x24; // active LUN byte at +0, filter count word at +0xC
+        let lun0 = s.usb_lun_base;
+        dm.cpu.w8(vtbl_hdr, 0);
+        dm.cpu.w32(vtbl_hdr + 0x0C, 0);
+        let run_cbw = |dm: &mut Machine, op: u8, cdb4: u8, len: u32, flags: u8| -> Result<(u32, u32, [u8; 4]), String> {
+            dm.cpu.write_bytes(cbw_va, &[0u8; 32]);
+            dm.cpu.w32(cbw_va + 0x08, len); // dCBWDataTransferLength (already host-endian in dispatcher struct)
+            dm.cpu.w8(cbw_va + 0x0C, flags); // bmCBWFlags
+            dm.cpu.w8(cbw_va + 0x0D, 0); // LUN 0
+            dm.cpu.w8(cbw_va + 0x0F, op); // CBWCB[0]
+            dm.cpu.w8(cbw_va + 0x13, cdb4); // CBWCB[4]
+            dm.cpu.w32(res_va, 0xDEAD_BEEF);
+            let rc = dm.call(dispatch_va, &[cbw_va, res_va])?;
+            let sense = [dm.cpu.r8(lun0 + 0x0A), dm.cpu.r8(lun0 + 0x0F), dm.cpu.r8(lun0 + 0x14), dm.cpu.r8(lun0 + 0x15)];
+            Ok((rc, dm.cpu.r32(res_va), sense))
+        };
+        // 0x35 SYNCHRONIZE CACHE(10) Hn: fail 05/20/00, zero stalls
+        let (rc_35, res_35, sn_35) = run_cbw(&mut dm, 0x35, 0, 0, 0x00)?;
+        let st_35 = dstalls.borrow().clone();
+        dstalls.borrow_mut().clear();
+        // unknown 0x99 Hi (len=36, IN): fail 05/20/00, EP5 IN stall only
+        let (rc_hi, res_hi, sn_hi) = run_cbw(&mut dm, 0x99, 0, 36, 0x80)?;
+        let st_hi = dstalls.borrow().clone();
+        dstalls.borrow_mut().clear();
+        // unknown 0x99 Ho (len=512, OUT): fail 05/20/00, stock post-call stalls EP1 OUT only (never EP5)
+        let (rc_ho, res_ho, sn_ho) = run_cbw(&mut dm, 0x99, 0, 512, 0x00)?;
+        let st_ho = dstalls.borrow().clone();
+        dstalls.borrow_mut().clear();
+        // 0x1E ALLOW Hn right after failure: GOOD (0), zero stalls, sense cleared to 00/00/00
+        let (rc_allow, res_allow, sn_allow) = run_cbw(&mut dm, 0x1E, 0x00, 0, 0x00)?;
+        let st_allow = dstalls.borrow().clone();
+        dstalls.borrow_mut().clear();
+        // 0x1E PREVENT Hn: fail 05/24/00
+        let (rc_prev, res_prev, sn_prev) = run_cbw(&mut dm, 0x1E, 0x01, 0, 0x00)?;
+        r.eq(
+            (
+                (rc_35, res_35, sn_35, st_35),
+                (rc_hi, res_hi, sn_hi, st_hi),
+                (rc_ho, res_ho, sn_ho, st_ho),
+                (rc_allow, res_allow, sn_allow, st_allow),
+                (rc_prev, res_prev, sn_prev),
+            ),
+            (
+                (1, 0, [5, 0x0A, 0x20, 0], vec![]),
+                (1, 36, [5, 0x0A, 0x20, 0], vec![5]),
+                (1, 512, [5, 0x0A, 0x20, 0], vec![1]),
+                (0, 0, [0, 0x0A, 0, 0], vec![]),
+                (1, 0, [5, 0x0A, 0x24, 0]),
+            ),
+            "stock CBW dispatcher end-to-end: 0x35 Hn (no stall), 0x99 Hi (EP5), 0x99 Ho (EP1 only), 0x1E ALLOW (GOOD + clear sense), 0x1E PREVENT (05/24/00)",
+        );
+    }
+
+    // usb ptp (ios native transfer): descriptors, mode selector, EP0 Still Image requests, reset/disconnect class 3,
+    // native DCF folder hierarchy (DCIM -> DCF folders -> files), 64 KiB GetPartialObject chunks, DeviceInfo & 64-bit StorageInfo
+    r.check(
+        b.stock.u16(s.usb_ptp_fsin_int) == 0x1E00
+            && b.img.u16(s.usb_ptp_fsin_int) == 0x0000
+            && b.stock.u16(s.usb_ptp_fsout_int) == 0x1E00
+            && b.img.u16(s.usb_ptp_fsout_int) == 0x0000
+            && b.stock.u16(s.usb_ptp_hsin_int) == 0x0A00
+            && b.img.u16(s.usb_ptp_hsin_int) == 0x0000
+            && b.stock.u16(s.usb_mode1_arg) == 0x2001
+            && b.img.u16(s.usb_mode1_arg) == 0x2000
+            && b.stock.u16(s.usb_ptp_gpo_chunk_sh) == 0x02BF
+            && b.img.u16(s.usb_ptp_gpo_chunk_sh) == 0x043F,
+        "USB PTP descriptors zero bulk bInterval, mode 1 uses pure PTP (class 3), GetPartialObject chunks raised to 64 KiB",
+    );
+    let usb_mode_fn = b.sym("usb_mode_hook");
+    let usb_ep0_fn = b.sym("usb_ep0_class_req_hook");
+    let usb_rst_fn = b.sym("usb_ptp_reset_hook");
+    let ptp_gno_fn = b.sym("ptp_get_num_objects_hook");
+    let ptp_goh_fn = b.sym("ptp_get_object_handles_hook");
+    let ptp_goi_fn = b.sym("ptp_get_object_info_hook");
+    let ptp_goi_send_fn = b.sym("ptp_send_object_info_hook");
+    let ptp_gpo_first_fn = b.sym("ptp_gpo_first_chunk_hook");
+    let ptp_gdi_fn = b.sym("ptp_get_devinfo_hook");
+    let ptp_gsi_fn = b.sym("ptp_get_storage_info_hook");
+    let ptp_def_fn = b.sym("ptp_default_hook");
+    r.check(
+        b.stock.bl_target(s.usb_mode_bl) == Some(s.usb_get_mode_fn)
+            && b.img.bl_target(s.usb_mode_bl) == Some(usb_mode_fn)
+            && s.usb_ep0_cls_bls.iter().all(|&a| b.stock.bl_target(a) == Some(s.usb_ep0_cls_fn) && b.img.bl_target(a) == Some(usb_ep0_fn))
+            && b.img.bl_target(s.usb_rst_ptp_chk) == Some(usb_rst_fn)
+            && b.img.bl_target(s.usb_disc_ptp_chk) == Some(usb_rst_fn)
+            && b.stock.bl_target(s.usb_ptp_gno_bl) == Some(s.usb_ptp_gno_fn)
+            && b.img.bl_target(s.usb_ptp_gno_bl) == Some(ptp_gno_fn)
+            && b.stock.bl_target(s.usb_ptp_goh_bl) == Some(s.usb_ptp_goh_fn)
+            && b.img.bl_target(s.usb_ptp_goh_bl) == Some(ptp_goh_fn)
+            && b.stock.bl_target(s.usb_ptp_goi_bl) == Some(s.usb_ptp_goi_fn)
+            && b.img.bl_target(s.usb_ptp_goi_bl) == Some(ptp_goi_fn)
+            && b.stock.bl_target(s.usb_ptp_goi_send_bl) == Some(s.usb_ptp_send_data)
+            && b.img.bl_target(s.usb_ptp_goi_send_bl) == Some(ptp_goi_send_fn)
+            && b.stock.bl_target(s.usb_ptp_gpo_first_bl) == Some(s.usb_ptp_chunk_fn)
+            && b.img.bl_target(s.usb_ptp_gpo_first_bl) == Some(ptp_gpo_first_fn)
+            && b.stock.bl_target(s.usb_ptp_gdi_bl) == Some(s.usb_ptp_gdi_fn)
+            && b.img.bl_target(s.usb_ptp_gdi_bl) == Some(ptp_gdi_fn)
+            && b.stock.bl_target(s.usb_ptp_gsi_bl) == Some(s.usb_ptp_gsi_fn)
+            && b.img.bl_target(s.usb_ptp_gsi_bl) == Some(ptp_gsi_fn)
+            && b.stock.bl_target(s.usb_ptp_def_bl) == Some(s.usb_ptp_def_fn)
+            && b.img.bl_target(s.usb_ptp_def_bl) == Some(ptp_def_fn),
+        "USB PTP hooks wired across all 14 call sites (mode, 3x EP0, reset/disc, GNO, GOH, GOI, GOI send, GPO chunk, GDI, GSI, default bridge)",
+    );
+    {
+        let mut pm = Machine::new(&b.img, 0);
+        // 1. usb_mode_hook: NVRAM 0=MSC, 1=PTP, factory stock mode 2 preserved
+        let nv_set_usb = b.sym("nv_set_usb_mode");
+        let stock_mode = Rc::new(RefCell::new(0u32));
+        {
+            let sm = stock_mode.clone();
+            pm.stub_on(s.usb_get_mode_fn, move |_| Some(*sm.borrow()));
+        }
+        pm.call(nv_set_usb, &[0])?;
+        let m0 = pm.call(usb_mode_fn, &[])?;
+        pm.call(nv_set_usb, &[1])?;
+        let m1 = pm.call(usb_mode_fn, &[])?;
+        *stock_mode.borrow_mut() = 2;
+        let m2 = pm.call(usb_mode_fn, &[])?;
+        r.eq((m0, m1, m2), (0, 1, 2), "usb_mode_hook: returns NVRAM 0 (MSC) / 1 (PTP) and preserves stock factory mode 2");
+
+        // 2. usb_ep0_class_req_hook: MSC pass-through; PTP (class 2 & 3) handles 0x67, 0x66, 0x64 and stalls unknown
+        let msc_pass = Rc::new(RefCell::new(0u32));
+        let ptp_resets = Rc::new(RefCell::new(0u32));
+        {
+            let mp = msc_pass.clone();
+            pm.stub_on(s.usb_ep0_cls_fn, move |_| {
+                *mp.borrow_mut() += 1;
+                Some(0)
+            });
+            let pr = ptp_resets.clone();
+            pm.stub_on(s.usb_ptp_reset_fn, move |_| {
+                *pr.borrow_mut() += 1;
+                Some(0)
+            });
+        }
+        let setup_va = 0xA038_0200u32;
+        let buf_va = 0xA038_0220u32;
+        let rlen_va = 0xA038_0240u32;
+        // class 1 (MSC) -> pass-through
+        pm.cpu.w32(s.usb_class_state + 4, 1);
+        pm.cpu.write_bytes(setup_va, &[0xA1, 0xFE, 0, 0, 0, 0, 0, 1]);
+        let r_msc = pm.call(usb_ep0_fn, &[setup_va, buf_va, rlen_va])?;
+        // class 3 (pure PTP): 0x67 GetDeviceStatus wLength=4
+        pm.cpu.w32(s.usb_class_state + 4, 3);
+        pm.cpu.write_bytes(setup_va, &[0xA1, 0x67, 0, 0, 0, 0, 0, 4]);
+        pm.cpu.write_bytes(buf_va, &[0xAA; 4]);
+        pm.cpu.w16(rlen_va, 0);
+        let r_67 = pm.call(usb_ep0_fn, &[setup_va, buf_va, rlen_va])?;
+        let d_67 = [pm.u8(buf_va), pm.u8(buf_va + 1), pm.u8(buf_va + 2), pm.u8(buf_va + 3)];
+        let l_67 = pm.u16(rlen_va);
+        // class 3: 0x66 DeviceReset -> calls stock_ptp_reset
+        pm.cpu.write_bytes(setup_va, &[0x21, 0x66, 0, 0, 0, 0, 0, 0]);
+        let r_66 = pm.call(usb_ep0_fn, &[setup_va, buf_va, rlen_va])?;
+        // class 2: 0x64 Cancel wLength=6 -> 0
+        pm.cpu.w32(s.usb_class_state + 4, 2);
+        pm.cpu.write_bytes(setup_va, &[0x21, 0x64, 0, 0, 0, 0, 0, 6]);
+        let r_64 = pm.call(usb_ep0_fn, &[setup_va, buf_va, rlen_va])?;
+        // class 3: unknown 0x65 -> -1 (STALL)
+        pm.cpu.w32(s.usb_class_state + 4, 3);
+        pm.cpu.write_bytes(setup_va, &[0xA1, 0x65, 0, 0, 0, 0, 0, 4]);
+        let r_unk = pm.call(usb_ep0_fn, &[setup_va, buf_va, rlen_va])?;
+        r.eq(
+            (r_msc, *msc_pass.borrow(), r_67, d_67, l_67, r_66, *ptp_resets.borrow(), r_64, r_unk),
+            (0, 1, 0, [0x04, 0x00, 0x01, 0x20], 4, 0, 1, 0, 0xFFFF_FFFF),
+            "usb_ep0_class_req_hook: MSC pass-through, PTP 0x67->OK(4B), 0x66->ptp_reset, 0x64->OK, unknown->STALL(-1)",
+        );
+
+        // 3. usb_ptp_reset_hook: resets for class 2 & 3, ignores class 1
+        *ptp_resets.borrow_mut() = 0;
+        pm.cpu.w8(s.usb_class_state + 2, 0x55);
+        pm.call(usb_rst_fn, &[1, s.usb_class_state])?;
+        let c1_st = (pm.u8(s.usb_class_state + 2), *ptp_resets.borrow());
+        pm.call(usb_rst_fn, &[3, s.usb_class_state])?;
+        let c3_st = (pm.u8(s.usb_class_state + 2), *ptp_resets.borrow());
+        pm.cpu.w8(s.usb_class_state + 2, 0x77);
+        pm.call(usb_rst_fn, &[2, s.usb_class_state])?;
+        let c2_st = (pm.u8(s.usb_class_state + 2), *ptp_resets.borrow());
+        r.eq((c1_st, c3_st, c2_st), ((0x55, 0), (0, 1), (0, 2)), "usb_ptp_reset_hook: clears class_state[2] and resets PTP for class 2 & 3 only");
+
+        // 4. PTP 1.0 folder hierarchy: GetNumObjects (0x1006), GetObjectHandles (0x1007), GetObjectInfo (0x1008),
+        //    ParentObject patching, and 64 KiB GetPartialObject first-chunk clamp
+        let dcf_base = 0xA030_0000u32;
+        let handles_va = 0xA036_0000u32;
+        let tx_va = 0xA038_1000u32;
+        let rx_va = 0xA038_2000u32;
+        pm.cpu.w32(s.usb_ptp_state + 0x14, dcf_base);
+        pm.cpu.w32(s.usb_ptp_state + 0x18, tx_va);
+        pm.cpu.w32(s.usb_ptp_state + 0x1C, rx_va);
+        pm.cpu.w32(s.usb_ptp_state + 0x6C, handles_va);
+        pm.cpu.w32(s.usb_ptp_state + 0x30, 3); // 3 folders
+        pm.cpu.w32(s.usb_ptp_state + 0x34, 1 << 16);
+        // folder 1: start=0, count=2; folder 2: empty (start=-1, count=0); folder 3: start=2, count=3 (middle handle 0 skipped)
+        pm.cpu.w16(dcf_base + 0x37D40 + 4 + 0x14, 0);
+        pm.cpu.w16(dcf_base + 0x37D40 + 4 + 0x16, 2);
+        pm.cpu.w16(dcf_base + 0x37D40 + 8 + 0x14, 0xFFFF);
+        pm.cpu.w16(dcf_base + 0x37D40 + 8 + 0x16, 0);
+        pm.cpu.w16(dcf_base + 0x37D40 + 12 + 0x14, 2);
+        pm.cpu.w16(dcf_base + 0x37D40 + 12 + 0x16, 3);
+        let test_handles = [0x0001_0001u32, 0x0001_0002, 0x0003_0001, 0, 0x0003_0002];
+        for (i, &h) in test_handles.iter().enumerate() {
+            pm.cpu.w32(handles_va + (i as u32) * 16, h);
+        }
+
+        let sent_lens: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
+        let sent_resps: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
+        let gno_resps: Rc<RefCell<Vec<(u32, u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+        let stock_goi_calls = Rc::new(RefCell::new(0u32));
+        {
+            let sl = sent_lens.clone();
+            pm.stub_on(s.usb_ptp_send_data, move |c| {
+                sl.borrow_mut().push(c.r[0]);
+                Some(0)
+            });
+            let sr = sent_resps.clone();
+            pm.stub_on(s.usb_ptp_send_resp, move |c| {
+                sr.borrow_mut().push(c.r[0]);
+                Some(0)
+            });
+            let gr = gno_resps.clone();
+            pm.stub_on(s.usb_ptp_send_resp_ex, move |c| {
+                gr.borrow_mut().push((c.r[0], c.r[1], c.r[2]));
+                Some(0)
+            });
+            let sgc = stock_goi_calls.clone();
+            pm.stub_on(s.usb_ptp_goi_fn, move |_| {
+                *sgc.borrow_mut() += 1;
+                Some(0)
+            });
+            pm.cpu.stub(s.usb_dcf_select, Some(0));
+            pm.stub_on(s.usb_dcf_get_path, |c| {
+                // return real FAT path for folder 1; fail for folder 3 to test DCF fallback ("102SIGMA")
+                if c.r[0] == 0x0001_0001 {
+                    c.write_bytes(c.r[2], b"A:/DCIM/100SIGMA/SDIM0001.JPG\0");
+                    Some(0)
+                } else {
+                    Some(0xFFFF_FFFF)
+                }
+            });
+            pm.cpu.stub(s.usb_ptp_disk_init, Some(0));
+            pm.stub_on(s.usb_ptp_disk_stat, |c| {
+                // 64 GB SDXC: 32 KiB clusters, 2_000_000 total (65_536_000_000 B > 4 GiB), 1_500_000 free (49_152_000_000 B)
+                c.w32(c.r[1], 32768);
+                c.w32(c.r[2], 2_000_000);
+                c.w32(c.r[3], 1_500_000);
+                Some(0)
+            });
+        }
+
+        type PtpQueryResult = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>);
+        let query_goh = |pm: &mut Machine, sid: u32, fmt: u32, parent: u32| -> Result<PtpQueryResult, String> {
+            sent_lens.borrow_mut().clear();
+            sent_resps.borrow_mut().clear();
+            gno_resps.borrow_mut().clear();
+            pm.cpu.w16(s.usb_ptp_state + 0x0C, 3);
+            pm.cpu.write_bytes(rx_va + 0x0C, &sid.to_le_bytes());
+            pm.cpu.write_bytes(rx_va + 0x10, &fmt.to_le_bytes());
+            pm.cpu.write_bytes(rx_va + 0x14, &parent.to_le_bytes());
+            pm.call(ptp_goh_fn, &[])?;
+            let sl = sent_lens.borrow().clone();
+            let sr = sent_resps.borrow().clone();
+            let handles = if !sl.is_empty() {
+                let cnt = u32::from_le_bytes([pm.u8(tx_va + 0x0C), pm.u8(tx_va + 0x0D), pm.u8(tx_va + 0x0E), pm.u8(tx_va + 0x0F)]);
+                (0..cnt)
+                    .map(|i| u32::from_le_bytes([pm.u8(tx_va + 0x10 + i * 4), pm.u8(tx_va + 0x11 + i * 4), pm.u8(tx_va + 0x12 + i * 4), pm.u8(tx_va + 0x13 + i * 4)]))
+                    .collect()
+            } else {
+                vec![]
+            };
+            pm.call(ptp_gno_fn, &[])?;
+            Ok((handles, sl, sr, gno_resps.borrow().clone()))
+        };
+
+        // all objects (parent=0): DCIM -> DCF folders -> files (parent-before-child)
+        let q_all = query_goh(&mut pm, 0x0001_0001, 0, 0)?;
+        // root only (parent=0xFFFFFFFF): DCIM only
+        let q_root = query_goh(&mut pm, 0x0001_0001, 0, 0xFFFF_FFFF)?;
+        // DCIM children: non-empty DCF folders (1 & 3; empty folder 2 skipped)
+        let q_dcim = query_goh(&mut pm, 0x0001_0001, 0, 0x1000_0000)?;
+        // folder 1 children: files in folder 1 only
+        let q_f1 = query_goh(&mut pm, 0x0001_0001, 0, 0x0001_0000)?;
+        // format=0x3001 (Association): folders only; format=0x300A (AVI): files only
+        let q_assoc = query_goh(&mut pm, 0x0001_0001, 0x3001, 0)?;
+        let q_avi = query_goh(&mut pm, 0x0001_0001, 0x300A, 0)?;
+        // invalid parent (empty folder 2) -> 0x201A; invalid storage -> 0x2008
+        let q_badp = query_goh(&mut pm, 0x0001_0001, 0, 0x0002_0000)?;
+        let q_bads = query_goh(&mut pm, 0x0002_0001, 0, 0)?;
+        r.eq(
+            (q_all, q_root, q_dcim, q_f1, q_assoc, q_avi, q_badp.2, q_bads.2),
+            (
+                (vec![0x1000_0000, 0x0001_0000, 0x0003_0000, 0x0001_0001, 0x0001_0002, 0x0003_0001, 0x0003_0002], vec![32], vec![0x2001], vec![(1, 0x2001, 7)]),
+                (vec![0x1000_0000], vec![8], vec![0x2001], vec![(1, 0x2001, 1)]),
+                (vec![0x0001_0000, 0x0003_0000], vec![12], vec![0x2001], vec![(1, 0x2001, 2)]),
+                (vec![0x0001_0001, 0x0001_0002], vec![12], vec![0x2001], vec![(1, 0x2001, 2)]),
+                (vec![0x1000_0000, 0x0001_0000, 0x0003_0000], vec![16], vec![0x2001], vec![(1, 0x2001, 3)]),
+                (vec![0x0001_0001, 0x0001_0002, 0x0003_0001, 0x0003_0002], vec![20], vec![0x2001], vec![(1, 0x2001, 4)]),
+                vec![0x201A],
+                vec![0x2008],
+            ),
+            "ptp_get_object_handles/num_objects: full ISO 15740 hierarchy (DCIM->DCF->files), 3-param filtering & error codes",
+        );
+
+        // GetObjectInfo: synthetic 0x3001 Association for DCIM & DCF folders (FAT path + fallback), delegation & ParentObject patch for files
+        let parse_assoc = |pm: &Machine, len: usize| -> (u16, u32, u16, String) {
+            let buf: Vec<u8> = (0..len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            let fmt = u16::from_le_bytes(buf[4..6].try_into().unwrap());
+            let par = u32::from_le_bytes(buf[0x26..0x2A].try_into().unwrap());
+            let atype = u16::from_le_bytes(buf[0x2A..0x2C].try_into().unwrap());
+            let name: String = buf[0x34..].iter().copied().filter(|&b| (0x20..0x7F).contains(&b)).map(char::from).collect();
+            (fmt, par, atype, name)
+        };
+        sent_lens.borrow_mut().clear();
+        sent_resps.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x1000_0000u32.to_le_bytes());
+        pm.call(ptp_goi_fn, &[])?;
+        let info_dcim = parse_assoc(&pm, sent_lens.borrow()[0] as usize);
+
+        sent_lens.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x0001_0000u32.to_le_bytes());
+        pm.call(ptp_goi_fn, &[])?;
+        let info_f1 = parse_assoc(&pm, sent_lens.borrow()[0] as usize);
+
+        sent_lens.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x0003_0000u32.to_le_bytes());
+        pm.call(ptp_goi_fn, &[])?;
+        let info_f3 = parse_assoc(&pm, sent_lens.borrow()[0] as usize);
+
+        sent_resps.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x0002_0000u32.to_le_bytes()); // empty folder -> InvalidObjectHandle
+        pm.call(ptp_goi_fn, &[])?;
+        let bad_dir_resp = sent_resps.borrow().clone();
+
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x0003_0002u32.to_le_bytes()); // real file -> delegates to stock_ptp_get_object_info
+        pm.call(ptp_goi_fn, &[])?;
+        // ptp_send_object_info_hook patches ParentObject (+0x26) on stock file ObjectInfo to folder handle (0x0003_0000)
+        pm.cpu.write_bytes(tx_va + 0x0C + 0x26, &0u32.to_le_bytes());
+        pm.call(ptp_goi_send_fn, &[0x50])?;
+        let patched_parent = u32::from_le_bytes([
+            pm.u8(tx_va + 0x0C + 0x26),
+            pm.u8(tx_va + 0x0C + 0x27),
+            pm.u8(tx_va + 0x0C + 0x28),
+            pm.u8(tx_va + 0x0C + 0x29),
+        ]);
+        r.eq(
+            (info_dcim, info_f1, info_f3, bad_dir_resp, *stock_goi_calls.borrow(), patched_parent),
+            (
+                (0x3001, 0, 1, "DCIM".to_string()),
+                (0x3001, 0x1000_0000, 1, "100SIGMA".to_string()),
+                (0x3001, 0x1000_0000, 1, "102SIGMA".to_string()),
+                vec![0x2009],
+                1,
+                0x0003_0000,
+            ),
+            "ptp_get_object_info/send_object_info: Association info (DCIM, 100SIGMA, fallback 102SIGMA) & file ParentObject patch",
+        );
+
+        // GetPartialObject first-chunk clamp through real stock stock_ptp_chunk_clamp
+        let rem_va = 0xA038_0280u32;
+        pm.cpu.w32(rem_va, 1_000_000);
+        let c_big = pm.call(ptp_gpo_first_fn, &[0x3F4, rem_va])?;
+        let rem_after_big = pm.u32(rem_va);
+        pm.cpu.w32(rem_va, 500);
+        let c_small = pm.call(ptp_gpo_first_fn, &[0x3F4, rem_va])?;
+        let rem_after_small = pm.u32(rem_va);
+        r.eq(
+            (c_big, rem_after_big, c_small, rem_after_small),
+            (0xFFF4, 1_000_000 - 0xFFF4, 500, 0),
+            "ptp_gpo_first_chunk_hook: raises GetPartialObject first chunk from 1 KiB (0x3F4) to 64 KiB - 12B (0xFFF4)",
+        );
+
+        // 5. ptp_get_devinfo_hook & ptp_get_storage_info_hook
+        sent_lens.borrow_mut().clear();
+        sent_resps.borrow_mut().clear();
+        pm.call(ptp_gdi_fn, &[])?;
+        let gdi_len = sent_lens.borrow()[0] as usize;
+        let gdi: Vec<u8> = (0..gdi_len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+        let ops_cnt = u32::from_le_bytes(gdi[11..15].try_into().unwrap());
+        let last_op = u16::from_le_bytes(gdi[35..37].try_into().unwrap());
+        let fmts_cnt = u32::from_le_bytes(gdi[49..53].try_into().unwrap());
+        let first_fmt = u16::from_le_bytes(gdi[53..55].try_into().unwrap());
+        let gdi_ascii: String = gdi.iter().copied().filter(|&b| (0x20..0x7F).contains(&b)).map(char::from).collect();
+        let exp_model = match b.img.model {
+            CameraModel::Dp1m => "SIGMA DP1 Merrill",
+            CameraModel::Dp2m => "SIGMA DP2 Merrill",
+            CameraModel::Dp3m => "SIGMA DP3 Merrill",
+        };
+        r.check(
+            gdi_len == 163
+                && ops_cnt == 11
+                && last_op == 0x101B
+                && fmts_cnt == 3
+                && first_fmt == 0x3001
+                && sent_resps.borrow().as_slice() == [0x2001]
+                && gdi_ascii.contains("SIGMA Corporation")
+                && gdi_ascii.contains(exp_model)
+                && gdi_ascii.contains("00000001")
+                && !gdi_ascii.contains("       "),
+            format!("ptp_get_devinfo_hook: 163B clean PTP 1.0 DeviceInfo (11 ops, 3 fmts incl. 0x3001, trimmed {exp_model}, OK)"),
+        );
+
+        // GetStorageInfo: bad StorageID -> 0x2008; valid 0x00010001 -> ReadOnly(1), 64-bit capacity/free + "SD Card" + 0x2001
+        sent_lens.borrow_mut().clear();
+        sent_resps.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x0002_0001u32.to_le_bytes());
+        pm.call(ptp_gsi_fn, &[])?;
+        let bad_sid = (sent_lens.borrow().clone(), sent_resps.borrow().clone());
+        sent_resps.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x0001_0001u32.to_le_bytes());
+        pm.call(ptp_gsi_fn, &[])?;
+        let gsi_len = sent_lens.borrow()[0] as usize;
+        let gsi: Vec<u8> = (0..gsi_len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+        let access_cap = u16::from_le_bytes(gsi[4..6].try_into().unwrap());
+        let cap64 = u64::from_le_bytes(gsi[6..14].try_into().unwrap());
+        let free64 = u64::from_le_bytes(gsi[14..22].try_into().unwrap());
+        let gsi_ascii: String = gsi[26..].iter().copied().filter(|&b| (0x20..0x7F).contains(&b)).map(char::from).collect();
+        r.eq(
+            (bad_sid, access_cap, cap64, free64, gsi_ascii.as_str(), sent_resps.borrow().clone()),
+            ((vec![], vec![0x2008]), 1, 65_536_000_000u64, 49_152_000_000u64, "SD Card", vec![0x2001]),
+            "ptp_get_storage_info_hook: rejects bad StorageID (0x2008), reports Read-Only (1), 64-bit SDXC sizes & \"SD Card\"",
+        );
+
+        // 6. ptp_default_hook: on-camera USB/PTP debug & control bridge (0x9501..0x9504 + 0x2005 fallback)
+        let act_log: Rc<RefCell<Vec<(u32, u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            pm.cpu.stub(b.sym("app_get_ms"), Some(123_456));
+            pm.cpu.stub(s.ui_screen_id, Some(0x15));
+            pm.cpu.stub(s.get_cm, Some(14));
+            pm.cpu.stub(s.get_grid, Some(7));
+            pm.cpu.stub(s.get_expo_mode, Some(2));
+            pm.cpu.stub(b.sym("stock_get_exp_comp"), Some(18));
+            pm.cpu.stub(b.sym("stock_get_focus_mode"), Some(1));
+            pm.cpu.stub(b.sym("stock_focus_get_pos"), Some(4321));
+            let lv_va = b.sym("lv_planes");
+            pm.cpu.w32(lv_va, 0xA240_0000);
+            pm.cpu.w32(lv_va + 4, 0xA245_0000);
+            pm.cpu.w32(lv_va + 8, 0xA247_0000);
+            pm.cpu.w32(lv_va + 12, 99);
+            let al = act_log.clone();
+            pm.stub_on(b.sym("stock_screen_goto"), move |c| {
+                al.borrow_mut().push((1, c.r[0], 0));
+                Some(0)
+            });
+            let al = act_log.clone();
+            pm.stub_on(s.screen_post, move |c| {
+                al.borrow_mut().push((2, c.r[0], c.r[1]));
+                Some(0)
+            });
+            let al = act_log.clone();
+            pm.stub_on(b.sym("stock_afif_move_relative"), move |c| {
+                al.borrow_mut().push((3, c.r[0], c.r[1]));
+                Some(0)
+            });
+            let al = act_log.clone();
+            pm.stub_on(b.sym("stock_lv_refresh"), move |_| {
+                al.borrow_mut().push((4, 0, 0));
+                Some(0)
+            });
+        }
+        let call_dbg = |pm: &mut Machine, op: u16, params: &[u32]| -> Result<(Vec<u32>, Vec<u32>), String> {
+            sent_lens.borrow_mut().clear();
+            sent_resps.borrow_mut().clear();
+            pm.cpu.w16(rx_va + 0x06, op); // stock dispatcher byte-swaps rx+6 to native BE before dispatch
+            pm.cpu.w16(s.usb_ptp_state + 0x0C, params.len() as u16);
+            for (i, &p) in params.iter().enumerate() {
+                pm.cpu.write_bytes(rx_va + 0x0C + 4 * i as u32, &p.to_le_bytes());
+            }
+            pm.call(ptp_def_fn, &[])?;
+            Ok((sent_lens.borrow().clone(), sent_resps.borrow().clone()))
+        };
+        // 0x9501 Dp2mInfo
+        let (info_lens, info_resps) = call_dbg(&mut pm, 0x9501, &[])?;
+        let mut info_w = [0u32; 18];
+        for (i, slot) in info_w.iter_mut().enumerate() {
+            let off = tx_va + 0x0C + 4 * i as u32;
+            *slot = u32::from_le_bytes([pm.u8(off), pm.u8(off + 1), pm.u8(off + 2), pm.u8(off + 3)]);
+        }
+        let exp_ver = match b.img.model {
+            CameraModel::Dp1m => 0x3134,
+            CameraModel::Dp2m => 0x3235,
+            CameraModel::Dp3m => 0x3332,
+        };
+        r.eq(
+            (info_lens, info_resps, info_w),
+            (
+                vec![72],
+                vec![0x2001],
+                [
+                    0x314D_3244, exp_ver, 123_456, 0x15, 14, 7, 2, 18, 1, 4321,
+                    s.nv_block, s.clut, 0xA213_0000, 0xA21D_8C00, 0xA240_0000, 0xA245_0000, 0xA247_0000, 99,
+                ],
+            ),
+            "ptp_default_hook (0x9501 Dp2mInfo): 72B live telemetry & buffer address snapshot",
+        );
+        // 0x9502 Dp2mReadMem: SDRAM read + bounds/alignment rejections
+        let sample_va = 0xA1E0_0100u32;
+        pm.cpu.write_bytes(sample_va, b"SIGMA-MERRILL-OK");
+        let (rd_ok_l, rd_ok_r) = call_dbg(&mut pm, 0x9502, &[sample_va, 16, 0])?;
+        let rd_bytes: Vec<u8> = (0..16).map(|i| pm.u8(tx_va + 0x0C + i)).collect();
+        let (_, rd_bad_zero) = call_dbg(&mut pm, 0x9502, &[sample_va, 0, 0])?;
+        let (_, rd_bad_big) = call_dbg(&mut pm, 0x9502, &[sample_va, 0xFFF5, 0])?;
+        let (_, rd_bad_mmio) = call_dbg(&mut pm, 0x9502, &[0xC000_0000, 4, 0])?;
+        let (_, rd_bad_unmap) = call_dbg(&mut pm, 0x9502, &[0x5000_0000, 4, 0])?;
+        r.eq(
+            (rd_ok_l, rd_ok_r, rd_bytes.as_slice(), rd_bad_zero, rd_bad_big, rd_bad_mmio, rd_bad_unmap),
+            (vec![16], vec![0x2001], b"SIGMA-MERRILL-OK".as_slice(), vec![0x201D], vec![0x201D], vec![0x201D], vec![0x201D]),
+            "ptp_default_hook (0x9502 Dp2mReadMem): reads SDRAM verbatim and rejects invalid/unflagged ranges (0x201D)",
+        );
+        // 0x9503 Dp2mWriteMem: writable SDRAM u8/u16/u32 + rejects ROM .text (<0xA0700000), unaligned, bad width
+        let wr_va = 0xA1E0_0200u32;
+        pm.cpu.w32(wr_va, 0);
+        pm.cpu.w32(wr_va + 4, 0);
+        let (_, wr_w4) = call_dbg(&mut pm, 0x9503, &[wr_va, 0xDEAD_BEEF, 4])?;
+        let (_, wr_w2) = call_dbg(&mut pm, 0x9503, &[wr_va + 4, 0x1234, 2])?;
+        let (_, wr_w1) = call_dbg(&mut pm, 0x9503, &[wr_va + 6, 0xAB, 1])?;
+        let (_, wr_rom) = call_dbg(&mut pm, 0x9503, &[0xA005_0000, 0, 4])?;
+        let (_, wr_unalign) = call_dbg(&mut pm, 0x9503, &[wr_va + 1, 0, 4])?;
+        let (_, wr_badw) = call_dbg(&mut pm, 0x9503, &[wr_va, 0, 3])?;
+        r.eq(
+            (wr_w4, wr_w2, wr_w1, pm.u32(wr_va), pm.u16(wr_va + 4), pm.u8(wr_va + 6), wr_rom, wr_unalign, wr_badw),
+            (vec![0x2001], vec![0x2001], vec![0x2001], 0xDEAD_BEEF, 0x1234, 0xAB, vec![0x201D], vec![0x201D], vec![0x201D]),
+            "ptp_default_hook (0x9503 Dp2mWriteMem): writes u8/u16/u32 in writable SDRAM and guards ROM/alignment",
+        );
+        // 0x9504 Dp2mAction + unknown opcode fallback -> 0x2005
+        let (_, a1) = call_dbg(&mut pm, 0x9504, &[1, 0x1A, 0])?;
+        let (_, a2) = call_dbg(&mut pm, 0x9504, &[2, 0x01, 0x05])?;
+        let (_, a3) = call_dbg(&mut pm, 0x9504, &[3, 1, 12])?;
+        let (_, a4) = call_dbg(&mut pm, 0x9504, &[4, 0, 0])?;
+        let (_, a5) = call_dbg(&mut pm, 0x9504, &[5, 0, 0])?;
+        let (_, ab) = call_dbg(&mut pm, 0x9504, &[99, 0, 0])?;
+        let (unk_l, unk_r) = call_dbg(&mut pm, 0x95FF, &[])?;
+        r.eq(
+            (a1, a2, a3, a4, a5, ab, act_log.borrow().clone(), unk_l, unk_r),
+            (
+                vec![0x2001], vec![0x2001], vec![0x2001], vec![0x2001], vec![0x2001], vec![0x201D],
+                vec![(1, 0x1A, 0), (2, 1, 5), (3, 1, 12), (4, 0, 0)],
+                vec![], vec![0x2005],
+            ),
+            "ptp_default_hook (0x9504 Dp2mAction & fallback): dispatches actions 1..5 and returns 0x2005 for unknown ops",
+        );
+
+        // 7. end-to-end through REAL patched bus-reset & disconnect sites (exact branch/pop + stack balance)
+        *ptp_resets.borrow_mut() = 0;
+        let run_rst_site = |pm: &mut Machine, cls: u32| -> Result<(u8, u32), String> {
+            let sp = STACK.1 - 0x200;
+            pm.cpu.r[13] = sp;
+            pm.cpu.w32(sp + 0x24, 0xDEAD_BEE1);
+            pm.cpu.w8(s.usb_class_state + 2, 0x42);
+            pm.cpu.r[0] = cls;
+            pm.cpu.r[1] = s.usb_class_state;
+            pm.cpu.branch_exchange(s.usb_rst_ptp_chk | 1);
+            pm.cpu.run(0xDEAD_BEE0, 256)?;
+            if pm.cpu.r[13] != sp + 0x28 {
+                return Err(format!("usb_rst_ptp_chk SP drift: {:#x} != {:#x}", pm.cpu.r[13], sp + 0x28));
+            }
+            Ok((pm.u8(s.usb_class_state + 2), *ptp_resets.borrow()))
+        };
+        let run_disc_site = |pm: &mut Machine, cls: u32| -> Result<(u8, u32, u32), String> {
+            let sp = STACK.1 - 0x200;
+            pm.cpu.r[13] = sp;
+            pm.cpu.w32(sp, 0xCAFE_BABE);
+            pm.cpu.w32(sp + 4, 0xDEAD_BEE1);
+            pm.cpu.w8(s.usb_class_state + 2, 0x42);
+            pm.cpu.r[0] = cls;
+            pm.cpu.r[1] = s.usb_class_state;
+            pm.cpu.branch_exchange(s.usb_disc_ptp_chk | 1);
+            pm.cpu.run(0xDEAD_BEE0, 256)?;
+            if pm.cpu.r[13] != sp + 8 {
+                return Err(format!("usb_disc_ptp_chk SP drift: {:#x} != {:#x}", pm.cpu.r[13], sp + 8));
+            }
+            Ok((pm.u8(s.usb_class_state + 2), *ptp_resets.borrow(), pm.cpu.r[4]))
+        };
+        let rst_res = (run_rst_site(&mut pm, 1)?, run_rst_site(&mut pm, 3)?, run_rst_site(&mut pm, 2)?);
+        let disc_res = (run_disc_site(&mut pm, 1)?, run_disc_site(&mut pm, 3)?, run_disc_site(&mut pm, 2)?);
+        r.eq(
+            (rst_res, disc_res),
+            (((0x42, 0), (0, 1), (0, 2)), ((0x42, 2, 0xCAFE_BABE), (0, 3, 0xCAFE_BABE), (0, 4, 0xCAFE_BABE))),
+            "stock bus-reset & disconnect patched sites end-to-end: class 2 & 3 call ptp_reset and return with balanced SP/r4",
+        );
+
+        // 8. end-to-end through REAL stock EP0 IN class-request path (usb_ep0_cls_bls[1] - 8)
+        let ep0_tx_cnt = Rc::new(RefCell::new(0u32));
+        let ep0_st_cnt = Rc::new(RefCell::new(0u32));
+        let ep0_tx_fn = b.stock.bl_target(s.usb_ep0_cls_bls[1] + 0x52).expect("EP0 TX BL");
+        let ep0_st_fn = b.stock.bl_target(s.usb_ep0_cls_bls[1] + 0x0A).expect("EP0 STALL BL");
+        {
+            let tx = ep0_tx_cnt.clone();
+            pm.stub_on(ep0_tx_fn, move |_| { *tx.borrow_mut() += 1; Some(0) });
+            let st = ep0_st_cnt.clone();
+            pm.stub_on(ep0_st_fn, move |_| { *st.borrow_mut() += 1; Some(0) });
+        }
+        let run_ep0_in = |pm: &mut Machine, setup: &[u8; 8]| -> Result<(u32, u32, u8, u32, [u8; 4]), String> {
+            *ep0_tx_cnt.borrow_mut() = 0;
+            *ep0_st_cnt.borrow_mut() = 0;
+            let sp = STACK.1 - 0x200;
+            let r4_va = 0xA038_0400u32;
+            let r6_va = 0xA038_0440u32;
+            pm.cpu.w32(s.usb_class_state + 4, 3); // pure PTP
+            pm.cpu.write_bytes(sp, setup);
+            pm.cpu.w16(sp + 0x0C, 0);
+            pm.cpu.w32(sp + 0x1C, 0xDEAD_BEE1);    // return pc for pop {r0..r6, pc}
+            pm.cpu.w8(r4_va + 0x11, 0xFF);
+            pm.cpu.w32(r6_va + 0x08, 0);
+            pm.cpu.w32(r6_va + 0x10, 0);
+            pm.cpu.r[13] = sp;
+            pm.cpu.r[1] = 0x16;
+            pm.cpu.r[4] = r4_va;
+            pm.cpu.r[5] = 0;
+            pm.cpu.r[6] = r6_va;
+            pm.cpu.branch_exchange((s.usb_ep0_cls_bls[1] - 8) | 1);
+            pm.cpu.run(0xDEAD_BEE0, 512)?;
+            if pm.cpu.r[13] != sp + 0x20 {
+                return Err(format!("stock EP0 IN SP drift: {:#x} != {:#x}", pm.cpu.r[13], sp + 0x20));
+            }
+            let buf_ptr = pm.u32(r6_va + 0x08);
+            let bytes = if buf_ptr != 0 {
+                [pm.u8(buf_ptr), pm.u8(buf_ptr + 1), pm.u8(buf_ptr + 2), pm.u8(buf_ptr + 3)]
+            } else {
+                [0; 4]
+            };
+            Ok((*ep0_tx_cnt.borrow(), *ep0_st_cnt.borrow(), pm.u8(r4_va + 0x11), pm.u32(r6_va + 0x10), bytes))
+        };
+        let ep0_ok = run_ep0_in(&mut pm, &[0xA1, 0x67, 0, 0, 0, 0, 0, 4])?;
+        let ep0_bad = run_ep0_in(&mut pm, &[0xA1, 0x65, 0, 0, 0, 0, 0, 4])?;
+        r.eq(
+            (ep0_ok, ep0_bad),
+            ((1, 0, 2, 4, [0x04, 0x00, 0x01, 0x20]), (0, 1, 0, 0, [0; 4])),
+            "stock EP0 IN class-request path end-to-end: 0x67 -> DATA IN 4B [04 00 01 20] + TX, unknown 0x65 -> STALL",
+        );
+    }
+
+    // Unified 2-pin USB/AV cable debouncer & VBUS latch
+    let usb_cable_fn = b.sym("usb_cable_hook");
+    let av_cable_fn = b.sym("av_cable_hook");
+    let usb_vbus_fn = b.sym("usb_vbus_hook");
+    r.check(
+        b.stock.bl_target(s.usb_cable_bl) == Some(s.usb_cable_fn)
+            && b.img.bl_target(s.usb_cable_bl) == Some(usb_cable_fn)
+            && b.stock.bl_target(s.av_cable_bl) == Some(s.av_cable_fn)
+            && b.img.bl_target(s.av_cable_bl) == Some(av_cable_fn)
+            && s.usb_vbus_bls.iter().all(|&a| b.stock.bl_target(a) == Some(s.usb_vbus_fn) && b.img.bl_target(a) == Some(usb_vbus_fn)),
+        "USB/AV cable debouncer & VBUS latch hooks wired across all 5 call sites (usb_cable, av_cable, 3x mwusb_vbus)",
+    );
+    {
+        let mut cm = Machine::new(&b.img, 0);
+        let raw_usb = Rc::new(RefCell::new(0u32));
+        let raw_av = Rc::new(RefCell::new(0u32));
+        let raw_vbus = Rc::new(RefCell::new(0u32));
+        {
+            let u = raw_usb.clone();
+            cm.stub_on(s.usb_cable_fn, move |_| Some(*u.borrow()));
+            let a = raw_av.clone();
+            cm.stub_on(s.av_cable_fn, move |_| Some(*a.borrow()));
+            let v = raw_vbus.clone();
+            cm.stub_on(s.usb_vbus_fn, move |_| Some(*v.borrow()));
+        }
+        let tick = |cm: &mut Machine, u: u32, a: u32, v: u32| -> Result<(u32, u32, u32), String> {
+            *raw_usb.borrow_mut() = u;
+            *raw_av.borrow_mut() = a;
+            *raw_vbus.borrow_mut() = v;
+            let ur = cm.call(usb_cable_fn, &[])?;
+            let ar = cm.call(av_cable_fn, &[])?;
+            let vr = cm.call(usb_vbus_fn, &[])?;
+            Ok((ur, ar, vr))
+        };
+
+        // Dirty-SDRAM warm-boot guard: poison entire payload .bss with 0xFF before first call
+        let bss_end = b.sym("__bss_end");
+        for va in (0xA1C0_0000u32..bss_end).step_by(4) {
+            cm.cpu.w32(va, 0xFFFF_FFFF);
+        }
+        // Read-only usb_vbus_hook must NOT trust garbage usb_latched=0xFF when magic != USB1
+        *raw_vbus.borrow_mut() = 0;
+        let dirty_vbus = cm.call(usb_vbus_fn, &[])?;
+        // First cable tick self-initializes via USB_CABLE_MAGIC (no false AV or USB)
+        let dirty_tick = tick(&mut cm, 0, 0, 0)?;
+        r.eq((dirty_vbus, dirty_tick), (0, (0, 0, 0)), "USB/AV debouncer: dirty-SDRAM warm boot (0xFF .bss) never fires false USB/AV or VBUS");
+
+        // Early-boot unlatched VBUS pass-through
+        let pre0 = tick(&mut cm, 0, 0, 0)?;
+        let pre1 = tick(&mut cm, 0, 0, 1)?;
+        r.eq((pre0, pre1), ((0, 0, 0), (0, 0, 1)), "usb_vbus_hook: passes through raw VBUS while unlatched");
+
+        // Flow (a): USB plugged into camera first for 100 ticks (>=2.5 s) before phone connected -> AV stays 0
+        let mut av_fired = false;
+        for _ in 0..100 {
+            let (u, a, _) = tick(&mut cm, 0, 1, 0)?;
+            if u != 0 || a != 0 { av_fired = true; }
+        }
+        // 1st USB tick resets AV counter & stays unlatched; 2nd USB tick latches USB
+        let u1 = tick(&mut cm, 1, 0, 1)?;
+        let u2 = tick(&mut cm, 1, 0, 1)?;
+        r.eq((av_fired, u1, u2), (false, (0, 0, 1), (1, 0, 1)), "usb_cable_hook: latches after 2 ticks (>=50 ms) without false AV-out during 2.5 s camera-first plug-in");
+
+        // 15-tick (>=375 ms) VBUS dip while sense stays grounded (raw_av=1, raw_vbus=0):
+        // USB latch & MWUSB VBUS stay 1, AV-out stays 0
+        let mut dip_ok = true;
+        for _ in 0..15 {
+            if tick(&mut cm, 0, 1, 0)? != (1, 0, 1) { dip_ok = false; }
+        }
+        // 1 recovery tick resets off-counter so another 15-tick dip still holds
+        let rec = tick(&mut cm, 1, 0, 1)?;
+        for _ in 0..15 {
+            if tick(&mut cm, 0, 1, 0)? != (1, 0, 1) { dip_ok = false; }
+        }
+        // Flow (b): unplug at phone end while jack stays in camera (raw_av=1, raw_usb=0):
+        // 16th low tick (>=400 ms) releases USB latch & MWUSB VBUS drops to 0, AND sticky usb_seen keeps AV=0 indefinitely
+        let drop16 = tick(&mut cm, 0, 1, 0)?;
+        let mut post_unplug_av = false;
+        for _ in 0..200 {
+            if tick(&mut cm, 0, 1, 0)? != (0, 0, 0) { post_unplug_av = true; }
+        }
+        r.eq(
+            (dip_ok, rec, drop16, post_unplug_av),
+            (true, (1, 0, 1), (0, 0, 0), false),
+            "USB latch holds through 375 ms VBUS dips, releases at 400 ms, and sticky usb_seen blocks AV-out while plug stays in camera",
+        );
+
+        // Sustained AV-pin low (unpowered USB cable plugged in indefinitely) never fires TV-out; usb_boot_reset clears USB latch
+        let mut av_ever = false;
+        for _ in 0..300 {
+            if tick(&mut cm, 0, 1, 0)? != (0, 0, 0) { av_ever = true; }
+        }
+        let _ = tick(&mut cm, 1, 0, 1)?;
+        let latched = tick(&mut cm, 1, 0, 1)?;
+        cm.call(b.sym("usb_boot_reset"), &[])?;
+        let after_reset = tick(&mut cm, 0, 0, 0)?;
+        r.eq(
+            (av_ever, latched, after_reset),
+            (false, (1, 0, 1), (0, 0, 0)),
+            "av_cable_hook: permanently suppresses composite TV-out on unpowered USB cables; usb_boot_reset clears USB latch",
+        );
+    }
+
     let ret0 = b.sym("dp2m_ret0") | 1;
     let doom_scr = b.syms.get("doom_screen").map(|s| s.va() | 1);
     let focus_scr = b.syms.get("focus_screen").map(|s| s.va() | 1);
@@ -439,12 +1289,13 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
     let setup_p1_ids: Vec<u32> = setup_p1_rows.iter().map(|r| r.id()).collect();
     r.check(
-        setup_p1_ids.len() == 5
+        setup_p1_ids.len() == 6
             && setup_p1_ids[3] == 0x116
             && setup_p1_rows[3].extra() == (b.sym("overlay_screen_open") | 1)
             && setup_p1_ids[4] == stock::MENU_LCD_WAKE
+            && setup_p1_ids[5] == stock::MENU_USB_MODE
             && !setup_p1_rows.iter().any(|row| row.sid() == 428),
-        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays (0x116) + LCD Wake (0x139)",
+        "Setup P1 (0x14) drops Sound Settings and ends with LV Overlays (0x116) + LCD Wake (0x139) + USB Mode (0x13A)",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -715,11 +1566,9 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             0xC0u8 // center_mark==3 (> 0xBF) -> entire NV_PEAKCOL reads as 0
         } else if matches!(
             name.as_str(),
-            "peaksens" | "af_priority" | "lcd_wake"
+            "peaksens" | "af_priority" | "lcd_wake" | "zebralvl" | "zebra_col" | "outer_frame" | "usb_mode"
         ) {
-            0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS reads as 0
-        } else if matches!(name.as_str(), "zebralvl" | "zebra_col" | "outer_frame") {
-            0x40u8 // upper reserved bits [7:6] non-zero -> entire NV_ZEBRALVL reads as 0
+            0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS / NV_ZEBRALVL reads as 0
         } else {
             oob as u8
         };
@@ -797,30 +1646,34 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         }
         r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] + lcd_wake[6] 4x5x2x2 cross-product");
     }
-    if addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") {
+    if addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") && addrs.contains_key("usb_mode") {
         let mut cross_bad = Vec::new();
         for zl in 0..=4u32 {
             for zc in 0..=3u32 {
                 for of in 0..=1u32 {
-                    m.call(b.sym("nv_set_zebralvl"), &[zl])?;
-                    m.call(b.sym("nv_set_zebra_col"), &[zc])?;
-                    m.call(b.sym("nv_set_outer_frame"), &[of])?;
-                    let gl = m.call(b.sym("nv_get_zebralvl"), &[])?;
-                    let gc = m.call(b.sym("nv_get_zebra_col"), &[])?;
-                    let go = m.call(b.sym("nv_get_outer_frame"), &[])?;
-                    if (gl, gc, go) != (zl, zc, of) {
-                        cross_bad.push((zl, zc, of, gl, gc, go));
+                    for um in 0..=1u32 {
+                        m.call(b.sym("nv_set_zebralvl"), &[zl])?;
+                        m.call(b.sym("nv_set_zebra_col"), &[zc])?;
+                        m.call(b.sym("nv_set_outer_frame"), &[of])?;
+                        m.call(b.sym("nv_set_usb_mode"), &[um])?;
+                        let gl = m.call(b.sym("nv_get_zebralvl"), &[])?;
+                        let gc = m.call(b.sym("nv_get_zebra_col"), &[])?;
+                        let go = m.call(b.sym("nv_get_outer_frame"), &[])?;
+                        let gu = m.call(b.sym("nv_get_usb_mode"), &[])?;
+                        if (gl, gc, go, gu) != (zl, zc, of, um) {
+                            cross_bad.push((zl, zc, of, um, gl, gc, go, gu));
+                        }
                     }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] 5x4x2 cross-product");
+        r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] + usb_mode[6] 5x4x2x2 cross-product");
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
         + 4 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark"))
         + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("lcd_wake"))
-        + 2 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame"));
+        + 3 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") && addrs.contains_key("usb_mode"));
     let expected_uniq = addrs.len() - shared;
     r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_ZEBRALVL, NV_EXTRA_FX)");
 
@@ -849,6 +1702,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 "zebralvl" => raw & 7,
                 "zebra_col" => (raw >> 3) & 3,
                 "outer_frame" => (raw >> 5) & 1,
+                "usb_mode" => (raw >> 6) & 1,
                 _ => raw,
             };
             rec.insert(name.clone(), unpacked);
@@ -2161,6 +3015,31 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
             "lv_duotone_hook non-DuoTone mode leaves LV Y/Cb/Cr untouched",
         );
 
+        // warm-boot poisoned duo_lut_magic/duo_lut must be rebuilt after duo_boot_reset(), and high planes[] rejected
+        let duo_lut_va = b.sym("duo_lut");
+        let duo_reset_fn = b.sym("duo_boot_reset");
+        m.w8(s.nv_cm, df.cm as u8);
+        m.w8(nv_duo, 1);
+        m.w8(nv_ce, 0);
+        m.wr(duo_lut_va, &vec![0x77u8; 1024]); // corrupt cached LUT while retaining magic/key
+        m.call(duo_reset_fn, &[])?;
+        m.wr(qv_y0, &vec![16u8; 640 * 426]);
+        m.wr(qv_cb0, &vec![0x80u8; 320 * 213]);
+        m.wr(qv_cr0, &vec![0x80u8; 320 * 213]);
+        m.run_slice(lv_duo_site, lv_duo_site + 4, 2_000_000, sp, &[(0, planes), (1, 640), (2, 54)])?;
+        r.check(
+            m.u8(qv_cb0 + 100 * 320 + 10) != 0x77 && m.u8(qv_cr0 + 100 * 320 + 10) != 0x77,
+            "duo_boot_reset invalidates retained DuoTone LUT cache across warm boot",
+        );
+        // out-of-range high plane pointers (>= SDRAM_LV_MIN + SDRAM_LV_SPAN = 0xB0000000) must be skipped safely
+        let bad_planes = SCRATCH + 0x180;
+        m.w32(bad_planes, 0xB000_0004);
+        m.w32(bad_planes + 4, 0xB000_0004);
+        m.w32(bad_planes + 8, 0xB000_0004);
+        qv_calls.borrow_mut().clear();
+        m.run_slice(lv_duo_site, lv_duo_site + 4, 200_000, sp, &[(0, bad_planes), (1, 640), (2, 54)])?;
+        r.eq(qv_calls.borrow().len(), 1, "lv_duotone_hook rejects high out-of-range SDRAM plane pointers");
+
         // restore defaults before playback resize checks
         m.w8(s.nv_cm, 3);
         m.w8(nv_duo, 0);
@@ -2471,7 +3350,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     let tint_va = b.sym("dp2m_bw_tint");
     let tint_rom = b.img.rd(tint_va, b.catalog.bw_tints.len() * 2);
     let tint_exp: Vec<u8> = b.catalog.bw_tints.iter().flat_map(|t| [t[0] as u8, t[1] as u8]).collect();
-    r.eq(tint_rom, tint_exp.as_slice(), "dp2m_bw_tint (16 x 2 B) matches catalog.c");
+    r.eq(tint_rom, tint_exp.as_slice(), "dp2m_bw_tint (8 x 2 B) matches catalog.c");
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
@@ -6090,10 +6969,8 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     );
     let stock_rls = Rc::new(std::cell::Cell::new(1u32));
     let af_res = Rc::new(std::cell::Cell::new(0u32));
-    let expo_m = Rc::new(std::cell::Cell::new(3u32)); // P mode
     { let c = stock_rls.clone(); m.stub_on(b.sym("stock_rls_ready"), move |_| Some(c.get())); }
     { let c = af_res.clone(); m.stub_on(b.sym("stock_af_get_result"), move |_| Some(c.get())); }
-    { let c = expo_m.clone(); m.stub_on(b.sym("stock_get_expo_mode"), move |_| Some(c.get())); }
 
     fmode.set(3); // AF-S
     m.call(set_afp, &[0])?; // Release priority (default)
@@ -6108,17 +6985,14 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     fmode.set(4); // MF bypass
     let r_foc_mf = m.call(rls_hook, &[0])?;
     fmode.set(3);
-    expo_m.set(8); // Movie bypass
-    let r_foc_mov = m.call(rls_hook, &[0])?;
-    expo_m.set(3);
     stock_rls.set(0); // stock not ready -> always 0
     af_res.set(1);
     let r_not_ready = m.call(rls_hook, &[0])?;
     m.call(set_afp, &[0])?;
     r.eq(
-        (r_rel_nolock, r_foc_nolock, r_foc_locked, r_foc_flags20, r_foc_mf, r_foc_mov, r_not_ready),
-        (1, 0, 1, 1, 1, 1, 0),
-        "AF-S Priority: Release allows shutter without lock; Focus gates on AF_GetResult()==1 with flags&0x20/MF/Movie bypasses",
+        (r_rel_nolock, r_foc_nolock, r_foc_locked, r_foc_flags20, r_foc_mf, r_not_ready),
+        (1, 0, 1, 1, 1, 0),
+        "AF-S Priority: Release allows shutter without lock; Focus gates on AF_GetResult()==1 with flags&0x20/MF bypasses",
     );
 
     // 8. LCD Wake (t) (3s / 0s): all 5 non-escape TEMP_MODE_WAKE_3S sites -> lcd_wake_hook

@@ -1,4 +1,4 @@
-//! Sigma Merrill X3F Type-4 Huffman CAMF decompressor and CMbT/CMbP/CMbM parser.
+//! sigma merrill X3F type-4 Huffman CAMF decompressor and CMbT/CMbP/CMbM parser
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MatrixVals {
@@ -29,7 +29,7 @@ fn le32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
-/// Decompresses an X3F `SECc` Type-4 Huffman-coded CAMF section.
+/// decompress an X3F `SECc` type-4 Huffman-coded CAMF section
 pub fn decode_camf_type4(raw: &[u8]) -> Result<Vec<u8>, String> {
     if raw.len() < 60 || &raw[..4] != b"SECc" {
         return Err("invalid CAMF section header".into());
@@ -65,6 +65,9 @@ pub fn decode_camf_type4(raw: &[u8]) -> Result<Vec<u8>, String> {
     // Kalpanika x3f_io.c: CAMF_T4_DATA_OFFSET = 32 from raw+28
     let bs = &raw[60..];
     let mut out = vec![0u8; dec_size];
+    if dec_size == 0 {
+        return Ok(out);
+    }
     let mut dst = 0usize;
     let mut odd_dst = false;
     let mut row_start = [[bias; 2]; 2];
@@ -98,10 +101,16 @@ pub fn decode_camf_type4(raw: &[u8]) -> Result<Vec<u8>, String> {
                 0i32
             } else {
                 let sb = s as u32;
+                if sb >= 31 {
+                    return Err(format!("CAMF Huffman symbol width {sb} out of range at ({row},{col})"));
+                }
                 while nbits < sb && bi < bs.len() {
                     bitbuf = (bitbuf << 8) | (bs[bi] as u64);
                     bi += 1;
                     nbits += 8;
+                }
+                if nbits < sb {
+                    return Ok(out);
                 }
                 let mut val = ((bitbuf >> (nbits - sb)) & ((1u64 << sb) - 1)) as i32;
                 nbits -= sb;
@@ -339,5 +348,41 @@ mod tests {
             entries[1].value,
             CamfValue::Matrix { dtype: 3, dims: vec![2], vals: MatrixVals::F32(vec![1.5, -0.25]) }
         );
+    }
+
+    #[test]
+    fn decode_camf_type4_guards_empty_truncated_and_wide_symbols() {
+        let mut hdr = vec![0u8; 64];
+        hdr[..4].copy_from_slice(b"SECc");
+        hdr[8..12].copy_from_slice(&4u32.to_le_bytes());
+        hdr[12..16].copy_from_slice(&0u32.to_le_bytes()); // dec_size = 0
+        hdr[20..24].copy_from_slice(&2u32.to_le_bytes());
+        hdr[24..28].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(decode_camf_type4(&hdr).unwrap(), Vec::<u8>::new());
+
+        // truncated bitstream mid-symbol (blen=1 -> sym=1 requires 1 extra bit, only 8 total bits given)
+        hdr[12..16].copy_from_slice(&16u32.to_le_bytes());
+        hdr[28] = 1;
+        hdr[29] = 0x00; // sym=0 (0...)
+        hdr[30] = 1;
+        hdr[31] = 0x80; // sym=1 (1...)
+        hdr[32] = 0;
+        hdr.truncate(61);
+        hdr[60] = 0xFF;
+        assert!(decode_camf_type4(&hdr).is_ok());
+
+        // malformed Huffman table with >31 symbols mapped to 0x00 -> Err instead of shift overflow panic
+        let mut bad = vec![0u8; 140];
+        bad[..4].copy_from_slice(b"SECc");
+        bad[8..12].copy_from_slice(&4u32.to_le_bytes());
+        bad[12..16].copy_from_slice(&16u32.to_le_bytes());
+        bad[20..24].copy_from_slice(&2u32.to_le_bytes());
+        bad[24..28].copy_from_slice(&2u32.to_le_bytes());
+        for i in 0..33usize {
+            bad[28 + i * 2] = 8;
+            bad[28 + i * 2 + 1] = 0xAA;
+        }
+        bad[60..68].fill(0xAA);
+        assert!(decode_camf_type4(&bad).is_err());
     }
 }

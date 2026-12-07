@@ -97,9 +97,9 @@ arm_fn hist_fill_col_arm, .lv_text.hist_fill_col_arm
     .size hist_fill_col_arm, . - hist_fill_col_arm
 
 // void hud_hist_accum(uint32_t *hist_buf, const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr)
-// zeroes 528-word hist_buf with 32 B stmia bursts, then runs compact zero-flush BT.601 RGB accumulation:
+// zeroes 528-word hist_buf with 16 B stmia bursts, then runs compact zero-flush BT.601 RGB accumulation:
 // - r8=hr, r9=hg, r10=hb, r7=k_rb, r11=prev_key, r12=(run<<8)|x_rem
-// - hits cost 9 insns; consecutive misses skip flush with zero chroma stack spills
+// - hits cost 9 insns; consecutive misses skip flush (20 B stack frame for offR/offG/offB/row_rem/k_g)
 arm_fn hud_hist_accum
     stmfd   sp!, {r4-r11, lr}
     mov     r4, #0
@@ -1221,7 +1221,7 @@ arm_fn draw_false_color_arm
     tst     r12, #0xC0000000
     tsteq   r12, #0x0000C000
     bne     .Lfc_h1_reload
-    // first 16 px all zero; test second half (r4..r7) in [44..107]
+    // first 16 px all zero; test second half (r4..r7) in [36..99]
     sub     r12, r4, r10
     sub     r0, r5, r10
     orr     r12, r12, r0

@@ -467,3 +467,88 @@ af_far_limit_hook:
     hook HOOK_CALL, M_AF_FAR_HOOK, af_far_limit_hook, M_AF_FOCUS_EXPECT
     hook HOOK_HALF, M_AF_FAR_HOOK + 4, 0xBD00, 0x0008
 #endif
+
+// usb msc-bot phase 1: hide ep3 interrupt descriptor, zero bulk-in bInterval,
+// guard unsupported-opcode Bulk IN stall on Hn/Ho (BOT 6.7.1), & accept no-data ALLOW on 0x1E
+fn usb_scsi_default_hook
+    ldr  r3, [sp, #4]          // cbw pointer from caller stack frame
+    push {r4, lr}
+    movs r4, r1                // lun
+    ldr  r0, [r2, #0]          // *residue (dCBWDataTransferLength)
+    cmp  r0, #0
+    beq  1f                    // Hn (zero data): do not stall Bulk IN
+    ldrb r0, [r3, #0x0C]       // cbw->bmCBWFlags (bit 7 = Data-IN)
+    lsls r0, r0, #24
+    bpl  1f                    // Ho (Data-OUT): caller stalls Bulk OUT
+    movs r0, #5                // Hi (Data-IN): stall EP 5 (Bulk IN)
+    bl   stock_usb_stall_ep
+1:  movs r0, r4                // lun
+    movs r1, #5                // ILLEGAL REQUEST
+    movs r2, #0x20             // INVALID COMMAND OPERATION CODE
+    movs r3, #0
+    bl   stock_usb_set_sense
+    movs r0, #1                // Command Failed
+    pop  {r4, pc}
+    hook HOOK_HALF, M_USB_MSC_CFG_LEN, 0x2000, 0x2700
+    hook HOOK_HALF, M_USB_MSC_OTH_LEN, 0x2000, 0x2700
+    hook HOOK_HALF, M_USB_MSC_NEP, 0x0208, 0x0308
+    hook HOOK_HALF, M_USB_MSC_FSIN_INT, 0x0000, 0x0A00
+    hook HOOK_HALF, M_USB_MSC_HSIN_INT, 0x0000, 0x0A00
+    hook HOOK_CALL, M_USB_SCSI_DEF_BL, usb_scsi_default_hook, M_USB_SCSI_DEF_FN
+
+fn usb_scsi_prevent_hook
+    ldr  r3, [r2, #0]          // *residue
+    cmp  r3, #0
+    bne  1f
+    ldrb r3, [r0, #4]          // CDB[4] PREVENT bits [1:0]
+    lsls r3, r3, #30
+    bne  1f
+    push {r4, lr}              // keep SP 8-byte aligned across call
+    movs r0, r1                // lun
+    movs r1, #0                // NO SENSE (matches stock 0x00 / 0x1B)
+    movs r2, #0
+    movs r3, #0
+    bl   stock_usb_set_sense
+    movs r0, #0                // valid no-data ALLOW -> GOOD
+    pop  {r4, pc}
+1:  ldr  r3, =stock_usb_scsi_prev
+    bx   r3
+    .ltorg
+    hook HOOK_WORD, M_USB_SCSI_PREV_VT, usb_scsi_prevent_hook, M_USB_SCSI_PREV_FN
+    hook HOOK_WORD, M_USB_SCSI_PREV_VT + 0x30, usb_scsi_prevent_hook, M_USB_SCSI_PREV_FN
+    hook HOOK_WORD, M_USB_SCSI_PREV_VT + 0x60, usb_scsi_prevent_hook, M_USB_SCSI_PREV_FN
+    hook HOOK_WORD, M_USB_SCSI_PREV_VT + 0x90, usb_scsi_prevent_hook, M_USB_SCSI_PREV_FN
+
+// usb ptp (ios native transfer): zero illegal bulk bInterval, route NVRAM USB mode to pure PTP class 3,
+// handle Still Image EP0 class requests (0x67/0x66/0x64), reset PTP on bus reset/disconnect for class 3,
+// native DCF folder hierarchy (DCIM -> DCF folders -> files) in GetNumObjects/GetObjectHandles/GetObjectInfo,
+// 64 KiB GetPartialObject chunks (matching GetObject), clean DeviceInfo & 64-bit StorageInfo
+    hook HOOK_HALF, M_USB_PTP_FSIN_INT, 0x0000, 0x1E00
+    hook HOOK_HALF, M_USB_PTP_FSOUT_INT, 0x0000, 0x1E00
+    hook HOOK_HALF, M_USB_PTP_HSIN_INT, 0x0000, 0x0A00
+    hook HOOK_CALL, M_USB_MODE_BL, usb_mode_hook, M_USB_MODE_FN
+    hook HOOK_HALF, M_USB_MODE1_ARG, 0x2000, 0x2001
+    hook HOOK_CALL, M_USB_EP0_CLS_BL0, usb_ep0_class_req_hook, M_USB_EP0_CLS_FN
+    hook HOOK_CALL, M_USB_EP0_CLS_BL1, usb_ep0_class_req_hook, M_USB_EP0_CLS_FN
+    hook HOOK_CALL, M_USB_EP0_CLS_BL2, usb_ep0_class_req_hook, M_USB_EP0_CLS_FN
+    hook HOOK_BL, M_USB_RST_PTP_CHK, usb_ptp_reset_hook, 0x2802D1C8
+    hook HOOK_HALF, M_USB_RST_PTP_CHK + 4, 0xE7C7, 0x2000
+    hook HOOK_BL, M_USB_DISC_PTP_CHK, usb_ptp_reset_hook, 0x2802D1FC
+    hook HOOK_HALF, M_USB_DISC_PTP_CHK + 4, 0xBD10, 0x2000
+    hook HOOK_CALL, M_USB_PTP_GNO_BL, ptp_get_num_objects_hook, M_USB_PTP_GNO_FN
+    hook HOOK_CALL, M_USB_PTP_GOH_BL, ptp_get_object_handles_hook, M_USB_PTP_GOH_FN
+    hook HOOK_CALL, M_USB_PTP_GOI_BL, ptp_get_object_info_hook, M_USB_PTP_GOI_FN
+    hook HOOK_CALL, M_USB_PTP_GOI_SEND_BL, ptp_send_object_info_hook, M_USB_PTP_SEND_DATA_FN
+    hook HOOK_CALL, M_USB_PTP_GPO_FIRST_BL, ptp_gpo_first_chunk_hook, M_USB_PTP_CHUNK_FN
+    hook HOOK_HALF, M_USB_PTP_GPO_CHUNK_SH, 0x043F, 0x02BF
+    hook HOOK_CALL, M_USB_PTP_GDI_BL, ptp_get_devinfo_hook, M_USB_PTP_GDI_FN
+    hook HOOK_CALL, M_USB_PTP_GSI_BL, ptp_get_storage_info_hook, M_USB_PTP_GSI_FN
+    hook HOOK_CALL, M_USB_PTP_DEF_BL, ptp_default_hook, M_USB_PTP_DEF_FN
+
+// unified 2-pin USB/AV cable debouncer & VBUS latch: prevents false TV-out (OSD0 corruption) on USB plug-in/dip
+// and prevents unthrottled MWUSB VBUS polling loop from aborting transfers on transient VBUS glitches
+    hook HOOK_CALL, M_USB_CABLE_BL, usb_cable_hook, M_USB_CABLE_FN
+    hook HOOK_CALL, M_AV_CABLE_BL, av_cable_hook, M_AV_CABLE_FN
+    hook HOOK_CALL, M_USB_VBUS_BL0, usb_vbus_hook, M_USB_VBUS_FN
+    hook HOOK_CALL, M_USB_VBUS_BL1, usb_vbus_hook, M_USB_VBUS_FN
+    hook HOOK_CALL, M_USB_VBUS_BL2, usb_vbus_hook, M_USB_VBUS_FN

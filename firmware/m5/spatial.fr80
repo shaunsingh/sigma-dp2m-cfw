@@ -60,7 +60,7 @@ fx_keep_3d:
     st      r0, @(r14, #-24)
     mov     r2, r0 ; lsr #5, r0 ; ldi:8 #3, r5 ; and r5, r0 ; st r0, @(r14, #-28)
     mov     r2, r0 ; lsr2 #19, r0 ; ldi:8 #3, r5 ; and r5, r0
-    ldi:32  #VA_HDF_LEVELS, r1 ; mov r0, r13 ; ldub @(r13, r1), r0 ; st r0, @(r14, #-60) // hdf_gain (0/128/205/255)
+    ldi:32  #VA_HDF_LEVELS, r1 ; mov r0, r13 ; ldub @(r13, r1), r0 ; st r0, @(r14, #-60) // hdf_gain (0/72/148/255)
     ldi:32  #SCRATCH_QUARTZ_DATE, r1 ; ld @r1, r0 ; st r0, @(r14, #-64) // packed quartz date (0=Off)
 
     ldi:8   #0, r0

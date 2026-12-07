@@ -44,6 +44,8 @@ const M5_SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const M5_SCRATCH_LEN: usize = 0x13A00;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
+type M5CaptureOut = (Vec<u8>, (u16, u16), u64);
+
 impl Camera {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_m5_capture(
@@ -56,7 +58,7 @@ impl Camera {
         sharp: u8,
         contrast: u8,
         sat: u8,
-    ) -> (Vec<u8>, (u16, u16), u64) {
+    ) -> Result<M5CaptureOut, String> {
         let mut emu = Fr80Emu::new(&self.m5_flash, M5_DELTA);
         let mut m5_insns = 0u64;
         let has_m5_hooks = emu.r16(M5_MATRIX_HOOK) != 0;
@@ -84,9 +86,7 @@ impl Camera {
             emu.r[4] = 5;
             emu.r[5] = slot_va;
             emu.set_handler(M5_SYM_ORIG_IPC, |e| e.rp);
-            if let Ok(n) = emu.run(M5_IPC_UNPK_HOOK, 2_000) {
-                m5_insns += n;
-            }
+            m5_insns += emu.run(M5_IPC_UNPK_HOOK, 2_000).map_err(|e| format!("M5 ipc_unpk: {e}"))?;
         }
         let job_cm = emu.r32(slot_va + 0x150);
         let job_p1d = emu.r32(slot_va + 0x14C);
@@ -94,9 +94,7 @@ impl Camera {
         if has_m5_hooks {
             emu.r[4] = job_p1d;
             emu.set_handler(M5_SYM_ORIG_CS, |e| e.rp);
-            if let Ok(n) = emu.run(M5_CS_SET_HOOK, 1_000) {
-                m5_insns += n;
-            }
+            m5_insns += emu.run(M5_CS_SET_HOOK, 1_000).map_err(|e| format!("M5 cs_set: {e}"))?;
         }
         let active_strength = emu.r32(M5_SCRATCH_STRENGTH);
         let active_quartz_date = emu.r32(M5_SCRATCH_QUARTZ_DATE);
@@ -124,9 +122,7 @@ impl Camera {
             emu.r[14] = 0x8008_0200;
             emu.r[15] = 0x8008_0100;
             emu.w32(0x8008_0200 + 12, job_cm);
-            if let Ok(n) = emu.run(M5_MATRIX_HOOK, 10_000) {
-                m5_insns += n;
-            }
+            m5_insns += emu.run(M5_MATRIX_HOOK, 10_000).map_err(|e| format!("M5 matrix: {e}"))?;
         }
 
         let lut_va = if has_m5_hooks {
@@ -136,9 +132,7 @@ impl Camera {
             });
             emu.r[5] = job_cm;
             emu.r[15] = 0x8008_0100;
-            if let Ok(n) = emu.run(M5_LUTSEL_HOOK, 200_000) {
-                m5_insns += n;
-            }
+            m5_insns += emu.run(M5_LUTSEL_HOOK, 200_000).map_err(|e| format!("M5 lutsel: {e}"))?;
             emu.r[4]
         } else if job_cm == 2 {
             M5_MONO_LUT_VA
@@ -175,9 +169,7 @@ impl Camera {
             emu.r[14] = 0x8008_0200;
             emu.r[15] = 0x8008_0180;
             emu.w32(0x8008_0200 + 16, 1);
-            if let Ok(n) = emu.run(M5_MCAS_HOOK, 50_000) {
-                m5_insns += n;
-            }
+            m5_insns += emu.run(M5_MCAS_HOOK, 50_000).map_err(|e| format!("M5 mcas: {e}"))?;
         }
 
         let cc = *committed_cc.borrow();
@@ -384,10 +376,8 @@ impl Camera {
         } else {
             M5_SPATIAL_DRV_DEFAULT
         };
-        if has_m5_hooks
-            && let Ok(n) = drv.run(spatial_drv_va, 80_000_000)
-        {
-            m5_insns += n;
+        if has_m5_hooks {
+            m5_insns += drv.run(spatial_drv_va, 80_000_000).map_err(|e| format!("M5 spatial: {e}"))?;
         }
 
         let yp = &drv.sdram[p_y].data;
@@ -446,6 +436,6 @@ impl Camera {
             }
             _ => {}
         }
-        (rgba, saved_dims, m5_insns)
+        Ok((rgba, saved_dims, m5_insns))
     }
 }

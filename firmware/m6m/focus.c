@@ -5,7 +5,7 @@
 #define OVERLAY_ROWS 6u
 #define MCAS_TEXT    __attribute__((section(".lv_mcas")))
 
-/* nvram bitfields packed into global NV_PEAKCOL (+0x08, <=0xBF), NV_PEAKSENS (+0x0D, <=0x7F), NV_ZEBRALVL (+0x0E, <=0x3F) */
+/* nvram bitfields packed into global NV_PEAKCOL (+0x08, <=0xBF), NV_PEAKSENS (+0x0D, <=0x7F), NV_ZEBRALVL (+0x0E, <=0x7F) */
 static MCAS_TEXT __attribute__((noinline)) uint32_t focus_nv_get(uint32_t addr, uint32_t hi, uint32_t shift, uint32_t mask) {
     uint32_t b = REG8(addr);
     return b <= hi ? ((b >> shift) & mask) : 0u;
@@ -39,10 +39,12 @@ uint32_t nv_get_af_priority(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 5u, 
 void nv_set_af_priority(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 5u, 1u, v); }
 MCAS_TEXT uint32_t nv_get_lcd_wake(void) { return focus_nv_get(NV_PEAKSENS, 0x7Fu, 6u, 1u); }
 MCAS_TEXT void nv_set_lcd_wake(uint32_t v) { focus_nv_set(NV_PEAKSENS, 0x7Fu, 6u, 1u, v); }
-uint32_t nv_get_zebra_col(void) { return focus_nv_get(NV_ZEBRALVL, 0x3Fu, 3u, 3u); }
-void nv_set_zebra_col(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x3Fu, 3u, 3u, v); }
-uint32_t nv_get_outer_frame(void) { return focus_nv_get(NV_ZEBRALVL, 0x3Fu, 5u, 1u); }
-void nv_set_outer_frame(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x3Fu, 5u, 1u, v); }
+uint32_t nv_get_zebra_col(void) { return focus_nv_get(NV_ZEBRALVL, 0x7Fu, 3u, 3u); }
+void nv_set_zebra_col(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x7Fu, 3u, 3u, v); }
+uint32_t nv_get_outer_frame(void) { return focus_nv_get(NV_ZEBRALVL, 0x7Fu, 5u, 1u); }
+void nv_set_outer_frame(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x7Fu, 5u, 1u, v); }
+MCAS_TEXT uint32_t nv_get_usb_mode(void) { return focus_nv_get(NV_ZEBRALVL, 0x7Fu, 6u, 1u); }
+MCAS_TEXT void nv_set_usb_mode(uint32_t v) { focus_nv_set(NV_ZEBRALVL, 0x7Fu, 6u, 1u, v); }
 
 /* suppress 3s temporary wake on S1/shutter, dial, focus ring & D-pad in DISP Mode 3 while DISP/MENU/PLAY/QS wake immediately */
 MCAS_TEXT void lcd_wake_hook(void) {
@@ -453,7 +455,6 @@ __attribute__((section(".code_text.focus_rls_ready_hook"))) uint32_t focus_rls_r
     if (nv_get_af_priority() != 1u) return 1u;
     if (flags & 0x20u) return 1u;
     if (stock_get_focus_mode() == 4u) return 1u;
-    if (stock_get_expo_mode() == 8u) return 1u;
     return stock_af_get_result() == 1u ? 1u : 0u;
 }
 HOOK_CALL(M_S2_RLS_READY_HOOK, focus_rls_ready_hook, M_RLS_READY_OLD);

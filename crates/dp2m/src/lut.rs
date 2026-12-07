@@ -33,7 +33,8 @@ fn parse_vec3(s: &str) -> Option<[f64; 3]> {
     let (Some(a), Some(b), Some(c), None) = (it.next(), it.next(), it.next(), it.next()) else {
         return None;
     };
-    Some([a.parse().ok()?, b.parse().ok()?, c.parse().ok()?])
+    let v = [a.parse::<f64>().ok()?, b.parse::<f64>().ok()?, c.parse::<f64>().ok()?];
+    v.iter().all(|x| x.is_finite()).then_some(v)
 }
 
 impl CubeLut {
@@ -75,35 +76,40 @@ impl CubeLut {
                 continue;
             }
             if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
-                size = Some(rest.trim().parse::<usize>().map_err(|_| "bad LUT_3D_SIZE")?);
+                let s = rest.trim().parse::<usize>().map_err(|_| "bad LUT_3D_SIZE")?;
+                let cap = (2..=MAX_CUBE_SIZE)
+                    .contains(&s)
+                    .then(|| s.checked_mul(s).and_then(|v| v.checked_mul(s)))
+                    .flatten()
+                    .ok_or_else(|| format!("invalid LUT_3D_SIZE {s} (expected 2..={MAX_CUBE_SIZE})"))?;
+                rows.reserve(cap);
+                size = Some(s);
                 continue;
             }
             if line.starts_with("LUT_1D_") {
                 return Err("1D .cube LUTs are not supported; export a 3D .cube LUT".into());
             }
             if let Some(rgb) = parse_vec3(line) {
+                if let Some(s) = size
+                    && rows.len() >= s * s * s
+                {
+                    return Err(format!("invalid .cube LUT: more rows than size^3 ({})", s * s * s));
+                }
                 rows.push(rgb);
             }
         }
         let s = size.ok_or("missing LUT_3D_SIZE in .cube")?;
-        let expected = (2..=MAX_CUBE_SIZE)
-            .contains(&s)
-            .then(|| s.checked_mul(s).and_then(|v| v.checked_mul(s)))
-            .flatten()
-            .ok_or_else(|| format!("invalid LUT_3D_SIZE {s} (expected 2..={MAX_CUBE_SIZE})"))?;
+        let expected = s * s * s;
         if rows.len() != expected {
             return Err(format!("invalid .cube LUT: size={s}, rows={} (expected {expected})", rows.len()));
         }
-        // standard .cube order varies R fastest (b, g, r); transpose to (r, g, b)
-        let mut data = vec![[0.0; 3]; expected];
-        for b in 0..s {
-            for g in 0..s {
-                for r in 0..s {
-                    data[(r * s + g) * s + b] = rows[(b * s + g) * s + r];
-                }
+        for c in 0..3 {
+            if !(domain_min[c].is_finite() && domain_max[c].is_finite() && domain_min[c] < domain_max[c]) {
+                return Err(format!("invalid .cube domain [{}, {}] on channel {c}", domain_min[c], domain_max[c]));
             }
         }
-        Ok(Self { size: s, title, domain_min, domain_max, data })
+        // keep native .cube order (R fastest: (b * s + g) * s + r) to avoid a second full cube allocation
+        Ok(Self { size: s, title, domain_min, domain_max, data: rows })
     }
 
     pub fn eval(&self, rgb: [f64; 3]) -> [f64; 3] {
@@ -117,7 +123,7 @@ impl CubeLut {
         }
         let i0 = p.map(|v| (v.floor() as usize).min(s - 2));
         let f = [p[0] - i0[0] as f64, p[1] - i0[1] as f64, p[2] - i0[2] as f64];
-        let at = |r: usize, g: usize, b: usize| self.data[(r * s + g) * s + b];
+        let at = |r: usize, g: usize, b: usize| self.data[(b * s + g) * s + r];
         let lerp = |a: [f64; 3], b: [f64; 3], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
         let c00 = lerp(at(i0[0], i0[1], i0[2]), at(i0[0] + 1, i0[1], i0[2]), f[0]);
         let c01 = lerp(at(i0[0], i0[1], i0[2] + 1), at(i0[0] + 1, i0[1], i0[2] + 1), f[0]);
@@ -587,5 +593,27 @@ mod tests {
         let corner_hi = (0..3).map(|ch| lut_i8[(N_VERT - 1) * 3 + ch].unsigned_abs()).max().unwrap();
         let peak = lut_i8.iter().map(|v| v.unsigned_abs()).max().unwrap();
         assert!(corner_lo < peak && corner_hi < peak, "corners ({corner_lo}, {corner_hi}) did not decay below peak {peak}");
+    }
+
+    #[test]
+    fn cube_native_order_eval_and_invalid_input_rejection() {
+        // asymmetric cube (r, g, b) -> (b, r, g) verifies native R-fastest indexing without transpose
+        let mut text = String::from("LUT_3D_SIZE 2\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    text.push_str(&format!("{b}.0 {r}.0 {g}.0\n"));
+                }
+            }
+        }
+        let lut = CubeLut::parse(&text).unwrap();
+        assert_eq!(lut.eval([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(lut.eval([0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]);
+        assert_eq!(lut.eval([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]);
+
+        let bad_nan = text.replace("1.0 0.0 0.0", "NaN 0.0 0.0");
+        assert!(CubeLut::parse(&bad_nan).is_err());
+        let bad_dom = format!("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\n{text}");
+        assert!(CubeLut::parse(&bad_dom).is_err());
     }
 }

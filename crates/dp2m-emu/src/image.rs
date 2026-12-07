@@ -354,16 +354,17 @@ impl Image {
 pub struct Sym {
     pub addr: u32,
     pub size: u32,
+    pub is_data: bool,
 }
 
 impl Sym {
     #[inline]
     pub fn va(self) -> u32 {
-        self.addr & !1
+        if self.is_data { self.addr } else { self.addr & !1 }
     }
 }
 
-/// Parses `m6m.syms` (`"<hex_addr> <dec_size> <name>"`), dropping ELF `$a/$t/$d` mapping symbols.
+/// parse `m6m.syms` (`"<hex_addr> <dec_size> <name> [D|T]"`), dropping ELF `$a/$t/$d` mapping symbols
 pub fn load_syms(path: &Path) -> Result<HashMap<String, Sym>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut out = HashMap::new();
@@ -375,29 +376,53 @@ pub fn load_syms(path: &Path) -> Result<HashMap<String, Sym>, String> {
         }
         let addr = u32::from_str_radix(a, 16).map_err(|_| format!("bad sym addr '{a}'"))?;
         let size = n.parse::<u32>().map_err(|_| format!("bad sym size '{n}'"))?;
-        out.insert(name.to_owned(), Sym { addr, size });
+        let is_data = it.next() == Some("D");
+        out.insert(name.to_owned(), Sym { addr, size, is_data });
     }
     Ok(out)
 }
 
-/// Extracts a named section from a big-endian 32-bit ELF (`m6m.elf`).
+/// extract a named section from a big-endian 32-bit ELF (`m6m.elf`)
 pub fn elf_section<'a>(raw: &'a [u8], want: &[u8]) -> Result<&'a [u8], String> {
-    let be32 = |o: usize| u32::from_be_bytes(raw[o..o + 4].try_into().unwrap()) as usize;
-    let be16 = |o: usize| u16::from_be_bytes(raw[o..o + 2].try_into().unwrap()) as usize;
-    let shoff = be32(0x20);
-    let shentsize = be16(0x2E);
-    let shnum = be16(0x30);
-    let shstrndx = be16(0x32);
-    let str_hdr = shoff + shstrndx * shentsize;
-    let strtab = &raw[be32(str_hdr + 16)..be32(str_hdr + 16) + be32(str_hdr + 20)];
+    if raw.len() < 0x34 || &raw[..4] != b"\x7fELF" {
+        return Err("truncated or invalid ELF header".into());
+    }
+    let be32 = |o: usize| -> Result<usize, String> {
+        let s: [u8; 4] = raw.get(o..o + 4).ok_or("truncated ELF u32")?.try_into().unwrap();
+        Ok(u32::from_be_bytes(s) as usize)
+    };
+    let be16 = |o: usize| -> Result<usize, String> {
+        let s: [u8; 2] = raw.get(o..o + 2).ok_or("truncated ELF u16")?.try_into().unwrap();
+        Ok(u16::from_be_bytes(s) as usize)
+    };
+    let shoff = be32(0x20)?;
+    let shentsize = be16(0x2E)?;
+    let shnum = be16(0x30)?;
+    let shstrndx = be16(0x32)?;
+    if shentsize < 0x28 || shstrndx >= shnum {
+        return Err("invalid ELF section header table".into());
+    }
+    let str_hdr = shoff
+        .checked_add(shstrndx.checked_mul(shentsize).ok_or("ELF shstrndx overflow")?)
+        .ok_or("ELF shstrndx offset overflow")?;
+    let str_off = be32(str_hdr + 16)?;
+    let str_sz = be32(str_hdr + 20)?;
+    let strtab = raw
+        .get(str_off..str_off.checked_add(str_sz).ok_or("ELF shstrtab overflow")?)
+        .ok_or("ELF shstrtab out of bounds")?;
     for i in 0..shnum {
-        let h = shoff + i * shentsize;
-        let name_off = be32(h);
-        let end = strtab[name_off..].iter().position(|&b| b == 0).unwrap_or(0);
-        if &strtab[name_off..name_off + end] == want {
-            let off = be32(h + 16);
-            let sz = be32(h + 20);
-            return Ok(&raw[off..off + sz]);
+        let h = shoff
+            .checked_add(i.checked_mul(shentsize).ok_or("ELF section offset overflow")?)
+            .ok_or("ELF section table overflow")?;
+        let name_off = be32(h)?;
+        let Some(tail) = strtab.get(name_off..) else { continue };
+        let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+        if &tail[..end] == want {
+            let off = be32(h + 16)?;
+            let sz = be32(h + 20)?;
+            return raw
+                .get(off..off.checked_add(sz).ok_or("ELF section size overflow")?)
+                .ok_or_else(|| format!("ELF section {:?} out of bounds", String::from_utf8_lossy(want)));
         }
     }
     Err(format!("ELF section {:?} not found", String::from_utf8_lossy(want)))
@@ -575,4 +600,21 @@ pub fn write_rgb_png(
         chunk(&mut out, *b"IDAT", data)?;
     }
     chunk(&mut out, *b"IEND", &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elf_section_rejects_truncated_and_sym_preserves_odd_data_va() {
+        assert!(elf_section(b"", b".text").is_err());
+        assert!(elf_section(b"\x7fELFshort", b".text").is_err());
+        let data_even = Sym { addr: 0xA026_737E, size: 1, is_data: true };
+        let data_odd = Sym { addr: 0xA026_737F, size: 1, is_data: true };
+        let thumb_fn = Sym { addr: 0xA005_A59F, size: 32, is_data: false };
+        assert_eq!(data_even.va(), 0xA026_737E);
+        assert_eq!(data_odd.va(), 0xA026_737F);
+        assert_eq!(thumb_fn.va(), 0xA005_A59E);
+    }
 }

@@ -2,6 +2,7 @@
 
 mod audit;
 mod bench;
+mod cam;
 mod catalog;
 mod config;
 mod doom;
@@ -36,7 +37,9 @@ const USAGE: &str = "usage:
   dp2m stage [--config dp2m.fnl] [--from <out_dir>] [--to <sd_mount>] [--wad <DOOM1.WAD>]
   dp2m sim [--config dp2m.fnl] [--from <out_dir>] [--wad <DOOM1.WAD>] [--port <port>]
   dp2m sim-trace [DP2MVxxx.bin] [--config dp2m.fnl] [--sd NAME=PATH] [--keys k1,k2,...] [--ppm <out.ppm>] [--watch-text]
-  dp2m bench [--md <out.md>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
+  dp2m audit [out_dir] [--top N] [--model dp1m|dp2m|dp3m]
+  dp2m bench [--md <out.md>] [--save <snap>] [--compare <snap>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
+  dp2m cam <info|ls|pull|bench|peek|poke|act|nvram|screen|tether|raw> ...
   dp2m disasm-fr80 <Firm.bin> <va_start_hex> <va_end_hex>
   dp2m inspect <file.bin>";
 
@@ -686,11 +689,27 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             }
         }
         "liveness" => {
-            let a = Args::parse(rest, &["--min-size", "--stock"], &["--tsv"])?;
+            let a = Args::parse(rest, &["--min-size", "--stock", "--elf"], &["--tsv"])?;
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
             let min_size = a.value("--min-size").map_or(Ok(512), parse_u32_auto)?;
             let tsv = a.has("--tsv");
             let t0 = std::time::Instant::now();
+            let elf_path = a.path("--elf").or_else(|| {
+                img_path.parent().map(|p| p.join("m6m/m6m.elf")).filter(|p| p.is_file())
+            });
+            let mut used: Vec<(u32, u32)> = Vec::new();
+            if let Some(ep) = elf_path.as_deref()
+                && let Ok(raw) = fs::read(ep)
+                && let Ok(parsed) = elf::Elf::parse(&raw)
+            {
+                for sec in parsed.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.kind != elf::SHT_NOBITS && s.size > 0) {
+                    used.push((sec.addr, sec.addr.saturating_add(sec.size)));
+                }
+            } else {
+                for s in ctx.syms.values().filter(|s| s.size > 0) {
+                    used.push((s.va(), s.va().saturating_add(s.size)));
+                }
+            }
             let lv = re::liveness::analyse(&ctx.img, &[]);
             let stock_lv = if let Some(sp) = a.path("--stock") {
                 let simg = dp2m_emu::image::Image::load(&sp)?;
@@ -698,9 +717,10 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             } else {
                 None
             };
-            let cands = re::liveness::candidates(&ctx.img, &lv, stock_lv.as_ref(), min_size, &[], &[]);
+            let cands = re::liveness::candidates(&ctx.img, &lv, stock_lv.as_ref(), min_size, &[], &used);
+            let mode_note = if used.is_empty() { " (heuristic: no ELF/syms)" } else { "" };
             eprintln!(
-                "liveness: {} functions ({} live, {} roots), {} candidates >= {min_size} B ({:.0} ms)",
+                "liveness: {} functions ({} live, {} roots), {} candidates >= {min_size} B{mode_note} ({:.0} ms)",
                 lv.ents.len(),
                 lv.live.len(),
                 lv.roots.len(),
@@ -789,7 +809,9 @@ fn run() -> Result<(), String> {
         Some("stage") => stage(&root, &args[1..]),
         Some("sim") => sim(&root, &args[1..]),
         Some("sim-trace") => sim_trace(&root, &args[1..]),
+        Some("audit") => audit::run(&root, &args[1..]),
         Some("bench") => bench::run(&root, &args[1..]),
+        Some("cam") => cam::run(&root, &args[1..]),
         Some("disasm-fr80") if args.len() == 4 => {
             let buf = read(Path::new(&args[1]))?;
             for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&args[2])?, parse_hex(&args[3])?, m5::DELTA) {

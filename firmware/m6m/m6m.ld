@@ -39,11 +39,14 @@ SECTIONS {
     *(.text .text.*)
   } > CODE
 
-  .menu : { *(.menu .menu.*) } > MENU
+  .menu : {
+    *(.menu .menu.*)
+    *(.data.menu.121 .data.menu.122 .data.menu.125 .data.menu.126 .data.menu.1f1)
+  } > MENU
 
   .qsmenu : {
     *(.qsmenu .qsmenu.*)
-    *(.data.menu.121 .data.menu.122 .data.menu.125 .data.menu.126)
+    *(.data.menu.1f2)
   } > QSMENU
 
   .lv : { *(.lv .lv.*) } > LOOKS
@@ -54,6 +57,11 @@ SECTIONS {
     */hud.o(.rodata .rodata.*)
     */exif.o(.rodata .rodata.*)
     */labels.o(.rodata .rodata.*)
+    */usb.o(.rodata .rodata.*)
+    */ui.o(.rodata .rodata.*)
+    */custom.o(.rodata .rodata.*)
+    */lv.o(.rodata .rodata.*)
+    *(.rodata.dp2m_menus .rodata.dp2m_films .rodata.dp2m_qs_slot_gs .rodata.dp2m_tv_min_q16)
   } > LOOKS2
 
   .data : {

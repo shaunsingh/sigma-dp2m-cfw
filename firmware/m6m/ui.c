@@ -155,6 +155,18 @@ static volatile uint32_t duo_lut_magic;
 static uint32_t duo_lut_key;
 static uint32_t duo_lut[256]; /* (cb << 16) | cr */
 
+__attribute__((section(".applet.text"), minsize))
+void duo_boot_reset(void) {
+    duo_lut_magic = 0u;
+    duo_lut_key = 0u;
+}
+
+static inline uint32_t qv_planes_ok(const uint32_t *p) {
+    return (p[0] - (SDRAM_LV_MIN + QV_Y_BYTES) <= SDRAM_LV_SPAN - QV_Y_BYTES)
+        && (p[1] - (SDRAM_LV_MIN + QV_C_BYTES) <= SDRAM_LV_SPAN - QV_C_BYTES)
+        && (p[2] - (SDRAM_LV_MIN + QV_C_BYTES) <= SDRAM_LV_SPAN - QV_C_BYTES);
+}
+
 static __attribute__((noinline, minsize, section(".lv_mcas"))) void duotone_apply_yuv420(
     uint32_t pal, const uint8_t *y, uint8_t *cb, uint8_t *cr) {
     uint32_t str = REG8(NV_CM_EFFECT);
@@ -191,7 +203,7 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     uint32_t crop = active_crop_mode();
     uint32_t duo = packed_cm(stock_get_cm()) - PACKED_DUOTONE0;
     if ((!crop && duo >= 8u) || !planes || w != 640u || h != 54u) return;
-    if (planes[0] < SDRAM_LV_MIN + QV_Y_BYTES || planes[1] < SDRAM_LV_MIN + QV_C_BYTES || planes[2] < SDRAM_LV_MIN + QV_C_BYTES) return;
+    if (!qv_planes_ok(planes)) return;
     uint8_t *y  = (uint8_t *)(planes[0] - QV_Y_BYTES);
     uint8_t *cb = (uint8_t *)(planes[1] - QV_C_BYTES);
     uint8_t *cr = (uint8_t *)(planes[2] - QV_C_BYTES);
@@ -221,7 +233,7 @@ __attribute__((section(".lv_mcas"))) void lv_duotone_hook(const uint32_t *planes
     stock_qv_black(planes, w, h);
     uint32_t duo = packed_cm(stock_get_cm()) - PACKED_DUOTONE0;
     if (duo >= 8u || stock_lv_disp_get() == 3u || !planes || w != 640u || h != 54u) return;
-    if (planes[0] < SDRAM_LV_MIN + QV_Y_BYTES || planes[1] < SDRAM_LV_MIN + QV_C_BYTES || planes[2] < SDRAM_LV_MIN + QV_C_BYTES) return;
+    if (!qv_planes_ok(planes)) return;
     if ((planes[0] | planes[1] | planes[2]) & 3u) return;
     hw_dcache_sync();
     duotone_apply_yuv420(duo, (const uint8_t *)(planes[0] - QV_Y_BYTES),
@@ -342,7 +354,7 @@ NV_SETTING(fill, NV_FILL, 3u, (void)0)
 NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
 static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0xBFu ? v : 0u; }
 static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x7Fu ? v : 0u; }
-static inline uint32_t zebralvl_byte(void) { uint32_t v = REG8(NV_ZEBRALVL); return v <= 0x3Fu ? v : 0u; }
+static inline uint32_t zebralvl_byte(void) { uint32_t v = REG8(NV_ZEBRALVL); return v <= 0x7Fu ? v : 0u; }
 uint32_t nv_get_peakcol(void) { return peakcol_byte() & 3u; }
 void nv_set_peakcol(uint32_t v) { REG8(NV_PEAKCOL) = (uint8_t)((peakcol_byte() & ~3u) | (v & 3u)); }
 uint32_t nv_get_peaksens(void) { return peaksens_byte() & 3u; }
@@ -469,10 +481,10 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
         nv_base[0x0Du] = (uint8_t)(ps & 0x63u);
     }
     uint32_t zl = nv_base[0x0Eu];
-    if (zl > 0x3Fu) {
+    if (zl > 0x7Fu) {
         nv_base[0x0Eu] = 0u;
     } else if ((zl & 7u) > 4u) {
-        nv_base[0x0Eu] = (uint8_t)(zl & 0x38u);
+        nv_base[0x0Eu] = (uint8_t)(zl & 0x78u);
     }
     uint32_t efx = nv_base[0x13u];
     if (efx > 0x1Fu) {

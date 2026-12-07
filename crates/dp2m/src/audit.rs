@@ -12,11 +12,25 @@ pub const HOT_HOOK_SYMS: &[&str] = &[
     "qs_idle_poll",
     "app_get_ms",
     "labels_boot",
+    "label_icon",
     "expo_boot_reload",
     "nv_load_copy",
     "grid_draw_hook",
     "ipc_pack",
+    "usb_scsi_default_hook",
+    "usb_scsi_prevent_hook",
+    "usb_cable_hook",
+    "usb_vbus_hook",
+    "usb_ep0_class_req_hook",
+    "ptp_get_object_handles_hook",
+    "ptp_get_object_info_hook",
+    "ptp_get_devinfo_hook",
+    "ptp_get_storage_info_hook",
+    "ptp_default_hook",
 ];
+
+/// standalone D2AP applet arena base (payload `.bss` must stay strictly below this)
+pub const DP2M_APP_LOAD_VA: u32 = 0xA1CC_0000;
 
 /// verified FR80 CPU-local SRAM window (dead T01 boot stack)
 pub const M5_CPU_SRAM_MIN: u32 = 0x0000_8F40;
@@ -62,14 +76,24 @@ pub struct StackAudit {
 }
 
 #[derive(Clone, Debug)]
+pub struct HookAudit {
+    pub total: usize,
+    pub by_kind: [usize; 6], // 1=CALL, 2=BL, 3=WORD, 4=HALF, 5=ARM_CALL
+    pub overlaps: Vec<(u32, u32)>,
+    pub invalid: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct M6mAuditReport {
     pub model: &'static str,
     pub caves: Vec<CaveStat>,
+    pub bss_end: u32,
     pub veneers: Vec<String>,
     pub arm_insns_checked: usize,
     pub thumb_insns_checked: usize,
     pub bad_opcodes: Vec<(u32, String)>,
     pub hot_hooks: Vec<StackAudit>,
+    pub hooks: HookAudit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -288,11 +312,16 @@ fn analyze_function_stack(
 pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditReport, String> {
     let elf = Elf::parse(elf_bytes)?;
 
-    // 1. M6M flash cave usage
+    // 1. M6M flash cave & payload .bss usage
     let mut used_map: HashMap<&'static str, u32> = HashMap::new();
-    for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0 && s.kind != elf::SHT_NOBITS) {
+    let mut bss_end: u32 = 0xA1C0_0000;
+    for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0) {
         let lo = sec.addr;
         let hi = lo.checked_add(sec.size).ok_or("section overflow")?;
+        if sec.kind == elf::SHT_NOBITS {
+            bss_end = bss_end.max(hi);
+            continue;
+        }
         if let Some(reg) = spec.regions.iter().find(|r| lo >= r.1 && hi <= r.2) {
             *used_map.entry(reg.0).or_insert(0) += sec.size;
         }
@@ -462,19 +491,57 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         });
     }
 
+    // 5. .dp2m.hooks section integrity: kind bounds, S3 VA bounds, and zero overlapping patch sites
+    let mut hooks = HookAudit { total: 0, by_kind: [0; 6], overlaps: Vec::new(), invalid: Vec::new() };
+    if let Some(sec) = elf.section(".dp2m.hooks") {
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for chunk in sec.data.as_chunks::<16>().0 {
+            let kind = u32::from_be_bytes(chunk[0..4].try_into().unwrap());
+            let site = u32::from_be_bytes(chunk[4..8].try_into().unwrap());
+            hooks.total += 1;
+            let width = match kind {
+                1 | 2 | 3 | 5 => 4u32,
+                4 => 2u32,
+                _ => {
+                    hooks.invalid.push(format!("invalid hook kind {kind} @ {site:#010x}"));
+                    continue;
+                }
+            };
+            hooks.by_kind[kind as usize] += 1;
+            if site < 0xA000_0000 || site.saturating_add(width) > 0xA080_0000 {
+                hooks.invalid.push(format!("hook site {site:#010x} (kind {kind}) outside S3"));
+            }
+            ranges.push((site, site + width));
+        }
+        ranges.sort_unstable();
+        for w in ranges.windows(2) {
+            if w[0].1 > w[1].0 {
+                hooks.overlaps.push((w[0].0, w[1].0));
+            }
+        }
+    }
+
     Ok(M6mAuditReport {
         model: spec.model.name(),
         caves,
+        bss_end,
         veneers,
         arm_insns_checked: arm_insns,
         thumb_insns_checked: thumb_insns,
         bad_opcodes,
         hot_hooks,
+        hooks,
     })
 }
 
 /// enforce every static hardware constraint on `M6mAuditReport`
 pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
+    if r.bss_end > DP2M_APP_LOAD_VA {
+        return Err(format!(
+            "{}: payload .bss end {:#010x} overlaps D2AP applet arena {DP2M_APP_LOAD_VA:#010x}",
+            r.model, r.bss_end
+        ));
+    }
     if !r.veneers.is_empty() {
         return Err(format!("{}: linker veneers/thunks found: {:?}", r.model, r.veneers));
     }
@@ -483,6 +550,12 @@ pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
     }
     if r.thumb_insns_checked < 1_000 {
         return Err(format!("{}: ISA audit inspected too few Thumb instructions ({})", r.model, r.thumb_insns_checked));
+    }
+    if !r.hooks.invalid.is_empty() {
+        return Err(format!("{}: invalid .dp2m.hooks records: {:?}", r.model, r.hooks.invalid));
+    }
+    if !r.hooks.overlaps.is_empty() {
+        return Err(format!("{}: overlapping .dp2m.hooks patch sites: {:x?}", r.model, r.hooks.overlaps));
     }
     for c in &r.caves {
         if c.used >= c.limit {
@@ -500,6 +573,137 @@ pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
             return Err(format!("{}: hot hook '{}' static stack depth {} > 256 B", r.model, h.name, h.max_depth));
         }
     }
+    Ok(())
+}
+
+pub type CaveTopSymbols = (&'static str, Vec<(String, u32, u32)>);
+
+/// top N largest symbols inside each M6M flash cave (for space hillclimbing)
+pub fn cave_top_symbols(elf_bytes: &[u8], spec: &ModelSpec, top_n: usize) -> Result<Vec<CaveTopSymbols>, String> {
+    let elf = Elf::parse(elf_bytes)?;
+    let mut out = Vec::with_capacity(spec.regions.len());
+    for &(name, lo, hi) in &spec.regions {
+        let mut syms: Vec<(String, u32, u32)> = elf
+            .symbols
+            .iter()
+            .filter(|s| !s.name.is_empty() && !s.name.starts_with('$') && s.size > 0)
+            .filter_map(|s| {
+                let va = s.value & !1;
+                (va >= lo && va < hi).then(|| (s.name.clone(), va, s.size))
+            })
+            .collect();
+        syms.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        syms.dedup_by(|a, b| a.1 == b.1 && a.0 == b.0);
+        syms.truncate(top_n);
+        out.push((name, syms));
+    }
+    Ok(out)
+}
+
+/// CLI entrypoint: `dp2m audit [out_dir] [--top N] [--model dp1m|dp2m|dp3m]`
+pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
+    use dp2m_emu::image::CameraModel;
+    let a = crate::Args::parse(args, &["--top", "--model"], &[])?;
+    let top_n: usize = a.get("--top", 5)?;
+    let out_dir = a
+        .positional
+        .first()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("out"));
+    let elf_path = if out_dir.is_file() {
+        out_dir.clone()
+    } else if out_dir.join("m6m/m6m.elf").is_file() {
+        out_dir.join("m6m/m6m.elf")
+    } else {
+        out_dir.join("m6m.elf")
+    };
+    let elf_bytes = crate::read(&elf_path)?;
+
+    let model = if let Some(m) = a.value("--model") {
+        match m.to_ascii_lowercase().as_str() {
+            "dp1m" => CameraModel::Dp1m,
+            "dp2m" => CameraModel::Dp2m,
+            "dp3m" => CameraModel::Dp3m,
+            _ => return Err(format!("unknown --model '{m}' (expected dp1m|dp2m|dp3m)")),
+        }
+    } else if out_dir.join("C77FRM.bin").is_file() {
+        CameraModel::Dp1m
+    } else if out_dir.join("C79FRM.bin").is_file() {
+        CameraModel::Dp3m
+    } else {
+        CameraModel::Dp2m
+    };
+
+    let spec = ModelSpec::for_model(model);
+    let rep = audit_m6m_elf(&elf_bytes, spec)?;
+    let m5_src = std::fs::read_to_string(root.join("firmware/m5/m5_addrs.inc"))
+        .map_err(|e| format!("read m5_addrs.inc: {e}"))?;
+    let m5_equs = audit_m5_addrs(&m5_src)?;
+    let top = cave_top_symbols(&elf_bytes, spec, top_n)?;
+
+    println!("== dp2m static audit ({}) — {}", rep.model, elf_path.display());
+    println!(
+        "  ISA     : {} ARM words, {} Thumb halfwords, {} veneers, {} bad opcodes",
+        rep.arm_insns_checked,
+        rep.thumb_insns_checked,
+        rep.veneers.len(),
+        rep.bad_opcodes.len()
+    );
+    println!(
+        "  Hooks   : {} total (CALL={}, BL={}, WORD={}, HALF={}, ARM_CALL={}), {} overlaps, {} invalid",
+        rep.hooks.total,
+        rep.hooks.by_kind[1],
+        rep.hooks.by_kind[2],
+        rep.hooks.by_kind[3],
+        rep.hooks.by_kind[4],
+        rep.hooks.by_kind[5],
+        rep.hooks.overlaps.len(),
+        rep.hooks.invalid.len()
+    );
+    println!(
+        "  .bss    : ends {:#010x} ({} KiB below D2AP arena {DP2M_APP_LOAD_VA:#010x})",
+        rep.bss_end,
+        DP2M_APP_LOAD_VA.saturating_sub(rep.bss_end) / 1024
+    );
+    println!("  M5 SRAM : {m5_equs} .equ checked (0 DCHCR, all within verified SRAM windows)");
+
+    println!("\n== M6M 10-Cave Budget & Top-{top_n} Symbols");
+    let (mut tot_used, mut tot_lim) = (0u32, 0u32);
+    for (c, (_, syms)) in rep.caves.iter().zip(&top) {
+        tot_used += c.used;
+        tot_lim += c.limit;
+        let pct = 100.0 * (c.used as f64) / (c.limit.max(1) as f64);
+        println!("  {:<7} {:6}/{:<6} B  ({:5} B free, {:5.1}%)", c.name, c.used, c.limit, c.free(), pct);
+        if top_n > 0 && !syms.is_empty() {
+            let parts: Vec<String> = syms.iter().map(|(n, _, sz)| format!("{n}({sz}B)")).collect();
+            println!("          top: {}", parts.join(", "));
+        }
+    }
+    println!(
+        "  TOTAL   {:6}/{:<6} B  ({:5} B free, {:5.1}%)",
+        tot_used,
+        tot_lim,
+        tot_lim.saturating_sub(tot_used),
+        100.0 * (tot_used as f64) / (tot_lim.max(1) as f64)
+    );
+
+    println!("\n== Hot-Hook Static Stack & 8-Byte SP Alignment ({} hooks)", rep.hot_hooks.len());
+    for h in &rep.hot_hooks {
+        println!(
+            "  {:<28} {:#010x} {:<5} {:4} B  frame={:<3} B  depth={:<3} B  calls={:<2}  8B={}",
+            h.name,
+            h.va,
+            if h.is_thumb { "Thumb" } else { "ARM" },
+            h.size,
+            h.local_frame,
+            h.max_depth,
+            h.calls,
+            if h.aligned_8_at_calls { "OK" } else { "FAIL" }
+        );
+    }
+
+    enforce_m6m_audit(&rep)?;
+    println!("\nAUDIT: PASS");
     Ok(())
 }
 

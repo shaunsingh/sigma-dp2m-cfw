@@ -48,6 +48,10 @@ static uint8_t scratch[TILE_MAX] __attribute__((aligned(4))); /* first line of a
 static uint8_t cols[LB_W] __attribute__((aligned(4)));
 
 struct box { uint32_t x0, y0, x1, y1; };
+static struct {
+    struct box b1, b2;
+    uint32_t w1, h1, w2, h2, tot, split, bold, r;
+} lay;
 
 /* labels_arm.S */
 void labels_scan_box_arm(uint32_t rows, uint32_t *cols, uint32_t out[4]);
@@ -58,17 +62,12 @@ static uint32_t min(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static uint32_t max(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static uint32_t rows_of(uint32_t px) { return px + (px >> 1) + 12u; }
 
-static struct box scan_box(uint32_t rows) {
-    uint32_t out[4];
-    labels_scan_box_arm(rows, (uint32_t *)(void *)cols, out);
-    return (struct box){ out[0], out[1], out[2], out[3] };
-}
-
 // ink box of s[..n] drawn offscreen (rect y >= 480 leaves the OSD untouched); marks inked columns in cols
-static struct box draw(const struct cls *c, const char *s, int32_t n, uint32_t px) {
+__attribute__((noinline, minsize))
+static void draw(const struct cls *c, const char *s, int32_t n, uint32_t px, struct box *out) {
     static const uint16_t offscreen[4] = { 0, 600, LB_W, 100 };
     stock_text(0, s, n, px, c->weight, 0, !(c->flags & BOLD), offscreen, 0x21, 0);
-    return scan_box(rows_of(px));
+    labels_scan_box_arm(rows_of(px), (uint32_t *)(void *)cols, &out->x0);
 }
 
 __attribute__((noinline, minsize))
@@ -93,8 +92,9 @@ static void put(uint8_t *t, const struct cls *c, int32_t x, int32_t y, const uin
 
 // MODE / widget tokens & mid-size text: strokes 1 px heavier; stock outline shapes: r = 1 plus, r = 2 5x5 without corners
 __attribute__((noinline, minsize))
-static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint32_t r, uint8_t *m, struct box ink) {
-    uint32_t ix0 = ink.x0, iy0 = ink.y0, ix1 = ink.x1, iy1 = ink.y1;
+static void finish_tile(uint8_t *t, const struct cls *c) {
+    uint32_t w = c->w, h = c->h, bold = lay.bold, r = lay.r;
+    uint32_t ix0 = lay.b1.x0, iy0 = lay.b1.y0, ix1 = lay.b1.x1, iy1 = lay.b1.y1;
     if (ix0 >= ix1 || iy0 >= iy1) return;
     if (bold) {
         uint32_t bx0 = ix0 + 1u, bx1 = ix1 < w ? ix1 : w - 1u;
@@ -126,6 +126,7 @@ static void finish_tile(uint8_t *t, uint32_t w, uint32_t h, uint32_t bold, uint3
         }
         return;
     }
+    uint8_t *m = scratch;
     uint32_t ms = (w + 3u) & ~3u;
     uint32_t ax0 = ox0 & ~3u;
     for (uint32_t y = iy0; y < iy1; y++) {
@@ -169,15 +170,15 @@ static uint8_t *alloc(uint32_t n) {
 }
 
 // split after the space whose blank column run gives the largest, then most balanced, 2 lines; 0 = 1 line
-__attribute__((minsize))
-static uint32_t best_split(const char *s, struct box b, uint32_t aw, uint32_t ah, uint32_t ring, uint32_t *px) {
-    uint16_t g0[LEN_MAX], g1[LEN_MAX];
+__attribute__((noinline, minsize))
+static uint32_t best_split(const char *s, const struct box *b, uint32_t aw, uint32_t ah, uint32_t ring, uint32_t *px) {
+    static uint16_t g0[LEN_MAX], g1[LEN_MAX];
     uint32_t ng = 0, nsp = 0, split = 0, best = 0;
     for (const char *p = s; *p; p++) nsp += *p == ' ';
-    for (uint32_t x = b.x0; x < b.x1 && nsp && ng < LEN_MAX;) {
+    for (uint32_t x = b->x0; x < b->x1 && nsp && ng < LEN_MAX;) {
         uint32_t e = x;
         while (!cols[e]) e++;
-        if (e > x) { g0[ng] = (uint16_t)(x - b.x0); g1[ng++] = (uint16_t)(e - b.x0); }
+        if (e > x) { g0[ng] = (uint16_t)(x - b->x0); g1[ng++] = (uint16_t)(e - b->x0); }
         x = e + 1;
     }
     /* spaces are the nsp widest runs: drop the narrowest until the counts match */
@@ -189,17 +190,17 @@ static uint32_t best_split(const char *s, struct box b, uint32_t aw, uint32_t ah
     if (ng != nsp) return 0;
     for (uint32_t j = 0, i = 0; j < ng; j++, i++) {
         while (s[i] != ' ') i++;
-        uint32_t w = max(g0[j], b.x1 - b.x0 - g1[j]);
-        uint32_t p = min((PX_REF * aw) / w, (PX_REF * ((ah - ring - 1u) >> 1)) / (b.y1 - b.y0));
+        uint32_t w = max(g0[j], b->x1 - b->x0 - g1[j]);
+        uint32_t p = min((PX_REF * aw) / w, (PX_REF * ((ah - ring - 1u) >> 1)) / (b->y1 - b->y0));
         if (p > *px || (split && p == *px && w < best)) { *px = p; split = i + 1u; best = w; }
     }
     return split;
 }
 
-// uppercase, centred, as large as fits on 1 line or 2 balanced lines
-__attribute__((minsize))
-static uint8_t *render(const struct cls *c, const char *src) {
-    char s[LEN_MAX];
+// uppercase and fit text on 1 line or 2 balanced lines; outputs metrics + boxes in lay
+__attribute__((noinline, minsize))
+static uint32_t fit_layout(const struct cls *c, const char *src) {
+    static char s[LEN_MAX];
     uint32_t n = 0, has_sp = 0;
     for (; src[n] && n < LEN_MAX - 1; n++) {
         char ch = src[n];
@@ -208,14 +209,13 @@ static uint8_t *render(const struct cls *c, const char *src) {
     }
     s[n] = 0;
 
-    struct box b = draw(c, s, -1, PX_REF);
-    if (!b.y1) return 0;
+    draw(c, s, -1, PX_REF, &lay.b1);
+    if (!lay.b1.y1) return 0u;
     uint32_t bold = 1u, r = c->ring;
     uint32_t aw = c->w - 2u * (c->mx + r) - bold, ah = c->h - 2u * (c->my + r);
-    uint32_t px = min((PX_REF * aw) / (b.x1 - b.x0), (PX_REF * min(ah, c->hmax - 2u * r)) / (b.y1 - b.y0));
-    uint32_t split = has_sp ? best_split(s, b, aw, ah, r, &px) : 0u;
+    uint32_t px = min((PX_REF * aw) / (lay.b1.x1 - lay.b1.x0), (PX_REF * min(ah, c->hmax - 2u * r)) / (lay.b1.y1 - lay.b1.y0));
+    uint32_t split = has_sp ? best_split(s, &lay.b1, aw, ah, r, &px) : 0u;
 
-    struct box b1, b2 = { 0, 0, 0, 0 };
     uint32_t w1, h1, w2 = 0, h2 = 0, tot;
     uint32_t have_ref = 1u;
     for (px = min(max(px, PX_MIN), PX_MAX);;) {
@@ -223,19 +223,17 @@ static uint8_t *render(const struct cls *c, const char *src) {
         bold = (c->flags & BOLD) || (px >= PX_BOLD0 && px < PX_BOLD1);
         aw = c->w - 2u * (c->mx + r) - bold;
         ah = c->h - 2u * (c->my + r);
-        if (!split && have_ref && px == PX_REF) {
-            b1 = b;
-        } else {
+        if (!(!split && have_ref && px == PX_REF)) {
             have_ref = 0u;
-            b1 = draw(c, s, split ? (int32_t)split - 1 : -1, px);
+            draw(c, s, split ? (int32_t)split - 1 : -1, px, &lay.b1);
         }
-        w1 = min(b1.x1 - b1.x0, c->w);
-        h1 = tot = min(b1.y1 - b1.y0, c->h);
+        w1 = min(lay.b1.x1 - lay.b1.x0, c->w);
+        h1 = tot = min(lay.b1.y1 - lay.b1.y0, c->h);
         if (split) {
-            for (uint32_t y = 0; y < h1; y++) memcpy(scratch + y * w1, LINE_BUF + (b1.y0 + y) * LB_W + b1.x0, w1);
-            b2 = draw(c, s + split, -1, px);
-            w2 = min(b2.x1 - b2.x0, c->w);
-            h2 = min(b2.y1 - b2.y0, c->h);
+            for (uint32_t y = 0; y < h1; y++) memcpy(scratch + y * w1, LINE_BUF + (lay.b1.y0 + y) * LB_W + lay.b1.x0, w1);
+            draw(c, s + split, -1, px, &lay.b2);
+            w2 = min(lay.b2.x1 - lay.b2.x0, c->w);
+            h2 = min(lay.b2.y1 - lay.b2.y0, c->h);
             tot += r + 1u + h2;
         }
         uint32_t mw = max(w1, w2);
@@ -245,14 +243,22 @@ static uint8_t *render(const struct cls *c, const char *src) {
         if (tot > ah) next = min(next, (px * ah) / tot);
         px = max(next, PX_MIN);
     }
+    lay.w1 = w1; lay.h1 = h1; lay.w2 = w2; lay.h2 = h2;
+    lay.tot = tot; lay.split = split; lay.bold = bold; lay.r = r;
+    return 1u;
+}
 
+// allocate tile, blit fitted line(s), and record final ink box in lay.b1
+__attribute__((noinline, minsize))
+static uint8_t *compose_tile(const struct cls *c) {
     uint8_t *t = alloc(c->w * c->h);
     memset(t, 0, c->w * c->h);
-    int32_t y0_p = ((int32_t)c->h - (int32_t)tot) / 2, x_l = (int32_t)(c->mx + r);
+    uint32_t w1 = lay.w1, h1 = lay.h1, w2 = lay.w2, h2 = lay.h2, split = lay.split, bold = lay.bold, r = lay.r;
+    int32_t y0_p = ((int32_t)c->h - (int32_t)lay.tot) / 2, x_l = (int32_t)(c->mx + r);
     int32_t y = y0_p;
     int32_t x1_p = (c->flags & LEFT) ? x_l : ((int32_t)(c->w - w1) - (int32_t)bold) / 2;
     int32_t x2_p = split ? ((c->flags & LEFT) ? x_l : ((int32_t)(c->w - w2) - (int32_t)bold) / 2) : x1_p;
-    const uint8_t *last = LINE_BUF + (split ? b2.y0 * LB_W + b2.x0 : b1.y0 * LB_W + b1.x0);
+    const uint8_t *last = LINE_BUF + (split ? lay.b2.y0 * LB_W + lay.b2.x0 : lay.b1.y0 * LB_W + lay.b1.x0);
     if (split) {
         put(t, c, x1_p, y, scratch, w1, h1, w1);
         y += (int32_t)(h1 + r + 1u);
@@ -262,13 +268,10 @@ static uint8_t *render(const struct cls *c, const char *src) {
     int32_t max_x = x1_p + (int32_t)w1;
     if (split && x2_p + (int32_t)w2 > max_x) max_x = x2_p + (int32_t)w2;
     int32_t max_y = y + (int32_t)(split ? h2 : h1);
-    struct box ink = {
-        min_x > 0 ? (uint32_t)min_x : 0u,
-        y0_p > 0 ? (uint32_t)y0_p : 0u,
-        max_x > 0 ? min((uint32_t)max_x, c->w) : 0u,
-        max_y > 0 ? min((uint32_t)max_y, c->h) : 0u,
-    };
-    finish_tile(t, c->w, c->h, bold, r, scratch, ink);
+    lay.b1.x0 = min_x > 0 ? (uint32_t)min_x : 0u;
+    lay.b1.y0 = y0_p > 0 ? (uint32_t)y0_p : 0u;
+    lay.b1.x1 = max_x > 0 ? min((uint32_t)max_x, c->w) : 0u;
+    lay.b1.y1 = max_y > 0 ? min((uint32_t)max_y, c->h) : 0u;
     return t;
 }
 
@@ -286,11 +289,13 @@ const struct icon *label_icon(uint32_t id) {
         uint32_t num = REG32(FONT_SCALE), den = REG32(FONT_SCALE + 4u);
         uint32_t d0 = REG32(OSD_DIRTY), d1 = REG32(OSD_DIRTY + 4u);
         stock_font_scale(1, 1);
-        t = render(c, dp2m_strings[i]);
+        uint32_t ok = fit_layout(c, dp2m_strings[i]);
         stock_font_scale(num, den);
         REG32(OSD_DIRTY) = d0;
         REG32(OSD_DIRTY + 4u) = d1;
-        if (!t) return 0;
+        if (!ok) return 0;
+        t = compose_tile(c);
+        finish_tile(t, c);
         cache.tile[k][i] = t;
         hw_dcache_clean_range(t, c->w * c->h);
     }
@@ -362,10 +367,12 @@ void labels_boot(void) {
     boot_mark(6u);
     reset();
     lv_boot_reset();
+    duo_boot_reset();
     doom_boot_reset();
     qs_slots_reset();
     hud_boot_reset();
     focus_boot_reset();
+    usb_boot_reset();
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
     labels_boot_state = 2u;

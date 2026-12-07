@@ -16,9 +16,10 @@ use crate::elf::{self, Elf};
 use crate::pack::FilmPack;
 use model::{ModelSpec, RAM};
 
-pub const C78_LEN: usize = 0x0082_0000;
+pub use dp2m_emu::image::C78_LEN;
 const S3_IN_C78: usize = 0x0002_0000;
 const VA_BASE: u32 = 0xA000_0000;
+const DP2M_APP_LOAD_VA: u32 = 0xA1CC_0000;
 
 /// S3 image (`C7xFRM.bin[0x20000..]`) addressed by VA
 pub type S3 = [u8];
@@ -213,8 +214,8 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         let lo = sec.addr;
         let hi = lo.checked_add(sec.size).ok_or_else(|| format!("{} address range overflows", sec.name))?;
         if sec.kind == elf::SHT_NOBITS {
-            if lo < RAM.0 || hi > RAM.1 {
-                return Err(format!("{} {lo:#x}..{hi:#x} outside payload RAM", sec.name));
+            if lo < RAM.0 || hi > RAM.1 || hi > DP2M_APP_LOAD_VA {
+                return Err(format!("{} {lo:#x}..{hi:#x} outside payload .bss budget (max {DP2M_APP_LOAD_VA:#x})", sec.name));
             }
             continue;
         }
@@ -303,7 +304,10 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         .symbols
         .iter()
         .filter(|s| !s.name.is_empty() && s.value >= VA_BASE)
-        .map(|s| format!("{:08x} {:6} {}\n", s.value, s.size, s.name))
+        .map(|s| {
+            let kind = if (s.info & 0x0f) == elf::STT_OBJECT { 'D' } else { 'T' };
+            format!("{:08x} {:6} {} {kind}\n", s.value, s.size, s.name)
+        })
         .collect();
     fs::write(work.join("m6m.syms"), syms).map_err(|e| e.to_string())?;
 

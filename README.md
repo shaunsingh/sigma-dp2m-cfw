@@ -34,6 +34,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit w/ shutter), 5-shot bracketing
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
+- Native iOS/macOS USB/PTP photo transfer (w/ live debug & tether bridge)
 - Service Menus (Imager temp readout, real shutter count, & screenshot capture)
 - DOOM
 - Wasm emulator
@@ -175,7 +176,9 @@ Applet looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WA
 | `build [pkg.bin] [--boot-trace]` | Build both firmware images and the update package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
 | `build-doom [--warp]` | Build `DOOM.BIN`; `--warp` starts in E1M1 |
 | `verify [out\|Firm.bin]` | Run M6M & M5 firmware checks (`--suite m6m\|custom\|labels\|m5`) |
-| `bench [--md <out.md>]` | Run ELF cave audit, ARM9/FR80 benchmarks, & quality metrics |
+| `audit [out_dir]` | Static cave budget, top symbols, hooks, stack/ISA, & M5 SRAM audit |
+| `bench [--md <out.md>]` | Run ELF cave audit, ARM9/FR80 benchmarks, & quality metrics (`--save`/`--compare`) |
+| `cam <subcmd>` | Live USB/PTP camera transfer, inspection, & tethering |
 | `stage --to <card>` | Copy selected outputs and verify read-back |
 | `sim` | Run the browser simulator |
 | `sim-trace` | Run scripted camera steps without a browser |

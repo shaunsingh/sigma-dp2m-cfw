@@ -146,8 +146,116 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
     Ok(rows)
 }
 
+#[derive(Default)]
+struct BenchSnap {
+    caves: std::collections::BTreeMap<String, (u32, u32)>,
+    m5: std::collections::BTreeMap<String, (u32, u32)>,
+    arm: std::collections::BTreeMap<String, u64>,
+    fr80: std::collections::BTreeMap<String, (f64, f64)>,
+}
+
+impl BenchSnap {
+    fn to_text(&self) -> String {
+        let mut s = String::from("# dp2m-bench-snap v1\n");
+        for (k, (u, l)) in &self.caves {
+            let _ = writeln!(s, "cave\t{k}\t{u}\t{l}");
+        }
+        for (k, (u, l)) in &self.m5 {
+            let _ = writeln!(s, "m5\t{k}\t{u}\t{l}");
+        }
+        for (k, v) in &self.arm {
+            let _ = writeln!(s, "arm\t{k}\t{v}");
+        }
+        for (k, (ins, wcyc)) in &self.fr80 {
+            let _ = writeln!(s, "fr80\t{k}\t{ins:.3}\t{wcyc:.3}");
+        }
+        s
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut out = Self::default();
+        for (idx, line) in text.lines().enumerate() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            let p: Vec<&str> = l.split('\t').collect();
+            let err = || format!("snapshot line {}: malformed '{l}'", idx + 1);
+            match p.as_slice() {
+                ["cave", k, u, lim] => {
+                    out.caves.insert((*k).to_owned(), (u.parse().map_err(|_| err())?, lim.parse().map_err(|_| err())?));
+                }
+                ["m5", k, u, lim] => {
+                    out.m5.insert((*k).to_owned(), (u.parse().map_err(|_| err())?, lim.parse().map_err(|_| err())?));
+                }
+                ["arm", k, v] => {
+                    out.arm.insert((*k).to_owned(), v.parse().map_err(|_| err())?);
+                }
+                ["fr80", k, ins, wcyc] => {
+                    out.fr80.insert((*k).to_owned(), (ins.parse().map_err(|_| err())?, wcyc.parse().map_err(|_| err())?));
+                }
+                _ => return Err(err()),
+            }
+        }
+        Ok(out)
+    }
+
+    fn diff_md(&self, base: &Self) -> String {
+        let mut d = String::from("\n## Hillclimb Comparison vs Baseline Snapshot\n\n");
+        let mut any = false;
+        let mut cave_rows = Vec::new();
+        for (k, &(u, lim)) in &self.caves {
+            if let Some(&(bu, _)) = base.caves.get(k) && u != bu {
+                let delta = u as i64 - bu as i64;
+                cave_rows.push(format!("| `{k}` | {bu} B | {u} B | {:+} B | {} B free |", delta, lim.saturating_sub(u)));
+            }
+        }
+        for (k, &(u, lim)) in &self.m5 {
+            if let Some(&(bu, _)) = base.m5.get(k) && u != bu {
+                let delta = u as i64 - bu as i64;
+                cave_rows.push(format!("| `{k}` | {bu} B | {u} B | {:+} B | {} B free |", delta, lim.saturating_sub(u)));
+            }
+        }
+        if !cave_rows.is_empty() {
+            any = true;
+            let _ = writeln!(d, "| Region | Base | Current | Delta | Headroom |\n|---|---:|---:|---:|---:|");
+            for r in cave_rows {
+                let _ = writeln!(d, "{r}");
+            }
+            d.push('\n');
+        }
+        let mut perf_rows = Vec::new();
+        for (k, &v) in &self.arm {
+            if let Some(&bv) = base.arm.get(k) && v != bv {
+                let delta = v as i64 - bv as i64;
+                let pct = if bv > 0 { 100.0 * delta as f64 / bv as f64 } else { 0.0 };
+                perf_rows.push(format!("| ARM `{k}` | {bv} | {v} | {:+} ({:+.1}%) |", delta, pct));
+            }
+        }
+        for (k, &(ins, wcyc)) in &self.fr80 {
+            if let Some(&(_, bwcyc)) = base.fr80.get(k) && (wcyc - bwcyc).abs() >= 0.05 {
+                let delta = wcyc - bwcyc;
+                let pct = if bwcyc > 0.0 { 100.0 * delta / bwcyc } else { 0.0 };
+                perf_rows.push(format!("| FR80 `{k}` (wcyc/pair, ins={ins:.1}) | {bwcyc:.1} | {wcyc:.1} | {:+.1} ({:+.1}%) |", delta, pct));
+            }
+        }
+        if !perf_rows.is_empty() {
+            any = true;
+            let _ = writeln!(d, "| Metric | Base | Current | Delta |\n|---|---:|---:|---:|");
+            for r in perf_rows {
+                let _ = writeln!(d, "{r}");
+            }
+            d.push('\n');
+        }
+        if !any {
+            let _ = writeln!(d, "_No cave, M5, ARM9, or FR80 deltas vs baseline._\n");
+        }
+        d
+    }
+}
+
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--config", "--pack", "--md", "--dp1m", "--dp2m", "--dp3m"], &[])?;
+    let a = Args::parse(args, &["--config", "--pack", "--md", "--save", "--compare", "--dp1m", "--dp2m", "--dp3m"], &[])?;
     let cfg = load_config(a.path("--config").as_deref(), root)?;
     let pack_path = a
         .path("--pack")
@@ -474,6 +582,30 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             h.max_cb_dev,
             h.max_cr_dev
         );
+    }
+
+    let mut snap = BenchSnap::default();
+    for s in &scores {
+        for c in &s.audit.caves {
+            snap.caves.insert(format!("{}.{}", s.model.name(), c.name), (c.used, c.limit));
+        }
+        snap.m5.insert(format!("{}.M5_BANK_A", s.model.name()), (s.m5.bank_a_used, s.m5.bank_a_limit));
+    }
+    for r in &arm_rows {
+        snap.arm.insert(r.label.to_owned(), r.insns);
+    }
+    for r in &m5_rows {
+        let w_cyc = weighted_cyc_per_pair(r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair);
+        snap.fr80.insert(r.label.to_owned(), (r.insns_per_pair, w_cyc));
+    }
+    if let Some(cmp_path) = a.path("--compare") {
+        let raw = fs::read_to_string(&cmp_path).map_err(|e| format!("read {}: {e}", cmp_path.display()))?;
+        let base = BenchSnap::parse(&raw)?;
+        md.push_str(&snap.diff_md(&base));
+    }
+    if let Some(save_path) = a.path("--save") {
+        fs::write(&save_path, snap.to_text()).map_err(|e| format!("write {}: {e}", save_path.display()))?;
+        eprintln!("Saved benchmark snapshot to {}", save_path.display());
     }
 
     if let Some(out_md) = a.path("--md") {

@@ -29,8 +29,6 @@ pub struct FilmPack {
     pub rom_halo_lut: [u8; 256],
     pub rom_grain_envs: [u8; 768],
     pub color_recipes: Vec<ColorRecipe>,   // 132
-    pub lv_color_curves: Vec<[u8; 4096]>,  // 20
-    pub lv_color_cmcm: Vec<[i16; 9]>,      // 20
     pub bw_recipes: Vec<BwRecipe>,         // 40
 }
 
@@ -116,14 +114,8 @@ impl FilmPack {
             });
         }
 
-        let mut lv_color_curves = Vec::with_capacity(20);
-        for _ in 0..20 {
-            lv_color_curves.push(c.read_u8_array::<4096>()?);
-        }
-        let mut lv_color_cmcm = Vec::with_capacity(20);
-        for _ in 0..20 {
-            lv_color_cmcm.push(c.read_i16_array::<9>()?);
-        }
+        // skip legacy 20x4096 B LV curves + 20x18 B LV CMCMs (computed directly from color_recipes)
+        c.read_bytes(20 * (4096 + 9 * 2))?;
 
         let mut bw_recipes = Vec::with_capacity(n_bw);
         for _ in 0..n_bw {
@@ -147,8 +139,6 @@ impl FilmPack {
             rom_halo_lut,
             rom_grain_envs,
             color_recipes,
-            lv_color_curves,
-            lv_color_cmcm,
             bw_recipes,
         })
     }

@@ -471,7 +471,7 @@ static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
 
 static MCAS_TEXT HUD_CTRL uint32_t draw_zebras(const uint8_t *Y) {
     uint32_t raw = REG8(NV_ZEBRALVL);
-    if (raw > 0x3Fu) raw = 0u;
+    if (raw > 0x7Fu) raw = 0u;
     uint32_t lvl = raw & 7u;
     if (lvl > 4u) lvl = 0u;
     uint32_t col = (raw >> 3) & 3u;
@@ -550,6 +550,13 @@ static MCAS_TEXT HUD_CTRL void flush_center_mark(uint32_t cm) {
     stock_flush_rect(312, 204, 332, 222);
 }
 
+// caller has already cleaned & invalidated D-cache (hw_dcache_sync)
+static MCAS_TEXT __attribute__((noinline)) void clear_dma_band(uint16_t y, uint16_t h) {
+    static const uint16_t zero[4] = { 0, 0, 0, 0 };
+    const uint16_t rect[4] = { 0u, y, FB_W, h };
+    stock_fill_rect(rect, zero);
+}
+
 static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t cm) {
     hud_ensure();
     if (m == GRID_DIAGONAL) {
@@ -607,10 +614,9 @@ static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t 
         py0 = hud.lvl_port ? 108u : hud.lvl_y0;
         py1 = hud.lvl_port ? 316u : hud.lvl_y1;
     }
-    if (py0 < py1)
-        clear_dma(0u, (uint16_t)py0, FB_W, (uint16_t)(py1 - py0));
-    else
-        hw_dcache_sync();
+    // clean & invalidate full D-cache so both ARGB DMA clear and DMA-written Yp read are coherent
+    hw_dcache_sync();
+    if (py0 < py1) clear_dma_band((uint16_t)py0, (uint16_t)(py1 - py0));
     uint32_t band;
     if (m == GRID_ZEBRA) {
         band = draw_zebras(Yp);

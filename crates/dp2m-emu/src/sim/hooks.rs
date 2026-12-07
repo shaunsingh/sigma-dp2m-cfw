@@ -1182,8 +1182,10 @@ fn heap_alloc(st: &mut HwState, sz: u32, is_c_heap: bool) -> u32 {
         return blk.va;
     }
     let mut base = st.heap_bump;
-    if base < HEAP_LO.end && base.checked_add(sz).is_none_or(|end| end > HEAP_LO.end) {
-        // Skip payload .bss (0xA1C00000..0xA1E00000) and LCD/PB/LV planes (0xA2130000..0xA2B00000)
+    if (base < HEAP_LO.end && base.checked_add(sz).is_none_or(|end| end > HEAP_LO.end))
+        || (HEAP_LO.end..HEAP_HI.start).contains(&base)
+    {
+        // skip payload .bss (0xA1C00000..0xA1E00000) and LCD/PB/LV planes (0xA2130000..0xA2B00000)
         base = HEAP_HI.start;
     }
     let Some(next) = base.checked_add(sz) else {
@@ -1268,5 +1270,22 @@ mod tests {
         assert_eq!(call(&mut c, sm.prcv_mbx, &[0x11, out]), 0);
         assert_eq!(c.r32_be(out), pkt);
         }
+    }
+
+    #[test]
+    fn bump_allocator_clears_dp3m_bss_and_skips_payload_bss_on_exact_end() {
+        let mut st = HwState::new([0; 1024]);
+        let first = heap_alloc(&mut st, 64, false);
+        assert!(first >= 0xA0A3_0000, "first alloc {first:#x} must clear DP3M stock .bss");
+        // fill HEAP_LO right up to HEAP_LO.end exactly, then allocate again
+        st.heap_bump = HEAP_LO.end - 64;
+        let edge = heap_alloc(&mut st, 64, false);
+        assert_eq!(edge, HEAP_LO.end - 64);
+        assert_eq!(st.heap_bump, HEAP_LO.end);
+        let after_edge = heap_alloc(&mut st, 64, false);
+        assert_eq!(after_edge, HEAP_HI.start, "must jump to HEAP_HI and never alias payload .bss at 0xA1C00000");
+        // exhaustion returns 0 without advancing past HEAP_HI.end
+        st.heap_bump = HEAP_HI.end - 32;
+        assert_eq!(heap_alloc(&mut st, 64, false), 0);
     }
 }

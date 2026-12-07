@@ -7,7 +7,7 @@ use dp2m_emu::stock::{
     MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
-    MENU_LCD_WAKE, MENU_SAVED_CROP, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_LCD_WAKE, MENU_SAVED_CROP, MENU_USB_MODE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -563,6 +563,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_zebra_col = st.add("Zebra Color");
     let t_center_mark = st.add("Center Mark");
     let t_lcd_wake = st.add("LCD Wake (t)");
+    let t_usb_mode = st.add("USB Mode");
     let outer_frame_rows: Vec<Row> = ["Semi-transparent", "Black"]
         .into_iter()
         .enumerate()
@@ -587,6 +588,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("lcd_wake")), Fp::Sym(nv_set("lcd_wake"))))
         .collect();
     menus.push((MENU_LCD_WAKE, ".menu", lcd_wake_rows));
+    let usb_mode_rows: Vec<Row> = ["MSC", "PTP"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("usb_mode")), Fp::Sym(nv_set("usb_mode"))))
+        .collect();
+    menus.push((MENU_USB_MODE, ".menu", usb_mode_rows));
     menus.push((
         MENU_LV_OVERLAYS,
         ".menu",
@@ -619,6 +626,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         extra: Fp::Sym("overlay_screen_open"),
     });
     setup_p1_rows.push(Row::page(MENU_LCD_WAKE, t_lcd_wake));
+    setup_p1_rows.push(Row::page(MENU_USB_MODE, t_usb_mode));
     menus.push((0x14, ".data.menu", setup_p1_rows));
     let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
     let fnum_idx = setup_p2_rows
@@ -724,6 +732,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_ZEBRA_COL", MENU_ZEBRA_COL),
         ("MENU_CENTER_MARK", MENU_CENTER_MARK),
         ("MENU_LCD_WAKE", MENU_LCD_WAKE),
+        ("MENU_USB_MODE", MENU_USB_MODE),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -771,8 +780,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     writeln!(c, "uint32_t focus_screen_open(void);
 uint32_t overlay_screen_open(void);").unwrap();
-    for nv in ["color_paper", "bw_paper", "lut_slot", "duotone_pal", "engine", "grain", "halation", "fill", "minshutter", "diffusion", "quartz_date", "peakcol", "peaksens", "zebralvl", "saved_crop", "cm_effect", "exif_meta", "focus_ring", "mf_enlarge", "peak_mf_only", "mf_dof", "af_priority", "outer_frame", "zebra_col", "none"] {
-        writeln!(c, "uint32_t nv_get_{nv}(void);\nvoid nv_set_{nv}(uint32_t);").unwrap();
+    for &(nv, get, set) in NV_SETTINGS {
+        let _ = nv;
+        writeln!(c, "uint32_t {get}(void);\nvoid {set}(uint32_t);").unwrap();
     }
 
     let strs = &st.0;
@@ -810,7 +820,7 @@ uint32_t overlay_screen_open(void);").unwrap();
     }
     writeln!(c, "}};").unwrap();
 
-    writeln!(c, "\nconst int8_t dp2m_bw_tint[16][2] __attribute__((section(\".lv2\"))) = {{").unwrap();
+    writeln!(c, "\nconst int8_t dp2m_bw_tint[8][2] __attribute__((section(\".lv2\"))) = {{").unwrap();
     for (p, t) in bw_tints.iter().enumerate() {
         writeln!(c, "    {{ {}, {} }}, /* tint {} */", t[0], t[1], p).unwrap();
     }
@@ -927,70 +937,43 @@ uint32_t overlay_screen_open(void);").unwrap();
     Ok(Generated { header: h, source: c, stats })
 }
 
+const NV_SETTINGS: &[(&str, &str, &str)] = &[
+    ("color_paper", "nv_get_color_paper", "nv_set_color_paper"),
+    ("bw_paper", "nv_get_bw_paper", "nv_set_bw_paper"),
+    ("lut_slot", "nv_get_lut_slot", "nv_set_lut_slot"),
+    ("duotone_pal", "nv_get_duotone_pal", "nv_set_duotone_pal"),
+    ("engine", "nv_get_engine", "nv_set_engine"),
+    ("grain", "nv_get_grain", "nv_set_grain"),
+    ("halation", "nv_get_halation", "nv_set_halation"),
+    ("fill", "nv_get_fill", "nv_set_fill"),
+    ("minshutter", "nv_get_minshutter", "nv_set_minshutter"),
+    ("diffusion", "nv_get_diffusion", "nv_set_diffusion"),
+    ("quartz_date", "nv_get_quartz_date", "nv_set_quartz_date"),
+    ("peakcol", "nv_get_peakcol", "nv_set_peakcol"),
+    ("peaksens", "nv_get_peaksens", "nv_set_peaksens"),
+    ("zebralvl", "nv_get_zebralvl", "nv_set_zebralvl"),
+    ("saved_crop", "nv_get_saved_crop", "nv_set_saved_crop"),
+    ("cm_effect", "nv_get_cm_effect", "nv_set_cm_effect"),
+    ("exif_meta", "nv_get_exif_meta", "nv_set_exif_meta"),
+    ("focus_ring", "nv_get_focus_ring", "nv_set_focus_ring"),
+    ("mf_enlarge", "nv_get_mf_enlarge", "nv_set_mf_enlarge"),
+    ("peak_mf_only", "nv_get_peak_mf_only", "nv_set_peak_mf_only"),
+    ("mf_dof", "nv_get_mf_dof", "nv_set_mf_dof"),
+    ("af_priority", "nv_get_af_priority", "nv_set_af_priority"),
+    ("outer_frame", "nv_get_outer_frame", "nv_set_outer_frame"),
+    ("zebra_col", "nv_get_zebra_col", "nv_set_zebra_col"),
+    ("center_mark", "nv_get_center_mark", "nv_set_center_mark"),
+    ("lcd_wake", "nv_get_lcd_wake", "nv_set_lcd_wake"),
+    ("usb_mode", "nv_get_usb_mode", "nv_set_usb_mode"),
+    ("none", "nv_get_none", "nv_set_none"),
+];
+
 fn nv_get(nv: &str) -> &'static str {
-    match nv {
-        "color_paper" => "nv_get_color_paper",
-        "bw_paper" => "nv_get_bw_paper",
-        "lut_slot" => "nv_get_lut_slot",
-        "duotone_pal" => "nv_get_duotone_pal",
-        "engine" => "nv_get_engine",
-        "grain" => "nv_get_grain",
-        "halation" => "nv_get_halation",
-        "fill" => "nv_get_fill",
-        "minshutter" => "nv_get_minshutter",
-        "diffusion" => "nv_get_diffusion",
-        "quartz_date" => "nv_get_quartz_date",
-        "peakcol" => "nv_get_peakcol",
-        "peaksens" => "nv_get_peaksens",
-        "zebralvl" => "nv_get_zebralvl",
-        "saved_crop" => "nv_get_saved_crop",
-        "cm_effect" => "nv_get_cm_effect",
-        "exif_meta" => "nv_get_exif_meta",
-        "focus_ring" => "nv_get_focus_ring",
-        "mf_enlarge" => "nv_get_mf_enlarge",
-        "peak_mf_only" => "nv_get_peak_mf_only",
-        "mf_dof" => "nv_get_mf_dof",
-        "af_priority" => "nv_get_af_priority",
-        "outer_frame" => "nv_get_outer_frame",
-        "zebra_col" => "nv_get_zebra_col",
-        "center_mark" => "nv_get_center_mark",
-        "lcd_wake" => "nv_get_lcd_wake",
-        "none" => "nv_get_none",
-        other => panic!("unknown NV setting: {other}"),
-    }
+    NV_SETTINGS.iter().find(|&&(k, _, _)| k == nv).unwrap_or_else(|| panic!("unknown NV setting: {nv}")).1
 }
 
 fn nv_set(nv: &str) -> &'static str {
-    match nv {
-        "color_paper" => "nv_set_color_paper",
-        "bw_paper" => "nv_set_bw_paper",
-        "lut_slot" => "nv_set_lut_slot",
-        "duotone_pal" => "nv_set_duotone_pal",
-        "engine" => "nv_set_engine",
-        "grain" => "nv_set_grain",
-        "halation" => "nv_set_halation",
-        "fill" => "nv_set_fill",
-        "minshutter" => "nv_set_minshutter",
-        "diffusion" => "nv_set_diffusion",
-        "quartz_date" => "nv_set_quartz_date",
-        "peakcol" => "nv_set_peakcol",
-        "peaksens" => "nv_set_peaksens",
-        "zebralvl" => "nv_set_zebralvl",
-        "saved_crop" => "nv_set_saved_crop",
-        "cm_effect" => "nv_set_cm_effect",
-        "exif_meta" => "nv_set_exif_meta",
-        "focus_ring" => "nv_set_focus_ring",
-        "mf_enlarge" => "nv_set_mf_enlarge",
-        "peak_mf_only" => "nv_set_peak_mf_only",
-        "mf_dof" => "nv_set_mf_dof",
-        "af_priority" => "nv_set_af_priority",
-        "outer_frame" => "nv_set_outer_frame",
-        "zebra_col" => "nv_set_zebra_col",
-        "center_mark" => "nv_set_center_mark",
-        "lcd_wake" => "nv_set_lcd_wake",
-        "none" => "nv_set_none",
-        other => panic!("unknown NV setting: {other}"),
-    }
+    NV_SETTINGS.iter().find(|&&(k, _, _)| k == nv).unwrap_or_else(|| panic!("unknown NV setting: {nv}")).2
 }
 
 /// `[packed base, paper class, (off_base << 4) | auto_paper, mono]` per film
@@ -1024,7 +1007,7 @@ type Look = ([i16; 9], [u8; 18], u8, u8);
 struct LvLooks {
     looks: Vec<Look>,
     mcas: Vec<[i8; 72]>,
-    bw_tints: [[i8; 2]; 16],
+    bw_tints: [[i8; 2]; 8],
 }
 
 const LV_CMCM: u8 = 1;
@@ -1033,12 +1016,10 @@ const LV_KNOTS: u8 = 4;
 const LV_MCAS: u8 = 8;
 const LV_TINT: u8 = 16;
 
-/// one look per packed mode 9..=232, plus quantized 12-sector MCAS and B&W/DuoTone tints
+/// one look per packed mode 9..=232, plus quantized 12-sector MCAS and B&W paper tints
 fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, String> {
     let stock_lv = super::read(s3, lv_gamma_va, 1024);
     let fp = fp_profiles();
-    debug_assert_eq!(pack.lv_color_curves.len(), 20);
-    debug_assert_eq!(pack.lv_color_cmcm.len(), 20);
     let with = |cmcm: &[i16; 9], curve: &[u8; 4096], extra_flags: u8, aux: u8| -> Look {
         let (m, g) = norm_lv_cmcm(cmcm);
         (m, pack_lv_18_knots(curve, stock_lv, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
@@ -1056,8 +1037,8 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
         mcas.push(pack_lv_mcas_q7(c.mck_srgb_q10.as_ref().unwrap()));
     }
 
-    let mut bw_tints = [[0i8; 2]; 16];
-    for (p, slot) in bw_tints[..8].iter_mut().enumerate() {
+    let mut bw_tints = [[0i8; 2]; 8];
+    for (p, slot) in bw_tints.iter_mut().enumerate() {
         let base = &pack.bw_recipes[p].toner_cb_cr;
         for k in 1..5usize {
             if pack.bw_recipes[k * 8 + p].toner_cb_cr != *base {
@@ -1065,9 +1046,6 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
             }
         }
         *slot = bw_paper_tint(base);
-    }
-    for (k, d) in fp.duotone.iter().enumerate() {
-        bw_tints[8 + k] = bw_paper_tint(&d.toner_cb_cr);
     }
 
     for (i, m) in pack.dp2q_cmcm_4.iter().enumerate() {
@@ -1120,10 +1098,7 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
         out[at(PACKED_FP0 + k as u8)] = with(&c.cmcm_q10, &c.lut_srgb_raw, extra, aux);
     }
     for (k, d) in fp.duotone.iter().enumerate() {
-        let ti = 8 + k;
-        let has_tint = bw_tints[ti][0] != 0 || bw_tints[ti][1] != 0;
-        let extra = if has_tint { LV_TINT } else { 0 };
-        out[at(PACKED_DUOTONE0 + k as u8)] = with(&d.cmcm_q10, &d.lut_srgb_raw, extra, if has_tint { ti as u8 } else { 0 });
+        out[at(PACKED_DUOTONE0 + k as u8)] = with(&d.cmcm_q10, &d.lut_srgb_raw, 0, 0);
     }
     for (i, l) in out.iter().enumerate() {
         if l.2 & LV_KNOTS != 0 && !l.1.windows(2).all(|w| w[0] <= w[1]) {
@@ -1172,7 +1147,7 @@ mod tests {
         assert_eq!(menu_values(&gen_rust_default.source, "m_9"), all_values);
         let work = std::env::temp_dir().join(format!("dp2m-m6m40-{}", std::process::id()));
         let c78 = super::super::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg_all)
-            .expect("link all 40 films + 11 grids within M6M payload regions");
+            .expect("link all 42 films + 13 grids within M6M payload regions");
         assert_eq!(c78.len(), super::super::C78_LEN);
         let _ = std::fs::remove_dir_all(&work);
 

@@ -514,6 +514,7 @@ fn prop_color_effect_invariants() {
     let fcb_m1 = run_matrix(8, 6).expect("stock cm=8 str=-1 commit");
     let fcb_p1 = run_matrix(8, 1).expect("stock cm=8 str=+1 commit");
     assert_ne!(fcb_m1, fcb_p1, "stock cm=8 must vary across strength");
+    assert!(run_matrix(8, 11).is_none(), "stock cm=8 with corrupted strength > 10 must fall back to stock CM");
 
     // 2. 1D LUT monotonicity + distance-from-baseline monotonicity across randomized film/FP/DuoTone modes x sRGB/AdobeRGB
     let lut_modes = [19u32, 22, 23, rng.range(23, 151), rng.range(23, 151), 151, rng.range(151, 191), 220, 221, 222, 223, 224, 225, 232];

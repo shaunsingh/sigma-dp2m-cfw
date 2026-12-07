@@ -34,8 +34,8 @@ impl Machine {
         let mut cpu = Cpu::new();
         cpu.load_s3(img.s3());
 
-        // uITRON bump allocator & out-pointer syscalls (never leave *p_blk uninitialized)
-        let heap = Rc::new(Cell::new(0xA0A2_0000u32));
+        // uITRON bump allocator & out-pointer syscalls (start above DP3M stock .bss end 0xA0A22020)
+        let heap = Rc::new(Cell::new(0xA0A3_0000u32));
         let bump = move |c: &mut Cpu, n: u32| {
             let sz = n.max(16).next_multiple_of(16);
             let ptr = heap.get();
@@ -58,7 +58,7 @@ impl Machine {
                 HookAction::Return(Some(0))
             });
         }
-        for va in [s.get_mpl, s.pget_mpl, s.ref_mpl] {
+        for va in [s.get_mpl, s.pget_mpl] {
             let b = bump.clone();
             cpu.add_hook(va, move |c| {
                 let (sz, p) = (c.r[1], c.r[2]);
@@ -69,6 +69,15 @@ impl Machine {
                 HookAction::Return(Some(0))
             });
         }
+        cpu.add_hook(s.ref_mpl, |c| {
+            let p = c.r[1];
+            if (BASE..RAM_END - 12).contains(&p) {
+                c.w32(p, 0);
+                c.w32(p + 4, 0x0100_0000);
+                c.w32(p + 8, 0x0100_0000);
+            }
+            HookAction::Return(Some(0))
+        });
         cpu.add_hook(s.ref_mbx, |c| {
             let p = c.r[1];
             if (BASE..RAM_END - 8).contains(&p) {

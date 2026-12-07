@@ -382,7 +382,7 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
 
     uint32_t cache_ok = (gamma.boot_magic == LV_BOOT_MAGIC);
     uint32_t mkey = is_stock
-        ? (0x40000000u | (((cm - 1u < 8u) ? cm : 3u) << 8))
+        ? (0x40000000u | ((lv_mode & 0x7FFFu) << 16) | (((cm - 1u < 8u) ? cm : 3u) << 8))
         : (0x80000000u | ((lv_mode & 0x7FFFu) << 16) | (packed << 8) | str);
     uint16_t m[14];
     if (!cmcm_src && !is_stock) {

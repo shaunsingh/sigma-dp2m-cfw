@@ -904,6 +904,46 @@ fn ascii_hint(slice: &[u8]) -> String {
     String::new()
 }
 
+fn subtract_ranges(runs: Vec<(u32, u32)>, used: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    if used.is_empty() {
+        return runs;
+    }
+    let mut exc: Vec<(u32, u32)> = used.iter().copied().filter(|&(lo, hi)| lo < hi).collect();
+    exc.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(exc.len());
+    for (lo, hi) in exc {
+        if let Some(last) = merged.last_mut()
+            && lo <= last.1
+        {
+            last.1 = last.1.max(hi);
+        } else {
+            merged.push((lo, hi));
+        }
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    for (mut a, b) in runs {
+        for &(u0, u1) in &merged {
+            if u1 <= a {
+                continue;
+            }
+            if u0 >= b {
+                break;
+            }
+            if u0 > a {
+                out.push((a, u0));
+            }
+            a = a.max(u1);
+            if a >= b {
+                break;
+            }
+        }
+        if a < b {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
 pub fn candidates(
     img: &Image,
     lv: &Liveness,
@@ -914,7 +954,7 @@ pub fn candidates(
 ) -> Vec<Candidate> {
     let s3 = img.s3();
     let mut out = Vec::new();
-    for (a, b) in code_runs(img, lv, used) {
+    for (a, b) in subtract_ranges(code_runs(img, lv, used), used) {
         if b - a < min_size {
             continue;
         }
@@ -931,11 +971,26 @@ pub fn candidates(
             hint,
         });
     }
-    for (a, b) in data_runs(img, lv, dead_data) {
+    for (a, b) in subtract_ranges(data_runs(img, lv, dead_data), used) {
         if b - a >= min_size {
             out.push(Candidate { start: a, end: b, kind: "data:dead-refs-only", fns: 0, hint: String::new() });
         }
     }
     out.sort_by_key(|x| std::cmp::Reverse(x.size()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtract_ranges;
+
+    #[test]
+    fn subtract_ranges_splits_partial_overlaps() {
+        let runs = vec![(0x1000, 0x2000), (0x3000, 0x4000)];
+        let used = vec![(0x1400, 0x1800), (0x1700, 0x1900), (0x2F00, 0x3200), (0x3F00, 0x4500)];
+        assert_eq!(
+            subtract_ranges(runs, &used),
+            vec![(0x1000, 0x1400), (0x1900, 0x2000), (0x3200, 0x3F00)]
+        );
+    }
 }

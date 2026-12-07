@@ -151,6 +151,20 @@ uint32_t stock_rls_ready(uint32_t flags);
 uint32_t stock_af_get_result(void);
 void stock_temp_mode_wake_3s(void);
 uint32_t stock_lv_disp_get(void);
+uint32_t stock_get_usb_mode(void);
+int32_t stock_usb_ep0_class_req(const uint8_t *setup, uint8_t *buf, uint16_t *reply_len);
+void stock_ptp_reset(void);
+void stock_ptp_send_data(uint32_t len);
+void stock_ptp_send_resp(uint32_t code);
+void stock_ptp_send_resp_ex(uint32_t nparams, uint32_t code, uint32_t p1, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5);
+uint32_t stock_ptp_get_object_info(void);
+uint32_t stock_ptp_chunk_clamp(uint32_t max_chunk, uint32_t *rem);
+int32_t stock_dcf_select(uint32_t cb, uint32_t drive, uint32_t arg);
+int32_t stock_dcf_get_path(uint32_t dcf_id, const char *ext, char *path_out);
+void stock_ptp_disk_init(void *drv);                                 /* ARM */
+void stock_ptp_disk_stat(void *drv, uint32_t *cl_sz, uint32_t *tot, uint32_t *free_cl); /* ARM */
+uint32_t stock_is_usb_cable(void);
+uint32_t stock_is_mwusb_vbus(void);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -219,7 +233,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
 #define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4), [5]=af-s priority(0=rel,1=foc), [6]=lcd wake(0=3s,1=0s) */
-#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk) */
+#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk), [6]=usb mode(0=MSC,1=PTP) */
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
@@ -233,10 +247,8 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define DP2M_RLS_STATE M_RLS_STATE
 
 #define OSD0_FB        ((uint8_t *)0xA2130000u)
-#define OSD1_FB        ((uint8_t *)0xA2184600u)
 #define ARGB_FB_ADDR   0xA21D8C00u
 #define ARGB_FB        ((uint16_t *)ARGB_FB_ADDR)
-#define ARGB1_FB       ((uint16_t *)0xA226EC00u)
 #define SPLASH_Y_FB    ((uint8_t *)0xA2520600u)
 
 /* SDRAM bounds for DMA plane pointer guards (LV Y/Cb/Cr and QV 640x426 frames) */
@@ -289,7 +301,7 @@ extern const struct film_info dp2m_films[];
 extern const uint32_t dp2m_film_count;
 extern const struct lv_look dp2m_lv_looks[];
 extern const int8_t dp2m_lv_mcas[][72];
-extern const int8_t dp2m_bw_tint[16][2];
+extern const int8_t dp2m_bw_tint[8][2];
 extern const int8_t dp2m_duotone_lut[8][17][2];
 extern const uint16_t dp2m_effect_alpha_q8[11];
 extern const uint8_t dp2m_lv_std_knots[18];
@@ -377,9 +389,11 @@ extern void (*const qs_ext_set_fn[8])(uint32_t);
 void qs_idle_poll(void);
 uint32_t app_get_ms(void);
 void hud_boot_reset(void);
+void duo_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);
 void focus_boot_reset(void);
+void usb_boot_reset(void);
 uint32_t nv_get_peak_mf_only(void);
 uint32_t nv_get_outer_frame(void);
 uint32_t nv_get_zebra_col(void);
@@ -387,6 +401,8 @@ uint32_t nv_get_center_mark(void);
 void nv_set_center_mark(uint32_t v);
 uint32_t nv_get_lcd_wake(void);
 void nv_set_lcd_wake(uint32_t v);
+uint32_t nv_get_usb_mode(void);
+void nv_set_usb_mode(uint32_t v);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

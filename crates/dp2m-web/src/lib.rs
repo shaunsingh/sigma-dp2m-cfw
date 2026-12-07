@@ -52,6 +52,8 @@ pub unsafe extern "C" fn cam_boot_split(
     }
     let c78 = unsafe { slice::from_raw_parts(c78_ptr, c78_len) };
     let firm = unsafe { slice::from_raw_parts(firm_ptr, firm_len) };
+    // drop prior camera before allocating its 128 MiB SDRAM replacement
+    CAM.with(|slot| *slot.borrow_mut() = None);
     match Camera::new(c78, firm) {
         Ok(cam) => {
             CAM.with(|slot| *slot.borrow_mut() = Some(cam));
@@ -69,6 +71,7 @@ pub unsafe extern "C" fn cam_boot_pkg(pkg_ptr: *const u8, pkg_len: usize) -> u32
         return 0;
     }
     let pkg = unsafe { slice::from_raw_parts(pkg_ptr, pkg_len) };
+    CAM.with(|slot| *slot.borrow_mut() = None);
     match Camera::from_package(pkg) {
         Ok(cam) => {
             CAM.with(|slot| *slot.borrow_mut() = Some(cam));

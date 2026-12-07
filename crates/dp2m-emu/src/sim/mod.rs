@@ -37,7 +37,8 @@ pub(crate) const PB_PLANE_Y_LEN: usize = LCD_W * LCD_H;
 pub(crate) const PB_PLANE_C_LEN: usize = (LCD_W / 2) * (LCD_H / 2);
 pub(crate) const CALL_SP: u32 = 0xA200_1000;
 pub(crate) const SCRATCH_VA: u32 = 0xA2B0_0000;
-const HEAP_LO: std::ops::Range<u32> = 0xA0A2_0000..0xA1C0_0000;
+// start above DP3M stock .bss end (0xA0A22020) and stay below payload .bss (0xA1C00000)
+const HEAP_LO: std::ops::Range<u32> = 0xA0A3_0000..0xA1C0_0000;
 const HEAP_HI: std::ops::Range<u32> = 0xA300_0000..0xA7F0_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +228,7 @@ pub struct Camera {
     pub(crate) lcd_rgba: Vec<u8>, // 640 * 480 * 4
     pub(crate) lcd_dirty: bool,
     luma_src: Vec<u8>,
+    last_shoot_err: Option<String>,
 }
 
 impl Camera {
@@ -386,6 +388,7 @@ impl Camera {
             lcd_rgba: vec![0u8; LCD_W * LCD_H * 4],
             lcd_dirty: true,
             luma_src: Vec::new(),
+            last_shoot_err: None,
         };
 
         cam.boot_m6m(nor.is_some(), early_lv_gamma);
@@ -932,8 +935,27 @@ impl Camera {
         self.cpu.call(target | 1, &[SCRATCH_VA, 640, 54], &[], CALL_SP, 2_000_000).map_or(0, |(_, n)| n)
     }
 
-    /// Runs selected M6M and M5 capture routines and presents the simulated frame in playback.
+    /// last error recorded by `shoot()`, if any
+    pub fn last_shoot_error(&self) -> Option<&str> {
+        self.last_shoot_err.as_deref()
+    }
+
+    /// run M6M + M5 capture routines and present the simulated frame in playback; returns 0 without publishing on CPU error
     pub fn shoot(&mut self) -> u64 {
+        match self.try_shoot() {
+            Ok(n) => {
+                self.last_shoot_err = None;
+                n
+            }
+            Err(e) => {
+                self.last_shoot_err = Some(e);
+                0
+            }
+        }
+    }
+
+    /// fallible capture: propagates any ARM9 or FR80 fault instead of publishing a partial frame
+    pub fn try_shoot(&mut self) -> Result<u64, String> {
         let mut pre_insns = 0u64;
         if self.last_screen_id == 0x1B {
             pre_insns += self.press(Key::Menu);
@@ -968,9 +990,7 @@ impl Camera {
         self.cpu.r[1] = 0x3F80_0000;
         self.cpu.r[13] = CALL_SP;
         self.cpu.branch_exchange(s.ipc_cmd20 | 1);
-        if let Ok(n) = self.cpu.run(s.ipc_cmd20_end, 500_000) {
-            total_insns += n;
-        }
+        total_insns += self.cpu.run(s.ipc_cmd20_end, 500_000).map_err(|e| format!("M6M ipc_cmd20: {e}"))?;
         // mirror stock cmd[0x0C] = (u8)caller_sp[1]
         let cs_crop = self.cpu.r32(CALL_SP + 0x04) as u8;
         self.cpu.w8(cmd_va + 0x0C, cs_crop);
@@ -981,9 +1001,7 @@ impl Camera {
         self.cpu.r[13] = CALL_SP;
         let fx23 = self.stock().ipc_fx23_site;
         self.cpu.branch_exchange(fx23 | 1);
-        if let Ok(n) = self.cpu.run(fx23 + 8, 50_000) {
-            total_insns += n;
-        }
+        total_insns += self.cpu.run(fx23 + 8, 50_000).map_err(|e| format!("M6M ipc_fx23: {e}"))?;
         let raw_packed_cm = self.cpu.r8(cmd_va + 5);
         let packed_cm = if raw_packed_cm != 0 { raw_packed_cm } else { cm };
         let raw_p1d = self.cpu.r8(cmd_va + 6);
@@ -999,9 +1017,7 @@ impl Camera {
             self.cpu.r[3] = cm as u32;
             self.cpu.r[13] = CALL_SP;
             self.cpu.branch_exchange(s.mn_cm_site | 1);
-            if let Ok(n) = self.cpu.run(s.mn_cm_end, 500_000) {
-                total_insns += n;
-            }
+            total_insns += self.cpu.run(s.mn_cm_end, 500_000).map_err(|e| format!("M6M mn_cm: {e}"))?;
             (read_cstr(&self.cpu, t3d_va, 16), read_cstr(&self.cpu, t59_va, 32))
         } else {
             let name = stock_cm_name(cm);
@@ -1013,16 +1029,13 @@ impl Camera {
         self.cpu.r[4] = rec_va;
         self.cpu.r[13] = CALL_SP;
         self.cpu.branch_exchange(s.pb_cm_parse_start | 1);
-        let decoded_cm = if let Ok(n) = self.cpu.run(s.pb_cm_parse_end, 200_000) {
-            total_insns += n;
-            let d = self.cpu.r8(rec_va + 0x17);
-            if d != 0 { d } else { cm }
-        } else {
-            cm
-        };
+        total_insns += self.cpu.run(s.pb_cm_parse_end, 200_000).map_err(|e| format!("M6M pb_cm_parse: {e}"))?;
+        let d = self.cpu.r8(rec_va + 0x17);
+        let decoded_cm = if d != 0 { d } else { cm };
 
         let wb_mat = wb_q7_matrix(&self.cpu, s);
-        let (rgba, (width, height), m5_insns) = self.run_m5_capture(cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat);
+        let (rgba, (width, height), m5_insns) =
+            self.run_m5_capture(cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat)?;
         total_insns += m5_insns;
 
         let (tv_num, tv_den) = tv_idx_rational(exp.tv_idx);
@@ -1081,7 +1094,7 @@ impl Camera {
             total_insns += self.drain_events();
         }
         self.lcd_dirty = true;
-        total_insns
+        Ok(total_insns)
     }
 
     /// Composites all 3 Milbeaut LCD planes (`YCbCr` video + `RGBA4444` overlay + `8bpp` CLUT OSD)

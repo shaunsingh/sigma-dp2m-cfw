@@ -45,7 +45,7 @@
 .equ SCRATCH_HDF_CB_1D,   0x00009540  // 84 B 1D vertically blended HDF Cb row for ycc (ends 0x9594)
 .equ SCRATCH_HDF_CR_1D,   0x00009594  // 84 B 1D vertically blended HDF Cr row for ycc (ends 0x95E8)
 .equ SCRATCH_SF_CBCR_1D,  0x000094E4  // 324 B Q1 packed (cb<<16)|cr HDF row for scatter_fast (81x4, ends 0x9628)
-.equ SCRATCH_FAST_FRAME,  0x000096C0  // 1-cycle SRAM local frame (scatter_fast uses -4..-136 = 0x9638..0x96BC; 44 B < T01_SP)
+.equ SCRATCH_FAST_FRAME,  0x000096C0  // 1-cycle SRAM local frame (ycc -4..-208 = 0x95F0..0x96BF; fg_halo -4..-168; scatter_fast -4..-136; 44 B < T01_SP)
 
 // Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
 .equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200)
@@ -91,8 +91,6 @@
 .equ VA_CROP_TABLE,       0x005D4910  // 4 sizes x 6 modes x (u16 x, u16 y, u16 w, u16 h)
 .equ VA_CROP_GRID,        0x005D49D0  // 7 x (u8 gw, u8 gh) isotropic pyramid dims for crop_mode 0..6
 .equ VA_CROP_LOOKUP,      0x005D49E0
-.equ VA_CROP_ENC_HOOK,    0x005D4A40
-.equ VA_CROP_PREV_HOOK,   0x005D4B40
 .equ VA_MCAS_SRGB,        0x005D5000
 .equ VA_MCAS_ARGB,        0x005E7000
 .equ VA_LUTS_SRGB,        0x005F9000  // 190 x 512 B lossless run-length 1D LUT sRGB (256 x u16 counts)

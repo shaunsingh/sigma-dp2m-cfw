@@ -131,7 +131,7 @@ __aeabi_memcpy4:
     ldrbne  r12, [r1], #1
     strbne  r12, [r3], #1
     bx      lr
-    // misaligned source: aligned BE word reads spliced with barrel shifter, 4-word bursts
+    // misaligned source: aligned BE word reads spliced with barrel shifter
 .Lmc_unaligned:
     stmfd   sp!, {r4-r9}
     bic     r1, r1, #3
@@ -162,7 +162,7 @@ __aeabi_memcpy4:
     .size memcpy, . - memcpy
 
 // unsigned 32-bit divide/mod (ARMv5TE): r0 = n, r1 = d -> r0 = quot, r1 = rem
-// clz + 4-bit unrolled restoring loop using single-cycle barrel shifts (3.75 insns/bit, zero stack)
+// clz + 1-bit restoring loop using single-cycle barrel shifts (zero stack)
 arm_fn __aeabi_uidivmod, .text.__aeabi_uidivmod
     .globl __aeabi_uidiv
     .type __aeabi_uidiv, %function

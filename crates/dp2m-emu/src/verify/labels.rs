@@ -9,12 +9,11 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::image::{Image, write_rgb_png};
-use crate::machine::{Machine, SCRATCH, STACK};
+use crate::machine::{Machine, STACK};
 use crate::stock;
 
 use super::{Build, Report};
 
-const TOKEN_VA: u32 = SCRATCH + 0x10000;
 const LABEL_MAGIC: u32 = 0x4C41_424C;
 
 const DIMS: &[(&str, usize, usize, &[u32])] = &[
@@ -200,14 +199,18 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         m.call(b.sym("labels_boot"), &[])?;
     }
 
-    let table = b.sym("dp2m_strings");
+    let pool = b.sym("dp2m_string_pool");
+    let offs = b.sym("dp2m_string_off");
     let mut strings = b.catalog.strings.clone();
-    for (k, &(orig, tok)) in TOKENS.iter().enumerate() {
+    for &(orig, tok) in TOKENS {
         let i = strings.iter().position(|s| s == orig).ok_or("missing token string")?;
+        if tok.len() > orig.len() {
+            return Err(format!("token '{tok}' longer than original '{orig}'"));
+        }
+        let off = u32::from(m.cpu.r16(offs + 2 * i as u32));
         let mut tb = tok.as_bytes().to_vec();
         tb.push(0);
-        m.wr(TOKEN_VA + 0x40 * k as u32, &tb);
-        m.w32(table + 4 * i as u32, TOKEN_VA + 0x40 * k as u32);
+        m.wr(pool + off, &tb);
         strings[i] = tok.to_owned();
     }
     let str_idx = |s: &str| strings.iter().position(|x| x == s).unwrap() as u32;

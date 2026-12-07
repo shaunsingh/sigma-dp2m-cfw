@@ -307,6 +307,28 @@ impl Camera {
         Self::new_with_boot(c78, firm, nor, dirty_bss_fill, bss_words, early_lv_gamma)
     }
 
+    /// Lightweight header validation before dropping an existing `Camera` (e.g. WASM 128 MiB SDRAM reuse)
+    pub fn validate_split(c78: &[u8], firm: &[u8]) -> Result<CameraModel, &'static str> {
+        if c78.len() < IPL_LEN + S3_LEN {
+            return Err("M6M firmware image truncated");
+        }
+        if firm.len() < M5_FLASH_LIMIT || !firm.starts_with(b"SIGMA.CODSLRSD15") {
+            return Err("Firm.bin truncated or invalid M5 header");
+        }
+        CameraModel::from_c78_bytes(c78).ok_or("unrecognized DP1/DP2/DP3 Merrill M6M image")
+    }
+
+    pub fn validate_package(pkg: &[u8]) -> Result<CameraModel, &'static str> {
+        let model = CameraModel::from_pkg_bytes(pkg)
+            .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
+        if pkg.len() < model.s3_off() + PKG_C78_LEN {
+            return Err("firmware package truncated");
+        }
+        let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
+        let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
+        Self::validate_split(c78, firm)
+    }
+
     pub fn new(c78: &[u8], firm: &[u8]) -> Result<Self, &'static str> {
         Self::new_with_boot(c78, firm, None, None, &[], false)
     }
@@ -319,14 +341,7 @@ impl Camera {
         bss_words: &[(u32, u32)],
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
-        if c78.len() < IPL_LEN + S3_LEN {
-            return Err("M6M firmware image truncated");
-        }
-        if firm.len() < M5_FLASH_LIMIT {
-            return Err("Firm.bin truncated");
-        }
-        let model = CameraModel::from_c78_bytes(c78)
-            .ok_or("unrecognized DP1/DP2/DP3 Merrill M6M image")?;
+        let model = Self::validate_split(c78, firm)?;
         let s = model.stock();
         let s3 = &c78[IPL_LEN..IPL_LEN + S3_LEN];
 

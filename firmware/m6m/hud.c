@@ -16,6 +16,7 @@
 #define RGBA4(r, g, b, a) ((uint16_t)(((r) << 12) | ((g) << 8) | ((b) << 4) | (a)))
 #define MCAS_TEXT   __attribute__((section(".lv_mcas")))
 #define LV_TEXT     __attribute__((section(".lv_text")))
+#define CODE_TEXT   __attribute__((section(".code_text")))
 #define APPLET_TEXT __attribute__((section(".applet.text")))
 #define HUD_CTRL    __attribute__((noinline, minsize))
 
@@ -363,7 +364,7 @@ void draw_histogram_arm(const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr)
     __asm__ volatile("" ::: "memory");
 }
 
-static LV_TEXT HUD_CTRL void draw_histogram(void) {
+static CODE_TEXT HUD_CTRL void draw_histogram(void) {
     /* lv_ycap_hook (hooks.S) writes y, cb, cr then bumps fcnt */
     uint32_t y, cb, cr, f;
     do {
@@ -373,10 +374,13 @@ static LV_TEXT HUD_CTRL void draw_histogram(void) {
         cr = lv_planes.cr;
     } while (lv_planes.fcnt != f);
     if (!plane_ok(y)) return;
-    /* shared hist_buf: skip nested draws from preempting tasks; explicit .data keeps init != 0 */
+    /* shared hist_buf: atomic test-and-set skips nested draws from preempting tasks; .data keeps init != 0 */
     static volatile uint8_t hist_free __attribute__((section(".data.hist_free"))) = 1u;
-    if (!hist_free) return;
-    hist_free = 0u;
+    uint32_t irq = hw_irq_save();
+    uint8_t busy = !hist_free;
+    if (!busy) hist_free = 0u;
+    hw_irq_restore(irq);
+    if (busy) return;
     /* drop stale cached B2Y Y/Cb/Cr lines before reading DMA planes */
     hw_dcache_sync();
     draw_histogram_arm((const uint8_t *)y,
@@ -711,7 +715,7 @@ void grid_draw_hook(uint32_t arg) {
             uint32_t m_chg = (m != prev_grid);
             uint32_t cm_chg = (cm != hud.prev_cm);
             if (m_chg) {
-                if (prev_grid - GRID_LEVEL <= GRID_LAST - GRID_LEVEL)
+                if (prev_grid >= GRID_LEVEL && prev_grid <= GRID_LAST)
                     clear_dma(0, 0, FB_W, LV_H);
                 prev_grid = (uint8_t)m;
                 hud.lvl_port = 0xFFu;

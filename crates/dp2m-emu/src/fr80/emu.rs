@@ -943,9 +943,10 @@ impl<'a> Emulator<'a> {
                 }
                 0x8B => r[n0] = r[n1],
                 0x8C | 0x8D => {
+                    // FR80 LDM0/LDM1 use bit-reversed register masks relative to STM0/STM1: bit i -> r[base + i]
                     let base = if hi8 == 0x8C { 0 } else { 8 };
                     for i in 0..8usize {
-                        if lo8 & (1 << (7 - i)) != 0 {
+                        if lo8 & (1 << i) != 0 {
                             let a = r[15];
                             r[base + i] = rd32!(a);
                             r[15] = r[15].wrapping_add(4);
@@ -1283,6 +1284,42 @@ mod tests {
         assert_eq!(e.mem, [1, 0, 2], "1 SDRAM + 0 NOR + 2 SRAM (MMIO excluded)");
         let dt = (e.r[7] as i32 - e.r[11] as i32).rem_euclid((TMR0_RELOAD + 1) as i32);
         assert!(dt >= 14, "uncached SDRAM read must cost >=14 ticks, got {dt}");
+    }
+
+    #[test]
+    fn stm_ldm_matches_stock_rom_bit_reversed_masks() {
+        // Real stock M5 pairs: STM0 0x8E0E (r4..r6) <-> LDM0 0x8C70; STM1 0x8FC0 (r8..r9) <-> LDM1 0x8D03
+        let rom = [
+            0x8E, 0x0E, // stm0 (r4, r5, r6)
+            0x8F, 0xC0, // stm1 (r8, r9)
+            0xC0, 0x04, // ldi:8 #0, r4 (clobber)
+            0xC0, 0x05, // ldi:8 #0, r5
+            0xC0, 0x06, // ldi:8 #0, r6
+            0xC0, 0x08, // ldi:8 #0, r8
+            0xC0, 0x09, // ldi:8 #0, r9
+            0x8D, 0x03, // ldm1 (r8, r9)
+            0x8C, 0x70, // ldm0 (r4, r5, r6)
+            0x97, 0x20, // ret
+        ];
+        let mut e = Emulator::new(&rom, 0);
+        e.map_sdram(0x8000_0000, 64);
+        e.r[15] = 0x8000_0040;
+        e.r[4] = 0x4444_0004;
+        e.r[5] = 0x5555_0005;
+        e.r[6] = 0x6666_0006;
+        e.r[7] = 0x7777_0007;
+        e.r[8] = 0x8888_0008;
+        e.r[9] = 0x9999_0009;
+        e.r[14] = 0xEEEE_000E;
+        e.run(0, 32).unwrap();
+        assert_eq!(e.r[15], 0x8000_0040);
+        assert_eq!(e.r[4], 0x4444_0004);
+        assert_eq!(e.r[5], 0x5555_0005);
+        assert_eq!(e.r[6], 0x6666_0006);
+        assert_eq!(e.r[7], 0x7777_0007, "untouched r7 must not be overwritten");
+        assert_eq!(e.r[8], 0x8888_0008);
+        assert_eq!(e.r[9], 0x9999_0009);
+        assert_eq!(e.r[14], 0xEEEE_000E, "untouched r14 must not be overwritten by LDM1 0x8D03");
     }
 
     #[test]

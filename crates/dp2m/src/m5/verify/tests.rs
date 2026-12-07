@@ -521,9 +521,16 @@ fn prop_color_effect_invariants() {
     for &cm in &lut_modes {
         let is_bw = (151..=190).contains(&cm) || (225..=232).contains(&cm);
         let is_duotone = (225..=232).contains(&cm);
+        let inv_g = u16::from_be_bytes([
+            s2[va_off(VA_CMCM_INVG_Q10 + cm * 2)],
+            s2[va_off(VA_CMCM_INVG_Q10 + cm * 2 + 1)],
+        ]) as usize;
         for cs in [1u32, 2u32] {
             let base_va = if cs == 2 { VA_ARGB_STD_LUT } else if is_bw { 0x0055_2C94 } else { 0x0054_CC94 };
-            let base_lut = &s2[va_off(base_va)..va_off(base_va) + 4096];
+            let raw_base = &s2[va_off(base_va)..va_off(base_va) + 4096];
+            let base_lut: Vec<u8> = (0..4096)
+                .map(|i| raw_base[((i * inv_g + 512) >> 10).min(4095)])
+                .collect();
             let lut_zero = run_lut1d(cm, cs, 0);
             let mut prev_dist = 0u64;
             for &s in &ui_order {
@@ -545,7 +552,7 @@ fn prop_color_effect_invariants() {
                 if is_duotone && (1..=5).contains(&s) {
                     assert_eq!(lut, lut_zero, "duotone cm={cm} cs={cs} s={s} must keep luma curve at 1.0x");
                 }
-                let dist: u64 = lut.iter().zip(base_lut).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+                let dist: u64 = lut.iter().zip(&base_lut).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
                 if s != 10 {
                     // allow small integer rounding slack (<= 64 over 4096 entries = 0.015 LSB avg)
                     assert!(
@@ -1526,4 +1533,92 @@ fn red_neon_halation_triggers_without_skin_false_positive_or_seams() {
             s.label
         );
     }
+}
+
+#[test]
+fn m5_strength_preserves_neutral_gain_and_lv_parity_all_132_color_recipes() {
+    // Regression test for low-gain CMCM exposure collapse at nonzero Color Effect strength (-5 / 0 / +5).
+    // Across all 132 color recipes (packed 19..=150), M5 blended CMCM must preserve mean row gain G
+    // and M5 (blended CMCM -> blended 1D LUT) on a neutral ramp must match the LV gain-normalized curve.
+    let s2 = &*FIRM;
+    let base_lut = &s2[va_off(0x0054_CC94)..va_off(0x0054_CC94) + 4096];
+    let mut worst_diff = 0i32;
+    let mut worst_case = (0u32, 0u32, 0usize, 0i32, 0i32);
+
+    for cm in 19u32..=150 {
+        let cmcm_off = va_off(VA_CMCM_TABLE + (cm - 9) * 32);
+        let src_cmcm: [i16; 9] = core::array::from_fn(|k| {
+            i16::from_be_bytes([s2[cmcm_off + k * 2], s2[cmcm_off + k * 2 + 1]])
+        });
+        let g0 = cmcm_gain_q10(&src_cmcm);
+        let src_lut_va = VA_LUTS_SRGB + (cm - 9) * LUT1D_PACKED_STRIDE as u32;
+        let src_lut = unpack_lut1d_512(&s2[va_off(src_lut_va)..va_off(src_lut_va) + LUT1D_PACKED_STRIDE]);
+
+        for strength in [0u32, 5, 10] {
+            let alpha = EFFECT_ALPHA_Q8[strength as usize] as i32;
+
+            // Run real FR80 str_blend_cmcm
+            let mut e_mat = Emulator::new(s2, DELTA);
+            e_mat.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e_mat.r[15] = EMU_SP;
+            e_mat.w32(SCRATCH_STRENGTH, strength);
+            e_mat.r[8] = VA_CMCM_TABLE + (cm - 9) * 32;
+            e_mat.r[5] = cm;
+            e_mat.run(VA_STR_BLEND_CMCM, 50_000).unwrap();
+            let bcm_va = e_mat.r[8];
+            let bcm: [i32; 9] = core::array::from_fn(|k| {
+                i16::from_be_bytes([e_mat.r8(bcm_va + k as u32 * 2), e_mat.r8(bcm_va + k as u32 * 2 + 1)]) as i32
+            });
+            let row_sums = [
+                bcm[0] + bcm[1] + bcm[2],
+                bcm[3] + bcm[4] + bcm[5],
+                bcm[6] + bcm[7] + bcm[8],
+            ];
+            let mean_sum = (row_sums[0] + row_sums[1] + row_sums[2] + 1) / 3;
+            assert!(
+                (mean_sum - g0).abs() <= 4,
+                "cm={cm} str={strength}: mean CMCM row sum drifted from {g0} to {mean_sum} (rows={row_sums:?})"
+            );
+
+            // Run real FR80 str_blend_lut1d
+            let mut e_lut = Emulator::new(s2, DELTA);
+            e_lut.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e_lut.r[15] = EMU_SP;
+            e_lut.w32(0x8000_1B88, 1); // sRGB
+            e_lut.w32(SCRATCH_STRENGTH, strength);
+            e_lut.r[4] = src_lut_va;
+            e_lut.r[5] = cm;
+            e_lut.run(VA_STR_BLEND_LUT1D, 250_000).unwrap();
+
+            // Build LV gain-normalized monotone curve matching lv.c:211-218 (running prev clamp)
+            let mut lv_curve = [0u8; 4096];
+            let mut lv_prev = 0i32;
+            for (x, slot) in lv_curve.iter_mut().enumerate() {
+                let u0 = ((x as i64 * g0 as i64 + 512) >> 10).clamp(0, 4095) as usize;
+                let film_y = src_lut[u0] as i32;
+                let base_y = base_lut[x] as i32;
+                let v = (base_y + ((alpha * (film_y - base_y) + 128) >> 8)).clamp(lv_prev, 255);
+                lv_prev = v;
+                *slot = v as u8;
+            }
+
+            // Compare M5 neutral luma response vs LV gain-normalized neutral response across midtone-to-highlight ramp
+            for &x in &[512usize, 1024, 1536, 2048] {
+                let u_mean = ((x as i64 * mean_sum as i64 + 512) >> 10).clamp(0, 4095) as usize;
+                let m5_y = e_lut.r8(SCRATCH_LUT1D_BUF + u_mean as u32) as i32;
+                let lv_y = lv_curve[x] as i32;
+
+                let diff = (m5_y - lv_y).abs();
+                if diff > worst_diff {
+                    worst_diff = diff;
+                    worst_case = (cm, strength, x, m5_y, lv_y);
+                }
+                assert!(
+                    diff <= 3,
+                    "cm={cm} str={strength} x={x}: M5 neutral {m5_y} diverged from LV {lv_y} (diff={diff}, g0={g0}, mean_sum={mean_sum})"
+                );
+            }
+        }
+    }
+    assert!(worst_diff <= 3, "worst M5-vs-LV neutral diff {worst_diff} at {worst_case:?}");
 }

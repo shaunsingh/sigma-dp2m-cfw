@@ -789,9 +789,24 @@ uint32_t overlay_screen_open(void);").unwrap();
     if strs.len() > (ICON_LABEL_S - ICON_LABEL_L) as usize {
         return Err(format!("{} strings overflow the label icon index (class << 10 | string index)", strs.len()));
     }
-    writeln!(c, "\nconst char *const dp2m_strings[] __attribute__((section(\".focus.menu.str\"))) = {{").unwrap();
+    writeln!(c, "\nconst char dp2m_string_pool[] =").unwrap();
+    let mut str_offs: Vec<u16> = Vec::with_capacity(strs.len());
+    let mut pool_off: usize = 0;
     for s in strs {
-        writeln!(c, "    \"{}\",", s.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
+        let off = u16::try_from(pool_off)
+            .map_err(|_| format!("dp2m_string_pool exceeds 65535 B ({pool_off} B)"))?;
+        str_offs.push(off);
+        writeln!(c, "    \"{}\\0\"", s.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
+        pool_off += s.len() + 1;
+    }
+    writeln!(c, ";").unwrap();
+    writeln!(c, "const uint16_t dp2m_string_off[] __attribute__((section(\".focus.menu.str\"))) = {{").unwrap();
+    for chunk in str_offs.chunks(16) {
+        c.push_str("    ");
+        for &o in chunk {
+            write!(c, "{o}, ").unwrap();
+        }
+        c.push('\n');
     }
     writeln!(c, "}};\nconst uint32_t dp2m_string_count = {};", strs.len()).unwrap();
 

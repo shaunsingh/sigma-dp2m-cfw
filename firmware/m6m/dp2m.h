@@ -332,8 +332,12 @@ extern const int8_t dp2m_bw_tint[8][2];
 extern const int8_t dp2m_duotone_lut[8][17][2];
 extern const uint16_t dp2m_effect_alpha_q8[11];
 extern const uint8_t dp2m_lv_std_knots[18];
-extern const char *const dp2m_strings[];
+extern const char dp2m_string_pool[];
+extern const uint16_t dp2m_string_off[];
 extern const uint32_t dp2m_string_count;
+static inline const char *dp2m_str_at(uint32_t i) {
+    return dp2m_string_pool + dp2m_string_off[i];
+}
 extern const uint32_t dp2m_tv_min_q16[7];
 struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
 extern const struct menu_map dp2m_menus[];

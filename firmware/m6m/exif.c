@@ -201,7 +201,7 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     struct sbuf b = { (char *)(g_exif_buf + pad0), 0u };
 
     if (f) {
-        sb_str(&b, dp2m_strings[snap.cm - FILM_MODE0]);
+        sb_str(&b, dp2m_str_at(snap.cm - FILM_MODE0));
     } else {
         static const char stock_cm[] =
             "Standard\0Sepia\0Monochrome\0Vivid\0Neutral\0Portrait\0Landscape\0FOV Classic Blue";
@@ -211,13 +211,13 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
 
     if (f && f->paper_cls - 1u < 4u) {
         if (no_paper) {
-            sb_sep(&b, dp2m_strings[raw_neg ? EXIF_STR_RAW_NEG : EXIF_STR_FLAT_SCAN]);
+            sb_sep(&b, dp2m_str_at(raw_neg ? EXIF_STR_RAW_NEG : EXIF_STR_FLAT_SCAN));
         } else {
             static const uint16_t pbase[4] = {
                 EXIF_STR_COLOR_PAPER0, EXIF_STR_BW_PAPER0, EXIF_STR_LUT0, EXIF_STR_DUOTONE0
             };
             uint32_t pidx = (snap.paper - 1u < 8u) ? (snap.paper - 1u) : (f->auto_paper & 7u);
-            sb_sep(&b, dp2m_strings[pbase[f->paper_cls - 1u] + pidx]);
+            sb_sep(&b, dp2m_str_at(pbase[f->paper_cls - 1u] + pidx));
         }
     }
 
@@ -254,7 +254,7 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
 
     if (qdate - 1u < 4u) {
         sb_sep(&b, "Date ");
-        sb_str(&b, dp2m_strings[EXIF_STR_QDATE0 + qdate - 1u]);
+        sb_str(&b, dp2m_str_at(EXIF_STR_QDATE0 + qdate - 1u));
     }
 
     if (crop - 1u < 6u) {

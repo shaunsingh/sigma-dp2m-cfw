@@ -225,14 +225,26 @@ fn stage(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn detect_out_model(dir: &Path) -> Result<CameraModel, String> {
-    for model in [CameraModel::Dp2m, CameraModel::Dp1m, CameraModel::Dp3m] {
-        let p = dir.join(model.m6m_filename());
-        if p.is_file() {
-            return Ok(model);
+pub(crate) fn detect_out_model(dir: &Path) -> Result<CameraModel, String> {
+    let found: Vec<CameraModel> = [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m]
+        .into_iter()
+        .filter(|m| dir.join(m.m6m_filename()).is_file())
+        .collect();
+    match found.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(format!(
+            "no C77FRM.bin, C78FRM.bin, or C79FRM.bin found in {} (run `dp2m build` first)",
+            dir.display()
+        )),
+        many => {
+            let names: Vec<&str> = many.iter().map(|m| m.name()).collect();
+            Err(format!(
+                "multiple models ({}) found in {}; pass --model dp1m|dp2m|dp3m or use separate --out directories",
+                names.join(", "),
+                dir.display()
+            ))
         }
     }
-    Err(format!("no C77FRM.bin, C78FRM.bin, or C79FRM.bin found in {} (run `dp2m build` first)", dir.display()))
 }
 
 fn inspect(path: &str) -> Result<(), String> {

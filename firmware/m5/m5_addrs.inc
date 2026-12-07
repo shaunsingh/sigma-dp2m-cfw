@@ -124,6 +124,7 @@
 .equ VA_FP_LUTS_SRGB,     0x0075E400  // 13 x 512 B packed 1D LUT sRGB (220..=232)
 .equ VA_FP_LUTS_ARGB,     0x0075FE00  // 13 x 512 B packed 1D LUT AdobeRGB (220..=232)
 .equ VA_FP_TONER,         0x00761800  // 8 x 512 B DuoTone (dCb, dCr) toner (225..=232)
+.equ VA_CMCM_INVG_Q10,    0x00762800  // 256 x u16 Q10 inverse mean CMCM row gain for gain-aligned 1D LUT strength blend
 .equ VA_HDF_OPT_LUT,      0x0074AC00  // 256 B GR HDF highlight energy curve
 .equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 72, 148, 255]
 .equ VA_IPC_UNPK_EXT,     0x0074AD20  // ipc_unpack extension: HDF [20:19] + validated quartz date

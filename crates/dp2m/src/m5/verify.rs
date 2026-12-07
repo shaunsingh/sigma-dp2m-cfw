@@ -1067,15 +1067,16 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             let w1 = 1024 - w0 - w2;
             [w0 as i16, w1 as i16, w2 as i16, w0 as i16, w1 as i16, w2 as i16, w0 as i16, w1 as i16, w2 as i16]
         } else {
+            let g = cmcm_gain_q10(src);
             let mut d = [0i16; 9];
             for i in 0..3 {
                 let sum = src[i * 3] as i32 + src[i * 3 + 1] as i32 + src[i * 3 + 2] as i32;
                 for j in 0..3 {
-                    let id = if i == j { 1024 } else { 0 };
+                    let id = if i == j { g } else { 0 };
                     d[i * 3 + j] = (id + ((a * (src[i * 3 + j] as i32 - id) + 128) >> 8)).clamp(-4095, 4095) as i16;
                 }
-                if sum == 1024 {
-                    let mut diag = 1024i32;
+                if sum == g {
+                    let mut diag = g;
                     for j in 0..3 {
                         if j != i {
                             diag -= d[i * 3 + j] as i32;
@@ -1347,11 +1348,16 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
                 }
                 continue;
             }
+            let inv_g = u16::from_be_bytes([
+                s2[va_off(VA_CMCM_INVG_Q10 + cm * 2)],
+                s2[va_off(VA_CMCM_INVG_Q10 + cm * 2 + 1)],
+            ]) as u32;
             let a = EFFECT_ALPHA_Q8[s] as i32;
             let mut prev = 0i32;
             for i in 0..4096u32 {
                 let sv = src_lut[i as usize] as i32;
-                let bv = s2[va_off(base_lut_va + i)] as i32;
+                let bi = ((i * inv_g + 512) >> 10).min(4095);
+                let bv = s2[va_off(base_lut_va + bi)] as i32;
                 let exp = (bv + ((a * (sv - bv) + 128) >> 8)).clamp(prev, 255);
                 prev = exp;
                 let got = e.r8(SCRATCH_LUT1D_BUF + i) as i32;

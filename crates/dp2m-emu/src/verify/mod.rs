@@ -95,10 +95,22 @@ fn extract_block<'a>(text: &'a str, marker: &str) -> Result<Vec<&'a str>, String
 impl Generated {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut strings = Vec::new();
-        for line in extract_block(text, "dp2m_strings[")? {
+        let pool_start = text
+            .find("dp2m_string_pool[] =")
+            .ok_or_else(|| "missing 'dp2m_string_pool[] =' in catalog.c".to_owned())?;
+        let pool_body = text[pool_start..]
+            .find('\n')
+            .ok_or_else(|| "missing newline after dp2m_string_pool".to_owned())?
+            + pool_start
+            + 1;
+        let pool_end = text[pool_body..]
+            .find("\n;")
+            .ok_or_else(|| "missing '\\n;' for dp2m_string_pool".to_owned())?
+            + pool_body;
+        for line in text[pool_body..pool_end].lines() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix('"')
-                && let Some(end) = rest.rfind("\",")
+                && let Some(end) = rest.rfind("\\0\"")
             {
                 let mut s = String::new();
                 let mut chars = rest[..end].chars();

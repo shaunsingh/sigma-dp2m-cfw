@@ -946,11 +946,13 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             );
 
             // Live exposure getters/setters + 0x9114/0x9115/0x9116 GetEvent + 0x9110 SetDevicePropValueEx + 0x910F capture
+            // Uses Sigma ROM encodings: ISO table (0x01=Auto, 0x06=50, 0x02=100, 0x03=200, 0x04=400), Mode (0=M,1=S,2=A,3=P,10=F2 -> nv+0x3C)
             let set_log: Rc<RefCell<Vec<(&'static str, u32)>>> = Rc::new(RefCell::new(Vec::new()));
             pm.cpu.stub(b.sym("stock_av_get"), Some(1));   // f/2.8 -> 0x20
             pm.cpu.stub(b.sym("stock_tv_get"), Some(25));  // 1/8s  -> 0x50
-            pm.cpu.stub(b.sym("stock_iso_get"), Some(0x28)); // ISO 200 -> 0x50
-            pm.cpu.stub(b.sym("stock_wb_get"), Some(2));   // Daylight -> 1
+            pm.cpu.stub(b.sym("stock_iso_get"), Some(0x03)); // Sigma table 0x03 = ISO 200 -> EOS 0x50
+            pm.cpu.stub(b.sym("stock_wb_get"), Some(2));   // Daylight (2) -> EOS 1
+            pm.cpu.stub(s.get_expo_mode, Some(0));         // Sigma 0 = Manual -> EOS 3
             {
                 let sl = set_log.clone();
                 pm.stub_on(b.sym("stock_av_set"), move |c| { sl.borrow_mut().push(("av", c.r[0])); Some(0) });
@@ -963,29 +965,32 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 let sl = set_log.clone();
                 pm.stub_on(b.sym("stock_usb_snap_set"), move |c| { sl.borrow_mut().push(("snap", c.r[0])); Some(0) });
             }
+            let parse_eos_props = |buf: &[u8]| -> (std::collections::BTreeMap<u32, u32>, u32) {
+                let mut props = std::collections::BTreeMap::<u32, u32>::new();
+                let mut avail_cnt = 0u32;
+                let mut off = 0usize;
+                while off + 8 <= buf.len() {
+                    let sz = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+                    let ty = u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap());
+                    if ty == 0 { break; }
+                    if ty == 0xC189 && off + 16 <= buf.len() {
+                        let pid = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+                        let val = u32::from_le_bytes(buf[off + 12..off + 16].try_into().unwrap());
+                        props.insert(pid, val);
+                    } else if ty == 0xC18A {
+                        avail_cnt += 1;
+                    }
+                    if sz < 8 { break; }
+                    off += sz;
+                }
+                (props, avail_cnt)
+            };
             let (_, r14) = call_dbg(&mut pm, 0x9114, &[1])?;
             let (_, r15) = call_dbg(&mut pm, 0x9115, &[1])?;
             let (ev_lens, ev_resps) = call_dbg(&mut pm, 0x9116, &[])?;
             let ev_len = ev_lens[0] as usize;
             let ev_buf: Vec<u8> = (0..ev_len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
-            // parse Canon EOS TLV stream: [u32 len, u32 type, ...] terminated by [8, 0]
-            let mut props = std::collections::BTreeMap::<u32, u32>::new();
-            let mut avail_cnt = 0u32;
-            let mut off = 0usize;
-            while off + 8 <= ev_buf.len() {
-                let sz = u32::from_le_bytes(ev_buf[off..off + 4].try_into().unwrap()) as usize;
-                let ty = u32::from_le_bytes(ev_buf[off + 4..off + 8].try_into().unwrap());
-                if ty == 0 { break; }
-                if ty == 0xC189 && off + 16 <= ev_buf.len() {
-                    let pid = u32::from_le_bytes(ev_buf[off + 8..off + 12].try_into().unwrap());
-                    let val = u32::from_le_bytes(ev_buf[off + 12..off + 16].try_into().unwrap());
-                    props.insert(pid, val);
-                } else if ty == 0xC18A {
-                    avail_cnt += 1;
-                }
-                if sz < 8 { break; }
-                off += sz;
-            }
+            let (props, avail_cnt) = parse_eos_props(&ev_buf);
             r.eq(
                 (
                     r14, r15, ev_resps, avail_cnt,
@@ -993,23 +998,38 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                     props.get(&0xD101).copied(),
                     props.get(&0xD102).copied(),
                     props.get(&0xD103).copied(),
+                    props.get(&0xD105).copied(),
                     props.get(&0xD109).copied(),
                     props.get(&0xD111).copied(),
                 ),
                 (
                     vec![0x2001], vec![0x2001], vec![0x2001], 8,
-                    Some(0x8000_0218), Some(0x20), Some(0x50), Some(0x50), Some(1), Some(2),
+                    Some(0x8000_0218), Some(0x20), Some(0x50), Some(0x50), Some(3), Some(1), Some(2),
                 ),
-                "EOS 0x9114/0x9115/0x9116: initial dump emits live ModelID, Av/Tv/ISO/WB, BatteryPower & 8 0xC18A lists (incl. EVF)",
+                "EOS 0x9114/0x9115/0x9116: initial dump emits live ModelID, Av/Tv/ISO/Mode(M=3)/WB, BatteryPower & 8 0xC18A lists",
             );
 
-            // 0x9110 SetDevicePropValueEx: Av=0x30 (f/5.6 -> idx 7), ISO=0x58 (ISO 400 -> 0x30), WB=3 (Tungsten -> 5), + 0x910F snap
+            // Verify Custom F2 (expo_mode=10) reads active mode from nv+0x3C (2=P -> EOS 0, 3=A -> EOS 2) and ISO 100 (0x02 -> 0x48)
+            pm.cpu.stub(s.get_expo_mode, Some(10));
+            pm.cpu.w8(s.nv_block + 0x3C, 2); // P
+            pm.cpu.stub(b.sym("stock_iso_get"), Some(0x02)); // ISO 100 -> 0x48
+            let (ev2_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            let ev2_buf: Vec<u8> = (0..ev2_lens[0] as usize).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            let (props2, _) = parse_eos_props(&ev2_buf);
+            r.eq(
+                (props2.get(&0xD103).copied(), props2.get(&0xD105).copied()),
+                (Some(0x48), Some(0)),
+                "EOS 0x9116 delta: ISO 100 (Sigma 0x02 -> EOS 0x48) and Custom F2 active mode (nv+0x3C=2 -> EOS P=0)",
+            );
+            pm.cpu.stub(s.get_expo_mode, Some(2));
+
+            // 0x9110 SetDevicePropValueEx: Av=0x30 (f/5.6 -> 7), ISO=0x58 (ISO 400 -> Sigma 0x04), ISO=0x00 (Auto -> 0x01), WB=3 (Tungsten -> 5), + 0x910F snap
             let eos_rx_va = 0xA1E1_0000u32;
             pm.stub_on(b.sym("stock_ptp_recv_data"), move |c| {
                 c.w32(c.r[0], eos_rx_va);
                 Some(12)
             });
-            for (prop, val) in [(0xD101u32, 0x30u32), (0xD103, 0x58), (0xD109, 3)] {
+            for (prop, val) in [(0xD101u32, 0x30u32), (0xD103, 0x58), (0xD103, 0x00), (0xD109, 3)] {
                 pm.cpu.write_bytes(eos_rx_va + 0x0C, &12u32.to_le_bytes());
                 pm.cpu.write_bytes(eos_rx_va + 0x10, &prop.to_le_bytes());
                 pm.cpu.write_bytes(eos_rx_va + 0x14, &val.to_le_bytes());
@@ -1019,8 +1039,8 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             let (_, rsnap) = call_dbg(&mut pm, 0x910F, &[])?;
             r.eq(
                 (rsnap, set_log.borrow().clone()),
-                (vec![0x2001], vec![("av", 7), ("iso", 0x30), ("wb", 5), ("snap", 1)]),
-                "EOS 0x9110 SetDevicePropValueEx & 0x910F RemoteRelease: writes live Av/ISO/WB setters & kicks capture",
+                (vec![0x2001], vec![("av", 7), ("iso", 0x04), ("iso", 0x01), ("wb", 5), ("snap", 1)]),
+                "EOS 0x9110 SetDevicePropValueEx & 0x910F RemoteRelease: writes real Sigma ISO/Av/WB setters & kicks capture",
             );
 
             // SD-backed capture push: eos_jpg_create_hook -> eos_notify_captured -> 0x9116 emits 0xC186 -> 0x9103 GOI -> 0x9117 clears

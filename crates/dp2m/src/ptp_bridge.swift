@@ -38,7 +38,7 @@ class Bridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
     let timeoutSec: Double
     var cam: ICCameraDevice?
     var ready = false
-    var closed = false
+    var closing = false
     var txid: UInt32 = 1
 
     init(filter: String, timeoutSec: Double) {
@@ -53,8 +53,9 @@ class Bridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
 
     func start() {
         browser.start()
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSec) {
-            if !self.ready {
+        // Run timeout on main queue so `ready` is accessed exclusively on main thread (no data race)
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec) {
+            if !self.ready && !self.closing {
                 fputs("error: timed out waiting for SIGMA Merrill PTP camera (check USB Mode = PTP & cable)\n", stderr)
                 exit(2)
             }
@@ -82,10 +83,12 @@ class Bridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
         }
     }
     func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
-        closed = true
+        closing = true
         exit(0)
     }
-    func didRemove(_ device: ICDevice) { exit(4) }
+    func didRemove(_ device: ICDevice) {
+        exit(closing ? 0 : 4)
+    }
     func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
     func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}
     func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {}
@@ -169,6 +172,7 @@ class Bridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
             stdout.write(reply)
         }
         DispatchQueue.main.async {
+            self.closing = true
             c.requestCloseSession()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { exit(0) }
         }

@@ -92,10 +92,25 @@ sbc_bw_lp:
     bra     sbc_ret
 
 sbc_color:
-    // r4 = src row ptr, r5 = dst row ptr, r6 = alpha_q8, r7 = row idx (0..2)
+    // compute 3-row mean row sum G = round(sum(M[0..9]) / 3) in r9; fall back to 1024 outside [256, 4096]
+    // blending toward G*I preserves the recipe's neutral gain (preventing exposure collapse on low-gain films)
+    ldi:8   #0, r0
+    ldi:8   #18, r13
+sbc_gsum:
+    add2    #-2, r13
+    lduh    @(r13, r4), r1 ; extsh r1 ; add r1, r0
+    cmp     #0, r13 ; bgt sbc_gsum
+    ldi:20  #10923, r1 ; mul r1, r0 ; mov MDL, r0
+    ldi:20  #16384, r1 ; add r1, r0 ; asr #15, r0
+    mov     r0, r9
+    ldi:20  #256, r1 ; cmp r1, r9 ; blt sbc_g_def
+    ldi:20  #4096, r1 ; cmp r1, r9 ; ble sbc_g_ok
+sbc_g_def:
+    ldi:20  #1024, r9
+sbc_g_ok:
+    // r4 = src row ptr, r5 = dst row ptr, r6 = alpha_q8, r7 = row idx (0..2), r9 = G (diagonal baseline)
     mov     r8, r5
     ldi:8   #0, r7
-    ldi:20  #1024, r9
     ldi:20  #4095, r10
     ldi:32  #-4095, r11
 sbc_row:
@@ -275,15 +290,23 @@ sbl_bw:
     ldi:32  #0x00552C94, r7
 
 sbl_go:
+    mov     r5, r13 ; lsl #1, r13
+    ldi:32  #VA_CMCM_INVG_Q10, r2
+    lduh    @(r13, r2), r2              // r2 = inv_g_q10 (1024 for unity gain; round(1024/g) for scaled CMCM)
     ldi:32  #VA_CLAMP_CENTER, r9
     ldi:8   #128, r10
     ldi:8   #0, r11                     // prev output (enforces non-decreasing monotonicity)
     ldi:8   #0, r12
-    ldi:20  #4096, r5
+    ldi:20  #4095, r5                   // max LUT index (4095)
+    ldi:20  #512, r3                    // Q10 rounding constant
 sbl_lp:
     mov     r12, r13
     ldub    @(r13, r4), r0              // mode[i]
-    ldub    @(r13, r7), r1              // base[i]
+    mov     r12, r1 ; mul r2, r1 ; mov MDL, r1 ; add r3, r1 ; lsr #10, r1
+    cmp     r5, r1 ; ble sbl_bi_ok
+    mov     r5, r1
+sbl_bi_ok:
+    mov     r1, r13 ; ldub @(r13, r7), r1   // base[min(4095, (i * inv_g_q10 + 512) >> 10)]
     sub     r1, r0
     mul     r6, r0 ; mov MDL, r0
     add     r10, r0 ; asr #8, r0
@@ -295,7 +318,7 @@ sbl_mono:
     mov     r0, r11
     mov     r12, r13 ; stb r0, @(r13, r8)
     add     #1, r12
-    cmp     r5, r12 ; blt sbl_lp
+    cmp     r5, r12 ; ble sbl_lp
 
 sbl_done:
     ld      @r15+, r11

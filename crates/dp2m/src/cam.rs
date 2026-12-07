@@ -91,9 +91,8 @@ struct CamSession {
 }
 
 impl CamSession {
-    fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
-        let bin = ensure_helper_bin()?;
-        let mut child = Command::new(&bin)
+    fn open_once(bin: &Path, filter: &str, timeout_secs: f64) -> Result<Self, String> {
+        let mut child = Command::new(bin)
             .arg(filter)
             .arg(format!("{timeout_secs:.1}"))
             .stdin(Stdio::piped())
@@ -105,15 +104,30 @@ impl CamSession {
         let mut stdout = child.stdout.take().ok_or("missing helper stdout")?;
 
         let mut nlen = [0u8; 2];
-        stdout
-            .read_exact(&mut nlen)
-            .map_err(|_| "failed to connect to SIGMA Merrill PTP camera".to_owned())?;
+        if stdout.read_exact(&mut nlen).is_err() {
+            let _ = child.wait();
+            return Err("failed to connect to SIGMA Merrill PTP camera".to_owned());
+        }
         let mut name_buf = vec![0u8; usize::from(u16::from_le_bytes(nlen))];
-        stdout
-            .read_exact(&mut name_buf)
-            .map_err(|e| format!("read device name: {e}"))?;
+        if let Err(e) = stdout.read_exact(&mut name_buf) {
+            let _ = child.wait();
+            return Err(format!("read device name: {e}"));
+        }
         let device_name = String::from_utf8_lossy(&name_buf).into_owned();
         Ok(Self { child, stdin: Some(stdin), stdout, device_name })
+    }
+
+    fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
+        let bin = ensure_helper_bin()?;
+        // Bounded read-only discovery retry (macOS ImageCaptureCore can miss a just-reconnected device on attempt 1)
+        let first_timeout = (timeout_secs * 0.5).max(1.5);
+        match Self::open_once(&bin, filter, first_timeout) {
+            Ok(s) => Ok(s),
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                Self::open_once(&bin, filter, timeout_secs)
+            }
+        }
     }
 
     fn send(&mut self, opcode: u16, params: &[u32], out_data: &[u8]) -> Result<PtpReply, String> {
@@ -166,6 +180,13 @@ impl CamSession {
                     va.wrapping_add(off),
                     r.code,
                     ptp_resp_name(r.code)
+                ));
+            }
+            if r.data.len() != chunk as usize {
+                return Err(format!(
+                    "Dp2mReadMem({:#010x}, {chunk}) returned {} B (expected {chunk} B)",
+                    va.wrapping_add(off),
+                    r.data.len()
                 ));
             }
             out.extend_from_slice(&r.data);
@@ -515,6 +536,32 @@ fn cmd_ls(cam: &mut CamSession) -> Result<(), String> {
     Ok(())
 }
 
+fn sanitize_ptp_filename(raw: &str, handle: u32) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| c == '\0' || c.is_control());
+    if base.is_empty() || base == "." || base == ".." {
+        format!("object_{handle:08x}.bin")
+    } else {
+        base.to_owned()
+    }
+}
+
+fn unique_pull_name(seen: &mut std::collections::HashSet<String>, raw: &str, handle: u32) -> String {
+    let clean = sanitize_ptp_filename(raw, handle);
+    if seen.insert(clean.to_ascii_lowercase()) {
+        return clean;
+    }
+    let stem_ext = match clean.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => format!("{s}_{handle:08x}.{e}"),
+        _ => format!("{clean}_{handle:08x}"),
+    };
+    seen.insert(stem_ext.to_ascii_lowercase());
+    stem_ext
+}
+
 fn pull_handle_bytes(cam: &mut CamSession, handle: u32, size: u32) -> Result<Vec<u8>, String> {
     let mut buf = Vec::with_capacity(size as usize);
     let mut off = 0u32;
@@ -526,10 +573,24 @@ fn pull_handle_bytes(cam: &mut CamSession, handle: u32, size: u32) -> Result<Vec
             return Err(format!("GetPartialObject({handle:#010x}, {off}, {want}) failed: {:#06x}", r.code));
         }
         if r.data.is_empty() {
-            break;
+            return Err(format!(
+                "GetPartialObject({handle:#010x}) truncated at {off}/{size} B (empty chunk)"
+            ));
+        }
+        if r.data.len() > want as usize {
+            return Err(format!(
+                "GetPartialObject({handle:#010x}) returned {} B > requested {want} B",
+                r.data.len()
+            ));
         }
         buf.extend_from_slice(&r.data);
         off += r.data.len() as u32;
+    }
+    if buf.len() != size as usize {
+        return Err(format!(
+            "GetPartialObject({handle:#010x}) length mismatch: got {} B, expected {size} B",
+            buf.len()
+        ));
     }
     Ok(buf)
 }
@@ -539,6 +600,7 @@ fn cmd_pull(cam: &mut CamSession, target: &str, out_opt: Option<PathBuf>) -> Res
         let dir = out_opt.unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         let handles = fetch_handles(cam)?;
+        let mut seen = std::collections::HashSet::new();
         let mut tot_bytes = 0u64;
         let t0 = Instant::now();
         for h in handles {
@@ -552,7 +614,8 @@ fn cmd_pull(cam: &mut CamSession, target: &str, out_opt: Option<PathBuf>) -> Res
             }
             let t1 = Instant::now();
             let bytes = pull_handle_bytes(cam, h, info.size)?;
-            let dest = dir.join(&info.filename);
+            let fname = unique_pull_name(&mut seen, &info.filename, h);
+            let dest = dir.join(&fname);
             write(&dest, &bytes)?;
             tot_bytes += bytes.len() as u64;
             let dt = t1.elapsed().as_secs_f64().max(1e-6);
@@ -568,7 +631,7 @@ fn cmd_pull(cam: &mut CamSession, target: &str, out_opt: Option<PathBuf>) -> Res
         return Err(format!("GetObjectInfo({h:#010x}) failed: {:#06x}", r.code));
     }
     let info = parse_object_info(&r.data)?;
-    let dest = out_opt.unwrap_or_else(|| PathBuf::from(&info.filename));
+    let dest = out_opt.unwrap_or_else(|| PathBuf::from(sanitize_ptp_filename(&info.filename, h)));
     let t0 = Instant::now();
     let bytes = pull_handle_bytes(cam, h, info.size)?;
     let dt = t0.elapsed().as_secs_f64().max(1e-6);
@@ -926,6 +989,17 @@ mod tests {
         assert_eq!(info.focus_pos, -123);
         assert_eq!(info.nv_block, 0xA093_9684);
         assert_eq!(info.lv_fcnt, 42);
+    }
+
+    #[test]
+    fn pull_filename_sanitizes_and_dedupes() {
+        assert_eq!(sanitize_ptp_filename("../../etc/passwd", 0x12), "passwd");
+        assert_eq!(sanitize_ptp_filename("D:\\DCIM\\100SIGMA\\SDI0001.JPG", 0x12), "SDI0001.JPG");
+        assert_eq!(sanitize_ptp_filename("..", 0xAB), "object_000000ab.bin");
+        assert_eq!(sanitize_ptp_filename("", 0xCD), "object_000000cd.bin");
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(unique_pull_name(&mut seen, "SDI0001.JPG", 0x0001_0001), "SDI0001.JPG");
+        assert_eq!(unique_pull_name(&mut seen, "sdi0001.jpg", 0x0002_0001), "sdi0001_00020001.jpg");
     }
 
     #[test]

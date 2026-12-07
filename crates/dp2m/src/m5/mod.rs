@@ -201,10 +201,24 @@ const VA_FP_LUT3D_ARGB: u32 = 0x0075_A2A0;
 const VA_FP_LUTS_SRGB: u32 = 0x0075_E400;
 const VA_FP_LUTS_ARGB: u32 = 0x0075_FE00;
 const VA_FP_TONER: u32 = 0x0076_1800;
+pub(super) const VA_CMCM_INVG_Q10: u32 = 0x0076_2800;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = 0x0076_2800;
+const VA_BANK_A_USED_END: u32 = 0x0076_2A00;
+
+/// 3-row mean CMCM row sum in Q10 (matching FR80 str_blend_cmcm), fallback 1024 outside [256, 4096]
+pub(super) fn cmcm_gain_q10(mat: &[i16; 9]) -> i32 {
+    let s: i32 = mat.iter().map(|&v| i32::from(v)).sum();
+    let g = (s * 10_923 + 16_384) >> 15;
+    if (256..=4096).contains(&g) { g } else { 1024 }
+}
+
+/// Q10 inverse mean CMCM row gain for gain-aligned 1D LUT strength blending (1024 = unity)
+pub(super) fn cmcm_inv_gain_q10(mat: &[i16; 9]) -> u16 {
+    let g = cmcm_gain_q10(mat);
+    ((1024 * 1024 + g / 2) / g).clamp(256, 4096) as u16
+}
 
 const fn va_off(va: u32) -> usize {
     (va - DELTA) as usize
@@ -299,6 +313,7 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
         ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
         ("fp_toner", VA_FP_TONER, 8 * 512),
+        ("cmcm_invg_q10", VA_CMCM_INVG_Q10, 256 * 2),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -741,6 +756,26 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         write_fp_mode(&mut s2, 5 + k, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &ls, &la, d.meta);
         let to = va_off(VA_FP_TONER + (k as u32) * 512);
         s2[to..to + 512].copy_from_slice(&d.toner_cb_cr);
+    }
+
+    // 256 x u16 Q10 inverse mean CMCM row gain table for gain-aligned 1D LUT strength blending
+    let mut inv_g = [1024u16; 256];
+    for (idx, m) in quattro.iter().enumerate().take(5) {
+        inv_g[FILM_MODE0 as usize + idx] = cmcm_inv_gain_q10(&m.cmcm);
+    }
+    for (c_i, r) in pack.color_recipes.iter().enumerate() {
+        inv_g[FILM_MODE0 as usize + quattro.len() + c_i] = cmcm_inv_gain_q10(&r.cmcm_q10);
+    }
+    for k in 0..16usize {
+        let recs = &pack.color_recipes[4 + k * 8..4 + (k + 1) * 8];
+        inv_g[PACKED_NEG_FLAT0 as usize + k] = cmcm_inv_gain_q10(&build_flat_neg_cmcm(recs));
+    }
+    for (k, c) in fp.color.iter().enumerate() {
+        inv_g[PACKED_FP0 as usize + k] = cmcm_inv_gain_q10(&c.cmcm_q10);
+    }
+    let inv_off = va_off(VA_CMCM_INVG_Q10);
+    for (k, &v) in inv_g.iter().enumerate() {
+        s2[inv_off + k * 2..inv_off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
     }
 
     // stock M5 updater ("Overwrite Normal Camfile" @ 0x0049580A) preserves VA 0x00100000..0x00480000 from old NOR

@@ -724,6 +724,15 @@ USB_TEXT2 uint32_t ptp_get_storage_info_hook(void) {
 
 static const uint8_t eos_third[3] = { 0u, 3u, 5u };
 static const uint8_t eos_wb_s2e[8] = { 0u, 1u, 8u, 2u, 3u, 4u, 5u, 6u }; // Sigma WB 1..8 -> Canon EOS WB
+// Sigma 21-entry ISO code table (DP1M 0xA027BB9A, DP2M 0xA027B53A, DP3M 0xA027BF7A): Auto, 50, 100..6400 (1/3 EV)
+static const uint8_t eos_iso_sig[21] = {
+    0x01u, 0x06u, 0x02u, 0x0Au, 0x0Bu, 0x03u, 0x0Cu, 0x0Du, 0x04u, 0x0Eu, 0x0Fu,
+    0x05u, 0x10u, 0x11u, 0x07u, 0x12u, 0x13u, 0x08u, 0x14u, 0x15u, 0x09u,
+};
+static const uint8_t eos_iso_val[21] = {
+    0x00u, 0x40u, 0x48u, 0x4Bu, 0x4Du, 0x50u, 0x53u, 0x55u, 0x58u, 0x5Bu, 0x5Du,
+    0x60u, 0x63u, 0x65u, 0x68u, 0x6Bu, 0x6Du, 0x70u, 0x73u, 0x75u, 0x78u,
+};
 static const uint16_t eos_dyn_ids[EOS_DYN_PROPS] = {
     0xD101u, 0xD102u, 0xD103u, 0xD104u, 0xD105u, 0xD109u, 0xD11Cu, 0xD1B0u, 0xD1B1u,
 };
@@ -743,8 +752,9 @@ static __attribute__((noinline)) USB_TEXT int32_t eos_apex_to_steps(int32_t s) {
     return q * 3 + (rem >= 5u ? 2 : (rem >= 2u ? 1 : 0));
 }
 
-static __attribute__((noinline)) USB_EOS void eos_sample_live(uint32_t out[EOS_DYN_PROPS]) {
-    static const uint8_t mode_map[4] = { 0u, 2u, 1u, 3u }; // DP2M P/A/S/M -> EOS P(0)/Av(2)/Tv(1)/M(3)
+static __attribute__((noinline)) USB_FOC void eos_sample_live(uint32_t out[EOS_DYN_PROPS]) {
+    static const uint8_t mode_map[4]   = { 3u, 1u, 2u, 0u };     // menu 0x05: 0=M, 1=S, 2=A, 3=P -> EOS M(3)/Tv(1)/Av(2)/P(0)
+    static const uint8_t active_map[5] = { 0u, 3u, 0u, 2u, 1u }; // nv+0x3C: 1=M, 2=P, 3=A, 4=S -> EOS M(3)/P(0)/Av(2)/Tv(1)
     uint32_t av_i = stock_av_get();
     uint32_t tv_i = stock_tv_get();
     uint32_t iso  = stock_iso_get();
@@ -754,10 +764,19 @@ static __attribute__((noinline)) USB_EOS void eos_sample_live(uint32_t out[EOS_D
 
     out[0] = (uint32_t)(uint8_t)(0x20u + eos_steps_to_apex(av_i > 0u ? (int32_t)av_i - 1 : 0));
     out[1] = (uint32_t)(uint8_t)(0x10u + eos_steps_to_apex(tv_i > 0u ? (int32_t)tv_i - 1 : 24));
-    out[2] = iso >= 0x18u ? (iso + 0x28u) : 0u;
+    uint32_t iso_eos = 0u;
+    for (uint32_t i = 0u; i < 21u; i++) {
+        if (eos_iso_sig[i] == (iso & 0xFFu)) { iso_eos = eos_iso_val[i]; break; }
+    }
+    out[2] = iso_eos;
     int32_t ev_s = ev_i <= 24u ? (int32_t)ev_i - 9 : (ev_i <= 30u ? (int32_t)ev_i - 40 : 0);
     out[3] = eos_steps_to_apex(ev_s);
-    out[4] = m < 4u ? mode_map[m] : 0u;
+    if (m < 4u) {
+        out[4] = mode_map[m];
+    } else {
+        uint32_t am = REG8(M_NV_BLOCK + 0x3Cu);
+        out[4] = am < 5u ? active_map[am] : 0u;
+    }
     out[5] = (wb >= 1u && wb <= 8u) ? eos_wb_s2e[wb - 1u] : 0u;
     out[6] = eos.cap_dest;
     out[7] = eos.evf_out;
@@ -825,7 +844,7 @@ static __attribute__((noinline)) USB_EOS void eos_get_event(uint8_t *tx) {
         static const uint8_t evf_mode_list[2] = { 0u, 1u };
         p = eos_put_avail(p, 0xD101u, 0, 16u, 0x20u, (const uint8_t *)0);  // Av f/2.8..f/16
         p = eos_put_avail(p, 0xD102u, 0, 49u, 0x10u, (const uint8_t *)0);  // Tv 30s..1/2000s
-        p = eos_put_avail(p, 0xD103u, 0, 19u, 0x48u, (const uint8_t *)0);  // ISO 100..6400
+        p = eos_put_avail(p, 0xD103u, 0, 21u, 0u, eos_iso_val);            // ISO Auto, 50, 100..6400
         p = eos_put_avail(p, 0xD104u, -9, 19u, 0u, (const uint8_t *)0);    // EV -3..+3
         p = eos_put_avail(p, 0xD109u, 0, 8u, 0u, eos_wb_s2e);
         p = eos_put_avail(p, 0xD11Cu, 0, 3u, 0u, dest_list);
@@ -883,7 +902,9 @@ static __attribute__((noinline)) USB_EOS void eos_set_prop(void) {
         eos.dirty_mask |= 0x02u;
     } else if (prop == 0xD103u) {
         uint32_t v = val & 0xFFu;
-        stock_iso_set(v == 0u ? 0u : (v >= 0x40u ? v - 0x28u : 0x20u));
+        for (uint32_t i = 0u; i < 21u; i++) {
+            if (eos_iso_val[i] == v) { stock_iso_set(eos_iso_sig[i]); break; }
+        }
         eos.dirty_mask |= 0x04u;
     } else if (prop == 0xD104u) {
         int32_t s = eos_apex_to_steps((int8_t)(val & 0xFFu));

@@ -373,7 +373,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.set_scene_rgba(&colorful_scene, LCD_W, 424);
 
     // 5. White Balance shifts R/B balance in both Live View B2Y CCMatrix and M5 Capture
-    cam.write_u8(0xA093_96C4, 3); // Shade (warm)
+    cam.write_u8(0xA093_96EC, 3); // Shade (warm)
     let shade_lv = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter); // Capture #1 (Shade WB, Portra)
     assert_eq!(cam.screen_id(), 0x19);
@@ -381,7 +381,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     cam.press(Key::Play); // return to LV
     assert_eq!(cam.screen_id(), 0x15);
 
-    cam.write_u8(0xA093_96C4, 6); // Incandescent (cool)
+    cam.write_u8(0xA093_96EC, 5); // Incandescent (cool)
     let incand_lv = mean_lv_rgb(cam.render_lcd());
     assert!(
         shade_lv[0] - shade_lv[2] > incand_lv[0] - incand_lv[2] + 10.0,

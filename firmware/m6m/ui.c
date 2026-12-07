@@ -328,7 +328,7 @@ EXIF_TEXT void mn_film(uint32_t cm, char *tag3d, char *tag59) {
     memcpy(tag3d, film_tag, 5);
     tag3d[5] = (char)('0' + tens);
     tag3d[6] = (char)('0' + f - 10u * tens);
-    const char *s = f < dp2m_film_count ? dp2m_strings[f] : ""; /* film labels are the first strings */
+    const char *s = f < dp2m_film_count ? dp2m_str_at(f) : ""; /* film labels are the first strings */
     for (uint32_t i = 0; i < 15u && s[i]; i++) tag59[i] = s[i];
 }
 
@@ -578,10 +578,11 @@ const char *dp2m_str(uint32_t sid, uint32_t lang) {
     if (sid == SID_PAPER_TITLE) sid += paper_cls();
     else if (sid == SID_PAPER_AUTO) sid += paper_auto_off();
     uint32_t i = sid - DP2M_SID0;
-    return i < dp2m_string_count ? dp2m_strings[i] : 0;
+    return i < dp2m_string_count ? dp2m_str_at(i) : 0;
 }
 
 // ael screenshot (menu 0xca): stock 0xa004a7f6 omits "I:\" (hits read-only nand A:) and leaks fd on error
+__attribute__((section(".focus.text"), minsize))
 void ael_screenshot(void) {
     struct { uint16_t y; uint8_t m, d, H, M, S, wday; } t;
     stock_rtc_get(&t);

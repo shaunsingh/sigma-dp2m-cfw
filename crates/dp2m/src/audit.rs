@@ -97,6 +97,8 @@ pub struct HookAudit {
 pub struct M6mAuditReport {
     pub model: &'static str,
     pub caves: Vec<CaveStat>,
+    pub unplaced_sections: Vec<String>,
+    pub bss_start: u32,
     pub bss_end: u32,
     pub veneers: Vec<String>,
     pub arm_insns_checked: usize,
@@ -324,17 +326,25 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
 
     // 1. M6M flash cave & payload .bss usage
     let mut used_map: HashMap<&'static str, u32> = HashMap::new();
+    let mut unplaced_sections: Vec<String> = Vec::new();
+    let mut bss_start: u32 = u32::MAX;
     let mut bss_end: u32 = 0xA1C0_0000;
     for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0) {
         let lo = sec.addr;
         let hi = lo.checked_add(sec.size).ok_or("section overflow")?;
         if sec.kind == elf::SHT_NOBITS {
+            bss_start = bss_start.min(lo);
             bss_end = bss_end.max(hi);
             continue;
         }
         if let Some(reg) = spec.regions.iter().find(|r| lo >= r.1 && hi <= r.2) {
             *used_map.entry(reg.0).or_insert(0) += sec.size;
+        } else {
+            unplaced_sections.push(format!("{} ({lo:#010x}..{hi:#010x})", sec.name));
         }
+    }
+    if bss_start == u32::MAX {
+        bss_start = 0xA1C0_0000;
     }
     let caves: Vec<CaveStat> = spec
         .regions
@@ -501,11 +511,15 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         });
     }
 
-    // 5. .dp2m.hooks section integrity: kind bounds, S3 VA bounds, and zero overlapping patch sites
+    // 5. .dp2m.hooks section integrity: required, whole 16B records, kind/S3 bounds, zero overlaps
     let mut hooks = HookAudit { total: 0, by_kind: [0; 6], overlaps: Vec::new(), invalid: Vec::new() };
     if let Some(sec) = elf.section(".dp2m.hooks") {
+        let (chunks, rem) = sec.data.as_chunks::<16>();
+        if !rem.is_empty() {
+            hooks.invalid.push(format!(".dp2m.hooks has {} trailing byte(s) (must be 16B records)", rem.len()));
+        }
         let mut ranges: Vec<(u32, u32)> = Vec::new();
-        for chunk in sec.data.as_chunks::<16>().0 {
+        for chunk in chunks {
             let kind = u32::from_be_bytes(chunk[0..4].try_into().unwrap());
             let site = u32::from_be_bytes(chunk[4..8].try_into().unwrap());
             hooks.total += 1;
@@ -529,11 +543,15 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
                 hooks.overlaps.push((w[0].0, w[1].0));
             }
         }
+    } else {
+        hooks.invalid.push("missing .dp2m.hooks section".to_owned());
     }
 
     Ok(M6mAuditReport {
         model: spec.model.name(),
         caves,
+        unplaced_sections,
+        bss_start,
         bss_end,
         veneers,
         arm_insns_checked: arm_insns,
@@ -546,11 +564,26 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
 
 /// enforce every static hardware constraint on `M6mAuditReport`
 pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
+    if !r.unplaced_sections.is_empty() {
+        return Err(format!(
+            "{}: SHF_ALLOC section(s) outside declared flash caves (wrong --model?): {:?}",
+            r.model, r.unplaced_sections
+        ));
+    }
+    if r.bss_start < 0xA1C0_0000 {
+        return Err(format!(
+            "{}: payload .bss start {:#010x} lies below 0xA1C00000 arena",
+            r.model, r.bss_start
+        ));
+    }
     if r.bss_end > DP2M_APP_LOAD_VA {
         return Err(format!(
             "{}: payload .bss end {:#010x} overlaps D2AP applet arena {DP2M_APP_LOAD_VA:#010x}",
             r.model, r.bss_end
         ));
+    }
+    if r.hooks.total == 0 {
+        return Err(format!("{}: .dp2m.hooks contains zero hook records", r.model));
     }
     if !r.veneers.is_empty() {
         return Err(format!("{}: linker veneers/thunks found: {:?}", r.model, r.veneers));
@@ -636,10 +669,8 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
             "dp3m" => CameraModel::Dp3m,
             _ => return Err(format!("unknown --model '{m}' (expected dp1m|dp2m|dp3m)")),
         }
-    } else if out_dir.join("C77FRM.bin").is_file() {
-        CameraModel::Dp1m
-    } else if out_dir.join("C79FRM.bin").is_file() {
-        CameraModel::Dp3m
+    } else if out_dir.is_dir() {
+        crate::detect_out_model(&out_dir)?
     } else {
         CameraModel::Dp2m
     };
@@ -844,6 +875,14 @@ mod tests {
             assert!(rep.arm_insns_checked > 100, "{name}: expected ARM instructions checked");
             assert!(rep.thumb_insns_checked > 500, "{name}: expected Thumb instructions checked");
             assert_eq!(rep.caves.len(), spec.regions.len(), "{name}: expected all {} M6M caves", spec.regions.len());
+            // auditing an ELF against another Merrill model's cave map must fail (unplaced sections)
+            let other = if model == CameraModel::Dp2m { CameraModel::Dp3m } else { CameraModel::Dp2m };
+            let bad = audit_m6m_elf(&elf_bytes, ModelSpec::for_model(other)).expect("cross-model parse");
+            assert!(
+                enforce_m6m_audit(&bad).is_err(),
+                "{name} ELF unexpectedly passed static audit under {} cave map",
+                other.name()
+            );
         }
 
         let _ = std::fs::remove_dir_all(&base_tmp);

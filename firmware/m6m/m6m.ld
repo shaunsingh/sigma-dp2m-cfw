@@ -7,7 +7,7 @@ ENTRY(dp2m_ret0)
 SECTIONS {
   .applet : {
     */applet.o(.text .text.*)
-    */applet.o(.rodata .rodata.* .data .data.*)
+    */applet.o(.data .data.*)
     *(.applet.text .applet.text.*)
     *(.qs_text .qs_text.*)
     *(.applet.menu .applet.menu.*)
@@ -28,6 +28,7 @@ SECTIONS {
   .focus : {
     */focus.o(.text .text.*)
     */focus.o(.rodata .rodata.* .data .data.*)
+    */applet.o(.rodata .rodata.*)
     *(.focus.text .focus.text.*)
     *(.focus.rodata .focus.rodata.*)
     *(.focus.menu .focus.menu.*)

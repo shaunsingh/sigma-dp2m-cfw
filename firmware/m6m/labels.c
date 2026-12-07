@@ -289,7 +289,7 @@ const struct icon *label_icon(uint32_t id) {
         uint32_t num = REG32(FONT_SCALE), den = REG32(FONT_SCALE + 4u);
         uint32_t d0 = REG32(OSD_DIRTY), d1 = REG32(OSD_DIRTY + 4u);
         stock_font_scale(1, 1);
-        uint32_t ok = fit_layout(c, dp2m_strings[i]);
+        uint32_t ok = fit_layout(c, dp2m_str_at(i));
         stock_font_scale(num, den);
         REG32(OSD_DIRTY) = d0;
         REG32(OSD_DIRTY + 4u) = d1;

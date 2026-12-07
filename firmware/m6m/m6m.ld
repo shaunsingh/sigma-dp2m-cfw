@@ -44,6 +44,11 @@ SECTIONS {
     *(.eos_text .eos_text.*)
   } > EOS
 
+  .x3f : {
+    *(.x3f_text .x3f_text.*)
+    *(.x3f_rodata .x3f_rodata.*)
+  } > X3F
+
   .menu : {
     *(.menu .menu.*)
     *(.data.menu.121 .data.menu.122 .data.menu.125 .data.menu.126 .data.menu.1f1)

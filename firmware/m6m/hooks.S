@@ -567,3 +567,140 @@ fn usb_scsi_prevent_hook
     hook HOOK_CALL, M_USB_VBUS_BL0, usb_vbus_hook, M_USB_VBUS_FN
     hook HOOK_CALL, M_USB_VBUS_BL1, usb_vbus_hook, M_USB_VBUS_FN
     hook HOOK_CALL, M_USB_VBUS_BL2, usb_vbus_hook, M_USB_VBUS_FN
+
+// fast F_USB20 packet-RAM FIFO TX/RX: replaces 23-insn/word stock PIO byte-pack + helper BL loops
+// keeps identical 32-bit word MMIO accesses for 0..(len&~3) and 8-bit tail for len&3
+    .section .x3f_text.usb_fifo_tx_fast, "ax", %progbits
+    .balign 4
+    .globl usb_fifo_tx_fast
+    .type usb_fifo_tx_fast, %function
+    .thumb_func
+usb_fifo_tx_fast:
+    push {r4, r5, r6, lr}
+    lsls r2, r2, #16
+    lsrs r2, r2, #16
+    ldr  r3, =0x84008000
+    adds r0, r0, r3
+    lsls r3, r1, #30
+    bne  .Ltx_u4
+.Ltx_a16:
+    cmp  r2, #16
+    blo  .Ltx_a4
+    ldmia r1!, {r3, r4, r5, r6}
+    str  r3, [r0, #0]
+    str  r4, [r0, #4]
+    str  r5, [r0, #8]
+    str  r6, [r0, #12]
+    adds r0, #16
+    subs r2, #16
+    b    .Ltx_a16
+.Ltx_a4:
+    cmp  r2, #4
+    blo  .Ltx_b
+    ldr  r3, [r1]
+    str  r3, [r0]
+    adds r1, #4
+    adds r0, #4
+    subs r2, #4
+    b    .Ltx_a4
+.Ltx_u4:
+    cmp  r2, #4
+    blo  .Ltx_b
+    ldrb r3, [r1, #0]
+    ldrb r4, [r1, #1]
+    lsls r3, #8
+    orrs r3, r4
+    ldrb r4, [r1, #2]
+    lsls r3, #8
+    orrs r3, r4
+    ldrb r4, [r1, #3]
+    lsls r3, #8
+    orrs r3, r4
+    str  r3, [r0]
+    adds r1, #4
+    adds r0, #4
+    subs r2, #4
+    b    .Ltx_u4
+.Ltx_b:
+    cmp  r2, #0
+    beq  .Ltx_done
+    ldrb r3, [r1]
+    strb r3, [r0]
+    adds r1, #1
+    adds r0, #1
+    subs r2, #1
+    b    .Ltx_b
+.Ltx_done:
+    pop  {r4, r5, r6, pc}
+    .ltorg
+    .size usb_fifo_tx_fast, . - usb_fifo_tx_fast
+    hook HOOK_CALL, M_USB_FIFO_TX1, usb_fifo_tx_fast, M_USB_FIFO_TX
+    hook HOOK_CALL, M_USB_FIFO_TX2, usb_fifo_tx_fast, M_USB_FIFO_TX
+    hook HOOK_CALL, M_USB_FIFO_TX3, usb_fifo_tx_fast, M_USB_FIFO_TX
+
+    .section .x3f_text.usb_fifo_rx_fast, "ax", %progbits
+    .balign 4
+    .globl usb_fifo_rx_fast
+    .type usb_fifo_rx_fast, %function
+    .thumb_func
+usb_fifo_rx_fast:
+    push {r4, r5, r6, lr}
+    lsls r2, r2, #16
+    lsrs r2, r2, #16
+    ldr  r3, =0x84008000
+    adds r0, r0, r3
+    lsls r3, r1, #30
+    bne  .Lrx_u4
+.Lrx_a16:
+    cmp  r2, #16
+    blo  .Lrx_a4
+    ldr  r3, [r0, #0]
+    ldr  r4, [r0, #4]
+    ldr  r5, [r0, #8]
+    ldr  r6, [r0, #12]
+    stmia r1!, {r3, r4, r5, r6}
+    adds r0, #16
+    subs r2, #16
+    b    .Lrx_a16
+.Lrx_a4:
+    cmp  r2, #4
+    blo  .Lrx_b
+    ldr  r3, [r0]
+    str  r3, [r1]
+    adds r0, #4
+    adds r1, #4
+    subs r2, #4
+    b    .Lrx_a4
+.Lrx_u4:
+    cmp  r2, #4
+    blo  .Lrx_b
+    ldr  r3, [r0]
+    lsrs r4, r3, #24
+    strb r4, [r1, #0]
+    lsrs r4, r3, #16
+    strb r4, [r1, #1]
+    lsrs r4, r3, #8
+    strb r4, [r1, #2]
+    strb r3, [r1, #3]
+    adds r0, #4
+    adds r1, #4
+    subs r2, #4
+    b    .Lrx_u4
+.Lrx_b:
+    cmp  r2, #0
+    beq  .Lrx_done
+    ldrb r3, [r0]
+    strb r3, [r1]
+    adds r0, #1
+    adds r1, #1
+    subs r2, #1
+    b    .Lrx_b
+.Lrx_done:
+    pop  {r4, r5, r6, pc}
+    .ltorg
+    .size usb_fifo_rx_fast, . - usb_fifo_rx_fast
+    hook HOOK_CALL, M_USB_FIFO_RX1, usb_fifo_rx_fast, M_USB_FIFO_RX
+    hook HOOK_CALL, M_USB_FIFO_RX2, usb_fifo_rx_fast, M_USB_FIFO_RX
+    hook HOOK_CALL, M_USB_FIFO_RX3, usb_fifo_rx_fast, M_USB_FIFO_RX
+    hook HOOK_CALL, M_USB_FIFO_RX4, usb_fifo_rx_fast, M_USB_FIFO_RX
+    hook HOOK_CALL, M_USB_FIFO_RX5, usb_fifo_rx_fast, M_USB_FIFO_RX

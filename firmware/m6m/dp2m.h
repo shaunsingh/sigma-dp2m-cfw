@@ -180,6 +180,8 @@ void stock_ptp_send_first(uint32_t total_len, uint32_t first_len);
 void stock_usb_bulk_send(const void *buf, uint32_t len, uint32_t ep);
 uint32_t stock_usb_ep_maxpkt(uint32_t ep);
 void stock_usb_send_zlp(uint32_t ep);
+int32_t stock_usb_rx_packet(void *buf);
+void stock_usb_rx_done(void);
 uint32_t stock_usb_snap_set(uint32_t code);
 void stock_tv_set(uint32_t idx);
 uint32_t stock_tv_get(void);

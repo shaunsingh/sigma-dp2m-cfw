@@ -21,6 +21,7 @@ const CAM_USAGE: &str = "usage:
   dp2m cam act <screen|post|focus|refresh|flush> [a1] [a2] [--device <name>]
   dp2m cam nvram [--out <file>] [--diff <base.bin>] [--device <name>]
   dp2m cam screen <out.png|out.ppm> [--osd-only] [--device <name>]
+  dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--force-battery] [--device <name>]
   dp2m cam tether <caps|poll|snap|info> [--device <name>]
   dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>] [--device <name>]";
 
@@ -808,6 +809,217 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
     Ok(())
 }
 
+const FW_STAGE_CHUNK: usize = 65_536; // 64 KiB (65,536 + 12 = 65,548 -> never a multiple of 64 or 512 B)
+const FW_UPDATER_SCREEN: u32 = 0x3B;  // stock Firmware Update confirmation screen (DP1M/DP2M/DP3M)
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FwPkgMeta {
+    model_digit: u8,
+    ver_num: u32,
+    ver_str: String,
+}
+
+fn validate_fw_package(bytes: &[u8]) -> Result<FwPkgMeta, String> {
+    if bytes.len() < 0x100 || bytes.len() > 0x0200_0000 {
+        return Err(format!("firmware package size {} B out of valid range (256 B .. 32 MiB)", bytes.len()));
+    }
+    if &bytes[0..8] != b"SIGMA.CO" {
+        return Err("invalid firmware package: missing 'SIGMA.CO' header at +0x00".into());
+    }
+    if &bytes[0x80..0x88] != b"FUJITSU!" {
+        return Err("invalid firmware package: missing 'FUJITSU!' header at +0x80".into());
+    }
+    if bytes[8] != b'D' || bytes[9] != b'P' || bytes[11] != b'M' || !matches!(bytes[10], b'1'..=b'3') {
+        return Err(format!("unsupported firmware model tag {:?}", String::from_utf8_lossy(&bytes[8..12])));
+    }
+    if bytes[0x70] != 0x31 {
+        return Err(format!("unexpected stage flags {:#04x} at +0x70 (expected 0x31)", bytes[0x70]));
+    }
+    let model_digit = bytes[10];
+    let maj = bytes[0x10];
+    let dot = bytes[0x11];
+    let m1 = bytes[0x12];
+    let m0 = bytes[0x13];
+    if !maj.is_ascii_digit() || dot != b'.' || !m1.is_ascii_digit() || !m0.is_ascii_digit() {
+        return Err(format!("invalid version field {:?}", String::from_utf8_lossy(&bytes[0x10..0x18])));
+    }
+    let ver_num = u32::from(maj - b'0') * 100 + u32::from(m1 - b'0') * 10 + u32::from(m0 - b'0');
+    let min_ver = match model_digit {
+        b'1' => 104,
+        b'2' => 105,
+        b'3' => 102,
+        _ => unreachable!(),
+    };
+    if ver_num < min_ver {
+        return Err(format!(
+            "firmware version {}.{:02} is below stock DP{}M floor {}.{:02}",
+            ver_num / 100,
+            ver_num % 100,
+            char::from(model_digit),
+            min_ver / 100,
+            min_ver % 100
+        ));
+    }
+    Ok(FwPkgMeta {
+        model_digit,
+        ver_num,
+        ver_str: format!("{}.{:02}", ver_num / 100, ver_num % 100),
+    })
+}
+
+/// choose next USB Data-OUT chunk length <= FW_STAGE_CHUNK such that (12 + len) is never a multiple of 64 or 512 B
+fn next_fw_chunk_len(remaining: usize) -> usize {
+    let mut n = remaining.min(FW_STAGE_CHUNK);
+    if n > 16 && (n + 12).is_multiple_of(64) {
+        n -= 16;
+    }
+    n
+}
+
+fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, force_battery: bool) -> Result<(), String> {
+    let bytes = read(fw_path)?;
+    let meta = validate_fw_package(&bytes)?;
+    let host_crc = crc32_ieee(&bytes);
+
+    let info = cam.bridge_info()?;
+    if info.model_digit != meta.model_digit {
+        return Err(format!(
+            "REFUSING cross-model flash: image is DP{}M v{}, connected camera is DP{}M",
+            char::from(meta.model_digit),
+            meta.ver_str,
+            char::from(info.model_digit)
+        ));
+    }
+    if let Some(mv) = info.bat_mv
+        && mv != 0
+        && mv < 3650
+        && !force_battery
+    {
+        return Err(format!(
+            "REFUSING flash on low battery ({:.2} V < 3.65 V); charge battery or pass --force-battery",
+            f64::from(mv) / 1000.0
+        ));
+    }
+
+    let sd_name = format!("I:\\DP{}MV{:03}.bin", char::from(meta.model_digit), meta.ver_num);
+    let bat_str = info
+        .bat_mv
+        .filter(|&mv| mv != 0)
+        .map_or_else(|| "n/a".into(), |mv| format!("{:.2} V", f64::from(mv) / 1000.0));
+    println!(
+        "Flashing {} -> {} (DP{}M v{}, {:.2} MB, CRC-32 {host_crc:#010x}, battery {bat_str})",
+        fw_path.display(),
+        sd_name,
+        char::from(meta.model_digit),
+        meta.ver_str,
+        bytes.len() as f64 / 1e6,
+    );
+
+    let r = cam.send(0x9505, &[1, meta.ver_num, bytes.len() as u32], &[])?;
+    if r.code != PTP_OK {
+        return Err(format!(
+            "Dp2mFwStage(BEGIN) failed: {:#06x} ({}) — does the camera firmware include 0x9505?",
+            r.code,
+            ptp_resp_name(r.code)
+        ));
+    }
+
+    let t0 = Instant::now();
+    let mut off = 0usize;
+    let mut last_pct = 101usize;
+    while off < bytes.len() {
+        let n = next_fw_chunk_len(bytes.len() - off);
+        let r = cam.send(0x9505, &[2, off as u32, n as u32], &bytes[off..off + n]);
+        match r {
+            Ok(rep) if rep.code == PTP_OK => {
+                off += n;
+                let pct = off * 100 / bytes.len();
+                if pct != last_pct && (pct.is_multiple_of(5) || off == bytes.len()) {
+                    last_pct = pct;
+                    let dt = t0.elapsed().as_secs_f64().max(1e-6);
+                    eprint!(
+                        "\r  staged {:5.2}/{:.2} MB ({:3}%)  {:.2} MB/s",
+                        off as f64 / 1e6,
+                        bytes.len() as f64 / 1e6,
+                        pct,
+                        off as f64 / 1e6 / dt
+                    );
+                    let _ = std::io::stderr().flush();
+                }
+            }
+            Ok(rep) => {
+                let _ = cam.send(0x9505, &[4], &[]);
+                eprintln!();
+                return Err(format!(
+                    "Dp2mFwStage(WRITE @{off:#x}, {n} B) failed: {:#06x} ({})",
+                    rep.code,
+                    ptp_resp_name(rep.code)
+                ));
+            }
+            Err(e) => {
+                let _ = cam.send(0x9505, &[4], &[]);
+                eprintln!();
+                return Err(format!("Dp2mFwStage(WRITE @{off:#x}, {n} B): {e}"));
+            }
+        }
+    }
+    eprintln!();
+    let dt_stage = t0.elapsed().as_secs_f64().max(1e-6);
+    println!(
+        "  upload complete: {} B in {:.2}s ({:.2} MB/s); verifying SD read-back CRC-32...",
+        bytes.len(),
+        dt_stage,
+        bytes.len() as f64 / 1e6 / dt_stage
+    );
+
+    let tv = Instant::now();
+    let rv = cam.send(0x9505, &[3], &[])?;
+    if rv.code != PTP_OK || rv.data.len() < 8 {
+        return Err(format!(
+            "Dp2mFwStage(FINISH_VERIFY) failed: {:#06x} ({}), {} B",
+            rv.code,
+            ptp_resp_name(rv.code),
+            rv.data.len()
+        ));
+    }
+    let cam_bytes = u32::from_le_bytes(rv.data[0..4].try_into().unwrap()) as usize;
+    let cam_crc = u32::from_le_bytes(rv.data[4..8].try_into().unwrap());
+    if cam_bytes != bytes.len() || cam_crc != host_crc {
+        return Err(format!(
+            "SD READ-BACK VERIFY FAILED: camera read {cam_bytes} B (CRC {cam_crc:#010x}), expected {} B (CRC {host_crc:#010x}); NOT launching updater!",
+            bytes.len()
+        ));
+    }
+    println!(
+        "  SD verify PASS: {cam_bytes} B, CRC-32 {cam_crc:#010x} matches host bit-exact ({:.2}s)",
+        tv.elapsed().as_secs_f64()
+    );
+
+    if stage_only {
+        println!("Staged {sd_name} (--stage-only; run `dp2m cam act screen 0x3b` or Setup > Firmware Update to apply).");
+        return Ok(());
+    }
+
+    let rl = cam.send(0x9504, &[1, FW_UPDATER_SCREEN, 0], &[])?;
+    if rl.code != PTP_OK {
+        return Err(format!("launch stock updater screen 0x3B failed: {:#06x} ({})", rl.code, ptp_resp_name(rl.code)));
+    }
+    println!("Opened stock Firmware Update screen (0x3B) on camera — press OK on camera to flash (do not power off!).");
+    Ok(())
+}
+
 fn cmd_tether(cam: &mut CamSession, sub: &str) -> Result<(), String> {
     match sub {
         "caps" => {
@@ -930,6 +1142,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
             cmd_screen(&mut cam, &out, a.has("--osd-only"))
         }
+        "flash" => {
+            let a = Args::parse(rest, &["--device"], &["--stage-only", "--force-battery"])?;
+            let fw = PathBuf::from(
+                a.positional
+                    .first()
+                    .ok_or("usage: dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--force-battery]")?,
+            );
+            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+            cmd_flash(&mut cam, &fw, a.has("--stage-only"), a.has("--force-battery"))
+        }
         "tether" => {
             let a = Args::parse(rest, &["--device"], &[])?;
             let tsub = a.positional.first().copied().ok_or("usage: dp2m cam tether <caps|poll|snap|info>")?;
@@ -1000,6 +1222,39 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         assert_eq!(unique_pull_name(&mut seen, "SDI0001.JPG", 0x0001_0001), "SDI0001.JPG");
         assert_eq!(unique_pull_name(&mut seen, "sdi0001.jpg", 0x0002_0001), "sdi0001_00020001.jpg");
+    }
+
+    #[test]
+    fn fw_flash_crc_validate_and_chunking() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        let mut hdr = vec![0u8; 0x200];
+        hdr[0..8].copy_from_slice(b"SIGMA.CO");
+        hdr[8..12].copy_from_slice(b"DP2M");
+        hdr[0x10..0x14].copy_from_slice(b"2.00");
+        hdr[0x70] = 0x31;
+        hdr[0x80..0x88].copy_from_slice(b"FUJITSU!");
+        let meta = validate_fw_package(&hdr).expect("valid DP2M 2.00 header");
+        assert_eq!(meta, FwPkgMeta { model_digit: b'2', ver_num: 200, ver_str: "2.00".into() });
+
+        // reject version below stock DP2M 1.05 floor
+        hdr[0x10..0x14].copy_from_slice(b"1.04");
+        assert!(validate_fw_package(&hdr).is_err());
+
+        // reject bad stage flags
+        hdr[0x10..0x14].copy_from_slice(b"2.00");
+        hdr[0x70] = 0x33;
+        assert!(validate_fw_package(&hdr).is_err());
+
+        // chunking never produces (len + 12) % 64 == 0 (avoids USB HS/FS ZLP ambiguity)
+        for rem in [52usize, 116, 500, 1012, 65524, 65536, 25_968_896] {
+            let mut left = rem;
+            while left > 0 {
+                let n = next_fw_chunk_len(left);
+                assert!(n > 0 && n <= left && n <= FW_STAGE_CHUNK);
+                assert_ne!((n + 12) % 64, 0, "rem={rem} left={left} n={n}");
+                left -= n;
+            }
+        }
     }
 
     #[test]

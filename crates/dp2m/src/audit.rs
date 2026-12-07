@@ -37,6 +37,8 @@ pub const HOT_HOOK_SYMS: &[&str] = &[
     "usb_attach_banner_hook",
     "usb_lv_conn_hook",
     "eos_jpg_create_hook",
+    "usb_fifo_tx_fast",
+    "usb_fifo_rx_fast",
 ];
 
 /// standalone D2AP applet arena base (payload `.bss` must stay strictly below this)

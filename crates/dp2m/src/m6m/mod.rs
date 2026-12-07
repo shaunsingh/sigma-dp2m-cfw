@@ -343,6 +343,14 @@ fn verify_m6m_invariants(c78: &[u8], stock: &[u8], spec: &ModelSpec) -> Result<(
     if be32(s3, spec.shared_literal.0) != spec.shared_literal.1 {
         return Err(format!("CRITICAL: shared literal {:#010x} modified", spec.shared_literal.0));
     }
+    if let Some(&(_, x3f_lo, x3f_hi)) = spec.regions.iter().find(|r| r.0 == "X3F") {
+        // orphaned X3F parser boundaries: prev fn ends with pop {r4-r6,pc} (0xBD70), tail pool has "pCES", next fn is movs r0,#0; bx lr
+        let prev_end = u16::from_be_bytes(read(st, x3f_lo - 2, 2).try_into().unwrap());
+        let next_fn = be32(st, x3f_hi);
+        if prev_end != 0xBD70 || be32(st, x3f_hi - 4) != 0x7043_4553 || next_fn != 0x2000_4770 || be32(s3, x3f_hi) != 0x2000_4770 {
+            return Err(format!("CRITICAL: X3F cave boundary mismatch @ {x3f_lo:#010x}..{x3f_hi:#010x}"));
+        }
+    }
     if let Some(&(_, _, looks2_hi)) = spec.regions.iter().find(|r| r.0 == "LOOKS2") {
         // live Im_DISP epilogue + DISP MMIO literal pool immediately following LOOKS2
         let expect = [0xE8BD_8070u32, 0x600D_0000u32];

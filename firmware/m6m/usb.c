@@ -7,6 +7,7 @@
 #define USB_FOC   __attribute__((section(".focus.text"), minsize))
 #define USB_LV    __attribute__((section(".lv_text"), minsize))
 #define USB_APP   __attribute__((section(".applet.text"), minsize))
+#define USB_X3F   __attribute__((section(".x3f_text"), minsize))
 
 // synthetic PTP handles:
 //   - low16 == 0 (0x10000000, f<<16): Association folders (never collides with DCF (f<<16)|k, k>=1)
@@ -537,8 +538,9 @@ static __attribute__((noinline)) USB_TEXT2 uint32_t eos_stream_cap_file(const st
     uint32_t mp = stock_usb_ep_maxpkt(5u);
     if (mp != 0u && ((sent + 12u) % mp) == 0u)
         stock_usb_send_zlp(5u);
-    if (is_partial) stock_ptp_send_resp_ex(1u, 0x2001u, sent, 0u, 0u, 0u, 0u);
-    else stock_ptp_send_resp(0x2001u);
+    uint32_t resp = (sent == total) ? 0x2001u : 0x2007u; // IncompleteTransfer if short read
+    if (is_partial) stock_ptp_send_resp_ex(1u, resp, sent, 0u, 0u, 0u, 0u);
+    else stock_ptp_send_resp(resp);
     return 0u;
 }
 
@@ -992,7 +994,9 @@ static __attribute__((noinline)) USB_TEXT2 void eos_get_viewfinder(uint8_t *tx) 
     }
 
     uint8_t *jout = tx + 0x14u;
-    memcpy(jout, dst, jsz);
+    // jout <= dst (64B-aligned), so forward copy is overlap-safe
+    for (uint32_t i = 0u; i < jsz; i++)
+        jout[i] = dst[i];
 
     put_le32(tx + 0x0Cu, 8u + jsz);
     put_le32(tx + 0x10u, 1u); // Block 1: JPEG image
@@ -1091,7 +1095,7 @@ static __attribute__((noinline)) USB_TEXT2 void ptp_dbg_info(uint8_t *tx) {
     ptp_tx_send_ok(tx, (uint32_t)(p - start));
 }
 
-static __attribute__((noinline)) USB_TEXT2 void ptp_dbg_read_mem(uint8_t *tx, uint32_t va, uint32_t len, uint32_t flags) {
+static __attribute__((noinline)) USB_EOS void ptp_dbg_read_mem(uint8_t *tx, uint32_t va, uint32_t len, uint32_t flags) {
     uint32_t end = va + len;
     if (len == 0u || len > PTP_GPO_FIRST_MAX || end < va) {
         stock_ptp_send_resp(0x201Du); // InvalidParameter
@@ -1111,6 +1115,203 @@ static __attribute__((noinline)) USB_TEXT2 void ptp_dbg_read_mem(uint8_t *tx, ui
         return;
     }
     ptp_tx_send_ok(tx, len);
+}
+
+// 0x9505 Dp2mFwStage: USB -> SD firmware staging with full D-cache-invalidated SD read-back CRC-32 verification.
+// Lives in the 11,040 B X3F flash cave; pairs with stock_screen_goto(0x3B) (0x9504(1, 0x3B)) so the stock
+// updater enforces its own battery/card/version checks, flashes M5 + M6M, and reboots cleanly.
+static struct {
+    uint32_t magic;
+    int32_t  fd;
+    uint32_t expected;
+    uint32_t written;
+    char     path[24];
+} fw_stage;
+
+static const uint32_t crc32_nib[16] __attribute__((section(".x3f_rodata"))) = {
+    0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu,
+    0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+    0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
+    0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
+};
+
+static __attribute__((noinline)) USB_X3F uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t n) {
+    for (uint32_t i = 0u; i < n; i++) {
+        crc ^= (uint32_t)p[i];
+        crc = (crc >> 4) ^ crc32_nib[crc & 0xFu];
+        crc = (crc >> 4) ^ crc32_nib[crc & 0xFu];
+    }
+    return crc;
+}
+
+static __attribute__((noinline)) USB_X3F int32_t ptp_recv_into(uint8_t *buf, uint32_t max_len) {
+    int32_t n;
+    do {
+        n = stock_usb_rx_packet(buf);
+        if (n < 0) return -1;
+    } while (n == 0);
+    if (n < 12) return -1;
+    uint32_t total = get_le32(buf);
+    uint16_t ctype = (uint16_t)buf[4] | ((uint16_t)buf[5] << 8);
+    if (ctype != 2u || total < 12u || total > max_len)
+        return -1;
+    uint32_t mp = stock_usb_ep_maxpkt(1u);
+    if (mp == 0u) mp = 512u;
+    uint32_t got = (uint32_t)n;
+    if (got >= total) {
+        stock_usb_rx_done();
+        return (int32_t)total;
+    }
+    while (got < total) {
+        if (got + mp > max_len + 512u)
+            return -1;
+        int32_t r = stock_usb_rx_packet(buf + got);
+        if (r < 0) return -1;
+        if (r == 0) break;
+        got += (uint32_t)r;
+        if ((uint32_t)r < mp) break;
+    }
+    return got == total ? (int32_t)total : -1;
+}
+
+static __attribute__((noinline)) USB_X3F void ptp_fw_stage_reset(void) {
+    if (fw_stage.magic == 0x46575331u && fw_stage.fd >= 0) {
+        stock_mdf_close(fw_stage.fd);
+    }
+    fw_stage.magic    = 0x46575331u;
+    fw_stage.fd       = -1;
+    fw_stage.expected = 0u;
+    fw_stage.written  = 0u;
+    fw_stage.path[0]  = '\0';
+}
+
+static __attribute__((noinline)) USB_X3F void ptp_fw_stage(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
+    enum { FW_CHUNK_MAX = 0x10000u };
+    if (fw_stage.magic != 0x46575331u) {
+        fw_stage.magic    = 0x46575331u;
+        fw_stage.fd       = -1;
+        fw_stage.expected = 0u;
+        fw_stage.written  = 0u;
+        fw_stage.path[0]  = '\0';
+    }
+
+    if (sub == 1u) { // BEGIN: p2 = version (e.g. 200 -> 2.00), p3 = total_size
+        uint32_t min_ver = 100u + (uint32_t)(M_USB_VER_MINOR - '0');
+        if (p2 < min_ver || p2 > 999u || p3 < 0x100u || p3 > 0x02000000u) {
+            stock_ptp_send_resp(0x201Du); // InvalidParameter
+            return;
+        }
+        ptp_fw_stage_reset();
+        uint32_t maj = 0u, rem = p2;
+        while (rem >= 100u) { rem -= 100u; maj++; }
+        uint32_t m1 = 0u;
+        while (rem >= 10u) { rem -= 10u; m1++; }
+        uint32_t m0 = rem;
+        char *d = fw_stage.path;
+        d[0] = 'I'; d[1] = ':'; d[2] = '\\';
+        d[3] = 'D'; d[4] = 'P'; d[5] = (char)M_USB_MODEL_DIGIT; d[6] = 'M'; d[7] = 'V';
+        d[8]  = (char)('0' + maj);
+        d[9]  = (char)('0' + m1);
+        d[10] = (char)('0' + m0);
+        d[11] = '.'; d[12] = 'b'; d[13] = 'i'; d[14] = 'n'; d[15] = '\0';
+        int32_t fd = stock_mdf_create(fw_stage.path, 0u);
+        if (fd < 0) {
+            stock_ptp_send_resp(0x2002u); // GeneralError
+            return;
+        }
+        fw_stage.fd       = fd;
+        fw_stage.expected = p3;
+        fw_stage.written  = 0u;
+        stock_ptp_send_resp(0x2001u);
+        return;
+    }
+
+    if (sub == 2u) { // WRITE: p2 = byte offset, Data-OUT = payload (<= 64 KiB)
+        int32_t tot = ptp_recv_into(tx, FW_CHUNK_MAX + 12u);
+        if (tot < 12 || fw_stage.fd < 0 || p2 != fw_stage.written) {
+            stock_ptp_send_resp(tot < 12 ? 0x2007u : 0x201Du);
+            return;
+        }
+        uint32_t plen = (uint32_t)(tot - 12);
+        if (plen == 0u || fw_stage.written + plen > fw_stage.expected) {
+            stock_ptp_send_resp(0x201Du);
+            return;
+        }
+        const uint8_t *pay = tx + 12;
+        if (fw_stage.written == 0u) {
+            // enforce SIGMA.CO + model match (DP1M/DP2M/DP3M) + stage flags 0x31 + FUJITSU! header
+            static const char sig[9] __attribute__((section(".x3f_rodata"))) = "SIGMA.CO";
+            static const char fuj[9] __attribute__((section(".x3f_rodata"))) = "FUJITSU!";
+            uint32_t ok = (plen >= 0x88u && pay[8] == 'D' && pay[9] == 'P'
+                           && pay[10] == (uint8_t)M_USB_MODEL_DIGIT && pay[11] == 'M'
+                           && pay[0x70] == 0x31u);
+            for (uint32_t i = 0u; i < 8u && ok; i++)
+                if (pay[i] != (uint8_t)sig[i] || pay[0x80u + i] != (uint8_t)fuj[i]) ok = 0u;
+            if (!ok) {
+                ptp_fw_stage_reset();
+                stock_ptp_send_resp(0x201Du);
+                return;
+            }
+        }
+        hw_dcache_clean_range(pay, plen);
+        uint32_t got = 0u;
+        if (stock_mdf_write(fw_stage.fd, pay, plen, &got) != 0 || got != plen) {
+            ptp_fw_stage_reset();
+            stock_ptp_send_resp(0x2002u);
+            return;
+        }
+        fw_stage.written += got;
+        stock_ptp_send_resp_ex(1u, 0x2001u, fw_stage.written, 0u, 0u, 0u, 0u);
+        return;
+    }
+
+    if (sub == 3u) { // FINISH_VERIFY: close, re-open from SD, read back with D-cache invalidation & CRC-32
+        if (fw_stage.fd < 0 || fw_stage.written != fw_stage.expected) {
+            ptp_fw_stage_reset();
+            stock_ptp_send_resp(0x2007u); // IncompleteTransfer
+            return;
+        }
+        stock_mdf_close(fw_stage.fd);
+        fw_stage.fd = -1;
+
+        int32_t fd = stock_mdf_open(fw_stage.path, 0u, 0u);
+        if (fd < 0) {
+            stock_ptp_send_resp(0x2002u);
+            return;
+        }
+        uint32_t crc = 0xFFFFFFFFu;
+        uint32_t total_read = 0u;
+        for (;;) {
+            uint32_t got = 0u;
+            hw_dcache_sync();
+            int32_t rc = stock_mdf_read(fd, tx, FW_CHUNK_MAX, &got);
+            hw_dcache_sync();
+            if (rc != 0) {
+                stock_mdf_close(fd);
+                stock_ptp_send_resp(0x2002u);
+                return;
+            }
+            if (got == 0u) break;
+            crc = crc32_update(crc, tx, got);
+            total_read += got;
+        }
+        stock_mdf_close(fd);
+        crc ^= 0xFFFFFFFFu;
+
+        uint8_t *p = tx + 0x0Cu;
+        p = put_le32(p, total_read);
+        p = put_le32(p, crc);
+        ptp_tx_send_ok(tx, 8u);
+        return;
+    }
+
+    if (sub == 4u) { // ABORT
+        ptp_fw_stage_reset();
+        stock_ptp_send_resp(0x2001u);
+        return;
+    }
+
+    stock_ptp_send_resp(0x201Du);
 }
 
 USB_TEXT2 void ptp_default_hook(void) {
@@ -1158,6 +1359,10 @@ USB_TEXT2 void ptp_default_hook(void) {
             return;
         }
         stock_ptp_send_resp(0x2001u);
+        return;
+    }
+    if (op == 0x9505u) {
+        ptp_fw_stage(tx, p1, p2, p3);
         return;
     }
     stock_ptp_send_resp(0x2005u);

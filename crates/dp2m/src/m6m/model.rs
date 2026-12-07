@@ -53,7 +53,7 @@ pub struct FocusSpec {
 
 pub struct ModelSpec {
     pub model: CameraModel,
-    pub regions: [(&'static str, u32, u32); 11],
+    pub regions: [(&'static str, u32, u32); 12],
     pub fpga: (u32, u32),
     pub vector_source: (u32, u32),
     pub shared_literal: (u32, u32),
@@ -257,6 +257,16 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_USB_PTP_GSI_FN", 0xA013_E752),
     ("M_USB_PTP_DEF_BL", 0xA013_EA82),
     ("M_USB_PTP_DEF_FN", 0xA013_D3A2),
+    ("M_USB_FIFO_TX", 0xA006_A098),
+    ("M_USB_FIFO_TX1", 0xA006_AA82),
+    ("M_USB_FIFO_TX2", 0xA006_AB1A),
+    ("M_USB_FIFO_TX3", 0xA006_B58E),
+    ("M_USB_FIFO_RX", 0xA006_A048),
+    ("M_USB_FIFO_RX1", 0xA006_B5B0),
+    ("M_USB_FIFO_RX2", 0xA006_C258),
+    ("M_USB_FIFO_RX3", 0xA006_C2A2),
+    ("M_USB_FIFO_RX4", 0xA006_C3DE),
+    ("M_USB_FIFO_RX5", 0xA006_C42E),
     ("M_USB_DESC_BASE", 0xA056_0E4C),
     ("M_USB_PTP_OP_GATE", 0xA013_D21A),
     ("M_USB_MODE_BL_UI", 0xA016_92F8),
@@ -609,6 +619,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_usb_bulk_send", 0xA006_92CF),
     ("stock_usb_ep_maxpkt", 0xA006_8BC9),
     ("stock_usb_send_zlp", 0xA006_8ABF),
+    ("stock_usb_rx_packet", 0xA006_8FAB),
+    ("stock_usb_rx_done", 0xA006_8E3B),
     ("stock_usb_snap_set", 0xA003_FFC7),
     ("stock_tv_set", 0xA003_F659),
     ("stock_tv_get", 0xA003_F791),
@@ -637,6 +649,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         ("QSMENU", 0xA07F_04DC, 0xA07F_13DC),
         ("FOCUS", 0xA010_7DF0, 0xA010_902C),
         ("EOS", 0xA005_DCF0, 0xA005_E558),
+        ("X3F", 0xA002_D738, 0xA003_0258),
     ],
     fpga: (0xA017_91E4, 0xA023_D53E),
     vector_source: (0xA07F_C36C, 0xA080_0000),
@@ -814,6 +827,16 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_USB_PTP_GSI_FN", 0xA013_E53A),
     ("M_USB_PTP_DEF_BL", 0xA013_E86A),
     ("M_USB_PTP_DEF_FN", 0xA013_D18A),
+    ("M_USB_FIFO_TX", 0xA006_9E84),
+    ("M_USB_FIFO_TX1", 0xA006_A86E),
+    ("M_USB_FIFO_TX2", 0xA006_A906),
+    ("M_USB_FIFO_TX3", 0xA006_B37A),
+    ("M_USB_FIFO_RX", 0xA006_9E34),
+    ("M_USB_FIFO_RX1", 0xA006_B39C),
+    ("M_USB_FIFO_RX2", 0xA006_C044),
+    ("M_USB_FIFO_RX3", 0xA006_C08E),
+    ("M_USB_FIFO_RX4", 0xA006_C1CA),
+    ("M_USB_FIFO_RX5", 0xA006_C21A),
     ("M_USB_DESC_BASE", 0xA056_07EC),
     ("M_USB_PTP_OP_GATE", 0xA013_D002),
     ("M_USB_MODE_BL_UI", 0xA016_90E0),
@@ -1166,6 +1189,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_usb_bulk_send", 0xA006_90BB),
     ("stock_usb_ep_maxpkt", 0xA006_89B5),
     ("stock_usb_send_zlp", 0xA006_88AB),
+    ("stock_usb_rx_packet", 0xA006_8D97),
+    ("stock_usb_rx_done", 0xA006_8C27),
     ("stock_usb_snap_set", 0xA003_FDB3),
     ("stock_tv_set", 0xA003_F445),
     ("stock_tv_get", 0xA003_F57D),
@@ -1194,6 +1219,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         ("QSMENU", 0xA07E_FD8C, 0xA07F_0C8C),
         ("FOCUS", 0xA010_7BD8, 0xA010_8E14),
         ("EOS", 0xA005_DADC, 0xA005_E344),
+        ("X3F", 0xA002_D504, 0xA003_0024),
     ],
     fpga: (0xA017_9000, 0xA023_D35A),
     vector_source: (0xA07F_BC1C, 0xA080_0000),
@@ -1371,6 +1397,16 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_USB_PTP_GSI_FN", 0xA013_EA5A),
     ("M_USB_PTP_DEF_BL", 0xA013_ED8A),
     ("M_USB_PTP_DEF_FN", 0xA013_D6AA),
+    ("M_USB_FIFO_TX", 0xA006_A3A0),
+    ("M_USB_FIFO_TX1", 0xA006_AD8A),
+    ("M_USB_FIFO_TX2", 0xA006_AE22),
+    ("M_USB_FIFO_TX3", 0xA006_B896),
+    ("M_USB_FIFO_RX", 0xA006_A350),
+    ("M_USB_FIFO_RX1", 0xA006_B8B8),
+    ("M_USB_FIFO_RX2", 0xA006_C560),
+    ("M_USB_FIFO_RX3", 0xA006_C5AA),
+    ("M_USB_FIFO_RX4", 0xA006_C6E6),
+    ("M_USB_FIFO_RX5", 0xA006_C736),
     ("M_USB_DESC_BASE", 0xA056_122C),
     ("M_USB_PTP_OP_GATE", 0xA013_D522),
     ("M_USB_MODE_BL_UI", 0xA016_9644),
@@ -1721,6 +1757,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_usb_bulk_send", 0xA006_95D7),
     ("stock_usb_ep_maxpkt", 0xA006_8ED1),
     ("stock_usb_send_zlp", 0xA006_8DC7),
+    ("stock_usb_rx_packet", 0xA006_92B3),
+    ("stock_usb_rx_done", 0xA006_9143),
     ("stock_usb_snap_set", 0xA004_02C3),
     ("stock_tv_set", 0xA003_F955),
     ("stock_tv_get", 0xA003_FA8D),
@@ -1749,6 +1787,7 @@ pub static DP3M: ModelSpec = ModelSpec {
         ("QSMENU", 0xA07F_08BC, 0xA07F_17BC),
         ("FOCUS", 0xA010_80F8, 0xA010_9334),
         ("EOS", 0xA005_E000, 0xA005_E868),
+        ("X3F", 0xA002_DA1C, 0xA003_053C),
     ],
     fpga: (0xA017_95C0, 0xA023_D91A),
     vector_source: (0xA07F_C74C, 0xA080_0000),
@@ -1833,9 +1872,9 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // all 11 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all 12 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
-            assert_eq!(sorted.len(), 11);
+            assert_eq!(sorted.len(), 12);
             assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
             assert!(spec.focus.k_fast > spec.focus.k_med && spec.focus.k_med > spec.focus.k_fine && spec.focus.k_fine > 0);
             sorted.sort_by_key(|r| r.1);

@@ -876,6 +876,153 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             "ptp_default_hook (0x9504 Dp2mAction & fallback): dispatches actions 1..5 and returns 0x2005 for unknown ops",
         );
 
+        // 6a. 0x9505 Dp2mFwStage (in X3F cave): BEGIN, multi-packet WRITE, SD read-back CRC-32 FINISH_VERIFY, safety guards
+        {
+            let sd_path = Rc::new(RefCell::new(String::new()));
+            let sd_data: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+            let sd_rpos = Rc::new(RefCell::new(0usize));
+            let rx_queue: Rc<RefCell<std::collections::VecDeque<Vec<u8>>>> =
+                Rc::new(RefCell::new(std::collections::VecDeque::new()));
+            let rx_done_cnt = Rc::new(RefCell::new(0u32));
+
+            let sp = sd_path.clone();
+            let sd_w = sd_data.clone();
+            pm.stub_on(b.sym("stock_mdf_create"), move |c| {
+                let mut p = String::new();
+                let mut a = c.r[0];
+                loop {
+                    let ch = c.r8(a);
+                    if ch == 0 || p.len() >= 64 { break; }
+                    p.push(ch as char);
+                    a += 1;
+                }
+                *sp.borrow_mut() = p;
+                sd_w.borrow_mut().clear();
+                Some(7)
+            });
+            let sd_w2 = sd_data.clone();
+            pm.stub_on(b.sym("stock_mdf_write"), move |c| {
+                let (buf, len, got_va) = (c.r[1], c.r[2] as usize, c.r[3]);
+                let mut v = sd_w2.borrow_mut();
+                for i in 0..len {
+                    v.push(c.r8(buf + i as u32));
+                }
+                c.w32(got_va, len as u32);
+                Some(0)
+            });
+            let sd_rp = sd_rpos.clone();
+            pm.stub_on(b.sym("stock_mdf_open"), move |_| {
+                *sd_rp.borrow_mut() = 0;
+                Some(9)
+            });
+            let sd_r = sd_data.clone();
+            let sd_rp2 = sd_rpos.clone();
+            pm.stub_on(b.sym("stock_mdf_read"), move |c| {
+                let (buf, len, got_va) = (c.r[1], c.r[2] as usize, c.r[3]);
+                let v = sd_r.borrow();
+                let mut pos = sd_rp2.borrow_mut();
+                let n = len.min(v.len().saturating_sub(*pos));
+                for i in 0..n {
+                    c.w8(buf + i as u32, v[*pos + i]);
+                }
+                *pos += n;
+                c.w32(got_va, n as u32);
+                Some(0)
+            });
+            pm.cpu.stub(b.sym("stock_mdf_close"), Some(0));
+            pm.cpu.stub(b.sym("stock_usb_ep_maxpkt"), Some(512));
+            let rq = rx_queue.clone();
+            pm.stub_on(b.sym("stock_usb_rx_packet"), move |c| {
+                let dst = c.r[0];
+                if let Some(pkt) = rq.borrow_mut().pop_front() {
+                    for (i, &byte) in pkt.iter().enumerate() {
+                        c.w8(dst + i as u32, byte);
+                    }
+                    Some(pkt.len() as u32)
+                } else {
+                    Some(0xFFFF_FFFF)
+                }
+            });
+            let rdc = rx_done_cnt.clone();
+            pm.stub_on(b.sym("stock_usb_rx_done"), move |_| {
+                *rdc.borrow_mut() += 1;
+                Some(0)
+            });
+
+            let push_ptp_data = |q: &Rc<RefCell<std::collections::VecDeque<Vec<u8>>>>, payload: &[u8]| {
+                let tot = (12 + payload.len()) as u32;
+                let mut container = Vec::with_capacity(tot as usize);
+                container.extend_from_slice(&tot.to_le_bytes());
+                container.extend_from_slice(&2u16.to_le_bytes());
+                container.extend_from_slice(&0x9505u16.to_le_bytes());
+                container.extend_from_slice(&1u32.to_le_bytes());
+                container.extend_from_slice(payload);
+                for chunk in container.chunks(512) {
+                    q.borrow_mut().push_back(chunk.to_vec());
+                }
+            };
+
+            let model_digit = match b.img.model {
+                CameraModel::Dp1m => b'1',
+                CameraModel::Dp2m => b'2',
+                CameraModel::Dp3m => b'3',
+            };
+            let mut pkg = vec![0u8; 1200];
+            pkg[0..8].copy_from_slice(b"SIGMA.CO");
+            pkg[8..12].copy_from_slice(&[b'D', b'P', model_digit, b'M']);
+            pkg[0x70] = 0x31;
+            pkg[0x80..0x88].copy_from_slice(b"FUJITSU!");
+            for (i, slot) in pkg[0x88..].iter_mut().enumerate() {
+                *slot = (i.wrapping_mul(37).wrapping_add(13) & 0xFF) as u8;
+            }
+            let mut exp_crc = 0xFFFF_FFFFu32;
+            for &byte in &pkg {
+                exp_crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    let m = (exp_crc & 1).wrapping_neg();
+                    exp_crc = (exp_crc >> 1) ^ (0xEDB8_8320 & m);
+                }
+            }
+            exp_crc = !exp_crc;
+
+            // Reject version below stock floor
+            let (_, r_lowver) = call_dbg(&mut pm, 0x9505, &[1, 101, 1200])?;
+
+            // Reject cross-model package on chunk 0
+            let (_, r_beg0) = call_dbg(&mut pm, 0x9505, &[1, 200, 1200])?;
+            let mut bad_pkg = pkg[..256].to_vec();
+            bad_pkg[10] = if model_digit == b'2' { b'1' } else { b'2' };
+            push_ptp_data(&rx_queue, &bad_pkg);
+            let (_, r_badmod) = call_dbg(&mut pm, 0x9505, &[2, 0, 256])?;
+
+            // Happy path: BEGIN -> multi-packet chunk 0 (700B = 512+200) -> wrong offset reject -> single-pkt chunk 1 (500B = 512B) -> FINISH_VERIFY
+            gno_resps.borrow_mut().clear();
+            let (_, r_beg) = call_dbg(&mut pm, 0x9505, &[1, 200, 1200])?;
+            push_ptp_data(&rx_queue, &pkg[..700]);
+            let (_, _) = call_dbg(&mut pm, 0x9505, &[2, 0, 700])?;
+            let w0_resp = gno_resps.borrow().last().copied();
+            push_ptp_data(&rx_queue, &pkg[700..]);
+            let (_, r_badoff) = call_dbg(&mut pm, 0x9505, &[2, 704, 500])?;
+            push_ptp_data(&rx_queue, &pkg[700..]);
+            let (_, _) = call_dbg(&mut pm, 0x9505, &[2, 700, 500])?;
+            let w1_resp = gno_resps.borrow().last().copied();
+
+            let (fv_lens, fv_resps) = call_dbg(&mut pm, 0x9505, &[3])?;
+            let fv_bytes = u32::from_le_bytes([pm.u8(tx_va + 12), pm.u8(tx_va + 13), pm.u8(tx_va + 14), pm.u8(tx_va + 15)]);
+            let fv_crc = u32::from_le_bytes([pm.u8(tx_va + 16), pm.u8(tx_va + 17), pm.u8(tx_va + 18), pm.u8(tx_va + 19)]);
+            let exp_path = format!("I:\\DP{}MV200.bin", char::from(model_digit));
+            r.eq(
+                (r_lowver, r_beg0, r_badmod, r_beg, w0_resp, r_badoff, w1_resp),
+                (vec![0x201D], vec![0x2001], vec![0x201D], vec![0x2001], Some((1, 0x2001, 700)), vec![0x201D], Some((1, 0x2001, 1200))),
+                "ptp_default_hook (0x9505 Dp2mFwStage guards): rejects low version, cross-model pkg, and out-of-order offset",
+            );
+            r.eq(
+                (fv_lens, fv_resps, fv_bytes, fv_crc, sd_path.borrow().as_str(), *rx_done_cnt.borrow(), sd_data.borrow().as_slice() == pkg.as_slice()),
+                (vec![8], vec![0x2001], 1200, exp_crc, exp_path.as_str(), 3, true),
+                "ptp_default_hook (0x9505 Dp2mFwStage verify): model-jailed SD path, multi/single-pkt RX, bit-exact SD read-back CRC-32",
+            );
+        }
+
         // 6b. Canon EOS 0x91xx tethering: dynamic 5D MkII VID/PID + strings + DeviceInfo, attach keepalive, GetEvent, SetProp, capture push
         {
             *stock_mode.borrow_mut() = 0;
@@ -1192,6 +1339,96 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             (((0x42, 0), (0, 1), (0, 2)), ((0x42, 2, 0xCAFE_BABE), (0, 3, 0xCAFE_BABE), (0, 4, 0xCAFE_BABE))),
             "stock bus-reset & disconnect patched sites end-to-end: class 2 & 3 call ptp_reset and return with balanced SP/r4",
         );
+
+        // 7b. fast F_USB20 FIFO TX/RX: bit-exact parity with stock PIO across lengths & alignments + instruction speedup
+        {
+            let stock_tx = match b.img.model {
+                CameraModel::Dp1m => 0xA006_A098u32,
+                CameraModel::Dp2m => 0xA006_9E84u32,
+                CameraModel::Dp3m => 0xA006_A3A0u32,
+            };
+            let stock_rx = stock_tx - 0x50;
+            let fast_tx = b.sym("usb_fifo_tx_fast");
+            let fast_rx = b.sym("usb_fifo_rx_fast");
+            let mut fm = Machine::new(&b.img, 0);
+            let src_base = 0xA1C8_0000u32;
+            let dst_stock = 0xA1C8_1000u32;
+            let dst_fast = 0xA1C8_2000u32;
+            let fifo_off = 0x0100u32;
+            let fifo_va = 0x8400_8000u32 + fifo_off;
+            let mut pat = vec![0u8; 600];
+            for (i, byte) in pat.iter_mut().enumerate() {
+                *byte = ((i * 37 + 13) & 0xFF) as u8;
+            }
+            fm.wr(src_base, &pat);
+            let mut tx_ok = true;
+            let mut rx_ok = true;
+            let mut tx_stock_512 = 0u64;
+            let mut tx_fast_512 = 0u64;
+            let mut rx_stock_512 = 0u64;
+            let mut rx_fast_512 = 0u64;
+            for &align in &[0u32, 1, 2, 3] {
+                for &len in &[0u32, 1, 2, 3, 4, 5, 7, 15, 16, 17, 63, 64, 511, 512, 513] {
+                    for off in 0..(len + 8) {
+                        fm.cpu.w8(fifo_va + off, 0xA5);
+                    }
+                    let c0 = fm.cpu.total_steps;
+                    fm.call(stock_tx | 1, &[fifo_off, src_base + align, len])?;
+                    let dt_s = fm.cpu.total_steps - c0;
+                    let ref_fifo: Vec<u8> = (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
+
+                    for off in 0..(len + 8) {
+                        fm.cpu.w8(fifo_va + off, 0xA5);
+                    }
+                    let c1 = fm.cpu.total_steps;
+                    fm.call(fast_tx, &[fifo_off, src_base + align, len])?;
+                    let dt_f = fm.cpu.total_steps - c1;
+                    let got_fifo: Vec<u8> = (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
+                    if got_fifo != ref_fifo {
+                        tx_ok = false;
+                    }
+                    if align == 0 && len == 512 {
+                        tx_stock_512 = dt_s;
+                        tx_fast_512 = dt_f;
+                    }
+
+                    for off in 0..len {
+                        fm.cpu.w8(fifo_va + off, pat[(align + off) as usize]);
+                    }
+                    fm.wr(dst_fast, &vec![0x5Au8; (len + 16) as usize]);
+                    let r1 = fm.cpu.total_steps;
+                    fm.call(fast_rx, &[fifo_off, dst_fast + align, len])?;
+                    let dr_f = fm.cpu.total_steps - r1;
+                    let got_rx = fm.rd(dst_fast + align, len as usize);
+                    if got_rx != pat[align as usize..(align + len) as usize]
+                        || fm.u8(dst_fast + align + len) != 0x5A
+                    {
+                        rx_ok = false;
+                    }
+                    if align == 0 {
+                        fm.wr(dst_stock, &vec![0x5Au8; (len + 16) as usize]);
+                        let r0 = fm.cpu.total_steps;
+                        fm.call(stock_rx | 1, &[fifo_off, dst_stock, len])?;
+                        let dr_s = fm.cpu.total_steps - r0;
+                        if fm.rd(dst_stock, len as usize) != got_rx {
+                            rx_ok = false;
+                        }
+                        if len == 512 {
+                            rx_stock_512 = dr_s;
+                            rx_fast_512 = dr_f;
+                        }
+                    }
+                }
+            }
+            r.check(
+                tx_ok && rx_ok && tx_fast_512 * 6 < tx_stock_512 && rx_fast_512 * 4 < rx_stock_512,
+                format!(
+                    "USB FIFO fast TX/RX bit-exact (0..513B x align 0..3): TX 512B {tx_stock_512}->{tx_fast_512} insns ({:.1}x), RX 512B {rx_stock_512}->{rx_fast_512} insns ({:.1}x)",
+                    tx_stock_512 as f64 / tx_fast_512.max(1) as f64,
+                    rx_stock_512 as f64 / rx_fast_512.max(1) as f64,
+                ),
+            );
+        }
 
         // 8. end-to-end through REAL stock EP0 IN class-request path (usb_ep0_cls_bls[1] - 8)
         let ep0_tx_cnt = Rc::new(RefCell::new(0u32));
@@ -4809,6 +5046,24 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             superset_bad,
             Vec::<String>::new(),
             format!("Peaking prefilter superset of writer hits & even-parity oracle across {} adversarial frames (t=24/44/72)", adv_frames.len()),
+        );
+
+        // Stage-2 rejection regression: clean mid-band gradient (|gx|=18 in [+11,+21] at thresh=44, b=21, m=64) must NOT invoke peaking_pair_slow
+        let mut midband = vec![100u8; 640 * 424];
+        for y in 0..424usize {
+            let row = y * 640;
+            for x in 0..640usize {
+                midband[row + x] = if (x & 4) != 0 { 118 } else { 100 };
+            }
+        }
+        called.borrow_mut().clear();
+        mp.wr(yv, &midband);
+        mp.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
+        mp.cpu.call(b.sym("draw_peaking_arm"), &[yv, 0xF11E_F11E, 44], &[], STACK.1, 100_000_000)?;
+        let got_mid = mp.rd(stock::ARGB_FB, 640 * 424 * 2);
+        r.check(
+            called.borrow().is_empty() && got_mid.iter().all(|&b| b == 0),
+            format!("Peaking stage-2 cleanly rejects mid-band gradients (|g|=18, t=44): {} slow calls", called.borrow().len()),
         );
     }
     m.wr(yv, &y_plane);

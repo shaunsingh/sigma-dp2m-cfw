@@ -591,12 +591,12 @@ arm_fn peaking_scan_row_arm
     ldr     r8,  [r12, #20]         // delta
     sub     r1,  r0, #12            // &u[-4]
     add     r12, r1, #0x500         // row a: gx=c, gy=u-d
-    bl      .Lpk_s2_row             // returns r9 = exact Row A mask
-    mov     lr, r9
+    mov     r9,  #0
+    bl      .Lpk_s2_row             // accumulates Row A exact mask into r9
     add     r12, r1, #0xA00         // row b: gx=d, gy=c-e
     add     r1,  r1, #0x500         // gy_hi = c
-    bl      .Lpk_s2_row             // returns r9 = exact Row B mask
-    orr     lr,  lr, r9
+    bl      .Lpk_s2_row             // accumulates Row B exact mask into r9
+    mov     lr,  r9
     ldr     r12, [sp, #24]
     ldr     r8,  [r12, #4]          // restore smask_fast
     ldr     r11, [r12, #8]          // smask_exact
@@ -635,7 +635,8 @@ arm_fn peaking_scan_row_arm
     and     r4, r6, r4, lsr #8
     add     r2, r2, r7
     sub     r5, r2, r3
-    add     r9, r5, r8
+    add     r5, r5, r8
+    orr     r9, r9, r5
     add     r3, r3, r7
     sub     r5, r3, r4
     add     r5, r5, r8

@@ -1068,7 +1068,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             let lv_va = b.sym("lv_planes");
             for i in 0..4u32 { pm.cpu.w32(lv_va + i * 4, 0); }
             let (_, r_uninit) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
-            pm.cpu.w32(lv_va + 0, 0xA200_0000);
+            pm.cpu.w32(lv_va, 0xA200_0000);
             pm.cpu.w32(lv_va + 4, 0xA208_0000);
             pm.cpu.w32(lv_va + 8, 0xA20C_0000);
             pm.cpu.w32(lv_va + 12, 7);

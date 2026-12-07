@@ -33,10 +33,10 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - false color
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit w/ shutter), 5-shot bracketing
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
-- Revised USB stack (`Setup P1 > USB Mode`: MSC / PTP / EOS)
-  - Native iOS/macOS PTP photo transfer (`0x1001..0x101B`)
-  - Live debug & control bridge over PTP (`0x9501..0x9504`, `dp2m cam` CLI)
-  - Canon EOS tethering (`0x04A9:0x3199`) w/ live LCD, remote capture & transfer, and 640x426 USB Live View
+- Revised USB stack
+  - Native PTP photo transfer
+  - Live debug & control bridge
+  - Emulated Canon EOS tethering (live view, remote capture, etc.)
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
 - Service Menus (Imager temp readout, real shutter count, & screenshot capture)
 - DOOM

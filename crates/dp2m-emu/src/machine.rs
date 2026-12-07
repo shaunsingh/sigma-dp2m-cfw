@@ -33,6 +33,7 @@ impl Machine {
     pub fn new(img: &Image, lang: u32) -> Self {
         let mut cpu = Cpu::new();
         cpu.load_s3(img.s3());
+        stock::boot_itcm(&mut cpu, img.s3(), img.stock(), STACK.1);
 
         // uITRON bump allocator & out-pointer syscalls (start above DP3M stock .bss end 0xA0A22020)
         let heap = Rc::new(Cell::new(0xA0A3_0000u32));

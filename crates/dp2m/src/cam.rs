@@ -1091,8 +1091,9 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     if !on_updater {
         return Err("camera did not enter Firmware Update screen (0x3B) within 5s; NOT sending --confirm".into());
     }
-    // Allow at least one 300 ms stock updater refresh tick so can_update reflects the newly staged package
-    std::thread::sleep(std::time::Duration::from_millis(350));
+    // Allow stock screen 0x3B pre-flight (SD package header scan + battery + cable check) to complete;
+    // on real silicon scanning a 26 MB package on SD takes ~500-900 ms before UPD_STATE.can_update flips to 1.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
 
     let rc = cam.send(0x9504, &[2, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM], &[])?;
     if rc.code != PTP_OK {

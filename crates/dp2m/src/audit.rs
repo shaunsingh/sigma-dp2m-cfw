@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::elf::{self, Elf};
-use crate::m6m::model::ModelSpec;
+use crate::m6m::model::{ITCM, ModelSpec};
 
 /// hot hooks checked for static stack frame depth and 8-byte SP alignment at call sites
 pub const HOT_HOOK_SYMS: &[&str] = &[
@@ -100,6 +100,10 @@ pub struct M6mAuditReport {
     pub model: &'static str,
     pub caves: Vec<CaveStat>,
     pub unplaced_sections: Vec<String>,
+    pub exec_in_hle: Vec<String>,
+    pub itcm_used: u32,
+    pub itcm_limit: u32,
+    pub itcm_errors: Vec<String>,
     pub bss_start: u32,
     pub bss_end: u32,
     pub veneers: Vec<String>,
@@ -326,23 +330,41 @@ fn analyze_function_stack(
 pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditReport, String> {
     let elf = Elf::parse(elf_bytes)?;
 
-    // 1. M6M flash cave & payload .bss usage
+    // 1. M6M flash cave (charged by LMA), ITCM overlay (checked by VMA), & payload .bss usage
     let mut used_map: HashMap<&'static str, u32> = HashMap::new();
     let mut unplaced_sections: Vec<String> = Vec::new();
+    let mut exec_in_hle: Vec<String> = Vec::new();
+    let mut itcm_used: u32 = 0;
+    let itcm_limit: u32 = ITCM.1 - ITCM.0;
+    let mut itcm_errors: Vec<String> = Vec::new();
     let mut bss_start: u32 = u32::MAX;
     let mut bss_end: u32 = 0xA1C0_0000;
     for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0) {
-        let lo = sec.addr;
-        let hi = lo.checked_add(sec.size).ok_or("section overflow")?;
+        let vma_lo = sec.addr;
+        let vma_hi = vma_lo.checked_add(sec.size).ok_or("section VMA overflow")?;
         if sec.kind == elf::SHT_NOBITS {
-            bss_start = bss_start.min(lo);
-            bss_end = bss_end.max(hi);
+            bss_start = bss_start.min(vma_lo);
+            bss_end = bss_end.max(vma_hi);
             continue;
         }
-        if let Some(reg) = spec.regions.iter().find(|r| lo >= r.1 && hi <= r.2) {
+        let lma_lo = sec.lma;
+        let lma_hi = lma_lo.checked_add(sec.size).ok_or("section LMA overflow")?;
+        if let Some(reg) = spec.regions.iter().find(|r| lma_lo >= r.1 && lma_hi <= r.2) {
             *used_map.entry(reg.0).or_insert(0) += sec.size;
         } else {
-            unplaced_sections.push(format!("{} ({lo:#010x}..{hi:#010x})", sec.name));
+            unplaced_sections.push(format!("{} (LMA {lma_lo:#010x}..{lma_hi:#010x})", sec.name));
+        }
+        if vma_lo != lma_lo {
+            if vma_lo < ITCM.0 || vma_hi > ITCM.1 {
+                itcm_errors.push(format!("{} overlay VMA {vma_lo:#010x}..{vma_hi:#010x} outside ITCM", sec.name));
+            } else if (sec.flags & elf::SHF_EXECINSTR) == 0 {
+                itcm_errors.push(format!("{} non-executable section in ITCM", sec.name));
+            } else {
+                itcm_used += sec.size;
+            }
+        }
+        if (sec.flags & elf::SHF_EXECINSTR) != 0 && vma_lo < 0xA00B_8000 && vma_hi > 0xA007_0000 {
+            exec_in_hle.push(format!("{} (VMA {vma_lo:#010x}..{vma_hi:#010x})", sec.name));
         }
     }
     if bss_start == u32::MAX {
@@ -358,21 +380,34 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         })
         .collect();
 
-    // 2. Linker veneer/thunk check + ARM mapping symbol table ($a/$t/$d)
+    // 2. Linker veneer/thunk check + ARM mapping symbol table ($a/$t/$d) + ITCM no-data-table rule
     let mut veneers = Vec::new();
     let mut map_marks: BTreeMap<u32, MapKind> = BTreeMap::new();
     let mut data_ranges: Vec<(u32, u32)> = Vec::new();
     let mut sym_by_va: HashMap<u32, (&str, u32, bool)> = HashMap::new();
     for s in &elf.symbols {
+        let alloc_sec = elf
+            .sections
+            .get(s.shndx as usize)
+            .is_some_and(|sec| (sec.flags & elf::SHF_ALLOC) != 0);
+        let va = s.value & !1;
+        let in_itcm = alloc_sec && va < ITCM.1 && va >= ITCM.0;
+        let in_code_space = s.value >= 0xA000_0000 || in_itcm;
         if is_veneer_name(&s.name) {
             veneers.push(format!("{} @ {:#010x}", s.name, s.value));
         }
         if let Some(k) = mapping_kind(&s.name) {
-            map_marks.insert(s.value & !1, k);
-        } else if (s.info & 0x0F) == elf::STT_OBJECT && s.size > 0 && s.value >= 0xA000_0000 {
-            data_ranges.push((s.value, s.value.saturating_add(s.size)));
-        } else if !s.name.is_empty() && s.size > 0 && s.value >= 0xA000_0000 {
-            sym_by_va.insert(s.value & !1, (&s.name, s.size, (s.value & 1) != 0));
+            if alloc_sec {
+                map_marks.insert(va, k);
+            }
+        } else if (s.info & 0x0F) == elf::STT_OBJECT && s.size > 0 && alloc_sec {
+            if va < ITCM.1 {
+                itcm_errors.push(format!("data object '{}' ({} B) placed in single-port ITCM @ {va:#010x}", s.name, s.size));
+            } else if s.value >= 0xA000_0000 {
+                data_ranges.push((s.value, s.value.saturating_add(s.size)));
+            }
+        } else if !s.name.is_empty() && s.size > 0 && in_code_space {
+            sym_by_va.insert(va, (&s.name, s.size, (s.value & 1) != 0));
         }
     }
 
@@ -553,6 +588,10 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         model: spec.model.name(),
         caves,
         unplaced_sections,
+        exec_in_hle,
+        itcm_used,
+        itcm_limit,
+        itcm_errors,
         bss_start,
         bss_end,
         veneers,
@@ -571,6 +610,18 @@ pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
             "{}: SHF_ALLOC section(s) outside declared flash caves (wrong --model?): {:?}",
             r.model, r.unplaced_sections
         ));
+    }
+    if !r.exec_in_hle.is_empty() {
+        return Err(format!(
+            "{}: executable section(s) overlap simulator HLE stub range 0xA0070000..0xA00B8000: {:?}",
+            r.model, r.exec_in_hle
+        ));
+    }
+    if !r.itcm_errors.is_empty() {
+        return Err(format!("{}: ITCM placement violation(s): {:?}", r.model, r.itcm_errors));
+    }
+    if r.itcm_used >= r.itcm_limit {
+        return Err(format!("{}: ITCM has zero headroom ({}/{})", r.model, r.itcm_used, r.itcm_limit));
     }
     if r.bss_start < 0xA1C0_0000 {
         return Err(format!(
@@ -627,7 +678,7 @@ pub type CaveTopSymbols = (&'static str, Vec<(String, u32, u32)>);
 pub fn cave_top_symbols(elf_bytes: &[u8], spec: &ModelSpec, top_n: usize) -> Result<Vec<CaveTopSymbols>, String> {
     let elf = Elf::parse(elf_bytes)?;
     let mut out = Vec::with_capacity(spec.regions.len());
-    for &(name, lo, hi) in &spec.regions {
+    for &(name, lo, hi) in spec.regions {
         let mut syms: Vec<(String, u32, u32)> = elf
             .symbols
             .iter()
@@ -707,6 +758,13 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
         "  .bss    : ends {:#010x} ({} KiB below D2AP arena {DP2M_APP_LOAD_VA:#010x})",
         rep.bss_end,
         DP2M_APP_LOAD_VA.saturating_sub(rep.bss_end) / 1024
+    );
+    println!(
+        "  ITCM    : {}/{} B ({:.1}% used, {} B free, 0 data objects)",
+        rep.itcm_used,
+        rep.itcm_limit,
+        100.0 * (rep.itcm_used as f64) / (rep.itcm_limit.max(1) as f64),
+        rep.itcm_limit.saturating_sub(rep.itcm_used)
     );
     println!("  M5 SRAM : {m5_equs} .equ checked (0 DCHCR, all within verified SRAM windows)");
 

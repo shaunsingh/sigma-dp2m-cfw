@@ -14,7 +14,7 @@ use dp2m_emu::image::CameraModel;
 use crate::config::Config;
 use crate::elf::{self, Elf};
 use crate::pack::FilmPack;
-use model::{ModelSpec, RAM};
+use model::{ITCM, ModelSpec, RAM};
 
 pub use dp2m_emu::image::C78_LEN;
 const S3_IN_C78: usize = 0x0002_0000;
@@ -210,21 +210,37 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
 
     let s3 = &mut c78[S3_IN_C78..];
     let mut used = Vec::new();
+    let mut itcm_used = 0u32;
     for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0) {
-        let lo = sec.addr;
-        let hi = lo.checked_add(sec.size).ok_or_else(|| format!("{} address range overflows", sec.name))?;
+        let vma_lo = sec.addr;
+        let vma_hi = vma_lo.checked_add(sec.size).ok_or_else(|| format!("{} VMA range overflows", sec.name))?;
         if sec.kind == elf::SHT_NOBITS {
-            if lo < RAM.0 || hi > RAM.1 || hi > DP2M_APP_LOAD_VA {
-                return Err(format!("{} {lo:#x}..{hi:#x} outside payload .bss budget (max {DP2M_APP_LOAD_VA:#x})", sec.name));
+            if vma_lo < RAM.0 || vma_hi > RAM.1 || vma_hi > DP2M_APP_LOAD_VA {
+                return Err(format!("{} {vma_lo:#x}..{vma_hi:#x} outside payload .bss budget (max {DP2M_APP_LOAD_VA:#x})", sec.name));
             }
             continue;
         }
-        let region = spec.regions.iter().find(|r| lo >= r.1 && hi <= r.2).ok_or_else(|| format!("{} {lo:#x}..{hi:#x} outside payload regions", sec.name))?;
-        if sec.flags & elf::SHF_EXECINSTR != 0 && lo < 0xA00B_8000 && hi > 0xA007_0000 {
-            return Err(format!("executable section {} {lo:#x}..{hi:#x} overlaps simulator HLE stub range 0xA0070000..0xA00B8000", sec.name));
+        let lma_lo = sec.lma;
+        let lma_hi = lma_lo.checked_add(sec.size).ok_or_else(|| format!("{} LMA range overflows", sec.name))?;
+        let region = spec
+            .regions
+            .iter()
+            .find(|r| lma_lo >= r.1 && lma_hi <= r.2)
+            .ok_or_else(|| format!("{} LMA {lma_lo:#x}..{lma_hi:#x} outside payload regions", sec.name))?;
+        if vma_lo != lma_lo {
+            if vma_lo < ITCM.0 || vma_hi > ITCM.1 {
+                return Err(format!("overlay section {} VMA {vma_lo:#x}..{vma_hi:#x} outside ITCM {:#x}..{:#x}", sec.name, ITCM.0, ITCM.1));
+            }
+            if sec.flags & elf::SHF_EXECINSTR == 0 {
+                return Err(format!("non-executable section {} placed in ITCM", sec.name));
+            }
+            itcm_used += sec.size;
+        }
+        if sec.flags & elf::SHF_EXECINSTR != 0 && vma_lo < 0xA00B_8000 && vma_hi > 0xA007_0000 {
+            return Err(format!("executable section {} VMA {vma_lo:#x}..{vma_hi:#x} overlaps simulator HLE stub range 0xA0070000..0xA00B8000", sec.name));
         }
         used.push((region.0, sec.name.clone(), sec.size));
-        write(s3, lo, sec.data);
+        write(s3, lma_lo, sec.data);
     }
 
     let ret0 = elf.symbol("dp2m_ret0").ok_or("payload lacks dp2m_ret0")?.value;
@@ -315,7 +331,10 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let syms: String = elf
         .symbols
         .iter()
-        .filter(|s| !s.name.is_empty() && s.value >= VA_BASE)
+        .filter(|s| {
+            let alloc = elf.sections.get(s.shndx as usize).is_some_and(|sec| (sec.flags & elf::SHF_ALLOC) != 0);
+            !s.name.is_empty() && (s.value >= VA_BASE || (alloc && (ITCM.0..ITCM.1).contains(&(s.value & !1))))
+        })
         .map(|s| {
             let kind = if (s.info & 0x0f) == elf::STT_OBJECT { 'D' } else { 'T' };
             format!("{:08x} {:6} {} {kind}\n", s.value, s.size, s.name)
@@ -323,9 +342,12 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         .collect();
     fs::write(work.join("m6m.syms"), syms).map_err(|e| e.to_string())?;
 
-    for (region, lo, hi) in &spec.regions {
+    for (region, lo, hi) in spec.regions {
         let n: u32 = used.iter().filter(|u| u.0 == *region).map(|u| u.2).sum();
         print!("  [M6M {region}] {n}/{} B", hi - lo);
+    }
+    if itcm_used > 0 {
+        print!("  [M6M ITCM] {itcm_used}/{} B", ITCM.1 - ITCM.0);
     }
     println!("\n  [M6M {} payload] {} hooks, {}", model.name(), hooks.len(), g.stats);
 
@@ -362,6 +384,17 @@ fn verify_m6m_invariants(c78: &[u8], stock: &[u8], spec: &ModelSpec) -> Result<(
         let expect = [0xE8BD_8070u32, 0x600D_0000u32];
         if read_u32s::<2>(st, looks2_hi) != expect || read_u32s::<2>(s3, looks2_hi) != expect {
             return Err(format!("CRITICAL: LOOKS2 boundary literal pool @ {looks2_hi:#010x} modified"));
+        }
+    }
+    if let Some(&(_, hif_lo, hif_hi)) = spec.regions.iter().find(|r| r.0 == "HIF") {
+        // live Im_HIF_Set_Addr final literal immediately before HIF, "E:im" stock start, live Im_Raw_Init prologue at hif_hi
+        let raw_init = [0xE92D_4010u32, 0xEB00_0302u32];
+        if !same(hif_lo - 4, hif_lo)
+            || be32(st, hif_lo) != 0x453A_696D
+            || read_u32s::<2>(st, hif_hi) != raw_init
+            || read_u32s::<2>(s3, hif_hi) != raw_init
+        {
+            return Err(format!("CRITICAL: HIF boundary guard mismatch @ {hif_lo:#010x}..{hif_hi:#010x}"));
         }
     }
     if c78[..S3_IN_C78] != stock[..S3_IN_C78] {

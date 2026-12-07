@@ -360,6 +360,7 @@ impl Camera {
 
         let mut cpu = Cpu::new();
         cpu.sdram_mut()[..S3_LEN].copy_from_slice(s3);
+        crate::stock::boot_itcm(&mut cpu, s3, s, CALL_SP);
         let bss_start = (model.bss() - SDRAM_BASE) as usize;
         let bss_end = (model.bss_end() - SDRAM_BASE) as usize;
         cpu.sdram_mut()[bss_start..bss_end].fill(0);

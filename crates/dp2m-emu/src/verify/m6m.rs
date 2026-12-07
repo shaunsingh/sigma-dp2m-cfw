@@ -150,6 +150,24 @@ fn check_invariants(b: &Build, r: &mut Report) {
         (0xE3A0_000C, 0xE380_0C06),
         "boot MPU Region 2 enables I-cache (c2=0xC) and Priv/User execute AP (c5.i R2=6)",
     );
+    let m_boot = Machine::new(&b.img, 0);
+    let itcm_vma = b.sym("__itcm_vma") as usize;
+    let itcm_end = b.sym("__itcm_end") as usize;
+    let itcm_lma = (b.sym("__itcm_lma") - crate::arm9::SDRAM_BASE) as usize;
+    let vec_off = (s.vector_source - crate::arm9::SDRAM_BASE) as usize;
+    let itcm_len = itcm_end - itcm_vma;
+    r.check(
+        m_boot.cpu.mpu_r1_iap == Some(6)
+            && m_boot.cpu.mpu_r1_dap == Some(6)
+            && itcm_vma == 0x400
+            && itcm_len > 0
+            && m_boot.cpu.itcm()[..0x338] == b.stock.s3()[vec_off..vec_off + 0x338]
+            && m_boot.cpu.itcm()[itcm_vma..itcm_end] == b.img.s3()[itcm_lma..itcm_lma + itcm_len],
+        format!(
+            "dp2m_itcm_boot: MPU R1 IAP={:?} DAP={:?} (Priv+User RO/Exec), stock vectors 0..0x338 intact, copied {itcm_len} B -> {itcm_vma:#x}",
+            m_boot.cpu.mpu_r1_iap, m_boot.cpu.mpu_r1_dap,
+        ),
+    );
 }
 
 fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {

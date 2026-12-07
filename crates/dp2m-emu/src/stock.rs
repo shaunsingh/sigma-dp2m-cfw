@@ -336,6 +336,8 @@ pub struct StockMap {
     pub qs_tile_watch: u32,
     pub labels_boot_site: u32,
     pub disp_init_old: u32,
+    pub vector_source: u32,
+    pub mpu_init_call: u32,
     pub itcm_swi12_src: u32,
     pub set_auto_iso_min: u32,
     pub set_auto_iso_max: u32,
@@ -1005,6 +1007,8 @@ pub static DP1M: StockMap = StockMap {
     qs_tile_watch: 0xA004_3F76,
     labels_boot_site: 0xA016_8BD6,
     disp_init_old: 0xA016_8F24,
+    vector_source: 0xA07F_C36C,
+    mpu_init_call: 0xA016_5A04,
     itcm_swi12_src: 0xA07F_C620,
     set_auto_iso_min: 0xA016_F792,
     set_auto_iso_max: 0xA016_F73A,
@@ -1496,6 +1500,8 @@ pub static DP2M: StockMap = StockMap {
     qs_tile_watch: 0xA004_3D62,
     labels_boot_site: 0xA016_89BE,
     disp_init_old: 0xA016_8D0C,
+    vector_source: 0xA07F_BC1C,
+    mpu_init_call: 0xA016_57EC,
     itcm_swi12_src: 0xA07F_BED0,
     set_auto_iso_min: 0xA016_F572,
     set_auto_iso_max: 0xA016_F51A,
@@ -1987,6 +1993,8 @@ pub static DP3M: StockMap = StockMap {
     qs_tile_watch: 0xA004_4272,
     labels_boot_site: 0xA016_8F22,
     disp_init_old: 0xA016_9270,
+    vector_source: 0xA07F_C74C,
+    mpu_init_call: 0xA016_5D0C,
     itcm_swi12_src: 0xA07F_CA00,
     set_auto_iso_min: 0xA016_FADE,
     set_auto_iso_max: 0xA016_FA86,
@@ -2223,3 +2231,20 @@ pub static DP3M: StockMap = StockMap {
     mode_scr_open_slice: (0xA005_289A, 0xA005_28BE),
     names: DP3M_NAMES,
 };
+
+/// Seed ITCM (`0x0000_0000..0x0000_0338`) with stock vectors matching `__scatterload`, and if
+/// `s.mpu_init_call` is patched to a Thumb `BL` (`dp2m_itcm_boot`), execute it before MPU enable.
+pub fn boot_itcm(cpu: &mut crate::arm9::Cpu, s3: &[u8], s: &StockMap, sp: u32) {
+    let vec_off = (s.vector_source - crate::arm9::SDRAM_BASE) as usize;
+    if vec_off + 0x338 <= s3.len() {
+        cpu.write_bytes(0, &s3[vec_off..vec_off + 0x338]);
+    }
+    let hw1 = cpu.r16_be(s.mpu_init_call);
+    let hw2 = cpu.r16_be(s.mpu_init_call + 2);
+    if (hw1 & 0xF800) == 0xF000 && (hw2 & 0xF800) == 0xF800 {
+        let off = ((((hw1 as u32 & 0x7FF) << 12) | ((hw2 as u32 & 0x7FF) << 1)) as i32) << 9 >> 9;
+        let target = s.mpu_init_call.wrapping_add(4).wrapping_add(off as u32);
+        cpu.call(target | 1, &[], &[], sp, 2_000_000)
+            .expect("dp2m_itcm_boot failed");
+    }
+}

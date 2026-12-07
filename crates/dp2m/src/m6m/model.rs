@@ -5,6 +5,8 @@ use std::fmt::Write;
 use dp2m_emu::image::CameraModel;
 
 pub const RAM: (u32, u32) = (0xA1C0_0000, 0xA1E0_0000);
+/// Free zero-wait-state ITCM above stock vectors/SWI handlers (`0x0000_0000..0x0000_0337`)
+pub const ITCM: (u32, u32) = (0x0000_0400, 0x0000_4000);
 
 #[derive(Clone, Copy)]
 pub struct StockMenus {
@@ -53,7 +55,7 @@ pub struct FocusSpec {
 
 pub struct ModelSpec {
     pub model: CameraModel,
-    pub regions: [(&'static str, u32, u32); 12],
+    pub regions: &'static [(&'static str, u32, u32)],
     pub fpga: (u32, u32),
     pub vector_source: (u32, u32),
     pub shared_literal: (u32, u32),
@@ -92,6 +94,7 @@ impl ModelSpec {
         for (name, lo, hi) in self.regions.iter().copied().chain([("RAM", RAM.0, RAM.1)]) {
             writeln!(s, "  {name} : ORIGIN = {lo:#X}, LENGTH = {:#X}", hi - lo).unwrap();
         }
+        writeln!(s, "  ITCM (rx) : ORIGIN = {:#X}, LENGTH = {:#X}", ITCM.0, ITCM.1 - ITCM.0).unwrap();
         s.push_str("}\n");
         s
     }
@@ -457,6 +460,10 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_DARK_BUSY_OLD", 0xA003_8FE8),
     ("M_FW_UPD_CABLE_SITE", 0xA005_FF62),
     ("M_FW_UPD_CABLE_OLD", 0xA016_E05C),
+    ("M_MPU_INIT_CALL", 0xA016_5A04),
+    ("M_MPU_INIT_OLD", 0xA017_2320),
+    ("M_MPU_R1_IAP_SITE", 0xA017_23BC),
+    ("M_MPU_R1_DAP_SITE", 0xA017_23E0),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -650,15 +657,17 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_shutter_close", 0xA001_AC7B),
     ("stock_cap_busy_set", 0xA003_8FE9),
     ("stock_get_cable_flags", 0xA016_E05D),
+    ("stock_mpu_init", 0xA017_2320),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
     model: CameraModel::Dp1m,
-    regions: [
+    regions: &[
         ("CODE", 0xA005_9F64, 0xA005_DB38),
         ("DATA", 0xA026_5CD0, 0xA026_8ED0),
         ("LOOKS", 0xA009_486C, 0xA009_6AA0),
         ("LOOKS2", 0xA008_5D4C, 0xA008_7114),
+        ("HIF", 0xA008_8190, 0xA008_ADA4),
         ("MENU", 0xA07E_D11C, 0xA07E_E35C),
         ("APPLET", 0xA002_AA68, 0xA002_B814),
         ("LVCODE", 0xA014_0EC8, 0xA014_17C8),
@@ -1044,6 +1053,10 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_DARK_BUSY_OLD", 0xA003_8DB4),
     ("M_FW_UPD_CABLE_SITE", 0xA005_FD4E),
     ("M_FW_UPD_CABLE_OLD", 0xA016_DE3C),
+    ("M_MPU_INIT_CALL", 0xA016_57EC),
+    ("M_MPU_INIT_OLD", 0xA017_20F0),
+    ("M_MPU_R1_IAP_SITE", 0xA017_218C),
+    ("M_MPU_R1_DAP_SITE", 0xA017_21B0),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1237,15 +1250,17 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_shutter_close", 0xA001_AC3B),
     ("stock_cap_busy_set", 0xA003_8DB5),
     ("stock_get_cable_flags", 0xA016_DE3D),
+    ("stock_mpu_init", 0xA017_20F0),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
     model: CameraModel::Dp2m,
-    regions: [
+    regions: &[
         ("CODE", 0xA005_9D50, 0xA005_D924),
         ("DATA", 0xA026_5670, 0xA026_8870),
         ("LOOKS", 0xA009_4658, 0xA009_688C),
         ("LOOKS2", 0xA008_5B38, 0xA008_6F00),
+        ("HIF", 0xA008_7F7C, 0xA008_AB90),
         ("MENU", 0xA07E_C9CC, 0xA07E_DC0C),
         ("APPLET", 0xA002_A834, 0xA002_B5E0),
         ("LVCODE", 0xA014_0CB0, 0xA014_15B0),
@@ -1631,6 +1646,10 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_DARK_BUSY_OLD", 0xA003_92CC),
     ("M_FW_UPD_CABLE_SITE", 0xA006_026A),
     ("M_FW_UPD_CABLE_OLD", 0xA016_E3A8),
+    ("M_MPU_INIT_CALL", 0xA016_5D0C),
+    ("M_MPU_INIT_OLD", 0xA017_26B0),
+    ("M_MPU_R1_IAP_SITE", 0xA017_274C),
+    ("M_MPU_R1_DAP_SITE", 0xA017_2770),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1822,15 +1841,17 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_shutter_close", 0xA001_AD83),
     ("stock_cap_busy_set", 0xA003_92CD),
     ("stock_get_cable_flags", 0xA016_E3A9),
+    ("stock_mpu_init", 0xA017_26B0),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
     model: CameraModel::Dp3m,
-    regions: [
+    regions: &[
         ("CODE", 0xA005_A274, 0xA005_DE48),
         ("DATA", 0xA026_60B0, 0xA026_92B0),
         ("LOOKS", 0xA009_4B74, 0xA009_6DA8),
         ("LOOKS2", 0xA008_6054, 0xA008_741C),
+        ("HIF", 0xA008_8498, 0xA008_B0AC),
         ("MENU", 0xA07E_D4FC, 0xA07E_E73C),
         ("APPLET", 0xA002_AD4C, 0xA002_BAF8),
         ("LVCODE", 0xA014_11D0, 0xA014_1AD0),
@@ -1923,9 +1944,9 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // all 12 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all 13 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
-            assert_eq!(sorted.len(), 12);
+            assert_eq!(sorted.len(), 13);
             assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
             assert!(spec.focus.k_fast > spec.focus.k_med && spec.focus.k_med > spec.focus.k_fine && spec.focus.k_fine > 0);
             sorted.sort_by_key(|r| r.1);
@@ -1993,6 +2014,12 @@ mod tests {
                 let cable_sym = find_val(s.stock_syms, "stock_get_cable_flags").expect("stock_get_cable_flags");
                 assert_eq!(busy_sym, dark_old | 1, "{m:?}: stock_cap_busy_set must be Thumb entry of M_DARK_BUSY_OLD");
                 assert_eq!(cable_sym, upd_cable_old | 1, "{m:?}: stock_get_cable_flags must be Thumb entry of M_FW_UPD_CABLE_OLD");
+                let mpu_old = find_val(s.macros, "M_MPU_INIT_OLD").expect("M_MPU_INIT_OLD");
+                let mpu_sym = find_val(s.stock_syms, "stock_mpu_init").expect("stock_mpu_init");
+                assert_eq!(mpu_sym, mpu_old, "{m:?}: stock_mpu_init must match even ARM entry M_MPU_INIT_OLD");
+                assert_eq!(mpu_sym & 3, 0, "{m:?}: stock_mpu_init must be 4B-aligned ARM entry");
+                let hif = s.regions.iter().find(|r| r.0 == "HIF").expect("HIF region");
+                assert_eq!(hif.2 - hif.1, 11_284, "{m:?}: HIF dead cave size mismatch");
                 assert!(upd_cable_site > dark_site, "{m:?}: unexpected updater cable-check site");
                 assert!(roll_site < site && dark_site > site, "{m:?}: unexpected RollingShutter/DarkTask site order");
                 site

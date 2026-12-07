@@ -284,8 +284,8 @@ void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
 }
 HOOK_CALL(M_LV_MONO_SITE, lv_mono_hook, M_LV_MONO_OLD);
 
-// per-frame ARM 3x3 q10 film CMCM x signed 12-bit live q7 CCMatrix (zero stack spills, ARMv5TE smlabb)
-__attribute__((noinline, target("arm")))
+// per-frame ARM 3x3 q10 film CMCM x signed 12-bit live q7 CCMatrix (zero-wait-state ITCM, ARMv5TE smlabb)
+__attribute__((noinline, target("arm"), section(".itcm.lv_cmcm_mul_arm")))
 static void lv_cmcm_mul_arm(const int16_t * restrict cm, const uint16_t * restrict rw, uint16_t * restrict out) {
     for (uint32_t j = 0; j < 3u; j++, rw++, out++) {
         int16_t c0 = (int16_t)((int32_t)((uint32_t)rw[0] << 20) >> 20);
@@ -424,7 +424,11 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
                 cmcm_src = cmcm_cache.bcm;
             }
             if (is_stock_blend) lv_cmcm_rmul(cc, cmcm_src, m);
-            else lv_cmcm_mul_arm(cmcm_src, cc, m);
+            else {
+                void (*fn)(const int16_t * restrict, const uint16_t * restrict, uint16_t * restrict) = lv_cmcm_mul_arm;
+                __asm__("" : "+r"(fn));
+                fn(cmcm_src, cc, m);
+            }
         }
         if (cache_ok) memcpy(cmcm_cache.raw_cc, cc, sizeof cmcm_cache.raw_cc);
     }

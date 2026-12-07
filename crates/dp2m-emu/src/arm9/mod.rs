@@ -1,5 +1,6 @@
 //! big-endian ARM946E-S (ARMv5TE + Thumb-1) interpreter for Milbeaut M6M
 
+pub const ITCM_SIZE: usize = 0x4000; // 16 KiB zero-wait-state ITCM: 0x00000000..0x00004000
 pub const SDRAM_BASE: u32 = 0xA000_0000;
 pub const SDRAM_SIZE: usize = 0x0800_0000; // 128 MB: 0xA0000000..0xA8000000
 pub const RET_SENTINEL: u32 = 0xA27F_0000;
@@ -42,10 +43,14 @@ pub struct Cpu {
     pub q: bool,
     pub thumb: bool,
     cpsr_low: u32,
+    itcm: Box<[u8; ITCM_SIZE]>,
     sdram: Box<[u8; SDRAM_SIZE]>,
     pub total_steps: u64,
     pub wfi_count: u64,
     pub wb_drain_count: u64,
+    pub mpu_r1_iap: Option<u32>,
+    pub mpu_r1_dap: Option<u32>,
+    itcm_ro: bool,
     pub last_error: Option<String>,
     pub watch_hits: Vec<(u32, u32, u32)>,
     watch_range: Option<(u32, u32)>,
@@ -57,6 +62,7 @@ pub struct Cpu {
     page_hooks: [u64; PAGE_BITMAP_WORDS],
     hook_bits: Vec<u64>,
     has_high_hooks: bool,
+    has_itcm_hooks: bool,
     hooks: Vec<(u32, Hook)>,
     stubs: Vec<RangeStub>,
 }
@@ -78,10 +84,14 @@ impl Cpu {
             q: false,
             thumb: false,
             cpsr_low: 0x13,
+            itcm: vec![0u8; ITCM_SIZE].into_boxed_slice().try_into().unwrap(),
             sdram: vec![0u8; SDRAM_SIZE].into_boxed_slice().try_into().unwrap(),
             total_steps: 0,
             wfi_count: 0,
             wb_drain_count: 0,
+            mpu_r1_iap: None,
+            mpu_r1_dap: None,
+            itcm_ro: false,
             last_error: None,
             watch_hits: Vec::new(),
             watch_range: None,
@@ -93,6 +103,7 @@ impl Cpu {
             page_hooks: [0; PAGE_BITMAP_WORDS],
             hook_bits: vec![0; (CODE_BITMAP_SPAN / 2) / 64],
             has_high_hooks: false,
+            has_itcm_hooks: false,
             hooks: Vec::new(),
             stubs: Vec::new(),
         }
@@ -136,8 +147,33 @@ impl Cpu {
         &mut self.sdram[..]
     }
 
+    #[inline(always)]
+    pub fn itcm(&self) -> &[u8] {
+        &self.itcm[..]
+    }
+
+    #[inline(always)]
+    pub fn itcm_mut(&mut self) -> &mut [u8] {
+        &mut self.itcm[..]
+    }
+
     pub fn fill_bytes(&mut self, dst: u32, val: u8, len: usize) {
-        if dst < SDRAM_BASE || len == 0 {
+        if len == 0 {
+            return;
+        }
+        if (dst as usize) < ITCM_SIZE {
+            if !self.itcm_ro {
+                let d = dst as usize;
+                if let Some(end) = d.checked_add(len)
+                    && end <= ITCM_SIZE
+                {
+                    self.check_watch(dst, len.min(u32::MAX as usize) as u32);
+                    self.itcm[d..end].fill(val);
+                }
+            }
+            return;
+        }
+        if dst < SDRAM_BASE {
             return;
         }
         let d = (dst - SDRAM_BASE) as usize;
@@ -150,18 +186,44 @@ impl Cpu {
     }
 
     pub fn copy_within_bytes(&mut self, dst: u32, src: u32, len: usize) {
-        if dst < SDRAM_BASE || src < SDRAM_BASE || len == 0 {
+        if len == 0 {
             return;
         }
-        let d = (dst - SDRAM_BASE) as usize;
-        let s = (src - SDRAM_BASE) as usize;
-        if let (Some(d_end), Some(s_end)) = (d.checked_add(len), s.checked_add(len))
-            && d_end <= self.sdram.len()
-            && s_end <= self.sdram.len()
-        {
-            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-            self.sdram.copy_within(s..s_end, d);
+        if dst >= SDRAM_BASE && src >= SDRAM_BASE {
+            let d = (dst - SDRAM_BASE) as usize;
+            let s = (src - SDRAM_BASE) as usize;
+            if let (Some(d_end), Some(s_end)) = (d.checked_add(len), s.checked_add(len))
+                && d_end <= self.sdram.len()
+                && s_end <= self.sdram.len()
+            {
+                self.check_watch(dst, len.min(u32::MAX as usize) as u32);
+                self.sdram.copy_within(s..s_end, d);
+            }
+            return;
         }
+        let dst_itcm = (dst as usize).checked_add(len).is_some_and(|e| e <= ITCM_SIZE);
+        let src_itcm = (src as usize).checked_add(len).is_some_and(|e| e <= ITCM_SIZE);
+        let dst_sdram = dst >= SDRAM_BASE && ((dst - SDRAM_BASE) as usize).checked_add(len).is_some_and(|e| e <= self.sdram.len());
+        let src_sdram = src >= SDRAM_BASE && ((src - SDRAM_BASE) as usize).checked_add(len).is_some_and(|e| e <= self.sdram.len());
+        if dst_itcm && src_itcm && !self.itcm_ro {
+            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
+            self.itcm.copy_within(src as usize..src as usize + len, dst as usize);
+        } else if dst_itcm && src_sdram && !self.itcm_ro {
+            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
+            let s = (src - SDRAM_BASE) as usize;
+            self.itcm[dst as usize..dst as usize + len].copy_from_slice(&self.sdram[s..s + len]);
+        } else if dst_sdram && src_itcm {
+            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
+            let d = (dst - SDRAM_BASE) as usize;
+            self.sdram[d..d + len].copy_from_slice(&self.itcm[src as usize..src as usize + len]);
+        }
+    }
+
+    /// True when data reads below `ITCM_SIZE` should see `self.itcm` rather than `self.mmio`:
+    /// before MPU locks Region 1 RO (boot/tests), or while executing inside ITCM (literal pools).
+    #[inline(always)]
+    fn itcm_data_read(&self) -> bool {
+        !self.itcm_ro || self.r[15].wrapping_sub(1) < ITCM_SIZE as u32
     }
 
     #[inline(always)]
@@ -169,6 +231,8 @@ impl Cpu {
         let off = va.wrapping_sub(SDRAM_BASE) as usize;
         if off < SDRAM_SIZE {
             self.sdram[off]
+        } else if (va as usize) < ITCM_SIZE && self.itcm_data_read() {
+            self.itcm[va as usize]
         } else {
             self.mmio_r8(va)
         }
@@ -179,6 +243,8 @@ impl Cpu {
         let off = (va.wrapping_sub(SDRAM_BASE) & !1) as usize;
         if off < SDRAM_SIZE {
             u16::from_be_bytes(self.sdram.as_chunks::<2>().0[off >> 1])
+        } else if ((va & !1) as usize) < ITCM_SIZE && self.itcm_data_read() {
+            u16::from_be_bytes(self.itcm.as_chunks::<2>().0[(va as usize) >> 1])
         } else {
             u16::from_be_bytes(self.mmio_read(va & !1))
         }
@@ -190,6 +256,11 @@ impl Cpu {
         if let Some(bytes) = self.sdram.get(off..).and_then(<[_]>::first_chunk::<2>) {
             return u16::from_be_bytes(*bytes);
         }
+        if self.itcm_data_read()
+            && let Some(bytes) = self.itcm.get(va as usize..).and_then(<[_]>::first_chunk::<2>)
+        {
+            return u16::from_be_bytes(*bytes);
+        }
         u16::from_be_bytes([self.r8(va), self.r8(va.wrapping_add(1))])
     }
 
@@ -198,6 +269,8 @@ impl Cpu {
         let off = (va.wrapping_sub(SDRAM_BASE) & !3) as usize;
         if off < SDRAM_SIZE {
             u32::from_be_bytes(self.sdram.as_chunks::<4>().0[off >> 2])
+        } else if ((va & !3) as usize) < ITCM_SIZE && self.itcm_data_read() {
+            u32::from_be_bytes(self.itcm.as_chunks::<4>().0[(va as usize) >> 2])
         } else {
             u32::from_be_bytes(self.mmio_read(va & !3))
         }
@@ -212,6 +285,11 @@ impl Cpu {
     pub fn r32_be(&self, va: u32) -> u32 {
         let off = va.wrapping_sub(SDRAM_BASE) as usize;
         if let Some(bytes) = self.sdram.get(off..).and_then(<[_]>::first_chunk::<4>) {
+            return u32::from_be_bytes(*bytes);
+        }
+        if self.itcm_data_read()
+            && let Some(bytes) = self.itcm.get(va as usize..).and_then(<[_]>::first_chunk::<4>)
+        {
             return u32::from_be_bytes(*bytes);
         }
         u32::from_be_bytes([
@@ -289,6 +367,8 @@ impl Cpu {
         let off = va.wrapping_sub(SDRAM_BASE) as usize;
         if off < SDRAM_SIZE {
             self.sdram[off] = val;
+        } else if (va as usize) < ITCM_SIZE && !self.itcm_ro {
+            self.itcm[va as usize] = val;
         } else {
             self.mmio_w8(va, val);
         }
@@ -303,6 +383,8 @@ impl Cpu {
         let off = (va.wrapping_sub(SDRAM_BASE) & !1) as usize;
         if off < SDRAM_SIZE {
             self.sdram.as_chunks_mut::<2>().0[off >> 1] = val.to_be_bytes();
+        } else if (va as usize) < ITCM_SIZE && !self.itcm_ro {
+            self.itcm.as_chunks_mut::<2>().0[(va as usize) >> 1] = val.to_be_bytes();
         } else {
             self.mmio_write(va, val.to_be_bytes());
         }
@@ -317,6 +399,8 @@ impl Cpu {
         let off = (va.wrapping_sub(SDRAM_BASE) & !3) as usize;
         if off < SDRAM_SIZE {
             self.sdram.as_chunks_mut::<4>().0[off >> 2] = val.to_be_bytes();
+        } else if (va as usize) < ITCM_SIZE && !self.itcm_ro {
+            self.itcm.as_chunks_mut::<4>().0[(va as usize) >> 2] = val.to_be_bytes();
         } else {
             self.mmio_write(va, val.to_be_bytes());
         }
@@ -353,6 +437,8 @@ impl Cpu {
         let off = va.wrapping_sub(SDRAM_BASE) as usize;
         if off.saturating_add(dst.len()) <= SDRAM_SIZE {
             dst.copy_from_slice(&self.sdram[off..off + dst.len()]);
+        } else if (va as usize).saturating_add(dst.len()) <= ITCM_SIZE {
+            dst.copy_from_slice(&self.itcm[va as usize..va as usize + dst.len()]);
         } else {
             for (i, b) in dst.iter_mut().enumerate() {
                 *b = self.r8(va.wrapping_add(i as u32));
@@ -367,6 +453,8 @@ impl Cpu {
         let off = va.wrapping_sub(SDRAM_BASE) as usize;
         if off.saturating_add(src.len()) <= SDRAM_SIZE {
             self.sdram[off..off + src.len()].copy_from_slice(src);
+        } else if (va as usize).saturating_add(src.len()) <= ITCM_SIZE {
+            self.itcm[va as usize..va as usize + src.len()].copy_from_slice(src);
         } else {
             for (i, &b) in src.iter().enumerate() {
                 self.w8(va.wrapping_add(i as u32), b);
@@ -422,6 +510,8 @@ impl Cpu {
             self.page_hooks[pg >> 6] |= 1u64 << (pg & 63);
         } else if off < SDRAM_SIZE {
             self.has_high_hooks = true;
+        } else if (va as usize) < ITCM_SIZE {
+            self.has_itcm_hooks = true;
         }
     }
 
@@ -507,6 +597,55 @@ impl Cpu {
             }
             let off = pc.wrapping_sub(SDRAM_BASE) as usize;
             if off >= SDRAM_SIZE {
+                if pc != 0 && (pc as usize) < ITCM_SIZE {
+                    if self.has_itcm_hooks {
+                        if self.fire_hook(pc) {
+                            step += 1;
+                            continue;
+                        }
+                        let res = if self.thumb {
+                            let op = u16::from_be_bytes(self.itcm.as_chunks::<2>().0[(pc as usize) >> 1]) as u32;
+                            self.step_thumb_op::<WATCH>(pc, op).map(|_| ())
+                        } else {
+                            let insn = u32::from_be_bytes(self.itcm.as_chunks::<4>().0[(pc as usize) >> 2]);
+                            self.step_arm_op::<WATCH>(pc, insn)
+                        };
+                        if res.is_err() {
+                            self.total_steps = self.total_steps.wrapping_add(step);
+                            return Err(self.last_error.clone().unwrap_or_default());
+                        }
+                        step += 1;
+                        continue;
+                    }
+                    if self.thumb {
+                        loop {
+                            let op = u16::from_be_bytes(self.itcm.as_chunks::<2>().0[(pc as usize) >> 1]) as u32;
+                            let Ok(still_thumb) = self.step_thumb_op::<WATCH>(pc, op) else {
+                                self.total_steps = self.total_steps.wrapping_add(step);
+                                return Err(self.last_error.clone().unwrap_or_default());
+                            };
+                            step += 1;
+                            pc = self.r[15];
+                            if !still_thumb || pc == 0 || pc == until || (pc as usize) >= ITCM_SIZE || step >= max_steps {
+                                break;
+                            }
+                        }
+                    } else {
+                        loop {
+                            let insn = u32::from_be_bytes(self.itcm.as_chunks::<4>().0[(pc as usize) >> 2]);
+                            if self.step_arm_op::<WATCH>(pc, insn).is_err() {
+                                self.total_steps = self.total_steps.wrapping_add(step);
+                                return Err(self.last_error.clone().unwrap_or_default());
+                            }
+                            step += 1;
+                            pc = self.r[15];
+                            if self.thumb || pc == 0 || pc == until || (pc as usize) >= ITCM_SIZE || step >= max_steps {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 self.total_steps = self.total_steps.wrapping_add(step);
                 return Err(self.wild_pc(pc));
             }
@@ -986,6 +1125,16 @@ impl Cpu {
                     self.wfi_count += 1;
                 } else if (insn & 0x0FFF_0FFF) == 0x0E07_0F9A {
                     self.wb_drain_count += 1;
+                } else if (insn & 0x0FFF_0FFF) == 0x0E05_0F70 {
+                    // MCR p15, 0, Rd, c5, c0, 3 (Extended Instruction AP): Region 1 is bits [7:4]
+                    let rd = ((insn >> 12) & 0xF) as usize;
+                    self.mpu_r1_iap = Some((self.r[rd] >> 4) & 0xF);
+                } else if (insn & 0x0FFF_0FFF) == 0x0E05_0F50 {
+                    // MCR p15, 0, Rd, c5, c0, 2 (Extended Data AP): Region 1 is bits [7:4]
+                    let rd = ((insn >> 12) & 0xF) as usize;
+                    let ap = (self.r[rd] >> 4) & 0xF;
+                    self.mpu_r1_dap = Some(ap);
+                    self.itcm_ro = matches!(ap, 5 | 6);
                 }
             }
             _ => unreachable!(),
@@ -1867,6 +2016,31 @@ mod tests {
 
         let (res, _) = cpu.call(thm_fn | 1, &[12, 50], &[], 0xA200_0000, 100).unwrap();
         assert_eq!(res, 48);
+    }
+
+    #[test]
+    fn itcm_memory_trampoline_execution_and_mpu_cp15() {
+        let mut cpu = Cpu::new();
+        // Place ARM kernel in ITCM @ 0x00000400: add r0, r0, r1; bx lr
+        let itcm_fn = 0x0000_0400u32;
+        cpu.w32(SDRAM_BASE + 0x2000, 0xE080_0001); // add r0, r0, r1
+        cpu.w32(SDRAM_BASE + 0x2004, 0xE12F_FF1E); // bx lr
+        cpu.copy_within_bytes(itcm_fn, SDRAM_BASE + 0x2000, 8);
+        assert_eq!(cpu.r32(itcm_fn), 0xE080_0001);
+
+        // 8-byte SDRAM ARM tail-trampoline @ 0xA0050000: ldr pc, [pc, #-4]; .word 0x00000400
+        let tramp = 0xA005_0000u32;
+        cpu.w32(tramp, 0xE51F_F004);
+        cpu.w32(tramp + 4, itcm_fn);
+        let (sum, _) = cpu.call(tramp, &[19, 23], &[], 0xA200_0000, 32).unwrap();
+        assert_eq!(sum, 42);
+
+        // Verify CP15 Extended AP Region 1 capture (IAp=6, DAp=6)
+        cpu.r[0] = 0x0000_0060;
+        cpu.step_arm_op::<false>(SDRAM_BASE, 0xEE05_0F70).unwrap();
+        cpu.step_arm_op::<false>(SDRAM_BASE, 0xEE05_0F50).unwrap();
+        assert_eq!(cpu.mpu_r1_iap, Some(6));
+        assert_eq!(cpu.mpu_r1_dap, Some(6));
     }
 
     #[test]

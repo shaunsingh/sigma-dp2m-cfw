@@ -909,7 +909,7 @@ uint32_t lens_shutter_screen_open(void);").unwrap();
         pool_off += s.len() + 1;
     }
     writeln!(c, ";").unwrap();
-    writeln!(c, "const uint16_t dp2m_string_off[] __attribute__((section(\".focus.menu.str\"))) = {{").unwrap();
+    writeln!(c, "const uint16_t dp2m_string_off[] __attribute__((section(\".hif_rodata.stroff\"))) = {{").unwrap();
     for chunk in str_offs.chunks(16) {
         c.push_str("    ");
         for &o in chunk {
@@ -970,11 +970,11 @@ uint32_t lens_shutter_screen_open(void);").unwrap();
     const STD_KNOT_XS: [usize; 18] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 320, 384, 512, 640, 768, 896, 1023];
     let stock_lv_g = super::read(s3, sm.lv_gamma, 1024);
     let std_knots: [u8; 18] = STD_KNOT_XS.map(|x| stock_lv_g[x]);
-    c.push_str("\nconst uint8_t dp2m_lv_std_knots[18] __attribute__((section(\".lv_mcas.stdk\"))) = { ");
+    c.push_str("\nconst uint8_t dp2m_lv_std_knots[18] __attribute__((section(\".hif_rodata.stdk\"))) = { ");
     write_csv(&mut c, &std_knots);
     writeln!(c, " }};").unwrap();
 
-    writeln!(c, "\nconst int8_t dp2m_lv_mcas[{}][72] __attribute__((section(\".lv_mcas\"))) = {{", mcas.len()).unwrap();
+    writeln!(c, "\nconst int8_t dp2m_lv_mcas[{}][72] __attribute__((section(\".hif_rodata.mcas\"))) = {{", mcas.len()).unwrap();
     for (i, q) in mcas.iter().enumerate() {
         c.push_str("    { ");
         write_csv(&mut c, q);

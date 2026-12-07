@@ -25,6 +25,18 @@ SECTIONS {
     *(.cqs_text .cqs_text.*)
   } > MCAS
 
+  .itcm : ALIGN(4) {
+    PROVIDE(__itcm_vma = .);
+    *(.itcm .itcm.*)
+    . = ALIGN(4);
+    PROVIDE(__itcm_end = .);
+  } > ITCM AT> MCAS
+  PROVIDE(__itcm_lma = LOADADDR(.itcm));
+
+  .hif : {
+    *(.hif_rodata .hif_rodata.*)
+  } > HIF
+
   .focus : {
     */focus.o(.text .text.*)
     */focus.o(.rodata .rodata.* .data .data.*)

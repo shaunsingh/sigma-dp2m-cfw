@@ -36,6 +36,32 @@ m6m_idle_wfi:
     .thumb
     hook HOOK_ARM_CALL, M_IDLE_WFI_SITE, m6m_idle_wfi, M_IDLE_WFI_OLD
 
+// Cold-boot ITCM loader: runs once in privileged mode right after __scatterload
+// before stock_mpu_init enables caches & MPU. Copies .itcm (LMA in flash) -> 0x00000400,
+// then tail-calls stock_mpu_init (with Region 1 AP patched 5 -> 6: Priv+User RO/Exec,
+// preserving NULL-write Data Abort), invalidates I/D caches, enables MPU, and returns via bx lr.
+    .section .code_text.dp2m_itcm_boot, "ax", %progbits
+    .thumb
+    .thumb_func
+    .globl dp2m_itcm_boot
+    .type dp2m_itcm_boot, %function
+dp2m_itcm_boot:
+    ldr  r0, =__itcm_vma
+    ldr  r1, =__itcm_lma
+    ldr  r2, =__itcm_end
+1:  cmp  r0, r2
+    bhs  2f
+    ldmia r1!, {r3}
+    stmia r0!, {r3}
+    b    1b
+2:  ldr  r3, =stock_mpu_init
+    bx   r3
+    .ltorg
+    .size dp2m_itcm_boot, . - dp2m_itcm_boot
+    hook HOOK_CALL, M_MPU_INIT_CALL, dp2m_itcm_boot, M_MPU_INIT_OLD
+    hook HOOK_WORD, M_MPU_R1_IAP_SITE, 0xE3800060, 0xE3800050
+    hook HOOK_WORD, M_MPU_R1_DAP_SITE, 0xE3800060, 0xE3800050
+
 // stub for retired factory screen vtable slots
 fn dp2m_ret0
     movs r0, #0

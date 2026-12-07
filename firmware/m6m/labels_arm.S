@@ -8,21 +8,26 @@
 .equ LINE_BUF_ADDR, M_LINE_BUF
 .equ LB_W,          640
 
-.macro arm_fn name, sec=
-    .ifb \sec
-        .section .text.\name, "ax", %progbits
-    .else
-        .section \sec, "ax", %progbits
-    .endif
+.macro itcm_fn name
+    .section .text.\name, "ax", %progbits
     .balign 4
     .globl \name
     .type \name, %function
 \name:
+    ldr     pc, [pc, #-4]
+    .word   \name\()_itcm
+    .size   \name, . - \name
+
+    .section .itcm.\name, "ax", %progbits
+    .balign 4
+    .globl \name\()_itcm
+    .type \name\()_itcm, %function
+\name\()_itcm:
 .endm
 
 // void labels_scan_box_arm(uint32_t rows, uint32_t *cols, uint32_t out[4])
 // zeroes cols (640 B) with 32 B bursts, OR-projects rows of LINE_BUF into cols, and writes {x0, y0, x1, y1}
-arm_fn labels_scan_box_arm
+itcm_fn labels_scan_box_arm
     stmfd   sp!, {r4-r11, lr}
     cmp     r0, #0
     beq     .Lsb_empty
@@ -141,12 +146,12 @@ arm_fn labels_scan_box_arm
     str     r3, [r2, #12]
     ldmfd   sp!, {r4-r11, pc}
     .ltorg
-    .size labels_scan_box_arm, . - labels_scan_box_arm
+    .size labels_scan_box_arm_itcm, . - labels_scan_box_arm_itcm
 
 // void labels_outline_r2_row_arm(uint8_t *tr, uint32_t len, const uint8_t *m0, const uint8_t *m1,
 //                                const uint8_t *m2, const uint8_t *m3, const uint8_t *m4)
 // 32-bit word SWAR r=2 outline merge (m0..m4 are 4-byte aligned with values in {0, 2, 3})
-arm_fn labels_outline_r2_row_arm
+itcm_fn labels_outline_r2_row_arm
     cmp     r1, #0
     bxeq    lr
     stmfd   sp!, {r4-r11, lr}
@@ -227,4 +232,4 @@ arm_fn labels_outline_r2_row_arm
     bne     .Lor_tail
 .Lor_done:
     ldmfd   sp!, {r4-r11, pc}
-    .size labels_outline_r2_row_arm, . - labels_outline_r2_row_arm
+    .size labels_outline_r2_row_arm_itcm, . - labels_outline_r2_row_arm_itcm

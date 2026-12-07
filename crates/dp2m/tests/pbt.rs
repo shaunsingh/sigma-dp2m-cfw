@@ -36,6 +36,8 @@ enum FsmAction {
     SetBwPaper(u8),          // 0..=10
     SetGrain(u8),            // 0..=4
     SetHalation(u8),         // 0..=4
+    SetLensDist(bool),       // NV_EXIF_META bit 2 (0=Off, 1=On)
+    SetShutterType(bool),    // NV_EXIF_META bit 3 (0=Mechanical, 1=Electronic Rolling)
     SetAfLimit(bool),        // toggle AF limit flag + bounds
     StepExpoMode(u8),        // step MODE strip through P/A/S/M/C1..C3/F1..F2
     QsAutoHideAndRestore(u8), // open QS -> step 0..3 banks (QS1..QS4) -> D-pad -> DialRight -> 1.9s idle restore -> Ok
@@ -51,6 +53,7 @@ struct RefState {
     bw_paper: u8,
     grain: u8,
     halation: u8,
+    exif_meta: u8,
     af_limit: u8,
 }
 
@@ -63,6 +66,7 @@ impl Default for RefState {
             bw_paper: 0,
             grain: 0,
             halation: 0,
+            exif_meta: 0,
             af_limit: 0,
         }
     }
@@ -76,6 +80,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
     let nv_halation = nv + 0x0A;
     let nv_bw_paper = nv + 0x0B;
     let nv_cm_effect = nv + 0x10;
+    let nv_exif_meta = nv + 0x12;
     let nv_af_limit = nv + 0x85; // 0xA093_9709 on DP2M
 
     let va = |name: &str| -> Result<u32, String> {
@@ -87,6 +92,8 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
     let sym_lv_gamma = va("lv_gamma_hook")? | 1;
     let sym_lv_cmcm = va("lv_cmcm_hook")? | 1;
     let sym_qs_idle = va("qs_idle_poll")? | 1;
+    let sym_set_dist = va("nv_set_lens_dist")? | 1;
+    let sym_set_shut = va("nv_set_shutter_type")? | 1;
 
     let mut model = RefState::default();
 
@@ -123,6 +130,16 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 cam.cpu_mut().w8(nv_halation, h);
                 model.halation = h;
             }
+            FsmAction::SetLensDist(on) => {
+                let b = u32::from(on);
+                let _ = cam.cpu_mut().call(sym_set_dist, &[b], &[], CALL_SP, MAX_STEPS)?;
+                model.exif_meta = (model.exif_meta & !0x04) | ((b as u8) << 2);
+            }
+            FsmAction::SetShutterType(elec) => {
+                let b = u32::from(elec);
+                let _ = cam.cpu_mut().call(sym_set_shut, &[b], &[], CALL_SP, MAX_STEPS)?;
+                model.exif_meta = (model.exif_meta & !0x08) | ((b as u8) << 3);
+            }
 
             FsmAction::SetAfLimit(en) => {
                 let b = u8::from(en);
@@ -148,6 +165,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 model.bw_paper = cam.cpu().r8(nv_bw_paper);
                 model.grain = cam.cpu().r8(nv_grain);
                 model.halation = cam.cpu().r8(nv_halation);
+                model.exif_meta = cam.cpu().r8(nv_exif_meta);
                 model.af_limit = cam.cpu().r8(nv_af_limit);
             }
             FsmAction::QsAutoHideAndRestore(bank_hops) => {
@@ -179,6 +197,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 model.bw_paper = cam.cpu().r8(nv_bw_paper);
                 model.grain = cam.cpu().r8(nv_grain);
                 model.halation = cam.cpu().r8(nv_halation);
+                model.exif_meta = cam.cpu().r8(nv_exif_meta);
                 model.af_limit = cam.cpu().r8(nv_af_limit);
             }
             FsmAction::CaptureAndPlayback => {
@@ -191,6 +210,14 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                     .ok_or_else(|| format!("step {step_idx}: missing capture record"))?;
                 if cap.width == 0 || cap.height == 0 {
                     return Err(format!("step {step_idx}: zero capture dims"));
+                }
+                let exp_bit6 = if (model.exif_meta & 0x04) != 0 { 0x40 } else { 0x00 };
+                let got_c30 = cam.cpu().r8(0xA2B0_0100 + 0x30);
+                if (got_c30 & 0xC0) != exp_bit6 {
+                    return Err(format!(
+                        "step {step_idx}: IPC cmd[0x30] top bits mismatch: exif_meta={:#04x}, got cmd[0x30]={got_c30:#04x}",
+                        model.exif_meta
+                    ));
                 }
                 cam.press(Key::Play);
                 if cam.in_playback() || cam.screen_id() != 0x15 {
@@ -215,6 +242,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                     bw_paper: cam.cpu().r8(nv_bw_paper),
                     grain: cam.cpu().r8(nv_grain),
                     halation: cam.cpu().r8(nv_halation),
+                    exif_meta: cam.cpu().r8(nv_exif_meta),
                     af_limit: cam.cpu().r8(nv_af_limit),
                 };
                 if actual != model {
@@ -243,7 +271,12 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
         for hops in 0u8..4 {
             sweep.push(FsmAction::QsAutoHideAndRestore(hops));
         }
+        sweep.push(FsmAction::SetLensDist(true));
+        sweep.push(FsmAction::SetShutterType(true));
         sweep.push(FsmAction::FlushAndColdReboot(0xFF));
+        sweep.push(FsmAction::CaptureAndPlayback);
+        sweep.push(FsmAction::SetLensDist(false));
+        sweep.push(FsmAction::SetShutterType(false));
         sweep.push(FsmAction::CaptureAndPlayback);
         if let Err(e) = run_fsm_sequence(img, &sweep) {
             panic!("51-color-mode sweep failed: {e}");
@@ -258,7 +291,7 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
         let mut had_reboot = false;
         let mut had_capture = false;
         for _ in 0..len {
-            let pick = rng.range_incl(0, 10);
+            let pick = rng.range_incl(0, 12);
             let act = match pick {
                 0 => FsmAction::SetColorMode(rng.range_incl(0, 50) as u8),
                 1 => FsmAction::SetColorEffect(rng.range_incl(0, 10) as u8),
@@ -266,10 +299,12 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
                 3 => FsmAction::SetBwPaper(rng.range_incl(0, 10) as u8),
                 4 => FsmAction::SetGrain(rng.range_incl(0, 4) as u8),
                 5 => FsmAction::SetHalation(rng.range_incl(0, 4) as u8),
-                6 => FsmAction::SetAfLimit(rng.bool()),
-                7 => FsmAction::StepExpoMode(rng.range_incl(1, 5) as u8),
-                8 => FsmAction::QsAutoHideAndRestore(rng.range_incl(0, 3) as u8),
-                9 => {
+                6 => FsmAction::SetLensDist(rng.bool()),
+                7 => FsmAction::SetShutterType(rng.bool()),
+                8 => FsmAction::SetAfLimit(rng.bool()),
+                9 => FsmAction::StepExpoMode(rng.range_incl(1, 5) as u8),
+                10 => FsmAction::QsAutoHideAndRestore(rng.range_incl(0, 3) as u8),
+                11 => {
                     had_capture = true;
                     FsmAction::CaptureAndPlayback
                 }
@@ -315,6 +350,10 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     let sym_get_vig = va("nv_get_vignette") | 1;
     let sym_get_exif = va("nv_get_exif_meta") | 1;
     let sym_get_nr = va("nv_get_long_exp_nr") | 1;
+    let sym_get_dist = va("nv_get_lens_dist") | 1;
+    let sym_get_shut = va("nv_get_shutter_type") | 1;
+    let sym_shutter_hook = va("shutter_mode_hook") | 1;
+    let flash_va = cam.model().stock().flash_state;
 
     // 1. Exhaustively fuzz all 256 byte values (0x00..=0xFF) across every custom NVRAM slot (+0x04..=+0x13)
     for b in 0x00u8..=0xFFu8 {
@@ -326,16 +365,41 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         let (vig, _) = cam.cpu_mut().call(sym_get_vig, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_vignette");
         let (exif, _) = cam.cpu_mut().call(sym_get_exif, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_exif_meta");
         let (nr, _) = cam.cpu_mut().call(sym_get_nr, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_long_exp_nr");
+        let (dist, _) = cam.cpu_mut().call(sym_get_dist, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_lens_dist");
+        let (shut, _) = cam.cpu_mut().call(sym_get_shut, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_shutter_type");
         assert!(diff <= 3, "byte {b:#04x}: nv_get_diffusion returned bogus {diff}");
         assert!(qd <= 4, "byte {b:#04x}: nv_get_quartz_date returned bogus {qd}");
         assert!(vig <= 6, "byte {b:#04x}: nv_get_vignette returned bogus {vig}");
-        assert!(exif <= 1 && nr <= 1, "byte {b:#04x}: exif/nr returned bogus ({exif},{nr})");
+        assert!(
+            exif <= 1 && nr <= 1 && dist <= 1 && shut <= 1,
+            "byte {b:#04x}: exif/nr/dist/shut returned bogus ({exif},{nr},{dist},{shut})"
+        );
         if b > 0xD3 || ((b >> 2) & 7) > 4 || ((b >> 5) & 7) > 6 {
             assert_eq!((diff, qd, vig), (0, 0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize all 3 fields to 0");
         }
-        if b > 3 {
-            assert_eq!((exif, nr), (0, 0), "corrupt NV_EXIF_META {b:#04x} must sanitize both bits to 0");
+        if b > 0x0F {
+            assert_eq!(
+                (exif, nr, dist, shut),
+                (0, 0, 0, 0),
+                "corrupt NV_EXIF_META {b:#04x} must sanitize all 4 bits to 0"
+            );
+        } else {
+            assert_eq!(
+                (exif, nr, dist, shut),
+                (u32::from(b & 1), u32::from((b >> 1) & 1), u32::from((b >> 2) & 1), u32::from((b >> 3) & 1)),
+                "valid NV_EXIF_META {b:#04x} bit unpack mismatch"
+            );
         }
+        // Exhaustively verify shutter_mode_hook with flash off (1) and flash ready (3)
+        cam.cpu_mut().w8(nv + 0x411, 0);
+        cam.cpu_mut().w8(flash_va, 1);
+        let (sm_off, _) = cam.cpu_mut().call(sym_shutter_hook, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_mode_hook flash off");
+        let exp_sm = if b <= 0x0F && (b & 0x08) != 0 { 3 } else { 0 };
+        assert_eq!(sm_off, exp_sm, "byte {b:#04x}: shutter_mode_hook flash-off mismatch");
+        cam.cpu_mut().w8(flash_va, 3);
+        let (sm_on, _) = cam.cpu_mut().call(sym_shutter_hook, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_mode_hook flash on");
+        assert_eq!(sm_on, 0, "byte {b:#04x}: shutter_mode_hook flash-ready must fall back to stock 0");
+        cam.cpu_mut().w8(flash_va, 1);
         cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS).expect("lv_cmcm_hook");
         cam.cpu_mut().call(sym_lv_gamma, &[0, 0], &[], CALL_SP, MAX_STEPS).expect("lv_gamma_hook");
         cam.cpu_mut().call(sym_qs_idle, &[], &[], CALL_SP, MAX_STEPS).expect("qs_idle_poll");
@@ -414,6 +478,15 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
         *slot = v as u16;
     }
 
+    // Verify Lens Distortion (0x33E) & Shutter Type (0x33F) QS copy IDs are valid Custom QS entries
+    for id in [0x33Eu32, 0x33Fu32] {
+        let (ok, _) = base
+            .cpu_mut()
+            .call(sym_qs_slot_valid, &[id], &[], CALL_SP, MAX_STEPS)
+            .expect("qs_slot_valid new QS entry");
+        assert_ne!(ok, 0, "Custom QS entry {id:#x} must be accepted by qs_slot_valid");
+    }
+
     let mut rng = Rng::from_env(0x0504_CAFE);
     for trial in 0..16usize {
         let mut nor = base_nor;
@@ -433,13 +506,16 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
             nor[nor_qs_magic..nor_qs_magic + 4].copy_from_slice(b"QS04");
         }
 
-        // mix valid custom overrides (swapped valid slot IDs) with random corrupt bytes in cs.qs[0..8]
+        // mix valid custom overrides (including Lens Distortion 0x33E & Shutter Type 0x33F) with random corrupt bytes in cs.qs[0..8]
         let mut preserved_valid = [None::<u16>; 8];
         for (i, slot) in preserved_valid.iter_mut().enumerate() {
             let off = nor_qs_slots + i * 2;
             if !bad_magic && rng.range_incl(0, 2) == 0 {
-                // keep a distinct valid slot ID from defs[(i + 1) % 8] to confirm per-slot preservation
-                let valid_id = defs[(i + 1) % 8];
+                let valid_id = match i {
+                    0 => 0x033Eu16, // Lens Distortion QS copy
+                    1 => 0x033Fu16, // Shutter Type QS copy
+                    _ => defs[(i + 1) % 8],
+                };
                 nor[off..off + 2].copy_from_slice(&valid_id.to_be_bytes());
                 *slot = Some(valid_id);
             } else {

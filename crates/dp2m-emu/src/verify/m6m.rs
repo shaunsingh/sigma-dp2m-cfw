@@ -13,6 +13,9 @@ use crate::stock;
 use super::{Build, FilmEntry, Report, menu_tables, read_rows_img, read_rows_mach};
 
 const FILM_MODE0: u32 = 9;
+const MENU_LENS_DIST: u32 = 0x13E;
+const MENU_SHUTTER_TYPE: u32 = 0x13F;
+const MENU_LENS_SHUTTER: u32 = 0x140;
 const LV_CMCM: u32 = 1;
 const LV_MONO_Q7: u32 = 2;
 const LV_KNOTS: u32 = 4;
@@ -1683,6 +1686,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let focus_scr = b.syms.get("focus_screen").map(|s| s.va() | 1);
     let overlay_scr = b.syms.get("overlay_screen").map(|s| s.va() | 1);
     let display_scr = b.syms.get("display_screen").map(|s| s.va() | 1);
+    let lens_shutter_scr = b.syms.get("lens_shutter_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
@@ -1693,12 +1697,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             overlay_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 12 {
             display_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 16 {
+            lens_shutter_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
@@ -1939,18 +1945,22 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let setup_p2_ids: Vec<u32> = setup_p2_rows.iter().map(|r| r.id()).collect();
     let dp_tbl = m.menu_table(stock::MENU_DISPLAY_POWER)?;
     let dp_rows = read_rows_mach(&m, dp_tbl, 16);
+    let ls_tbl = m.menu_table(MENU_LENS_SHUTTER)?;
+    let ls_rows = read_rows_mach(&m, ls_tbl, 16);
+    let ls_ids: Vec<u32> = ls_rows.iter().map(|r| r.id()).collect();
     r.check(
-        setup_p2_ids.len() == 6
+        setup_p2_ids.len() == 5
             && setup_p2_rows[1].sid() == 392
             && setup_p2_ids[2] == stock::MENU_EXIF_META
-            && setup_p2_ids[3] == stock::MENU_VIGNETTE
-            && setup_p2_ids[4] == stock::MENU_LONG_EXP_NR
-            && setup_p2_ids[5] == 0x117
-            && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1)
+            && setup_p2_ids[3] == 0x118
+            && setup_p2_rows[3].extra() == (b.sym("lens_shutter_screen_open") | 1)
+            && setup_p2_ids[4] == 0x117
+            && setup_p2_rows[4].extra() == (b.sym("display_screen_open") | 1)
+            && ls_ids == vec![stock::MENU_VIGNETTE, MENU_LENS_DIST, MENU_SHUTTER_TYPE, stock::MENU_LONG_EXP_NR]
             && dp_rows.len() == 3
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Lens Vignette, Long Exp NR, Display & Power (0x13D: 3 rows)]",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Lens & Shutter (0x140: 4 rows), Display & Power (0x13D: 3 rows)]",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
@@ -1987,7 +1997,9 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 11;
+        let mut ok = items.len() == 13
+            && items.iter().any(|row| row.value() == (MENU_LENS_DIST | qs))
+            && items.iter().any(|row| row.value() == (MENU_SHUTTER_TYPE | qs));
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
@@ -2204,8 +2216,8 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             (oob << 2) as u8
         } else if matches!(name.as_str(), "diffusion" | "vignette") {
             0xE0u8 // vig==7 (> 0xD3) -> entire NV_EXTRA_FX reads as 0
-        } else if matches!(name.as_str(), "exif_meta" | "long_exp_nr") {
-            0x04u8 // > 3 -> entire NV_EXIF_META reads as 0
+        } else if matches!(name.as_str(), "exif_meta" | "long_exp_nr" | "lens_dist" | "shutter_type") {
+            0x10u8 // > 0x0F -> entire NV_EXIF_META reads as 0
         } else if matches!(
             name.as_str(),
             "peakcol" | "focus_ring" | "peak_mf_only" | "mf_dof" | "center_mark"
@@ -2251,21 +2263,41 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         }
         r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion[1:0] + quartz_date[4:2] + vignette[7:5] 4x5x7 cross-product");
     }
-    if addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr") {
+    if addrs.contains_key("exif_meta")
+        && addrs.contains_key("long_exp_nr")
+        && addrs.contains_key("lens_dist")
+        && addrs.contains_key("shutter_type")
+    {
         let mut cross_bad = Vec::new();
+        let shut_stock_va = s.nv_block + 0x411;
+        m.w8(shut_stock_va, 0x02);
         for em in 0..=1u32 {
             for nr in 0..=1u32 {
-                m.call(b.sym("nv_set_exif_meta"), &[em])?;
-                m.call(b.sym("nv_set_long_exp_nr"), &[nr])?;
-                let gem = m.call(b.sym("nv_get_exif_meta"), &[])?;
-                let gnr = m.call(b.sym("nv_get_long_exp_nr"), &[])?;
-                let df = m.u8(s.nv_block + 0x40B);
-                if (gem, gnr, df) != (em, nr, if nr != 0 { 3 } else { 0 }) {
-                    cross_bad.push((em, nr, gem, gnr, df));
+                for ld in 0..=1u32 {
+                    for st in 0..=1u32 {
+                        m.call(b.sym("nv_set_exif_meta"), &[em])?;
+                        m.call(b.sym("nv_set_long_exp_nr"), &[nr])?;
+                        m.call(b.sym("nv_set_lens_dist"), &[ld])?;
+                        m.call(b.sym("nv_set_shutter_type"), &[st])?;
+                        let gem = m.call(b.sym("nv_get_exif_meta"), &[])?;
+                        let gnr = m.call(b.sym("nv_get_long_exp_nr"), &[])?;
+                        let gld = m.call(b.sym("nv_get_lens_dist"), &[])?;
+                        let gst = m.call(b.sym("nv_get_shutter_type"), &[])?;
+                        let df = m.u8(s.nv_block + 0x40B);
+                        let raw411 = m.u8(shut_stock_va);
+                        if (gem, gnr, gld, gst, df, raw411) != (em, nr, ld, st, if nr != 0 { 3 } else { 0 }, 0x02) {
+                            cross_bad.push((em, nr, ld, st, gem, gnr, gld, gst, df, raw411));
+                        }
+                    }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_EXIF_META packed exif_meta[0] + long_exp_nr[1] & factory DF-NR (+0x40B) 2x2 cross-product");
+        m.w8(shut_stock_va, 0);
+        r.eq(
+            cross_bad,
+            vec![],
+            "NV_EXIF_META packed exif_meta[0] + long_exp_nr[1] + lens_dist[2] + shutter_type[3] 2x2x2x2 cross-product (NV+0x40B sync, NV+0x411 untouched)",
+        );
     }
     if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark") {
         let mut cross_bad = Vec::new();
@@ -2342,7 +2374,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = 2 * usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") && addrs.contains_key("vignette"))
-        + usize::from(addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr"))
+        + 3 * usize::from(addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr") && addrs.contains_key("lens_dist") && addrs.contains_key("shutter_type"))
         + 4 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark"))
         + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("lcd_wake"))
         + 3 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") && addrs.contains_key("usb_mode"));
@@ -2362,6 +2394,8 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             let unpacked = match name.as_str() {
                 "exif_meta" => raw & 1,
                 "long_exp_nr" => (raw >> 1) & 1,
+                "lens_dist" => (raw >> 2) & 1,
+                "shutter_type" => (raw >> 3) & 1,
                 "diffusion" => raw & 3,
                 "quartz_date" => (raw >> 2) & 7,
                 "vignette" => (raw >> 5) & 7,
@@ -2857,6 +2891,64 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         }
         m.w8(qd_addr, 0);
         r.eq(bad_qd, vec![], "ipc_pack encodes 19-bit quartz date into cmd[0x2E..=0x30] from shutter meta and RTC fallback");
+    }
+
+    // Lens Distortion IPC bit: cmd[0x30] bit 6 (0x40) set iff NV_EXIF_META bit 2 == 1, cleared when 0, without disturbing vignette/quartz/other bits
+    if let (Some(&nv_em), Some(&nv_efx)) = (addrs.get("lens_dist"), addrs.get("vignette")) {
+        let mut bad_dist = Vec::new();
+        m.w16(meta - 0x22, 2026);
+        m.w8(meta - 0x20, 4);
+        m.w8(meta - 0x1F, 20);
+        m.wr(meta + 0x1D, &[2u8, f0.cm as u8]);
+        m.w8(addrs["grain"], 3);
+        m.w8(addrs["halation"], 2);
+        m.w8(addrs["fill"], 1);
+        for dist in [0u8, 1u8] {
+            for nr in [0u8, 1u8] {
+                for shut in [0u8, 1u8] {
+                    m.w8(nv_em, (nr << 1) | (dist << 2) | (shut << 3));
+                    for vig in 0..=6u8 {
+                        for qd in [0u8, 2u8, 4u8] {
+                            m.w8(nv_efx, (vig << 5) | (qd << 2) | 2u8);
+                            for pre in [0x00u8, 0xFFu8] {
+                                m.w32(STACK.1 + 0x04, 1);
+                                m.w32(STACK.1 + 0x14, meta);
+                                m.wr(cmd, &[pre; 0x32]);
+                                m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+                                let c30 = m.u8(cmd + 0x30);
+                                let ipc_w = (m.u8(cmd + 0x2E) as u32) | ((m.u8(cmd + 0x2F) as u32) << 8) | ((c30 as u32) << 16);
+                                let exp_qd = if qd == 0 { 0 } else { (qd as u32) | (26 << 3) | (4 << 10) | (20 << 14) };
+                                let exp_w = exp_qd | ((vig as u32) << 19) | ((dist as u32) << 22);
+                                let exp_c30_bit6 = if dist == 1 { 0x40 } else { 0x00 };
+                                let got_cs = m.u32(STACK.1 + 0x04);
+                                let exp_cs = 1u32 | (2u32 << 4) | (1u32 << 6); // adobe=1, gl=3-1=2, hl=2-1=1
+                                if ipc_w != exp_w || (c30 & 0x40) != exp_c30_bit6 || (c30 & 0x80) != 0 || got_cs != exp_cs {
+                                    bad_dist.push((dist, vig, qd, pre, ipc_w, exp_w, got_cs));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Corrupt NV_EXIF_META (> 0x0F) must fail closed with cmd[0x30] bit 6 == 0
+        for bad_em in [0x14u8, 0xFFu8] {
+            m.w8(nv_em, bad_em);
+            m.w8(nv_efx, 5u8 << 5);
+            m.w32(STACK.1 + 0x04, 0);
+            m.w32(STACK.1 + 0x14, meta);
+            m.wr(cmd, &[0xFFu8; 0x32]);
+            m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+            if (m.u8(cmd + 0x30) & 0xC0) != 0 || ((m.u8(cmd + 0x30) >> 3) & 7) != 5 {
+                bad_dist.push((bad_em, 5, 0, 0xFF, m.u8(cmd + 0x30) as u32, 5 << 3, 0));
+            }
+        }
+        m.w8(nv_em, 0);
+        m.w8(nv_efx, 0);
+        m.w8(addrs["grain"], 0);
+        m.w8(addrs["halation"], 0);
+        m.w8(addrs["fill"], 0);
+        r.eq(bad_dist, vec![], "ipc_pack sets/clears cmd[0x30] bit 6 for Lens Distortion without disturbing vignette, quartz date, or other IPC fields");
     }
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {
@@ -3395,20 +3487,26 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     m.w8(addrs["fill"], 2);
     m.call(set_em, &[1])?;
     let (mode_off, st_off) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[11; 8])?;
-    m.call(set_em, &[0])?;
+    // Extended EXIF Off must still bypass when bits 1..3 (Long Exp NR, Lens Distortion, Shutter Type) are also set
+    m.w8(addrs["exif_meta"], 0x0F);
+    let (mode_off_all, st_off_all) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[13; 8])?;
+    m.w8(addrs["exif_meta"], 0x0E); // EXIF On (bit 0 = 0), bits 1..3 all set
     let (mode_on, st_on) = run_save1(&mut m, neg_f.cm, 4704, 3136, 0x2400, 0, 0, &[12; 8])?;
+    m.w8(addrs["exif_meta"], 0);
     let (d_on, _) = parse_tail(raw4, &st_on)?;
     r.check(
         em_def == 0
             && mode_off == 0
             && st_off.tail_bytes.is_empty()
+            && mode_off_all == 0
+            && st_off_all.tail_bytes.is_empty()
             && st_off.fill_num == 0
             && st_off.srgb_cnt == 32
             && st_off.uc_cnt == 44
             && mode_on == 1
             && d_on.starts_with(neg_name)
             && st_on.fill_num == 10,
-        "EXIF: Extended EXIF defaults On (0), Off (1) bypasses patching, On (0) re-enables",
+        "EXIF: Extended EXIF defaults On (0), Off (1) bypasses patching even with NV_EXIF_META bits 1..3 set, On (0) re-enables",
     );
 
     Ok(())
@@ -7758,6 +7856,295 @@ fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+    let s = b.img.stock();
+    let (site, old_getter, flash_fn, rolling_fn, mech_fn, cap_state) = match b.img.model {
+        CameraModel::Dp1m => (0xA003_BE52u32, 0xA016_85E4u32, 0xA001_CA44u32, 0xA003_B43Eu32, 0xA003_ABE8u32, 0xA07B_1B30u32),
+        CameraModel::Dp2m => (0xA003_BC3Au32, 0xA016_83CCu32, 0xA001_C87Cu32, 0xA003_B20Au32, 0xA003_A9B4u32, 0xA07B_13E0u32),
+        CameraModel::Dp3m => (0xA003_C14Cu32, 0xA016_88C0u32, 0xA001_CD28u32, 0xA003_B728u32, 0xA003_AED6u32, 0xA07B_1F10u32),
+    };
+
+    // 1. Single-site CaptureExec NV+0x411 hook binding
+    let hook_va = b.sym("shutter_mode_hook");
+    r.eq(
+        (b.stock.bl_target(site), b.img.bl_target(site)),
+        (Some(old_getter), Some(hook_va)),
+        format!("CaptureExec shutter BL @ {site:#x}: stock {old_getter:#x} -> shutter_mode_hook"),
+    );
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+
+    // 2. Verify stock_flash_active() ROM helper semantics (0 iff flash_state == 1 detached; 1 for 0/2/3)
+    let mut flash_res = Vec::new();
+    for raw in [0u8, 1, 2, 3] {
+        m.w8(s.flash_state, raw);
+        flash_res.push(m.call(flash_fn | 1, &[])?);
+    }
+    r.eq(
+        flash_res,
+        vec![1, 0, 1, 1],
+        "stock_flash_active() returns 0 iff flash_state == 1 (detached/off), 1 for uninit/charging/ready",
+    );
+
+    // 3. Exhaustive shutter_mode_hook behavior across shutter_type x flash_state x stock NV+0x411
+    let nv_em = addrs["shutter_type"];
+    let nv_411 = s.nv_block + 0x411;
+    let mut bad_shut = Vec::new();
+    for st in [0u32, 1] {
+        m.call(b.sym("nv_set_shutter_type"), &[st])?;
+        for fl in [0u8, 1, 2, 3] {
+            m.w8(s.flash_state, fl);
+            for stock_m in [0u8, 1, 2, 3] {
+                m.w8(nv_411, stock_m);
+                let got = m.call(hook_va, &[])?;
+                let exp = if st == 1 && fl == 1 { 3u32 } else { u32::from(stock_m) };
+                let after_411 = m.u8(nv_411);
+                if got != exp || after_411 != stock_m {
+                    bad_shut.push((st, fl, stock_m, got, exp, after_411));
+                }
+            }
+        }
+    }
+    // Corrupt NV_EXIF_META (> 0x0F) fails closed to untouched stock NV+0x411
+    m.w8(s.flash_state, 1);
+    m.w8(nv_411, 0);
+    for bad_em in [0x18u8, 0xFFu8] {
+        m.w8(nv_em, bad_em);
+        let got = m.call(hook_va, &[])?;
+        if got != 0 || m.u8(nv_411) != 0 {
+            bad_shut.push((u32::from(bad_em), 1, 0, got, 0, m.u8(nv_411)));
+        }
+    }
+    r.eq(
+        bad_shut,
+        vec![],
+        "shutter_mode_hook returns 3 iff Electronic && flash inactive, preserves stock NV+0x411 otherwise, fails closed on corrupt NVRAM",
+    );
+
+    // 4. Execute real stock CaptureExec branch slice (site -> RollingShutter vs MechShutter)
+    let path_hit = Rc::new(RefCell::new(Vec::<u8>::new()));
+    let hit_r = path_hit.clone();
+    m.stub_on(rolling_fn | 1, move |_| {
+        hit_r.borrow_mut().push(b'R');
+        Some(0)
+    });
+    let hit_m = path_hit.clone();
+    m.stub_on(mech_fn | 1, move |_| {
+        hit_m.borrow_mut().push(b'M');
+        Some(0)
+    });
+    let mut cap_cases = Vec::new();
+    for (st, fl, stock_m, exp_hit, exp_cs2) in [
+        (0u32, 1u8, 0u8, b'M', 2u8), // Mechanical + flash off -> MechShutter (CS[+2]=2)
+        (1u32, 1u8, 0u8, b'R', 1u8), // Electronic + flash off -> RollingShutter (CS[+2]=1)
+        (1u32, 3u8, 0u8, b'M', 2u8), // Electronic + flash ready -> fallback MechShutter (CS[+2]=2)
+        (1u32, 2u8, 0u8, b'M', 2u8), // Electronic + flash charging -> fallback MechShutter (CS[+2]=2)
+        (1u32, 0u8, 0u8, b'M', 2u8), // Electronic + flash uninit -> fail-safe MechShutter (CS[+2]=2)
+    ] {
+        path_hit.borrow_mut().clear();
+        m.w8(nv_em, 0);
+        m.call(b.sym("nv_set_shutter_type"), &[st])?;
+        m.w8(s.flash_state, fl);
+        m.w8(nv_411, stock_m);
+        m.w8(cap_state + 2, 2); // stock pre-sets CS[+2]=2 (fast) or 5 (slow) before BL
+        // Stop right after either BL RollingShutter (site + 0x2A) or BL MechShutter (site + 0x58)
+        let stop_va = if exp_hit == b'R' { site + 0x2A } else { site + 0x58 };
+        m.run_slice(site, stop_va, 1_000_000, STACK.1, &[(4, SCRATCH), (5, cap_state), (6, 5), (7, 2)])?;
+        let got_hit = path_hit.borrow().first().copied().unwrap_or(0);
+        let got_cs2 = m.u8(cap_state + 2);
+        if got_hit != exp_hit || got_cs2 != exp_cs2 {
+            cap_cases.push((st, fl, got_hit, exp_hit, got_cs2, exp_cs2));
+        }
+    }
+    r.eq(
+        cap_cases,
+        vec![],
+        "CaptureExec stock branch routes Electronic+flash-off -> RollingShutter (CS[+2]=1) and Mechanical/flash-active -> MechShutter",
+    );
+
+    // 5. Screen 0x25 (Lens & Shutter): verify menu labels, all 4 toggles, wrap, cancel, and persistence
+    let mut sm = Machine::new(&b.img, 0);
+    sm.load_nv_defaults();
+    let ls_ptr = sm.menu_table(MENU_LENS_SHUTTER)?;
+    let ls_rows = read_rows_mach(&sm, ls_ptr, 8);
+    let ls_titles: Vec<Option<String>> = ls_rows.iter().map(|row| sm.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let st_ptr = sm.menu_table(MENU_SHUTTER_TYPE)?;
+    let st_rows = read_rows_mach(&sm, st_ptr, 8);
+    let st_labels: Vec<Option<String>> = st_rows.iter().map(|row| sm.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let ld_ptr = sm.menu_table(MENU_LENS_DIST)?;
+    let ld_rows = read_rows_mach(&sm, ld_ptr, 8);
+    let ld_labels: Vec<Option<String>> = ld_rows.iter().map(|row| sm.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    r.eq(
+        (
+            ls_titles.iter().map(|o| o.as_deref()).collect::<Vec<_>>(),
+            st_labels.iter().map(|o| o.as_deref()).collect::<Vec<_>>(),
+            ld_labels.iter().map(|o| o.as_deref()).collect::<Vec<_>>(),
+        ),
+        (
+            vec![Some("Lens Vignette"), Some("Lens Distortion"), Some("Shutter Type"), Some("Long Exp NR")],
+            vec![Some("Mechanical"), Some("Electronic (Rolling)")],
+            vec![Some("Off"), Some("On")],
+        ),
+        "Screen 0x25 MENU_LENS_SHUTTER rows & Shutter Type / Lens Distortion labels match contract (no Silent)",
+    );
+
+    // Stub OSD draw / screen post routines and drive lens_shutter_screen directly
+    let posts = Rc::new(RefCell::new(Vec::<(u32, u32)>::new()));
+    let drawn_rows = Rc::new(RefCell::new(Vec::<(u32, u32, String, String, u32)>::new()));
+    let title_seen = Rc::new(RefCell::new(String::new()));
+    let commits = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let p = posts.clone();
+        sm.stub_on(b.sym("stock_screen_post"), move |cpu| {
+            p.borrow_mut().push((cpu.r[0], cpu.r[1]));
+            Some(0)
+        });
+    }
+    sm.stub_on(b.sym("stock_osd_clear_bg"), |_| Some(0));
+    {
+        let t = title_seen.clone();
+        sm.stub_on(b.sym("stock_draw_title_bar"), move |cpu| {
+            let mut va = cpu.r[0];
+            let mut s = String::new();
+            while s.len() < 64 {
+                let ch = cpu.r8(va);
+                if ch == 0 { break; }
+                s.push(ch as char);
+                va += 1;
+            }
+            *t.borrow_mut() = s;
+            Some(0)
+        });
+    }
+    sm.stub_on(b.sym("stock_qs_draw_bar_bg"), |_| Some(0));
+    {
+        let dr = drawn_rows.clone();
+        sm.stub_on(b.sym("stock_draw_menu_row"), move |cpu| {
+            let read_cstr = |mut va: u32| -> String {
+                if va == 0 { return String::new(); }
+                let mut out = String::new();
+                while out.len() < 64 {
+                    let ch = cpu.r8(va);
+                    if ch == 0 { break; }
+                    out.push(ch as char);
+                    va += 1;
+                }
+                out
+            };
+            let idx = cpu.r[0];
+            let sel = cpu.r[1];
+            let sp = cpu.r[13];
+            let lbl = read_cstr(cpu.r32(sp));
+            let val = read_cstr(cpu.r32(sp + 4));
+            let open = cpu.r32(sp + 16);
+            dr.borrow_mut().push((idx, sel, lbl, val, open));
+            Some(0)
+        });
+    }
+    sm.stub_on(b.sym("stock_draw_picker"), |_| Some(0));
+    {
+        let c = commits.clone();
+        sm.stub_on(b.sym("stock_osd_commit"), move |_| {
+            c.set(c.get() + 1);
+            Some(0)
+        });
+    }
+
+    let ls_open = b.sym("lens_shutter_screen_open");
+    let ls_scr = b.sym("lens_shutter_screen");
+    sm.call(ls_open, &[])?;
+    r.eq(posts.borrow().clone(), vec![(1, 0x25)], "lens_shutter_screen_open posts SCREEN_LENS_SHUTTER (0x25)");
+    posts.borrow_mut().clear();
+
+    // Open Screen 0x25 (msg=4, arg=0) -> renders title "Lens & Shutter" and 4 rows
+    sm.call(ls_scr, &[4, 0])?;
+    let init_rows: Vec<(u32, u32, String, String)> = drawn_rows
+        .borrow()
+        .iter()
+        .map(|(i, sel, l, v, _)| (*i, *sel, l.clone(), v.clone()))
+        .collect();
+    r.eq(
+        (title_seen.borrow().clone(), init_rows),
+        (
+            "Lens & Shutter".to_owned(),
+            vec![
+                (0, 1, "Lens Vignette".to_owned(), "Off".to_owned()),
+                (1, 0, "Lens Distortion".to_owned(), "Off".to_owned()),
+                (2, 0, "Shutter Type".to_owned(), "Mechanical".to_owned()),
+                (3, 0, "Long Exp NR".to_owned(), "Auto".to_owned()),
+            ],
+        ),
+        "Screen 0x25 open draws title 'Lens & Shutter' and all 4 default rows",
+    );
+
+    // Refresh (msg=4, arg=2) redraws cleanly
+    let c_before = commits.get();
+    sm.call(ls_scr, &[4, 2])?;
+    r.check(commits.get() > c_before, "Screen 0x25 refresh (4, 2) commits OSD");
+
+    // Wrap test: Up from row 0 wraps to row 3; Down from row 3 wraps back to row 0
+    drawn_rows.borrow_mut().clear();
+    sm.call(ls_scr, &[5, 2])?; // Up: 0 -> 3
+    let sel_after_up = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| r.0);
+    drawn_rows.borrow_mut().clear();
+    sm.call(ls_scr, &[5, 3])?; // Down: 3 -> 0
+    let sel_after_down = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| r.0);
+    r.eq((sel_after_up, sel_after_down), (Some(3), Some(0)), "Screen 0x25 Up/Down wraps cleanly between rows 0 and 3");
+
+    // Toggle all 4 rows via picker keys (plus cancel check on Row 2)
+    // Row 0 (Lens Vignette): OK -> Up x2 (-2 = val 5) -> OK
+    sm.call(ls_scr, &[5, 1])?;
+    sm.call(ls_scr, &[5, 2])?;
+    sm.call(ls_scr, &[5, 2])?;
+    sm.call(ls_scr, &[5, 1])?;
+    // Row 1 (Lens Distortion): Down -> OK -> Down (On = 1) -> OK
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 1])?;
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 1])?;
+    // Row 2 (Shutter Type): Down -> OK -> Down (Electronic = 1) -> OK; then re-open, Down, Left (cancel -> stays 1)
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 1])?;
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 1])?;
+    sm.call(ls_scr, &[5, 1])?;
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 4])?; // Left cancels picker
+    // Row 3 (Long Exp NR): Down -> OK -> Down (Off = 1) -> OK
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 1])?;
+    sm.call(ls_scr, &[5, 3])?;
+    sm.call(ls_scr, &[5, 1])?;
+    // Menu pops screen (3, 0)
+    sm.call(ls_scr, &[5, 6])?;
+
+    let nv_efx = addrs["vignette"];
+    let got_efx_vig = (sm.u8(nv_efx) >> 5) & 7;
+    let got_em = sm.u8(nv_em);
+    let got_df = sm.u8(s.nv_block + 0x40B);
+    let got_411 = sm.u8(nv_411);
+    r.eq(
+        (got_efx_vig, got_em, got_df, got_411, posts.borrow().clone()),
+        (5, 0x0E, 3, 0, vec![(3, 0)]),
+        "Screen 0x25 toggles all 4 settings (vig=-2, dist=On, shutter=Electronic, NR=Off -> NV+0x40B=3, NV+0x411=0) and MENU pops",
+    );
+
+    // Persistence check: qs_sanitize_nv preserves all 4 NV_EXIF_META bits (0x0E) & clears reserved bits (0x1E -> 0)
+    sm.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
+    let after_valid_san = sm.u8(nv_em);
+    sm.w8(nv_em, 0x1E);
+    sm.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
+    let after_bad_san = sm.u8(nv_em);
+    r.eq(
+        (after_valid_san, after_bad_san),
+        (0x0E, 0x00),
+        "qs_sanitize_nv preserves valid NV_EXIF_META (0x00..=0x0F) and clears corrupt >0x0F",
+    );
+
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -7780,6 +8167,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_exp_comp(b, r)?;
     check_af_limit(b, r)?;
     check_focusing(b, r)?;
+    check_shutter_mode_and_screen25(b, r, &addrs)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;

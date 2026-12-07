@@ -449,6 +449,8 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_TEMP_WAKE_S1_SITE", 0xA004_0A78),
     ("M_TEMP_WAKE_KEY_SITE", 0xA016_E8E0),
     ("M_TEMP_WAKE_OLD", 0xA004_0B76),
+    ("M_SHUTTER_MODE_SITE", 0xA003_BE52),
+    ("M_SHUTTER_MODE_OLD", 0xA016_85E4),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -637,6 +639,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_fpga_write_reg", 0xA001_5BAF),
     ("stock_imager_read_reg", 0xA001_867D),
     ("stock_imager_write_reg", 0xA001_87B9),
+    ("stock_get_shutter_mode", 0xA016_85E5),
+    ("stock_flash_active", 0xA001_CA45),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1023,6 +1027,8 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_TEMP_WAKE_S1_SITE", 0xA004_0864),
     ("M_TEMP_WAKE_KEY_SITE", 0xA016_E6C0),
     ("M_TEMP_WAKE_OLD", 0xA004_0962),
+    ("M_SHUTTER_MODE_SITE", 0xA003_BC3A),
+    ("M_SHUTTER_MODE_OLD", 0xA016_83CC),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1211,6 +1217,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_fpga_write_reg", 0xA001_5B6F),
     ("stock_imager_read_reg", 0xA001_863D),
     ("stock_imager_write_reg", 0xA001_8779),
+    ("stock_get_shutter_mode", 0xA016_83CD),
+    ("stock_flash_active", 0xA001_C87D),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1597,6 +1605,8 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_TEMP_WAKE_S1_SITE", 0xA004_0D74),
     ("M_TEMP_WAKE_KEY_SITE", 0xA016_EC2C),
     ("M_TEMP_WAKE_OLD", 0xA004_0E72),
+    ("M_SHUTTER_MODE_SITE", 0xA003_C14C),
+    ("M_SHUTTER_MODE_OLD", 0xA016_88C0),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1783,6 +1793,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_fpga_write_reg", 0xA001_5BA7),
     ("stock_imager_read_reg", 0xA001_8675),
     ("stock_imager_write_reg", 0xA001_87B1),
+    ("stock_get_shutter_mode", 0xA016_88C1),
+    ("stock_flash_active", 0xA001_CD29),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -1929,6 +1941,25 @@ mod tests {
                 }
             }
         }
+
+        // fail-closed check: shutter mode hook & flash helper symbols exist and are distinct per model
+        let find_val = |tbl: &[(&str, u32)], key: &str| tbl.iter().find(|&&(k, _)| k == key).map(|&(_, v)| v);
+        let shutter_sites: Vec<u32> = [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m]
+            .into_iter()
+            .map(|m| {
+                let s = ModelSpec::for_model(m);
+                let site = find_val(s.macros, "M_SHUTTER_MODE_SITE").expect("M_SHUTTER_MODE_SITE");
+                let old = find_val(s.macros, "M_SHUTTER_MODE_OLD").expect("M_SHUTTER_MODE_OLD");
+                let getter = find_val(s.stock_syms, "stock_get_shutter_mode").expect("stock_get_shutter_mode");
+                let flash = find_val(s.stock_syms, "stock_flash_active").expect("stock_flash_active");
+                assert_eq!(getter, old | 1, "{m:?}: stock_get_shutter_mode must be Thumb entry of M_SHUTTER_MODE_OLD");
+                assert_eq!(flash & 1, 1, "{m:?}: stock_flash_active must be a Thumb symbol");
+                site
+            })
+            .collect();
+        assert_ne!(shutter_sites[0], shutter_sites[1]);
+        assert_ne!(shutter_sites[1], shutter_sites[2]);
+        assert_ne!(shutter_sites[0], shutter_sites[2]);
 
         // randomized valid Fennel dp2m.fnl configs
         let mut rng = Rng::new(0xF344_E100_9876_5432u64);

@@ -710,3 +710,16 @@ usb_fifo_rx_fast:
     hook HOOK_CALL, M_USB_FIFO_RX3, usb_fifo_rx_fast, M_USB_FIFO_RX
     hook HOOK_CALL, M_USB_FIFO_RX4, usb_fifo_rx_fast, M_USB_FIFO_RX
     hook HOOK_CALL, M_USB_FIFO_RX5, usb_fifo_rx_fast, M_USB_FIFO_RX
+
+// single-site CaptureExec NV+0x411 shutter-mode override (RollingShutter with stock_flash_active fallback)
+    .section .x3f_text.shutter_mode_hook, "ax", %progbits
+    .balign 2
+    .globl shutter_mode_hook
+    .type shutter_mode_hook, %function
+    .thumb_func
+shutter_mode_hook:
+    push {r4, lr}
+    bl   shutter_mode_impl
+    pop  {r4, pc}
+    .size shutter_mode_hook, . - shutter_mode_hook
+    hook HOOK_CALL, M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD

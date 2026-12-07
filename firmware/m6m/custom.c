@@ -35,7 +35,7 @@ static const uint8_t fx_off[FX_RAW_N] = {
     NV_EXIF_META - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
 };
 static const uint8_t fx_max[FX_RAW_N] __attribute__((section(".qsmenu.fx"))) = {
-    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 3u, NV_EXTRA_FX_MAX,
+    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, NV_EXIF_META_MAX, NV_EXTRA_FX_MAX,
 };
 _Static_assert(NV_EXTRA_FX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 

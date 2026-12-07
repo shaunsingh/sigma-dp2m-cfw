@@ -171,7 +171,7 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     if (!job) return 0u;
     {
         uint32_t em = REG8(NV_EXIF_META);
-        if (em <= 3u && (em & 1u)) return 0u;
+        if (em <= NV_EXIF_META_MAX && (em & 1u)) return 0u;
     }
 
     struct dev_snap snap;

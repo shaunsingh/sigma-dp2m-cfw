@@ -40,8 +40,13 @@ const SID_IMAGER_TEMP: u32 = 463;
 const SID_SCREENSHOT_AEL: u32 = 507;
 const SID_SHUTTER_COUNT: u32 = 508;
 
-// row ids of added slot items: unused ids that resolve to the stock empty table (DP3M stock ends at 0x107)
-const QS_ROW0: u32 = 0x109;
+// row ids of added slot items: unused ids above custom menus (0x120..0x140) and below ISO50_ROW_ID (0x157)
+const QS_ROW0: u32 = 0x141;
+
+// Lens & Shutter custom menu IDs (collision-free across DP1M/DP2M/DP3M, after MENU_DISPLAY_POWER = 0x13D)
+const MENU_LENS_DIST: u32 = 0x13E;
+const MENU_SHUTTER_TYPE: u32 = 0x13F;
+const MENU_LENS_SHUTTER: u32 = 0x140;
 
 // label icons rendered on camera from string index (`class + index`): 110x70 QS value, 54x42 QS strip,
 // 76x26 OSD, 51x31 MODE screen, 35x20 LV widget, 42x34 QS item
@@ -317,17 +322,44 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("long_exp_nr")), Fp::Sym(nv_set("long_exp_nr"))))
         .collect();
     menus.push((MENU_LONG_EXP_NR, ".x3f.menu", long_exp_nr_rows));
+    let lens_dist_rows: Vec<Row> = [SID_OFF, SID_ON]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("lens_dist")), Fp::Sym(nv_set("lens_dist"))))
+        .collect();
+    menus.push((MENU_LENS_DIST, ".x3f.menu", lens_dist_rows));
+    let shutter_type_rows: Vec<Row> = [st.add("Mechanical"), st.add("Electronic (Rolling)")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("shutter_type")), Fp::Sym(nv_set("shutter_type"))))
+        .collect();
+    menus.push((MENU_SHUTTER_TYPE, ".x3f.menu", shutter_type_rows));
     let t_diffusion = st.add("Highlight Diffusion");
+    let t_lens_shutter = st.add("Lens & Shutter");
     let t_vignette = st.add("Lens Vignette");
+    let t_lens_dist = st.add("Lens Distortion");
+    let t_shutter_type = st.add("Shutter Type");
     let t_long_exp_nr = st.add("Long Exp NR");
     let t_qdate = st.add("Quartz Date");
     let t_hdf_qs = st.intern("Diffusion");
     let t_vig_qs = st.intern("Vignette");
+    let t_dist_qs = st.intern("Distort");
+    let t_shutter_qs = st.intern("Shutter");
     let t_date_qs = st.intern("Date");
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
     let t_cfx_qs = st.intern("CFX");
+    menus.push((
+        MENU_LENS_SHUTTER,
+        ".x3f.menu",
+        vec![
+            Row::page(MENU_VIGNETTE, t_vignette),
+            Row::page(MENU_LENS_DIST, t_lens_dist),
+            Row::page(MENU_SHUTTER_TYPE, t_shutter_type),
+            Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
+        ],
+    ));
     menus.push((
         MENU_FILM_PAGE,
         ".x3f.menu",
@@ -353,8 +385,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
         (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
         (MENU_VIGNETTE, t_vignette, t_vig_qs),
+        (MENU_LENS_DIST, t_lens_dist, t_dist_qs),
+        (MENU_SHUTTER_TYPE, t_shutter_type, t_shutter_qs),
     ];
-    assert!(QS_ROW0 + qs_items.len() as u32 <= 0x114, "qs_items row IDs collide with 0x114 (DOOM/Focusing/Overlays)");
+    assert!(QS_ROW0 + qs_items.len() as u32 <= ISO50_ROW_ID, "qs_items row IDs collide with ISO50_ROW_ID (0x157)");
     let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
         let pair: Option<(&str, &str)> = match menu_id {
             id if id == MENU_PAPER_CLS0 => Some(("Paper Off", "Off")),
@@ -435,6 +469,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 5 => ("Vig -2", "-2"),
                 6 => ("Vig -3", "-3"),
                 other => panic!("unexpected MENU_VIGNETTE value {other}"),
+            }),
+            MENU_LENS_DIST => Some(match val {
+                0 => ("Dist Off", "Off"),
+                1 => ("Dist On", "On"),
+                other => panic!("unexpected MENU_LENS_DIST value {other}"),
+            }),
+            MENU_SHUTTER_TYPE => Some(match val {
+                0 => ("Shutter Mech", "Mech"),
+                1 => ("Shutter Roll", "Roll"),
+                other => panic!("unexpected MENU_SHUTTER_TYPE value {other}"),
             }),
             id if id == spec.menu_grid => Some(match val {
                 0 => ("Grid Off", "Off"),
@@ -673,8 +717,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let display_power_rows: Vec<Row> = setup_p2_stock[fnum_idx + 1..].to_vec();
     assert_eq!(display_power_rows.len(), 3, "expected 3 stock display/power rows after File Numbering in Setup P2");
     setup_p2_rows.push(Row::page(MENU_EXIF_META, t_exif_meta));
-    setup_p2_rows.push(Row::page(MENU_VIGNETTE, t_vignette));
-    setup_p2_rows.push(Row::page(MENU_LONG_EXP_NR, t_long_exp_nr));
+    setup_p2_rows.push(Row {
+        w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("lens_shutter_screen_open"),
+    });
     setup_p2_rows.push(Row {
         w: [0x117, 0x0100_0000, 0, t_display_power << 16, 0],
         get: Fp::Null,
@@ -784,11 +832,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_VIGNETTE", MENU_VIGNETTE),
         ("MENU_LONG_EXP_NR", MENU_LONG_EXP_NR),
         ("MENU_DISPLAY_POWER", MENU_DISPLAY_POWER),
+        ("MENU_LENS_DIST", MENU_LENS_DIST),
+        ("MENU_SHUTTER_TYPE", MENU_SHUTTER_TYPE),
+        ("MENU_LENS_SHUTTER", MENU_LENS_SHUTTER),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
         ("SID_LV_OVERLAYS", t_lv_overlays),
         ("SID_DISPLAY_POWER", t_display_power),
+        ("SID_LENS_SHUTTER", t_lens_shutter),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -832,7 +884,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     writeln!(c, "uint32_t focus_screen_open(void);
 uint32_t overlay_screen_open(void);
-uint32_t display_screen_open(void);").unwrap();
+uint32_t display_screen_open(void);
+uint32_t lens_shutter_screen_open(void);").unwrap();
     for &(nv, get, set) in NV_SETTINGS {
         let _ = nv;
         writeln!(c, "uint32_t {get}(void);\nvoid {set}(uint32_t);").unwrap();
@@ -1019,6 +1072,8 @@ const NV_SETTINGS: &[(&str, &str, &str)] = &[
     ("quartz_date", "nv_get_quartz_date", "nv_set_quartz_date"),
     ("vignette", "nv_get_vignette", "nv_set_vignette"),
     ("long_exp_nr", "nv_get_long_exp_nr", "nv_set_long_exp_nr"),
+    ("lens_dist", "nv_get_lens_dist", "nv_set_lens_dist"),
+    ("shutter_type", "nv_get_shutter_type", "nv_set_shutter_type"),
     ("peakcol", "nv_get_peakcol", "nv_set_peakcol"),
     ("peaksens", "nv_get_peaksens", "nv_set_peaksens"),
     ("zebralvl", "nv_get_zebralvl", "nv_set_zebralvl"),

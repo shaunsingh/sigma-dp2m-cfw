@@ -696,6 +696,27 @@ fn cmd_bench(cam: &mut CamSession, handle_opt: Option<&str>, max_bytes: u32) -> 
     Ok(())
 }
 
+fn decode_nv_exif_meta(b: u8) -> String {
+    if b > 0x0F {
+        return "invalid >0x0f -> sanitized to 0 (EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical)".into();
+    }
+    let exif = if b & 0x01 == 0 { "On" } else { "Off" };
+    let nr = if b & 0x02 == 0 { "Auto" } else { "Off" };
+    let dist = if b & 0x04 == 0 { "Off" } else { "On" };
+    let shutter = if b & 0x08 == 0 { "Mechanical" } else { "Electronic (Rolling)" };
+    format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}")
+}
+
+fn decode_shutter_mode_stock(b: u8) -> &'static str {
+    match b {
+        0 => "Auto (Mechanical)",
+        1 => "ForceMechSM2",
+        2 => "ForceMechSM5",
+        3 => "Electronic (Rolling)",
+        _ => "Auto (Mechanical)",
+    }
+}
+
 fn cmd_nvram(cam: &mut CamSession, out_opt: Option<PathBuf>, diff_opt: Option<PathBuf>) -> Result<(), String> {
     let info = cam.bridge_info()?;
     let nv = cam.read_mem(info.nv_block, 0x3C4, false)?;
@@ -719,18 +740,22 @@ fn cmd_nvram(cam: &mut CamSession, out_opt: Option<PathBuf>, diff_opt: Option<Pa
         (0x0F, "saved_crop"),
         (0x10, "cm_effect"),
         (0x11, "duotone_pal"),
-        (0x12, "exif_meta/df_nr"),
+        (0x12, "exif_meta/nr/dist/shutter"),
         (0x13, "extra_fx(hdf/qd/vig)"),
     ];
     for (off, name) in labels {
-        println!("  +{off:#04x}  {:<26} = {:#04x} ({})", name, nv[off], nv[off]);
+        if off == 0x12 {
+            println!("  +{off:#04x}  {:<26} = {:#04x} ({}) [{}]", name, nv[off], nv[off], decode_nv_exif_meta(nv[off]));
+        } else {
+            println!("  +{off:#04x}  {:<26} = {:#04x} ({})", name, nv[off], nv[off]);
+        }
     }
     if let Ok(df) = cam.read_mem(info.nv_block + 0x40B, 1, false) {
         let mode = match df[0] { 0 => "Auto", 1 => "ForceShort", 2 => "ForceLong", 3 => "Off", _ => "?" };
         println!("  +0x40b {:<26} = {:#04x} ({mode})", "df_nr_stock", df[0]);
     }
     if let Ok(rs) = cam.read_mem(info.nv_block + 0x411, 1, false) {
-        let mode = match rs[0] { 0 => "Mechanical", 3 => "ElectronicRolling", _ => "Factory" };
+        let mode = decode_shutter_mode_stock(rs[0]);
         println!("  +0x411 {:<26} = {:#04x} ({mode})", "shutter_mode_stock", rs[0]);
     }
     if let Some(base_path) = diff_opt {
@@ -1459,6 +1484,37 @@ mod tests {
             buf.extend_from_slice(&w.to_le_bytes());
         }
         assert_eq!(parse_eos_transfer_events(&buf), vec![(0x2000_0007, 6_384_123)]);
+    }
+
+    #[test]
+    fn decode_nv_exif_meta_and_shutter_stock() {
+        assert_eq!(
+            decode_nv_exif_meta(0x00),
+            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical"
+        );
+        assert_eq!(
+            decode_nv_exif_meta(0x04),
+            "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical"
+        );
+        assert_eq!(
+            decode_nv_exif_meta(0x08),
+            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Electronic (Rolling)"
+        );
+        assert_eq!(
+            decode_nv_exif_meta(0x0F),
+            "EXIF=Off, LongExpNR=Off, LensDist=On, Shutter=Electronic (Rolling)"
+        );
+        for b in 0u8..=0x0Fu8 {
+            let s = decode_nv_exif_meta(b);
+            assert!(!s.contains("Silent"), "must never label shutter mode Silent: {s}");
+            assert!(!s.contains("invalid"), "valid byte {b:#04x} must decode cleanly: {s}");
+        }
+        assert!(decode_nv_exif_meta(0x10).contains("invalid >0x0f"));
+        assert!(decode_nv_exif_meta(0xFF).contains("invalid >0x0f"));
+        assert_eq!(decode_shutter_mode_stock(0), "Auto (Mechanical)");
+        assert_eq!(decode_shutter_mode_stock(1), "ForceMechSM2");
+        assert_eq!(decode_shutter_mode_stock(2), "ForceMechSM5");
+        assert_eq!(decode_shutter_mode_stock(3), "Electronic (Rolling)");
     }
 
     #[test]

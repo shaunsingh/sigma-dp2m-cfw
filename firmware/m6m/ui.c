@@ -43,7 +43,7 @@ static uint32_t extra_fx_byte(void) {
 
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs (fx b0 = raw_neg when no_paper)
 // cmd[0x0C] = (halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit
-// cmd[0x2E..0x30] = 3-byte LE 19-bit quartz date (fmt[2:0], (year-2000)[9:3], mm[13:10], dd[18:14]), 0 = Off
+// cmd[0x2E..0x30] = 3-byte LE: [18:0]=quartz date, [21:19]=vignette (0..6), [22]=lens distortion (cmd[0x30] bit 6), [23]=0
 __attribute__((section(".x3f_text"), minsize))
 void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t cm = meta[0x1E];
@@ -64,7 +64,7 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t efx = extra_fx_byte();
     uint32_t qd = (efx >> 2) & 7u;
     uint32_t vig = (efx >> 5) & 7u;
-    uint32_t qword = vig << 19;
+    uint32_t qword = (vig << 19) | (nv_get_lens_dist() << 22);
     if (qd - 1u < 4u) {
         uint32_t y = ((uint32_t)meta[-0x22] << 8) | meta[-0x21];
         uint32_t m = meta[-0x20];
@@ -378,7 +378,7 @@ NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
 
 static inline uint32_t exif_meta_byte(void) {
     uint32_t v = REG8(NV_EXIF_META);
-    return v <= 3u ? v : 0u;
+    return v <= NV_EXIF_META_MAX ? v : 0u;
 }
 
 X3F_TEXT uint32_t nv_get_exif_meta(void) {
@@ -386,7 +386,7 @@ X3F_TEXT uint32_t nv_get_exif_meta(void) {
 }
 
 X3F_TEXT void nv_set_exif_meta(uint32_t v) {
-    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 2u) | (v & 1u));
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Eu) | (v & 1u));
 }
 
 X3F_TEXT uint32_t nv_get_long_exp_nr(void) {
@@ -398,8 +398,30 @@ X3F_TEXT void df_nr_sync(void) {
 }
 
 X3F_TEXT void nv_set_long_exp_nr(uint32_t v) {
-    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 1u) | ((v & 1u) << 1));
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Du) | ((v & 1u) << 1));
     df_nr_sync();
+}
+
+X3F_TEXT uint32_t nv_get_lens_dist(void) {
+    return (exif_meta_byte() >> 2) & 1u;
+}
+
+X3F_TEXT void nv_set_lens_dist(uint32_t v) {
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Bu) | ((v & 1u) << 2));
+}
+
+X3F_TEXT uint32_t nv_get_shutter_type(void) {
+    return (exif_meta_byte() >> 3) & 1u;
+}
+
+X3F_TEXT void nv_set_shutter_type(uint32_t v) {
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x07u) | ((v & 1u) << 3));
+}
+
+X3F_TEXT uint32_t shutter_mode_impl(void) {
+    if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u)
+        return 3u;
+    return stock_get_shutter_mode();
 }
 
 X3F_TEXT uint32_t nv_get_diffusion(void) {
@@ -465,6 +487,19 @@ static volatile uint32_t cqs_ext_magic;
 static struct menu_row qs_slots_ram[16][DP2M_QS_SLOT_LEN];
 static struct menu_row qs_copy_ram[DP2M_QS_COPY_COUNT][DP2M_QS_COPY_MAX_ROWS];
 static struct menu_row cqs_ext_rows[2][5];
+_Static_assert(DP2M_QS_COPY_COUNT <= 32u, "qs_copy_ready bitmask overflow");
+
+/* Lens & Shutter submenu (Screen 0x25) state; cleared on cold boot in qs_slots_reset() */
+#define LENS_SHUTTER_ROWS 4u
+static struct {
+    uint16_t full_redraw;
+    uint16_t in_picker;
+    uint16_t sel_row;
+    uint16_t prev_sel;
+    uint16_t picker_cnt;
+    uint16_t picker_sel;
+    const struct menu_row *picker_tbl;
+} ls_scr;
 
 /* QS 4-bank & live-preview auto-hide state (in .bss, guarded by 32-bit magic for dirty cold boot) */
 #define QS_IDLE_MS  1800u
@@ -525,7 +560,7 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
     } else if ((zl & 7u) > 4u) {
         nv_base[0x0Eu] = (uint8_t)(zl & 0xF8u);
     }
-    if (nv_base[0x12u] > 3u)
+    if (nv_base[0x12u] > NV_EXIF_META_MAX)
         nv_base[0x12u] = 0u;
     uint32_t efx = nv_base[0x13u];
     if (efx > NV_EXTRA_FX_MAX) {
@@ -541,6 +576,7 @@ LV_TEXT void qs_slots_reset(void) {
     cqs_ext_magic = 0;
     exif_reset();
     qs_ui_reset_state();
+    memset(&ls_scr, 0, sizeof ls_scr);
     qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
 }
 
@@ -1169,3 +1205,137 @@ MCAS_TEXT int32_t af_far_limit_impl(void) {
     return far;
 }
 #endif
+
+/* Lens & Shutter submenu (Screen 0x25): Lens Vignette, Lens Distortion, Shutter Type, Long Exp NR */
+uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg);
+
+X3F_TEXT uint32_t lens_shutter_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)lens_shutter_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_LENS_SHUTTER);
+    return 0u;
+}
+
+static X3F_TEXT void ls_draw_picker(void) {
+    const struct menu_row *tbl = stock_get_menu_table(MENU_LENS_SHUTTER);
+    uint32_t lang = stock_get_lang();
+    uint32_t row = ls_scr.sel_row;
+    const char *lbl = stock_ui_string(tbl[row].sid >> 16, lang);
+    const char *val = stock_menu_val_str(tbl, row);
+    uint32_t icon = stock_menu_pk_icon(tbl, row);
+    stock_draw_menu_row(row, 1u, 1u, 1u, lbl, val, icon, 4u, 1u);
+    stock_draw_picker(ls_scr.picker_tbl, row, ls_scr.picker_sel, 4u);
+    stock_osd_commit();
+}
+
+static X3F_TEXT void ls_draw_list(void) {
+    uint32_t lang = stock_get_lang();
+    uint32_t full = ls_scr.full_redraw == 1u;
+    if (full) {
+        stock_osd_clear_bg(0x98u);
+        stock_draw_title_bar(stock_ui_string(SID_LENS_SHUTTER, lang), 0x24u, 0x25u);
+        stock_qs_draw_bar_bg(6u, 0u);
+        ls_scr.full_redraw = 0u;
+    }
+    const struct menu_row *tbl = stock_get_menu_table(MENU_LENS_SHUTTER);
+    for (uint32_t i = 0u; i < LENS_SHUTTER_ROWS; i++) {
+        if (!full && i != ls_scr.sel_row && i != ls_scr.prev_sel) continue;
+        const char *lbl = stock_ui_string(tbl[i].sid >> 16, lang);
+        const char *val = stock_menu_val_str(tbl, i);
+        uint32_t icon = stock_menu_row_icon(tbl, i);
+        stock_draw_menu_row(i, i == ls_scr.sel_row ? 1u : 0u, 1u, 1u, lbl, val, icon, 4u, 0u);
+    }
+    ls_scr.prev_sel = ls_scr.sel_row;
+    stock_osd_commit();
+}
+
+static X3F_TEXT void ls_key(uint32_t ev) {
+    if (ls_scr.sel_row >= LENS_SHUTTER_ROWS) ls_scr.sel_row = 0u;
+    if (ev == 1u || ev == 5u) {
+        if (ls_scr.in_picker == 1u) {
+            const struct menu_row *e = &ls_scr.picker_tbl[ls_scr.picker_sel];
+            uint32_t has_extra = e->extra != 0;
+            if (e->set) e->set(e->value);
+            if (e->extra) e->extra();
+            ls_scr.full_redraw = 1u;
+            ls_scr.in_picker = 0u;
+            if (!has_extra) ls_draw_list();
+        } else {
+            const struct menu_row *tbl = stock_get_menu_table(MENU_LENS_SHUTTER);
+            if (tbl[ls_scr.sel_row].extra) {
+                tbl[ls_scr.sel_row].extra();
+                return;
+            }
+            const struct menu_row *ptbl = stock_get_menu_table(tbl[ls_scr.sel_row].id & 0xFFFFu);
+            uint32_t cnt = ptbl ? stock_menu_count(ptbl) : 0u;
+            if (!cnt) return;
+            int32_t cur = stock_menu_cur_idx(ptbl);
+            if (cur < 0 || (uint32_t)cur >= cnt) cur = 0;
+            ls_scr.picker_tbl = ptbl;
+            ls_scr.picker_cnt = (uint16_t)cnt;
+            ls_scr.picker_sel = (uint16_t)cur;
+            ls_scr.in_picker = 1u;
+            ls_draw_picker();
+        }
+    } else if (ev == 2u) {
+        if (ls_scr.in_picker == 1u) {
+            ls_scr.picker_sel = ls_scr.picker_sel ? (uint16_t)(ls_scr.picker_sel - 1u)
+                                                  : (uint16_t)(ls_scr.picker_cnt - 1u);
+            ls_draw_picker();
+        } else {
+            ls_scr.sel_row = ls_scr.sel_row ? (uint16_t)(ls_scr.sel_row - 1u)
+                                            : (uint16_t)(LENS_SHUTTER_ROWS - 1u);
+            ls_draw_list();
+        }
+    } else if (ev == 3u) {
+        if (ls_scr.in_picker == 1u) {
+            ls_scr.picker_sel = (uint16_t)(ls_scr.picker_sel + 1u);
+            if (ls_scr.picker_sel >= ls_scr.picker_cnt) ls_scr.picker_sel = 0u;
+            ls_draw_picker();
+        } else {
+            ls_scr.sel_row = (uint16_t)(ls_scr.sel_row + 1u);
+            if (ls_scr.sel_row >= LENS_SHUTTER_ROWS) ls_scr.sel_row = 0u;
+            ls_draw_list();
+        }
+    } else if (ev == 4u || (ev == 6u && ls_scr.in_picker == 1u)) {
+        if (ls_scr.in_picker == 1u) {
+            ls_scr.full_redraw = 1u;
+            ls_scr.in_picker = 0u;
+            ls_draw_list();
+        }
+    } else if (ev == 6u) {
+        stock_screen_post(3u, 0u);
+    } else if (ev == 9u) {
+        stock_screen_post(2u, SCREEN_LV);
+        stock_screen_post(1u, SCREEN_QS);
+    } else if (ev == 10u) {
+        stock_screen_post(2u, SCREEN_LV);
+        stock_open_play();
+    } else if (ev == 12u) {
+        if (stock_get_expo_mode() == 8u) {
+            stock_movie_exit();
+        } else {
+            stock_screen_post(2u, SCREEN_LV);
+            stock_lv_goto();
+        }
+    }
+}
+
+X3F_TEXT uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg) {
+    if (msg == 5u) {
+        ls_key(arg);
+    } else if (msg == 4u) {
+        if (arg == 0u || arg == 3u) {
+            ls_scr.full_redraw = 1u;
+            ls_scr.in_picker = 0u;
+            ls_scr.sel_row = 0u;
+            ls_scr.prev_sel = 0u;
+            ls_draw_list();
+        } else if (arg == 2u) {
+            ls_scr.full_redraw = 1u;
+            if (ls_scr.in_picker == 1u && ls_scr.picker_tbl) ls_draw_picker();
+            else ls_draw_list();
+        }
+    }
+    return 0u;
+}

@@ -205,10 +205,33 @@ pub(super) const VA_CMCM_INVG_Q10: u32 = 0x0076_2800;
 pub(super) const VA_SGAIN_BUILD_HOOK: u32 = 0x0076_2A00;
 pub(super) const VA_SGAIN_MOD_HOOK: u32 = 0x0076_2B00;
 pub(super) const VA_VIG_COEFFS: u32 = 0x0076_2C00;
+pub(super) const VA_AFN_HOOK: u32 = 0x0076_2D00;
+pub(super) const VA_AFN_SIZES: u32 = 0x0076_4000;
+pub(super) const VA_AFN_PROFILE: u32 = 0x0076_4100;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = 0x0076_2C10;
+const VA_BANK_A_USED_END: u32 = 0x0076_4120;
+
+pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
+
+/// Official lens profiles, normalized to the active-format half diagonal and stored in signed Q30.
+pub(super) fn afn_profile(model: CameraModel) -> [u32; 4] {
+    match model {
+        CameraModel::Dp1m => [(-47_115_620i32) as u32, 45_217_277, (-18_785_337i32) as u32, 0x4000_0000],
+        CameraModel::Dp2m => [(-7_662_921i32) as u32, (-20_131_855i32) as u32, 10_359_623, 0x4000_0000],
+        CameraModel::Dp3m => [12_112_139, (-15_754_459i32) as u32, 16_509_207, 0x3F3D_FDE3],
+    }
+}
+
+pub(super) fn afn_size_record(index: usize) -> [u32; 12] {
+    let (w, h) = AFN_SIZES[index];
+    let (cx, cy) = (w / 2, h / 2);
+    let rn2 = (((1u64 << 30) + u64::from(cx * cx + cy * cy) / 2) / u64::from(cx * cx + cy * cy)) as u32;
+    let (cols, rows) = (w.div_ceil(64), h.div_ceil(128));
+    let tpp = cols * rows;
+    [w, h, cx, cy, rn2, w * h, (w / 2) * h, (w / 2) * h, tpp, cols, rows, tpp * 64]
+}
 
 /// Q10 radial gain coefficients for hardware SpatialGain vignette:
 /// 0=Off (stock), 1..=3=Lift +1..+3 (+10%/+20%/+30%), 4..=6=Vig -1..-3 (-15%/-30%/-45%)
@@ -324,6 +347,8 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, (VA_SGAIN_MOD_HOOK - VA_SGAIN_BUILD_HOOK) as usize),
         ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, (VA_VIG_COEFFS - VA_SGAIN_MOD_HOOK) as usize),
         ("vig_coeffs", VA_VIG_COEFFS, VIG_COEFFS_Q10.len() * 2),
+        ("afn_sizes", VA_AFN_SIZES, AFN_SIZES.len() * 48),
+        ("afn_profile", VA_AFN_PROFILE, 20),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -446,6 +471,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         .map_err(|e| format!("ycc.fr80: {}", e))?;
     let drv_code = assemble_file(&asm_dir.join("spatial.fr80"), VA_SPATIAL_DRV, &empty)
         .map_err(|e| format!("spatial.fr80: {}", e))?;
+    let afn_code = assemble_file(&asm_dir.join("hook_afn.fr80"), VA_AFN_HOOK, &empty)
+        .map_err(|e| format!("hook_afn.fr80: {}", e))?;
     let neg_vas = HashMap::from([
         ("neg_meta".into(), VA_NEG_META_SUB),
         ("neg_inv".into(), VA_NEG_INV_SUB),
@@ -492,6 +519,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
         ("ycc", VA_YCC_SUB, VA_YCC_END, &ycc_code),
         ("spatial", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, &drv_code),
+        ("afn", VA_AFN_HOOK, VA_AFN_SIZES, &afn_code),
         ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, crop.get("crop_lookup").ok_or("hook_crop.fr80: missing crop_lookup section")?),
         ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, crop.get("crop_enc").ok_or("hook_crop.fr80: missing crop_enc section")?),
         ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, crop.get("crop_prev").ok_or("hook_crop.fr80: missing crop_prev section")?),
@@ -528,7 +556,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[o..o + code.len()].copy_from_slice(code);
     }
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc={}B, spatial={}B, neg={}B, strength={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
+        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc={}B, spatial={}B, afn={}B, neg={}B, strength={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
         mat_code.len(),
         lut_code.len(),
         mcas_code.len(),
@@ -536,6 +564,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         crop.values().map(|v| v.len()).sum::<usize>(),
         ycc_code.len(),
         drv_code.len(),
+        afn_code.len(),
         neg.values().map(|v| v.len()).sum::<usize>(),
         str_code.values().map(|v| v.len()).sum::<usize>(),
         scatter_code.values().map(|v| v.len()).sum::<usize>(),
@@ -589,6 +618,17 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     for (i, &c) in VIG_COEFFS_Q10.iter().enumerate() {
         let vo = va_off(VA_VIG_COEFFS + (i as u32) * 2);
         s2[vo..vo + 2].copy_from_slice(&c.to_be_bytes());
+    }
+    for (i, record) in (0..AFN_SIZES.len()).map(afn_size_record).enumerate() {
+        for (j, value) in record.iter().enumerate() {
+            let off = va_off(VA_AFN_SIZES + (i * 48 + j * 4) as u32);
+            s2[off..off + 4].copy_from_slice(&value.to_be_bytes());
+        }
+    }
+    s2[va_off(VA_AFN_PROFILE)..va_off(VA_AFN_PROFILE) + 4].copy_from_slice(b"AFN1");
+    for (i, value) in afn_profile(model).iter().enumerate() {
+        let off = va_off(VA_AFN_PROFILE + 4 + (i * 4) as u32);
+        s2[off..off + 4].copy_from_slice(&value.to_be_bytes());
     }
     s2[va_off(VA_HDF_OPT_LUT)..va_off(VA_HDF_OPT_LUT) + 256].copy_from_slice(&quartz::build_hdf_opt_lut());
     s2[va_off(VA_HDF_LEVELS)..va_off(VA_HDF_LEVELS) + 4].copy_from_slice(&quartz::HDF_LEVELS);

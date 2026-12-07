@@ -1148,7 +1148,6 @@ fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
         (pack_date(1, 26, 0, 17), false),
         (pack_date(1, 26, 13, 17), false),
         (pack_date(1, 26, 4, 0), false),
-        (valid_31 | (1 << 22), false),
         (valid_31 | (7 << 19), false),
         (valid_31, true),
     ] {
@@ -1161,6 +1160,11 @@ fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
             assert_eq!((slot_got >> 21) & 7, 0, "invalid cmd[0x2E..=0x30] {word:#x} must also zero vig_mode");
         }
     }
+    let afn_word = valid_31 | (1 << 22);
+    let b = afn_word.to_le_bytes();
+    let (slot_afn, q_afn) = run_ipc(0, b[0], b[1], b[2]);
+    assert_eq!(q_afn, valid_31, "AFN bit must not invalidate an otherwise valid quartz date");
+    assert_eq!((slot_afn >> 24) & 1, 1);
     // vig_mode 0..=6 in bits [21:19] unpacks into slot[+0x14C][23:21] both with and without quartz date
     for vig in 0u32..=6 {
         let b_only = (vig << 19).to_le_bytes();
@@ -1646,4 +1650,340 @@ fn m5_strength_preserves_neutral_gain_and_lv_parity_all_132_color_recipes() {
         }
     }
     assert!(worst_diff <= 3, "worst M5-vs-LV neutral diff {worst_diff} at {worst_case:?}");
+}
+
+#[test]
+fn afn_enabled_low_smoke() {
+    const B: u32 = 0x8200_0000;
+    const SPAN: usize = 0x02D0_0000;
+    const MODE: u32 = 5;
+    let (w, h) = AFN_SIZES[3];
+    let (ysize, csize) = ((w * h) as usize, ((w / 2) * h) as usize);
+    let src = [B + 0x00EA_6000, B + 0x01E0_0000, B + 0x01E0_0000 + csize as u32];
+    let mut e = Emulator::new(&FIRM, DELTA);
+    let mem = e.map_sdram(B, SPAN);
+    e.map_sdram(0x8008_0000, 0x1000);
+    e.map_sdram(0x8012_0000, 0x60000);
+    for (p, &src_va) in src.iter().enumerate() {
+        let (pw, len) = if p == 0 { (w, ysize) } else { (w / 2, csize) };
+        let off = (src_va - B) as usize;
+        for y in 0..h {
+            for x in 0..pw {
+                e.sdram[mem].data[off + (y * pw + x) as usize] = (x + 2 * y) as u8;
+            }
+        }
+        assert!(off + len <= SPAN);
+    }
+    let fp = 0x8008_0800;
+    e.r[14] = fp;
+    e.r[15] = 0x8008_0400;
+    e.w32(fp + 8, 3);
+    e.w32(fp - 52, MODE);
+    for (i, &va) in src.iter().enumerate() {
+        e.w32(fp - 168 + 4 * i as u32, va);
+    }
+    e.w16(0x5000_000A, 0xF35F);
+    e.set_handler(SYM_GET_JOB_1D, |em| {
+        em.r[4] = 1 << 24;
+        em.rp
+    });
+    let steps = e.run(VA_AFN_HOOK, 200_000_000).unwrap();
+    assert!(steps > 100_000);
+    assert_eq!(e.r32(fp - 168), B);
+    assert_eq!(e.r32(fp - 164), B + ysize as u32);
+    assert_eq!(e.r32(fp - 160), B + (ysize + csize) as u32);
+    assert_ne!(e.r16(0x5000_000A) & 0x8000, 0);
+    assert_eq!(e.r32(0x8012_0000), 0x4146_4E32);
+    assert_eq!(e.r32(0x8012_0018), 1);
+    assert_eq!(e.r32(0x8012_001C), 1);
+    assert!(e.sdram[mem].data[..ysize].iter().any(|&v| v != 0));
+    assert!(e.afn_stats().1 > 0);
+}
+
+
+struct AfnShot<'a> {
+    e: Emulator<'a>,
+    mem: usize,
+    base: u32,
+    mode: u32,
+    src: [u32; 3],
+    dst: [u32; 3],
+}
+
+fn afn_layout(mode: u32, base: u32) -> ([u32; 3], [u32; 3]) {
+    let index = match mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() };
+    let rec = afn_size_record(index);
+    let (ysize, csize) = (rec[5], rec[6]);
+    if matches!(mode, 3 | 5) {
+        let src_y = base + 0x00EA_6000;
+        ([src_y, base + 0x01E0_0000, base + 0x01E0_0000 + csize], [base, base + ysize, base + ysize + csize])
+    } else {
+        ([base, base + 0x01E0_0000, base + 0x01E0_0000 + csize], [base + 0x00EA_6000, base, base + csize])
+    }
+}
+
+fn afn_fill_source(shot: &mut AfnShot, src: [u32; 3]) {
+    let index = match shot.mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() };
+    let (w, h) = AFN_SIZES[index];
+    for (p, &src_va) in src.iter().enumerate() {
+        let pw = if p == 0 { w } else { w / 2 };
+        let off = (src_va - shot.base) as usize;
+        for y in 0..h {
+            for x in 0..pw {
+                let v = match p {
+                    0 => 32 + x * 64 / (w - 1) + y * 64 / (h - 1),
+                    1 => 48 + x * 48 / (pw - 1) + y * 32 / (h - 1),
+                    _ => 160 - x * 40 / (pw - 1) + y * 24 / (h - 1),
+                };
+                shot.e.sdram[shot.mem].data[off + (y * pw + x) as usize] = v as u8;
+            }
+        }
+    }
+}
+
+fn afn_invoke(shot: &mut AfnShot, src: [u32; 3], p1d: u32) -> u64 {
+    let fp = 0x8008_0800;
+    shot.e.r[14] = fp;
+    shot.e.r[15] = 0x8008_0400;
+    shot.e.w32(fp + 8, 3);
+    shot.e.w32(fp - 52, shot.mode);
+    for (i, &va) in src.iter().enumerate() {
+        shot.e.w32(fp - 168 + 4 * i as u32, va);
+    }
+    shot.e.w16(0x5000_000A, 0xF35F);
+    shot.e.set_handler(SYM_GET_JOB_1D, move |em| {
+        em.r[4] = p1d;
+        em.rp
+    });
+    shot.e.run(VA_AFN_HOOK, 1_000_000_000).unwrap()
+}
+
+fn afn_new_shot(s2: &[u8], mode: u32) -> AfnShot<'_> {
+    let base = 0x8200_0000;
+    let (src, dst) = afn_layout(mode, base);
+    let mut e = Emulator::new(s2, DELTA);
+    let mem = e.map_sdram(base, 0x02E0_0000);
+    e.map_sdram(0x8008_0000, 0x1000);
+    e.map_sdram(0x8012_0000, 0x60000);
+    let mut shot = AfnShot { e, mem, base, mode, src, dst };
+    afn_fill_source(&mut shot, src);
+    shot
+}
+
+fn afn_map_float(model: CameraModel, w: u32, h: u32, x: f64, y: f64, chroma: bool) -> (f64, f64) {
+    let k = afn_profile(model);
+    let k = [k[0] as i32 as f64 / 1073741824.0, k[1] as i32 as f64 / 1073741824.0, k[2] as i32 as f64 / 1073741824.0];
+    let z = afn_profile(model)[3] as f64 / 1073741824.0;
+    let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+    let (dx, dy) = (x - cx, y - cy);
+    let r2 = (dx * dx + dy * dy) / (cx * cx + cy * cy);
+    let scale = z * (1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2);
+    let xs = (cx + dx * scale).clamp(0.0, f64::from(w - 2));
+    let ys = (cy + dy * scale).clamp(0.0, f64::from(h - 2));
+    (if chroma { xs / 2.0 } else { xs }, ys)
+}
+
+fn afn_source_value(mode: u32, p: usize, x: f64, y: f64) -> f64 {
+    let index = match mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() };
+    let (w, h) = AFN_SIZES[index];
+    let pw = if p == 0 { w } else { w / 2 };
+    let sample = |x: u32, y: u32| -> f64 {
+        let v = match p {
+            0 => 32 + x * 64 / (w - 1) + y * 64 / (h - 1),
+            1 => 48 + x * 48 / (pw - 1) + y * 32 / (h - 1),
+            _ => 160 - x * 40 / (pw - 1) + y * 24 / (h - 1),
+        };
+        f64::from(v)
+    };
+    let x = x.clamp(0.0, f64::from(pw - 1));
+    let y = y.clamp(0.0, f64::from(h - 1));
+    let (x0, y0) = (x.floor() as u32, y.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(pw - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (x - f64::from(x0), y - f64::from(y0));
+    sample(x0, y0) * (1.0 - fx) * (1.0 - fy)
+        + sample(x1, y0) * fx * (1.0 - fy)
+        + sample(x0, y1) * (1.0 - fx) * fy
+        + sample(x1, y1) * fx * fy
+}
+
+fn afn_golden(shot: &AfnShot, model: CameraModel) -> (f64, i32, f64) {
+    let index = match shot.mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() };
+    let rec = afn_size_record(index);
+    let (w, h, tpp) = (rec[0], rec[1], rec[8]);
+    let mut mesh_max = 0.0f64;
+    for p in 0..3 {
+        let stride = if p == 0 { w } else { w / 2 };
+        for i in 0..tpp {
+            let desc = 0x8012_0040 + (p as u32 * tpp + i) * 64;
+            let src_off = shot.e.r32(desc + 0x28);
+            let (x0, y0) = (src_off % stride, src_off / stride);
+            let dst_off = shot.e.r32(desc + 0x20);
+            let (dx, dy) = (dst_off % stride, dst_off / stride);
+            for corner in 0..4 {
+                let rx = shot.e.r32(desc + corner * 8);
+                let ry = shot.e.r32(desc + corner * 8 + 4);
+                let actual_x = f64::from(x0 * 256 + rx) / 256.0;
+                let actual_y = f64::from(y0 * 256 + ry) / 256.0;
+                let tile_w = if p == 0 { 64 } else { 32 };
+                let dest_luma_x = f64::from((dx + if corner & 1 != 0 { tile_w } else { 0 }) * if p == 0 { 1 } else { 2 });
+                let dest_y = f64::from(dy + if corner >= 2 { 128 } else { 0 });
+                let (expected_x, expected_y) = afn_map_float(model, w, h, dest_luma_x, dest_y, p != 0);
+                let error = (actual_x - expected_x).abs().max((actual_y - expected_y).abs());
+                if error >= 0.25 && mesh_max < 0.25 {
+                    println!("MESH_MISMATCH {} mode={} p={} i={} c={} dst=({},{}) actual=({},{}) expected=({},{}) origin=({},{}) rel=({},{}) off={:#x} raw={:#x?}", model.name(), shot.mode, p, i, corner, dest_luma_x, dest_y, actual_x, actual_y, expected_x, expected_y, x0, y0, rx, ry, src_off, (0..16).map(|j| shot.e.r32(0x8012_0040 + j * 4)).collect::<Vec<_>>());
+                }
+                mesh_max = mesh_max.max(error);
+            }
+        }
+    }
+    assert!(mesh_max < 0.25, "{} mode={}: mesh error {mesh_max} px", model.name(), shot.mode);
+
+    let mut pixel_max = 0i32;
+    let mut worst_pixel = (0, 0, 0, 0, 0, 0.0, 0.0);
+    let mut error_sum = 0u64;
+    let mut samples = 0u64;
+    for p in 0..3 {
+        let pw = if p == 0 { w } else { w / 2 };
+        let dst_off = (shot.dst[p] - shot.base) as usize;
+        for y in 0..h {
+            for x in 0..pw {
+                let luma_x = if p == 0 { x } else { x * 2 };
+                let (sx, sy) = afn_map_float(model, w, h, f64::from(luma_x), f64::from(y), p != 0);
+                let expected = afn_source_value(shot.mode, p, sx, sy).round() as i32;
+                let actual = i32::from(shot.e.sdram[shot.mem].data[dst_off + (y * pw + x) as usize]);
+                let error = (actual - expected).abs();
+                if error > pixel_max {
+                    worst_pixel = (p, x, y, actual, expected, sx, sy);
+                }
+                pixel_max = pixel_max.max(error);
+                error_sum += error as u64;
+                samples += 1;
+            }
+        }
+    }
+    if pixel_max > 1 {
+        println!("AFN_PIXEL_WORST {} mode={} mesh={:.6} p/x/y/actual/expected/sx/sy={:?}", model.name(), shot.mode, mesh_max, worst_pixel);
+    }
+    (mesh_max, pixel_max, error_sum as f64 / samples as f64)
+}
+
+#[test]
+fn afn_golden_all_models_sizes_and_two_pass_rotation() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    for (model, file) in [(CameraModel::Dp1m, "DP1MV104.bin"), (CameraModel::Dp2m, "../DP2MV105.bin"), (CameraModel::Dp3m, "DP3MV102.bin")] {
+        let fw = std::fs::read(root.join("data/ref").join(file)).unwrap();
+        let s2 = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap();
+        for mode in [1, 3, 4, 5] {
+            let mut shot = afn_new_shot(&s2, mode);
+            let src = shot.src;
+            afn_invoke(&mut shot, src, 1 << 24);
+            let (mesh, pixels, mean) = afn_golden(&shot, model);
+            assert!(pixels <= 2, "{} mode={}: max pixel error {pixels}", model.name(), mode);
+            assert_eq!(shot.e.r32(0x8008_0800 - 168), shot.dst[0]);
+            assert_eq!(shot.e.r32(0x8008_0800 - 164), shot.dst[1]);
+            assert_eq!(shot.e.r32(0x8008_0800 - 160), shot.dst[2]);
+            assert_eq!(shot.e.afn_stats().1, if matches!(mode, 1 | 4) { 2 } else { 1 });
+            assert_ne!(shot.e.r16(0x5000_000A) & 0x8000, 0);
+            println!("AFN_GOLDEN {} mode={} mesh_max={:.6}px pixel_max={} mean={:.6}", model.name(), mode, mesh, pixels, mean);
+        }
+    }
+}
+
+
+#[test]
+fn afn_cache_hit_rebases_changed_plane_pointers() {
+    let mut shot = afn_new_shot(&FIRM, 5);
+    let first_src = shot.src;
+    let first_dst = shot.dst;
+    afn_invoke(&mut shot, first_src, 1 << 24);
+    assert_eq!(shot.e.r32(0x8012_0018), 1);
+    assert_eq!(shot.e.r32(0x8012_001C), 1);
+    let rec = afn_size_record(3);
+    let lengths = [rec[5] as usize, rec[6] as usize, rec[7] as usize];
+    let first: Vec<Vec<u8>> = (0..3)
+        .map(|p| {
+            let off = (first_dst[p] - shot.base) as usize;
+            shot.e.sdram[shot.mem].data[off..off + lengths[p]].to_vec()
+        })
+        .collect();
+
+    let second_base = shot.base + 0x0010_0000;
+    let (second_src, second_dst) = afn_layout(shot.mode, second_base);
+    afn_fill_source(&mut shot, second_src);
+    afn_invoke(&mut shot, second_src, 1 << 24);
+    assert_eq!(shot.e.r32(0x8012_0018), 1, "cache hit must not rebuild the mesh");
+    assert_eq!(shot.e.r32(0x8012_001C), 2, "second shot must rebase cached offsets");
+    assert_eq!(shot.e.r32(0x8008_0800 - 168), second_dst[0]);
+    assert_eq!(shot.e.r32(0x8008_0800 - 164), second_dst[1]);
+    assert_eq!(shot.e.r32(0x8008_0800 - 160), second_dst[2]);
+    for p in 0..3 {
+        let off = (second_dst[p] - shot.base) as usize;
+        assert_eq!(&shot.e.sdram[shot.mem].data[off..off + lengths[p]], first[p], "rebased plane {p} differs");
+    }
+    assert_eq!(shot.e.r32(0x8012_0040 + 0x20), 0);
+    assert!(shot.e.r32(0x8012_0040 + 0x28) < rec[5], "cache source address was not restored to an offset");
+}
+
+#[test]
+fn afn_disabled_and_guard_fallback_have_no_mmio_side_effects() {
+    let mut disabled = afn_new_shot(&FIRM, 5);
+    let src = disabled.src;
+    afn_invoke(&mut disabled, src, 0);
+    assert_eq!(disabled.e.afn_stats(), (0, 0));
+    assert_eq!(disabled.e.r32(0x8008_0800 - 168), src[0]);
+    assert_eq!(disabled.e.r32(0x8012_0000), 0);
+    assert_eq!(disabled.e.r16(0x5000_000A), 0xF35F);
+
+    let mut guarded = afn_new_shot(&FIRM, 5);
+    let mut bad_src = guarded.src;
+    bad_src[1] = guarded.dst[0] + 0x100;
+    afn_invoke(&mut guarded, bad_src, 1 << 24);
+    assert_eq!(guarded.e.afn_stats(), (0, 0), "overlap must fall back before clock/reset");
+    assert_eq!(guarded.e.r32(0x8008_0800 - 168), bad_src[0]);
+    assert_eq!(guarded.e.r32(0x8008_0800 - 164), bad_src[1]);
+    assert_eq!(guarded.e.r32(0x8008_0800 - 160), bad_src[2]);
+    assert_eq!(guarded.e.r16(0x5000_000A), 0xF35F);
+}
+
+#[test]
+fn afn_timeout_restores_clock_offsets_and_stock_triple() {
+    let mut shot = afn_new_shot(&FIRM, 5);
+    shot.e.afn_set_auto_complete(false);
+    let src = shot.src;
+    let steps = afn_invoke(&mut shot, src, 1 << 24);
+    assert!(steps > 100_000_000, "timeout did not exercise the bounded poll");
+    assert_eq!(shot.e.afn_stats().1, 0);
+    assert_eq!(shot.e.r32(0x8008_0800 - 168), src[0]);
+    assert_eq!(shot.e.r32(0x8008_0800 - 164), src[1]);
+    assert_eq!(shot.e.r32(0x8008_0800 - 160), src[2]);
+    assert_ne!(shot.e.r16(0x5000_000A) & 0x8000, 0);
+    assert_eq!(shot.e.r32(0x8012_0018), 1);
+    assert_eq!(shot.e.r32(0x8012_001C), 1);
+    assert_eq!(shot.e.r32(0x8012_0040 + 0x20), 0, "timeout must restore plane-relative cache addresses");
+}
+
+#[test]
+fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
+    for (cmd30, expected_afn) in [(0x40u32, 1u32), (0x00, 0)] {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let cmd = SCRATCH_BASE + 0x1000;
+        let slot = SCRATCH_BASE + 0x1200;
+        let fp = SCRATCH_BASE + 0x800;
+        e.r[14] = fp;
+        e.r[15] = SCRATCH_BASE + 0x400;
+        e.r[4] = 5;
+        e.r[5] = slot;
+        e.w32(fp + 8, cmd);
+        e.w32(fp - 16, 0);
+        e.w8(cmd + 5, 23);
+        e.w8(cmd + 6, 1);
+        e.w8(cmd + 0x30, (cmd30 | (3 << 3)) as u8);
+        e.set_handler(0x004D_CC48, |em| em.rp);
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        let packed = e.r32(slot + 0x14C);
+        assert_eq!((packed >> 24) & 1, expected_afn);
+        assert_eq!((packed >> 21) & 7, 3);
+    }
 }

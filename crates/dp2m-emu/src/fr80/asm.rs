@@ -706,6 +706,16 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
     let ops = split_operands(rest);
     let e = |m: String| err(loc, m);
 
+    if mnem == ".hword" {
+        if ops.len() != 1 {
+            return Err(e("expected one halfword".into()));
+        }
+        let value = eval_expr(&ops[0], syms).map_err(e)?;
+        if !(0..=0xFFFF).contains(&value) {
+            return Err(e(format!("halfword {value} out of range")));
+        }
+        return Ok(Item::Bytes { loc: loc.to_string(), bytes: (value as u16).to_be_bytes().to_vec() });
+    }
     if mnem == "jmp.far" || mnem == "bra.far" {
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
@@ -804,9 +814,9 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             v
         }
         "mov" => {
-            if ops[0].eq_ignore_ascii_case("mdl") {
+            if ops[0].eq_ignore_ascii_case("mdl") || ops[0].eq_ignore_ascii_case("mdh") {
                 let dst = parse_reg(&ops[1]).map_err(e)?;
-                vec![0xB7, 0x50 | dst]
+                vec![0xB7, if ops[0].eq_ignore_ascii_case("mdl") { 0x50 | dst } else { 0x40 | dst }]
             } else {
                 let src = parse_reg(&ops[0]).map_err(e)?;
                 let dst = parse_reg(&ops[1]).map_err(e)?;

@@ -1,0 +1,1048 @@
+// Im_AFN inverse radial warp at the start of stage[4].
+// The cache contains plane-relative addresses except while hardware is running.
+
+.include "m5_addrs.inc"
+
+.macro stage_load off, dst
+    mov     r8, r13
+    ldi:20  #\off, r12
+    sub     r12, r13
+    ld      @r13, \dst
+.endm
+
+.macro stage_store off, src
+    mov     r8, r13
+    ldi:20  #\off, r12
+    sub     r12, r13
+    st      \src, @r13
+.endm
+
+    st      RP, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    enter   #64
+    ld      @r14, r8                    // stage[4] caller frame
+
+    ldi:8   #8, r13
+    ld      @(r13, r8), r4
+    extsh   r4
+    ldi:32  #SYM_GET_JOB_1D, r12
+    call    @r12
+    ldi:32  #0x01000000, r1              // slot[+0x14C][24]: lens distortion correction
+    and     r1, r4
+    beq.far afn_out
+
+    ldi:32  #VA_AFN_PROFILE, r0
+    ld      @r0, r1
+    ldi:32  #0x41464E31, r2              // AFN1
+    cmp     r2, r1
+    bne.far afn_out
+
+    stage_load 52, r0
+    cmp     #1, r0
+    beq     afn_size_hi
+    cmp     #3, r0
+    beq     afn_size_med
+    cmp     #4, r0
+    beq     afn_size_4
+    cmp     #5, r0
+    bne.far afn_out
+    ldi:8   #3, r1
+    bra     afn_size_sel
+afn_size_hi:
+    ldi:8   #0, r1
+    bra     afn_size_sel
+afn_size_med:
+    ldi:8   #1, r1
+    bra     afn_size_sel
+afn_size_4:
+    ldi:8   #2, r1
+afn_size_sel:
+    st      r0, @(r14, #-40)            // size_mode cache key
+    mov     r1, r0
+    lsl     #4, r0
+    mov     r1, r2
+    lsl     #5, r2
+    add     r2, r0
+    ldi:32  #VA_AFN_SIZES, r1
+    add     r1, r0
+    st      r0, @(r14, #-4)             // size record
+
+    stage_load 168, r0
+    st      r0, @(r14, #-16)
+    stage_load 164, r0
+    st      r0, @(r14, #-12)
+    stage_load 160, r0
+    st      r0, @(r14, #-8)
+
+    // Validate all source allocations before deriving a destination plan.
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-16), r4
+    ldi:8   #20, r13
+    ld      @(r13, r6), r5
+    call.far afn_guard_range
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-12), r4
+    ldi:8   #24, r13
+    ld      @(r13, r6), r5
+    call.far afn_guard_range
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-8), r4
+    ldi:8   #28, r13
+    ld      @(r13, r6), r5
+    call.far afn_guard_range
+    cmp     #0, r4
+    bne.far afn_out
+
+    ld      @(r14, #-40), r0
+    cmp     #3, r0
+    beq     afn_plan_single
+    cmp     #5, r0
+    beq     afn_plan_single
+
+    // HI/mode 4: Y -> set-2 F, then Cb/Cr -> dead set-1 Y storage.
+    ldi:8   #1, r0
+    st      r0, @(r14, #-32)
+    ld      @(r14, #-16), r0
+    ldi:32  #0x00EA6000, r1
+    add     r1, r0
+    st      r0, @(r14, #-28)            // F
+    ld      @(r14, #-16), r0
+    st      r0, @(r14, #-24)            // B
+    ld      @(r14, #-4), r6
+    ldi:8   #24, r13
+    ld      @(r13, r6), r1
+    add     r1, r0
+    st      r0, @(r14, #-20)            // B + Csize
+
+    // Pass 1 must not overwrite any source, including chroma needed by pass 2.
+    ld      @(r14, #-28), r4
+    ldi:8   #20, r13
+    ld      @(r13, r6), r5
+    mov     r14, r7
+    add2    #-16, r7
+    call.far afn_dst_sources
+    cmp     #0, r4
+    bne.far afn_out
+
+    // Pass 2 may overlap old Y, but never either chroma source.
+    ld      @(r14, #-4), r6
+    ldi:8   #24, r13
+    ld      @(r13, r6), r5
+    ld      @(r14, #-24), r4
+    call.far afn_guard_range
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-12), r6
+    ld      @(r14, #-24), r4
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-8), r6
+    ld      @(r14, #-24), r4
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-4), r6
+    ldi:8   #28, r13
+    ld      @(r13, r6), r5
+    ld      @(r14, #-20), r4
+    call.far afn_guard_range
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-12), r6
+    ld      @(r14, #-20), r4
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-8), r6
+    ld      @(r14, #-20), r4
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+    bra.far afn_plan_pairwise
+
+afn_plan_single:
+    // MED/LOW: set 1 is dead, and the complete three-plane output fits below set 2.
+    ldi:8   #0, r0
+    st      r0, @(r14, #-32)
+    ld      @(r14, #-16), r0
+    ldi:32  #0x00EA6000, r1
+    sub     r1, r0
+    st      r0, @(r14, #-28)
+    ld      @(r14, #-4), r6
+    ldi:8   #20, r13
+    ld      @(r13, r6), r1
+    add     r1, r0
+    st      r0, @(r14, #-24)
+    ldi:8   #24, r13
+    ld      @(r13, r6), r1
+    add     r1, r0
+    st      r0, @(r14, #-20)
+
+    ld      @(r14, #-28), r4
+    ldi:8   #20, r13
+    ld      @(r13, r6), r5
+    mov     r14, r7
+    add2    #-16, r7
+    call.far afn_dst_sources
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-24), r4
+    ldi:8   #24, r13
+    ld      @(r13, r6), r5
+    mov     r14, r7
+    add2    #-16, r7
+    call.far afn_dst_sources
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-20), r4
+    ldi:8   #28, r13
+    ld      @(r13, r6), r5
+    mov     r14, r7
+    add2    #-16, r7
+    call.far afn_dst_sources
+    cmp     #0, r4
+    bne.far afn_out
+
+afn_plan_pairwise:
+    // Destination planes themselves must be disjoint.
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-28), r4
+    ldi:8   #20, r13
+    ld      @(r13, r6), r5
+    ld      @(r14, #-24), r6
+    ldi:8   #24, r13
+    ld      @(r14, #-4), r0
+    ld      @(r13, r0), r7
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-28), r4
+    ldi:8   #20, r13
+    ld      @(r13, r6), r5
+    ld      @(r14, #-20), r6
+    ldi:8   #28, r13
+    ld      @(r14, #-4), r0
+    ld      @(r13, r0), r7
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-24), r4
+    ldi:8   #24, r13
+    ld      @(r13, r6), r5
+    ld      @(r14, #-20), r6
+    ldi:8   #28, r13
+    ld      @(r14, #-4), r0
+    ld      @(r13, r0), r7
+    call.far afn_overlap
+    cmp     #0, r4
+    bne.far afn_out
+
+    // Atomic stock clock-gate bracket: bit 15 = 1 means stopped.
+    ldi:32  #AFN_CLKSTOP, r0
+    ldi:32  #0xFFFF7FFF, r1
+    .hword  0x8510
+    ldi:32  #AFN_MMIO+2, r0
+    lduh    @r0, r1
+    lsr     #14, r1
+    cmp     #3, r1
+    beq.far afn_clock_off
+    ldi:32  #AFN_MMIO, r0
+    ldi:20  #0x8000, r1
+    .hword  0x9510
+    ldi:8   #10, r4
+    ldi:8   #0xAB, r12
+    extsb   r12
+    .hword  0x1F40                       // dly_tsk(10)
+    ldi:32  #AFN_MMIO, r0
+    ldi:32  #0xFFFF7FFF, r1
+    .hword  0x8510
+    ldi:32  #AFN_MMIO+2, r0
+    ldi:20  #0x8000, r1
+    sth     r1, @r0
+    ldi:8   #0, r1
+    sth     r1, @r0
+    ldi:32  #AFN_MMIO+4, r0
+    ldi:8   #0x80, r1
+    .hword  0x9510                       // ack done; leave IRQ disabled
+
+    ld      @(r14, #-4), r4
+    ld      @(r14, #-40), r5
+    call.far afn_prepare
+
+    ldi:8   #1, r4
+    mov     r14, r5
+    add2    #-16, r5
+    mov     r14, r6
+    ldi:8   #28, r0
+    sub     r0, r6
+    ld      @(r14, #-4), r0
+    ldi:8   #32, r13
+    ld      @(r13, r0), r7
+    call.far afn_rebase
+    ldi:32  #SCRATCH_AFN_CACHE+28, r0
+    ld      @r0, r1
+    add     #1, r1
+    st      r1, @r0
+
+    ldi:32  #SCRATCH_AFN_DESC, r4
+    ld      @(r14, #-4), r0
+    ldi:8   #32, r13
+    ld      @(r13, r0), r5
+    ld      @(r14, #-32), r1
+    cmp     #0, r1
+    bne     afn_run_first
+    mov     r5, r1
+    lsl     #1, r1
+    add     r1, r5
+afn_run_first:
+    call.far afn_run
+    st      r4, @(r14, #-36)
+    cmp     #0, r4
+    bne.far afn_unbase
+    ld      @(r14, #-32), r0
+    cmp     #0, r0
+    beq.far afn_unbase
+    ld      @(r14, #-4), r0
+    ldi:8   #44, r13
+    ld      @(r13, r0), r1
+    ldi:32  #SCRATCH_AFN_DESC, r4
+    add     r1, r4
+    ldi:8   #32, r13
+    ld      @(r13, r0), r5
+    lsl     #1, r5
+    call.far afn_run
+    st      r4, @(r14, #-36)
+
+afn_unbase:
+    ldi:8   #0, r4
+    add2    #-1, r4
+    mov     r14, r5
+    add2    #-16, r5
+    mov     r14, r6
+    ldi:8   #28, r0
+    sub     r0, r6
+    ld      @(r14, #-4), r0
+    ldi:8   #32, r13
+    ld      @(r13, r0), r7
+    call.far afn_rebase
+    ld      @(r14, #-36), r0
+    cmp     #0, r0
+    bne.far afn_clock_off
+    ld      @(r14, #-28), r0
+    stage_store 168, r0
+    ld      @(r14, #-24), r0
+    stage_store 164, r0
+    ld      @(r14, #-20), r0
+    stage_store 160, r0
+
+afn_clock_off:
+    ldi:32  #AFN_CLKSTOP, r0
+    ldi:20  #0x8000, r1
+    .hword  0x9510
+afn_out:
+    leave
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, RP
+    ret
+
+// r4=base, r5=len -> r4=0 for a mapped, non-reserved SDRAM range.
+afn_guard_range:
+    ldi:32  #0x80200000, r0
+    cmp     r0, r4
+    blt     afn_guard_bad
+    ldi:32  #0xA0000000, r0
+    cmp     r0, r4
+    bge     afn_guard_bad
+    cmp     #0, r5
+    beq     afn_guard_bad
+    mov     r4, r1
+    add     r5, r1
+    cmp     r4, r1
+    bls     afn_guard_bad
+    cmp     r0, r1
+    bhi     afn_guard_bad
+    ldi:32  #0x8050E000, r0
+    cmp     r0, r1
+    bls     afn_guard_ok
+    ldi:32  #0x8105A580, r0
+    cmp     r0, r4
+    bge     afn_guard_ok
+afn_guard_bad:
+    ldi:8   #1, r4
+    ret
+afn_guard_ok:
+    ldi:8   #0, r4
+    ret
+
+// r4/r5 and r6/r7 are base/len pairs -> r4=1 when the ranges intersect.
+afn_overlap:
+    mov     r4, r0
+    add     r5, r0
+    mov     r6, r1
+    add     r7, r1
+    cmp     r4, r0
+    bls     afn_overlap_yes
+    cmp     r6, r1
+    bls     afn_overlap_yes
+    cmp     r1, r4
+    bge     afn_overlap_no
+    cmp     r0, r6
+    bge     afn_overlap_no
+afn_overlap_yes:
+    ldi:8   #1, r4
+    ret
+afn_overlap_no:
+    ldi:8   #0, r4
+    ret
+
+// r4=destination, r5=len, r6=size record, r7=source triple.
+afn_dst_sources:
+    st      RP, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    enter   #16
+    mov     r4, r8
+    mov     r5, r9
+    mov     r7, r10
+    mov     r6, r11
+    ldi:8   #0, r0
+    st      r0, @(r14, #-4)
+    call.far afn_guard_range
+    cmp     #0, r4
+    bne     afn_ds_out
+afn_ds_loop:
+    ld      @(r14, #-4), r0
+    lsl     #2, r0
+    mov     r0, r13
+    ld      @(r13, r10), r6
+    ldi:8   #20, r0
+    ld      @(r14, #-4), r1
+    lsl     #2, r1
+    add     r1, r0
+    mov     r0, r13
+    ld      @(r13, r11), r7
+    mov     r8, r4
+    mov     r9, r5
+    call.far afn_overlap
+    cmp     #0, r4
+    bne     afn_ds_out
+    ld      @(r14, #-4), r0
+    add     #1, r0
+    st      r0, @(r14, #-4)
+    cmp     #3, r0
+    blt     afn_ds_loop
+afn_ds_out:
+    leave
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, RP
+    ret
+
+// r4=size record, r5=size_mode. Rebuild only on a geometry/profile key miss.
+afn_prepare:
+    st      RP, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    mov     r4, r8
+    mov     r5, r9
+    ldi:32  #VA_AFN_PROFILE, r0
+    ldi:8   #4, r13
+    ld      @(r13, r0), r1
+    ldi:8   #8, r13
+    ld      @(r13, r0), r2
+    eor     r2, r1
+    ldi:8   #12, r13
+    ld      @(r13, r0), r2
+    eor     r2, r1
+    ldi:8   #16, r13
+    ld      @(r13, r0), r2
+    eor     r2, r1                    // profile fingerprint
+    mov     r1, r10
+    ldi:32  #SCRATCH_AFN_CACHE, r0
+    ld      @r0, r2
+    ldi:32  #0x41464E32, r3             // AFN2
+    cmp     r3, r2
+    bne     afn_build
+    ldi:8   #4, r13
+    ld      @(r13, r0), r2
+    cmp     r9, r2
+    bne     afn_build
+    ldi:8   #8, r13
+    ld      @(r13, r0), r2
+    ld      @r8, r3
+    cmp     r3, r2
+    bne     afn_build
+    ldi:8   #12, r13
+    ld      @(r13, r0), r2
+    ldi:8   #4, r13
+    ld      @(r13, r8), r3
+    cmp     r3, r2
+    bne     afn_build
+    ldi:8   #16, r13
+    ld      @(r13, r0), r2
+    cmp     r10, r2
+    bne     afn_build
+    bra.far afn_prep_out
+afn_build:
+    ldi:32  #SCRATCH_AFN_CACHE, r0
+    ldi:8   #0, r2
+    st      r2, @r0                     // invalidate before the long build
+    mov     r8, r4
+    call.far afn_build_mesh
+    ldi:32  #SCRATCH_AFN_CACHE, r0
+    ldi:32  #0x41464E32, r2
+    st      r2, @r0
+    ldi:8   #4, r13
+    st      r9, @(r13, r0)
+    ldi:8   #8, r13
+    ld      @r8, r2
+    st      r2, @(r13, r0)
+    ldi:8   #12, r13
+    ldi:8   #4, r13
+    ld      @(r13, r8), r2
+    ldi:8   #12, r13
+    st      r2, @(r13, r0)
+    ldi:8   #16, r13
+    st      r10, @(r13, r0)
+    ldi:8   #32, r13
+    ld      @(r13, r8), r2
+    mov     r2, r3
+    lsl     #1, r3
+    add     r3, r2
+    ldi:8   #20, r13
+    st      r2, @(r13, r0)
+    ldi:8   #24, r13
+    ld      @(r13, r0), r2
+    add     #1, r2
+    st      r2, @(r13, r0)
+afn_prep_out:
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, RP
+    ret
+
+// r4=size record. Emits Y, Cb, Cr row-major 64-byte FREE descriptors.
+afn_build_mesh:
+    st      RP, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    enter   #64
+    mov     r4, r9
+    ldi:32  #SCRATCH_AFN_DESC, r8
+    ldi:8   #0, r10
+afn_bm_plane:
+    ldi:8   #0, r11
+afn_bm_row:
+    ldi:8   #0, r0
+    st      r0, @(r14, #-4)             // column
+afn_bm_tile:
+    ld      @(r14, #-4), r0
+    lsl     #6, r0
+    ld      @r9, r1
+    ldi:8   #64, r2
+    sub     r2, r1
+    cmp     r1, r0
+    bls     afn_bm_x_ok
+    mov     r1, r0
+afn_bm_x_ok:
+    st      r0, @(r14, #-8)             // luma destination tile X
+    mov     r11, r0
+    lsl     #7, r0
+    ldi:8   #4, r13
+    ld      @(r13, r9), r1
+    ldi:20  #128, r2
+    sub     r2, r1
+    cmp     r1, r0
+    bls     afn_bm_y_ok
+    mov     r1, r0
+afn_bm_y_ok:
+    st      r0, @(r14, #-12)            // destination tile Y
+
+    ld      @(r14, #-8), r4
+    mov     r0, r5
+    mov     r9, r6
+    mov     r10, r7
+    call.far afn_map
+    st      r4, @r8
+    ldi:8   #4, r13
+    st      r5, @(r13, r8)
+
+    ld      @(r14, #-8), r4
+    ldi:8   #64, r0
+    add     r0, r4
+    ld      @(r14, #-12), r5
+    mov     r9, r6
+    mov     r10, r7
+    call.far afn_map
+    ldi:8   #8, r13
+    st      r4, @(r13, r8)
+    ldi:8   #12, r13
+    st      r5, @(r13, r8)
+
+    ld      @(r14, #-8), r4
+    ld      @(r14, #-12), r5
+    ldi:20  #128, r0
+    add     r0, r5
+    mov     r9, r6
+    mov     r10, r7
+    call.far afn_map
+    ldi:8   #16, r13
+    st      r4, @(r13, r8)
+    ldi:8   #20, r13
+    st      r5, @(r13, r8)
+
+    ld      @(r14, #-8), r4
+    ldi:8   #64, r0
+    add     r0, r4
+    ld      @(r14, #-12), r5
+    ldi:20  #128, r0
+    add     r0, r5
+    mov     r9, r6
+    mov     r10, r7
+    call.far afn_map
+    ldi:8   #24, r13
+    st      r4, @(r13, r8)
+    ldi:8   #28, r13
+    st      r5, @(r13, r8)
+
+    // Destination tile offset and fixed per-descriptor fields.
+    ld      @(r14, #-8), r0
+    ld      @r9, r1
+    cmp     #0, r10
+    beq     afn_bm_dst_scale
+    lsr     #1, r0
+    lsr     #1, r1
+afn_bm_dst_scale:
+    ld      @(r14, #-12), r2
+    mul     r1, r2
+    mov     MDL, r2
+    add     r2, r0
+    ldi:8   #32, r13
+    st      r0, @(r13, r8)
+    ldi:8   #7, r0
+    ldi:8   #36, r13
+    stb     r0, @(r13, r8)
+    ldi:8   #6, r0
+    cmp     #0, r10
+    beq     afn_bm_logw
+    ldi:8   #5, r0
+afn_bm_logw:
+    ldi:8   #37, r13
+    stb     r0, @(r13, r8)
+    ldi:8   #1, r0
+    ldi:8   #38, r13
+    stb     r0, @(r13, r8)
+    ldi:8   #0, r0
+    ldi:8   #39, r13
+    stb     r0, @(r13, r8)
+    ldi:8   #52, r13
+    st      r0, @(r13, r8)
+    ldi:8   #56, r13
+    st      r0, @(r13, r8)
+    ldi:8   #60, r13
+    st      r0, @(r13, r8)
+
+    // Stock window origin: min(TL.x, BL.x), min(TL.y, TR.y).
+    ld      @r8, r0
+    ldi:8   #16, r13
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bls     afn_bm_xmin_ok
+    mov     r1, r0
+afn_bm_xmin_ok:
+    st      r0, @(r14, #-24)
+    lsr     #8, r0
+    st      r0, @(r14, #-16)            // x0
+    ldi:8   #4, r13
+    ld      @(r13, r8), r0
+    ldi:8   #12, r13
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bls     afn_bm_ymin_ok
+    mov     r1, r0
+afn_bm_ymin_ok:
+    st      r0, @(r14, #-28)
+    lsr     #8, r0
+    st      r0, @(r14, #-20)            // y0
+
+    ldi:8   #8, r13
+    ld      @(r13, r8), r0
+    ldi:8   #24, r13
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bge     afn_bm_xmax_ok
+    mov     r1, r0
+afn_bm_xmax_ok:
+    ld      @(r14, #-24), r1
+    extub   r1
+    add     r1, r0
+    ldi:20  #255, r1
+    add     r1, r0
+    lsr     #8, r0
+    st      r0, @(r14, #-32)            // window width
+
+    ldi:8   #20, r13
+    ld      @(r13, r8), r0
+    ldi:8   #28, r13
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bge     afn_bm_ymax_ok
+    mov     r1, r0
+afn_bm_ymax_ok:
+    ld      @(r14, #-28), r1
+    extub   r1
+    add     r1, r0
+    ldi:20  #255, r1
+    add     r1, r0
+    lsr     #8, r0
+    st      r0, @(r14, #-36)            // window height
+
+    // Clamp windows to the source plane, leaving both bilinear taps in bounds.
+    ld      @r9, r1
+    cmp     #0, r10
+    beq     afn_bm_wp_ok
+    lsr     #1, r1
+afn_bm_wp_ok:
+    ld      @(r14, #-16), r2
+    sub     r2, r1
+    ld      @(r14, #-32), r0
+    cmp     r1, r0
+    bls     afn_bm_ww_ok
+    mov     r1, r0
+afn_bm_ww_ok:
+    st      r0, @(r14, #-32)
+    ldi:8   #4, r13
+    ld      @(r13, r9), r1
+    ld      @(r14, #-20), r2
+    sub     r2, r1
+    ld      @(r14, #-36), r0
+    cmp     r1, r0
+    bls     afn_bm_wh_ok
+    mov     r1, r0
+afn_bm_wh_ok:
+    st      r0, @(r14, #-36)
+
+    ld      @(r14, #-16), r0
+    ld      @(r14, #-20), r1
+    ld      @r9, r2
+    cmp     #0, r10
+    beq     afn_bm_ss_ok
+    lsr     #1, r2
+afn_bm_ss_ok:
+    mul     r2, r1
+    mov     MDL, r1
+    add     r1, r0
+    ldi:8   #40, r13
+    st      r0, @(r13, r8)
+    ldi:8   #44, r13
+    sth     r2, @(r13, r8)
+    ld      @(r14, #-32), r0
+    ldi:8   #46, r13
+    sth     r0, @(r13, r8)
+    ld      @(r14, #-36), r0
+    ldi:8   #48, r13
+    sth     r0, @(r13, r8)
+    ld      @r9, r2
+    cmp     #0, r10
+    beq     afn_bm_ds_ok
+    lsr     #1, r2
+afn_bm_ds_ok:
+    ldi:8   #50, r13
+    sth     r2, @(r13, r8)
+
+    // Convert absolute Q8 corners to window-relative Q14.8.
+    ld      @(r14, #-16), r0
+    lsl     #8, r0
+    ld      @(r14, #-20), r1
+    lsl     #8, r1
+    ldi:8   #0, r13
+afn_bm_rel_loop:
+    ld      @(r13, r8), r2
+    sub     r0, r2
+    st      r2, @(r13, r8)
+    add     #4, r13
+    ld      @(r13, r8), r2
+    sub     r1, r2
+    st      r2, @(r13, r8)
+    add     #4, r13
+    ldi:8   #32, r2
+    cmp     r2, r13
+    blt     afn_bm_rel_loop
+
+    ldi:20  #64, r0
+    add     r0, r8
+    ld      @(r14, #-4), r0
+    add     #1, r0
+    st      r0, @(r14, #-4)
+    ldi:8   #36, r13
+    ld      @(r13, r9), r1
+    cmp     r1, r0
+    blt.far afn_bm_tile
+    add     #1, r11
+    ldi:8   #40, r13
+    ld      @(r13, r9), r1
+    cmp     r1, r11
+    blt.far afn_bm_row
+    add     #1, r10
+    cmp     #3, r10
+    blt.far afn_bm_plane
+
+    leave
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, RP
+    ret
+
+// r4=x, r5=y, r6=size record, r7=chroma flag -> r4/r5 = clamped Q8 source.
+afn_map:
+    st      RP, @-r15
+    enter   #16
+    ldi:8   #8, r13
+    ld      @(r13, r6), r0
+    sub     r0, r4
+    st      r4, @(r14, #-4)             // dx
+    ldi:8   #12, r13
+    ld      @(r13, r6), r0
+    sub     r0, r5
+    st      r5, @(r14, #-8)             // dy
+    mov     r4, r0
+    mul     r0, r0
+    mov     MDL, r1
+    mov     r5, r0
+    mul     r0, r0
+    mov     MDL, r2
+    add     r2, r1
+    ldi:8   #16, r13
+    ld      @(r13, r6), r2
+    mul     r2, r1
+    mov     MDL, r2                     // integer r^2 times Q30 Rn^2 is already Q30
+
+    ldi:32  #VA_AFN_PROFILE+12, r0
+    ld      @r0, r3
+    mul     r2, r3
+    mov     MDH, r0
+    lsl     #2, r0
+    mov     MDL, r1
+    lsr2    #30, r1
+    or      r1, r0
+    ldi:32  #VA_AFN_PROFILE+8, r3
+    ld      @r3, r1
+    add     r1, r0
+    mov     r0, r3
+    mul     r2, r3
+    mov     MDH, r0
+    lsl     #2, r0
+    mov     MDL, r1
+    lsr2    #30, r1
+    or      r1, r0
+    ldi:32  #VA_AFN_PROFILE+4, r3
+    ld      @r3, r1
+    add     r1, r0
+    mov     r0, r3
+    mul     r2, r3
+    mov     MDH, r0
+    lsl     #2, r0
+    mov     MDL, r1
+    lsr2    #30, r1
+    or      r1, r0
+    ldi:32  #0x40000000, r1
+    add     r1, r0
+    mov     r0, r3
+    ldi:32  #VA_AFN_PROFILE+16, r0
+    ld      @r0, r1
+    mul     r1, r3
+    mov     MDH, r0
+    lsl     #2, r0
+    mov     MDL, r1
+    lsr2    #30, r1
+    or      r1, r0
+    mov     r0, r3                     // final radial scale, Q30
+
+    ld      @(r14, #-4), r4
+    mul     r3, r4
+    mov     MDH, r0
+    lsl     #10, r0
+    mov     MDL, r1
+    lsr2    #22, r1
+    or      r1, r0
+    ldi:8   #8, r13
+    ld      @(r13, r6), r4
+    lsl     #8, r4
+    add     r0, r4
+    cmp     #0, r4
+    bge     afn_map_x_nonneg
+    ldi:8   #0, r4
+afn_map_x_nonneg:
+    ld      @r6, r0
+    add2    #-2, r0
+    lsl     #8, r0
+    cmp     r0, r4
+    bls     afn_map_x_clamped
+    mov     r0, r4
+afn_map_x_clamped:
+    cmp     #0, r7
+    beq     afn_map_y
+    lsr     #1, r4
+afn_map_y:
+    ld      @(r14, #-8), r5
+    mul     r3, r5
+    mov     MDH, r0
+    lsl     #10, r0
+    mov     MDL, r1
+    lsr2    #22, r1
+    or      r1, r0
+    ldi:8   #12, r13
+    ld      @(r13, r6), r5
+    lsl     #8, r5
+    add     r0, r5
+    cmp     #0, r5
+    bge     afn_map_y_nonneg
+    ldi:8   #0, r5
+afn_map_y_nonneg:
+    ldi:8   #4, r13
+    ld      @(r13, r6), r0
+    add2    #-2, r0
+    lsl     #8, r0
+    cmp     r0, r5
+    bls     afn_map_done
+    mov     r0, r5
+afn_map_done:
+    leave
+    ld      @r15+, RP
+    ret
+
+// r4=+1 rebase/-1 restore offsets, r5=src triple, r6=dst triple, r7=tiles/plane.
+afn_rebase:
+    st      RP, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    mov     r4, r11
+    ldi:32  #SCRATCH_AFN_DESC, r8
+    ldi:8   #3, r9
+afn_rb_plane:
+    mov     r7, r10
+    ld      @r5, r0
+    ld      @r6, r1
+afn_rb_desc:
+    ldi:8   #32, r13
+    ld      @(r13, r8), r2
+    ldi:8   #40, r13
+    ld      @(r13, r8), r3
+    cmp     #0, r11
+    blt     afn_rb_sub
+    add     r1, r2
+    add     r0, r3
+    bra     afn_rb_store
+afn_rb_sub:
+    sub     r1, r2
+    sub     r0, r3
+afn_rb_store:
+    ldi:8   #32, r13
+    st      r2, @(r13, r8)
+    ldi:8   #40, r13
+    st      r3, @(r13, r8)
+    ldi:20  #64, r2
+    add     r2, r8
+    add2    #-1, r10
+    bne     afn_rb_desc
+    add     #4, r5
+    add     #4, r6
+    add2    #-1, r9
+    bne     afn_rb_plane
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, RP
+    ret
+
+// r4=descriptor base, r5=count -> r4=0 on completion, 1 on timeout.
+afn_run:
+    ldi:32  #AFN_MMIO, r0
+    ldi:8   #0, r1
+    ldi:8   #16, r13
+    st      r1, @(r13, r0)
+    ldi:8   #20, r13
+    sth     r1, @(r13, r0)
+    ldi:8   #36, r13
+    sth     r1, @(r13, r0)
+    ldi:8   #22, r13
+    sth     r1, @(r13, r0)
+    ldi:8   #24, r13
+    sth     r1, @(r13, r0)
+    ldi:20  #0x04FF, r1
+    ldi:8   #64, r13
+    sth     r1, @(r13, r0)
+    ldi:8   #66, r13
+    sth     r5, @(r13, r0)
+    mov     r4, r1
+    ldi:32  #0x80000000, r2
+    or      r2, r1
+    ldi:8   #68, r13
+    st      r1, @(r13, r0)
+    ldi:8   #80, r13
+    lduh    @(r13, r0), r1
+    ldi:8   #0x40, r2
+    or      r2, r1
+    sth     r1, @(r13, r0)
+    ldi:20  #0x0860, r1
+    ldi:8   #2, r13
+    sth     r1, @(r13, r0)
+    ldi:32  #AFN_MMIO+4, r0
+    ldi:8   #0x80, r1
+    .hword  0x9510
+    ldi:32  #AFN_MMIO+2, r0
+    ldi:20  #0x4860, r1
+    sth     r1, @r0
+    ldi:32  #0x04000000, r3
+afn_poll:
+    ldi:32  #AFN_MMIO+4, r0
+    lduh    @r0, r1
+    ldi:8   #0x80, r2
+    and     r2, r1
+    bne     afn_done
+    add2    #-1, r3
+    bne     afn_poll
+    ldi:32  #AFN_MMIO, r0
+    ldi:20  #0x8000, r1
+    .hword  0x9510
+    ldi:8   #10, r4
+    ldi:8   #0xAB, r12
+    extsb   r12
+    .hword  0x1F40
+    ldi:32  #AFN_MMIO, r0
+    ldi:32  #0xFFFF7FFF, r1
+    .hword  0x8510
+    ldi:8   #1, r4
+    ret
+afn_done:
+    ldi:32  #AFN_MMIO+4, r0
+    ldi:8   #0x80, r1
+    .hword  0x9510
+    ldi:8   #0, r4
+    ret

@@ -992,11 +992,62 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
 
     verify_color_effect_m5(s2, &img, &sd)?;
     verify_spatial_gain_vignette(s2)?;
+    verify_afn_tables_and_disabled(s2)?;
 
     println!(
-        "  [VERIFY M5Slave] {} modes x 2 CS, signed CCMatrix, IPC/EXIF, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, fx levels + raw neg + color effect (-5..+5) + zero-collision 0x80100000: PASS",
+        "  [VERIFY M5Slave] {} modes x 2 CS, signed CCMatrix, IPC/EXIF, AFN tables/disabled, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, fx levels + raw neg + color effect (-5..+5) + zero-collision 0x80100000: PASS",
         PACKED_MAX, pyr_steps, full_fx.0, full_fx.1, runs
     );
+    Ok(())
+}
+
+
+fn verify_afn_tables_and_disabled(s2: &[u8]) -> Result<(), String> {
+    let profile: Vec<u32> = (0..4)
+        .map(|i| u32::from_be_bytes(s2[va_off(VA_AFN_PROFILE + 4 + i * 4)..][..4].try_into().unwrap()))
+        .collect();
+    if !CameraModel::ALL.iter().any(|&model| afn_profile(model).as_slice() == profile) {
+        return Err("AFN ROM profile does not match DP1M/DP2M/DP3M".into());
+    }
+    for (i, expected) in AFN_SIZES.iter().enumerate() {
+        let record = afn_size_record(i);
+        for (j, value) in record.iter().enumerate() {
+            let got = u32::from_be_bytes(s2[va_off(VA_AFN_SIZES + (i * 48 + j * 4) as u32)..][..4].try_into().unwrap());
+            if got != *value {
+                return Err(format!("AFN size record {i}/{j}: {got:#x} != {value:#x}"));
+            }
+        }
+        if record[8] * 3 * 64 + 0x40 > 0x60000 {
+            return Err(format!("AFN descriptor cache overflow for {}x{}", expected.0, expected.1));
+        }
+    }
+
+    let mut e = Emulator::new(s2, DELTA);
+    e.map_sdram(0x8008_0000, 0x1000);
+    e.map_sdram(0x8012_0000, 0x60000);
+    let fp = 0x8008_0800;
+    let src = [0x8200_0000, 0x8300_0000, 0x8380_0000];
+    e.r[14] = fp;
+    e.r[15] = 0x8008_0400;
+    e.r[8..12].copy_from_slice(&[0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B]);
+    e.w32(fp + 8, 3);
+    e.w32(fp - 52, 5);
+    for (i, &va) in src.iter().enumerate() {
+        e.w32(fp - 168 + 4 * i as u32, va);
+    }
+    e.w16(0x5000_000A, 0xF35F);
+    e.set_handler(SYM_GET_JOB_1D, |em| {
+        em.r[4] = 0;
+        em.rp
+    });
+    e.run(VA_AFN_HOOK, 1000)?;
+    if e.afn_stats() != (0, 0)
+        || e.r16(0x5000_000A) != 0xF35F
+        || (0..3).any(|i| e.r32(fp - 168 + 4 * i as u32) != src[i])
+        || e.r[8..12] != [0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B]
+    {
+        return Err("AFN disabled path touched MMIO, clock, plane pointers, or callee-saved registers".into());
+    }
     Ok(())
 }
 

@@ -145,3 +145,11 @@
 .equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
 .equ VA_GRAIN_FAST,       0x00750E00  // 8x2 SWAR pure-grain & fused fx=6 scatter+grain fast path
 .equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x1 Q7/Q1 GR HDF fast path
+.equ VA_AFN_HOOK,         0x00762D00  // Im_AFN radial mesh, cache, guards, and two-pass plane rotation
+.equ VA_AFN_SIZES,        0x00764000  // 4 x 48 B fixed-point geometry and tiling constants
+.equ VA_AFN_PROFILE,      0x00764100  // magic + signed Q30 k1/k2/k3 + output zoom
+
+.equ AFN_MMIO,            0x40160000
+.equ AFN_CLKSTOP,         0x5000000A
+.equ SCRATCH_AFN_CACHE,   0x80120000  // 64 B header; magic, geometry key, build/rebase counters
+.equ SCRATCH_AFN_DESC,    0x80120040  // 64-aligned, at most 5550 x 64 B (ends 0x80176BC0)

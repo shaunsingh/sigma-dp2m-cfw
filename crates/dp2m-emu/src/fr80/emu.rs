@@ -19,6 +19,185 @@ pub struct SdramRegion {
     pub data: Vec<u8>,
 }
 
+const AFN_BASE: u32 = 0x4016_0000;
+const AFN_LEN: u32 = 0x60;
+
+struct AfnDevice {
+    regs: [u8; AFN_LEN as usize],
+    touches: Cell<u64>,
+    warps: u64,
+    auto_complete: bool,
+    last_error: Option<String>,
+}
+
+impl AfnDevice {
+    fn new() -> Self {
+        Self { regs: [0; AFN_LEN as usize], touches: Cell::new(0), warps: 0, auto_complete: true, last_error: None }
+    }
+
+    fn reg16(&self, off: usize) -> u16 {
+        u16::from_be_bytes([self.regs[off], self.regs[off + 1]])
+    }
+
+    fn reg32(&self, off: usize) -> u32 {
+        u32::from_be_bytes(self.regs[off..off + 4].try_into().unwrap())
+    }
+
+    fn set16(&mut self, off: usize, value: u16) {
+        self.regs[off..off + 2].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn read<const N: usize>(&self, addr: u32) -> Option<[u8; N]> {
+        self.touches.set(self.touches.get() + 1);
+        let off = addr.checked_sub(AFN_BASE)? as usize;
+        let bytes = self.regs.get(off..)?.first_chunk::<N>()?;
+        Some(*bytes)
+    }
+
+    fn write<const N: usize>(
+        &mut self,
+        addr: u32,
+        bytes: [u8; N],
+        clock_stopped: bool,
+        sdram: &mut [SdramRegion],
+    ) -> Result<bool, String> {
+        let Some(off_u32) = addr.checked_sub(AFN_BASE) else { return Ok(false) };
+        if off_u32.saturating_add(N as u32) > AFN_LEN {
+            return Ok(false);
+        }
+        self.touches.set(self.touches.get() + 1);
+        if clock_stopped {
+            return Err(format!("AFN MMIO write while clock stopped @ {addr:#010X}"));
+        }
+        let off = off_u32 as usize;
+        if off == 4 && N == 2 {
+            let value = u16::from_be_bytes([bytes[0], bytes[1]]);
+            let old = self.reg16(4);
+            self.set16(4, (old & !0x0080) | (value & 0x8000));
+            return Ok(true);
+        }
+        self.regs[off..off + N].copy_from_slice(&bytes);
+        if off == 0 && N == 2 && u16::from_be_bytes([bytes[0], bytes[1]]) & 0x8000 != 0 {
+            let reset = bytes;
+            self.regs.fill(0);
+            self.regs[..2].copy_from_slice(&reset);
+        }
+        if off == 2 && N == 2 && u16::from_be_bytes([bytes[0], bytes[1]]) & 0xC000 == 0x4000 && self.auto_complete {
+            self.warp(sdram)?;
+            let status = self.reg16(4) | 0x0080;
+            self.set16(4, status);
+            self.warps += 1;
+        }
+        Ok(true)
+    }
+
+    fn warp(&mut self, sdram: &mut [SdramRegion]) -> Result<(), String> {
+        let count = self.reg16(0x42) as u32;
+        let base = self.reg32(0x44);
+        if count == 0 || base & 0x3F != 0 {
+            return Err(format!("AFN invalid descriptor list base={base:#010X} count={count}"));
+        }
+        for index in 0..count {
+            let desc = base.checked_add(index * 64).ok_or("AFN descriptor address overflow")?;
+            let d = |off: u32| -> Result<Vec<u8>, String> {
+                sdram_read(sdram, desc + off, 64 - off as usize)
+                    .ok_or_else(|| format!("AFN unmapped descriptor {index} @ {desc:#010X}"))
+            };
+            let bytes = d(0)?;
+            let word = |off: usize| u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
+            let half = |off: usize| u16::from_be_bytes(bytes[off..off + 2].try_into().unwrap());
+            let tile_h = 1u32.checked_shl(u32::from(bytes[0x24])).ok_or("AFN tile height overflow")?;
+            let tile_w = 1u32.checked_shl(u32::from(bytes[0x25])).ok_or("AFN tile width overflow")?;
+            if tile_h == 0 || tile_w == 0 || bytes[0x24] > 15 || bytes[0x25] > 15 {
+                return Err(format!("AFN invalid tile exponent in descriptor {index}"));
+            }
+            let dst = word(0x20);
+            let src = word(0x28);
+            let src_stride = u32::from(half(0x2C));
+            let win_w = u32::from(half(0x2E));
+            let win_h = u32::from(half(0x30));
+            let dst_stride = u32::from(half(0x32));
+            if src_stride < win_w || dst_stride < tile_w || win_w < 2 || win_h < 2 {
+                return Err(format!("AFN invalid strides/window in descriptor {index}"));
+            }
+            let src_end = src as u64 + u64::from(win_h - 1) * u64::from(src_stride) + u64::from(win_w);
+            let dst_end = dst as u64 + u64::from(tile_h - 1) * u64::from(dst_stride) + u64::from(tile_w);
+            if src_end > u64::from(u32::MAX) || dst_end > u64::from(u32::MAX) {
+                return Err(format!("AFN address overflow in descriptor {index}"));
+            }
+            if (src as u64) < dst_end && (dst as u64) < src_end {
+                return Err(format!("AFN source/destination overlap in descriptor {index}"));
+            }
+            let corners: [i64; 8] = core::array::from_fn(|i| i64::from(word(i * 4)));
+            for v in 0..tile_h {
+                let fy = i64::from((v * 256) / tile_h);
+                for u in 0..tile_w {
+                    let fx = i64::from((u * 256) / tile_w);
+                    let mut q = [0i64; 2];
+                    for axis in 0..2 {
+                        let top = corners[axis] + (corners[2 + axis] - corners[axis]) * fx / 256;
+                        let bottom = corners[4 + axis] + (corners[6 + axis] - corners[4 + axis]) * fx / 256;
+                        q[axis] = top + (bottom - top) * fy / 256;
+                    }
+                    let sx = q[0] >> 8;
+                    let sy = q[1] >> 8;
+                    let wx = q[0] & 0xFF;
+                    let wy = q[1] & 0xFF;
+                    if sx < 0
+                        || sy < 0
+                        || sx >= i64::from(win_w)
+                        || sy >= i64::from(win_h)
+                        || (wx != 0 && sx + 1 >= i64::from(win_w))
+                        || (wy != 0 && sy + 1 >= i64::from(win_h))
+                    {
+                        return Err(format!(
+                            "AFN source sample outside window: descriptor={index} tile=({u},{v}) sample=({sx},{sy}) window={win_w}x{win_h}"
+                        ));
+                    }
+                    let at = |x: i64, y: i64| -> Result<i64, String> {
+                        let addr = src as u64 + y as u64 * u64::from(src_stride) + x as u64;
+                        sdram_read_byte(sdram, addr as u32)
+                            .map(i64::from)
+                            .ok_or_else(|| format!("AFN unmapped source read @ {addr:#X}"))
+                    };
+                    let p00 = at(sx, sy)?;
+                    let p10 = if wx == 0 { 0 } else { at(sx + 1, sy)? };
+                    let p01 = if wy == 0 { 0 } else { at(sx, sy + 1)? };
+                    let p11 = if wx == 0 || wy == 0 { 0 } else { at(sx + 1, sy + 1)? };
+                    // The inverse map is ROM-verified; round-half-up sampling is inferred pending silicon measurement.
+                    let value = (p00 * (256 - wx) * (256 - wy)
+                        + p10 * wx * (256 - wy)
+                        + p01 * (256 - wx) * wy
+                        + p11 * wx * wy
+                        + 32768)
+                        >> 16;
+                    let out = dst as u64 + u64::from(v) * u64::from(dst_stride) + u64::from(u);
+                    sdram_write(sdram, out as u32, value as u8)
+                        .ok_or_else(|| format!("AFN unmapped destination write @ {out:#X}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn sdram_read(sdram: &[SdramRegion], addr: u32, len: usize) -> Option<Vec<u8>> {
+    let region = sdram.iter().find(|r| addr >= r.base && (addr - r.base) as usize <= r.data.len())?;
+    let off = (addr - region.base) as usize;
+    Some(region.data.get(off..off.checked_add(len)?)?.to_vec())
+}
+
+fn sdram_read_byte(sdram: &[SdramRegion], addr: u32) -> Option<u8> {
+    let region = sdram.iter().find(|r| addr >= r.base && ((addr - r.base) as usize) < r.data.len())?;
+    Some(region.data[(addr - region.base) as usize])
+}
+
+fn sdram_write(sdram: &mut [SdramRegion], addr: u32, value: u8) -> Option<()> {
+    let region = sdram.iter_mut().find(|r| addr >= r.base && ((addr - r.base) as usize) < r.data.len())?;
+    region.data[(addr - region.base) as usize] = value;
+    Some(())
+}
+
 struct SparseMem {
     pages: Vec<(u32, Box<[u8; 4096]>)>,
     last: Cell<(u32, usize)>,
@@ -219,6 +398,7 @@ pub struct Emulator<'a> {
     pub sdram: Vec<SdramRegion>,
     sdram_tlb: [u8; TLB_PAGES],
     sparse: SparseMem,
+    afn: AfnDevice,
     /// data accesses per instruction: [sdram (>= 0x8000_0000), nor/rom, on-chip sram]
     pub mem: [u64; 3],
     /// optional per-halfword execution counts over `base..base + 2 * len`
@@ -249,6 +429,7 @@ impl<'a> Emulator<'a> {
             sdram: Vec::new(),
             sdram_tlb: [TLB_NONE; TLB_PAGES],
             sparse: SparseMem::new(),
+            afn: AfnDevice::new(),
             mem: [0; 3],
             prof: None,
             handlers: Vec::new(),
@@ -271,6 +452,21 @@ impl<'a> Emulator<'a> {
             }
         }
         idx
+    }
+
+    /// Number of AFN MMIO accesses and completed hardware warps.
+    pub fn afn_stats(&self) -> (u64, u64) {
+        (self.afn.touches.get(), self.afn.warps)
+    }
+
+    /// Error recorded by a direct MMIO write; instruction-driven writes return the error instead.
+    pub fn afn_last_error(&self) -> Option<&str> {
+        self.afn.last_error.as_deref()
+    }
+
+    /// Test hook for exercising the firmware's bounded polling timeout.
+    pub fn afn_set_auto_complete(&mut self, enabled: bool) {
+        self.afn.auto_complete = enabled;
     }
 
     pub fn set_handler<F>(&mut self, va: u32, f: F)
@@ -313,6 +509,9 @@ impl<'a> Emulator<'a> {
     #[inline(never)]
     fn read_sparse<const N: usize>(&self, addr: u32) -> [u8; N] {
         let mut bytes = [0; N];
+        if let Some(bytes) = self.afn.read::<N>(addr) {
+            return bytes;
+        }
         if N == 1 && addr == SFR_DCHCR {
             bytes[0] = self.dchcr;
             return bytes;
@@ -367,6 +566,15 @@ impl<'a> Emulator<'a> {
     #[cold]
     #[inline(never)]
     fn write_sparse<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        let clock_stopped = self.sparse.r16(0x5000_000A) & 0x8000 != 0;
+        match self.afn.write(addr, bytes, clock_stopped, &mut self.sdram) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => {
+                self.afn.last_error = Some(err);
+                return;
+            }
+        }
         if N == 1 && addr == SFR_DCHCR {
             let v = bytes[0];
             if !self.dcache_present {
@@ -479,6 +687,9 @@ impl<'a> Emulator<'a> {
     #[inline(never)]
     fn read_sparse_emu<const N: usize>(&self, addr: u32, virtual_ticks: u64) -> [u8; N] {
         let mut bytes = [0; N];
+        if let Some(bytes) = self.afn.read::<N>(addr) {
+            return bytes;
+        }
         if N == 1 && addr == SFR_DCHCR {
             bytes[0] = self.dchcr;
             return bytes;
@@ -514,6 +725,10 @@ impl<'a> Emulator<'a> {
     #[cold]
     #[inline(never)]
     fn write_sparse_emu<const N: usize>(&mut self, addr: u32, bytes: [u8; N], pc: u32) -> Result<(), String> {
+        let clock_stopped = self.sparse.r16(0x5000_000A) & 0x8000 != 0;
+        if self.afn.write(addr, bytes, clock_stopped, &mut self.sdram)? {
+            return Ok(());
+        }
         if addr < NOR_FLASH_END && addr.saturating_add(N as u32) > NOR_FLASH_BASE {
             return Err(format!(
                 "FR80 illegal {}B write to NOR Flash @ 0x{:08X} (pc=0x{:06X}): NOR ROM (0x{:08X}..0x{:08X}) is read-only",
@@ -940,9 +1155,24 @@ impl<'a> Emulator<'a> {
                     let a = check_red_zone!(r[14].wrapping_add(d as u32), true);
                     wr8!(a, r[n0]);
                 }
+                0x1F if op == 0x1F40 => {
+                    if r[12] != 0xFFFF_FFAB {
+                        flush_state!();
+                        return Err(format!("unsupported REALOS syscall {:#X} @ 0x{:06X}", r[12], pc.wrapping_sub(2)));
+                    }
+                    // dly_tsk(ticks): there is one emulated task, so only virtual time advances.
+                    virtual_ticks = virtual_ticks.wrapping_add(u64::from(r[4]));
+                }
                 0x82 => {
                     r[n0] &= r[n1];
                     set_nz!(r[n0]);
+                }
+                0x84 | 0x85 => {
+                    let a = r[n0];
+                    let old = if hi8 == 0x84 { rd32!(a) } else { rd16!(a) };
+                    let value = old & r[n1];
+                    if hi8 == 0x84 { wr32!(a, value) } else { wr16!(a, value) }
+                    set_nz!(value);
                 }
                 0x83 => {
                     fl_c &= lo8 & 0x01 != 0;
@@ -981,6 +1211,13 @@ impl<'a> Emulator<'a> {
                 0x92 => {
                     r[n0] |= r[n1];
                     set_nz!(r[n0]);
+                }
+                0x94 | 0x95 => {
+                    let a = r[n0];
+                    let old = if hi8 == 0x94 { rd32!(a) } else { rd16!(a) };
+                    let value = old | r[n1];
+                    if hi8 == 0x94 { wr32!(a, value) } else { wr16!(a, value) }
+                    set_nz!(value);
                 }
                 0x93 => {
                     fl_c |= lo8 & 0x01 != 0;
@@ -1536,5 +1773,61 @@ mod tests {
         assert_eq!(e.r[2] as i32, -15);
         assert_eq!(e.r[5], 0x1_FFFE);
         assert_eq!(e.r[6], 15);
+    }
+
+    #[test]
+    fn atomic_halfword_rmw_and_dly_tsk_match_stock_afn_sequence() {
+        let rom = [
+            0x85, 0x10, // andh r1,@r0
+            0x9B, 0x01, 0x80, 0x00, // ldi:20 #0x8000,r1
+            0x95, 0x10, // orh r1,@r0
+            0x1F, 0x40, // int #0x40, r12=dly_tsk
+            0x97, 0x20,
+        ];
+        let mut e = Emulator::new(&rom, 0);
+        e.w16(0x5000_000A, 0xF35F);
+        e.r[0] = 0x5000_000A;
+        e.r[1] = 0xFFFF_7FFF;
+        e.r[4] = 10;
+        e.r[12] = 0xFFFF_FFAB;
+        assert_eq!(e.run(0, 8).unwrap(), 5);
+        assert_eq!(e.r16(0x5000_000A), 0xF35F);
+        assert_eq!(e.virtual_ticks, 15); // five instruction ticks plus dly_tsk(10)
+    }
+
+    #[test]
+    fn afn_identity_descriptor_is_pixel_exact_and_sets_w1c_done() {
+        let rom = [0x15, 0x01, 0x97, 0x20]; // sth r1,@r0; ret
+        let mut e = Emulator::new(&rom, 0);
+        let mem = e.map_sdram(0x8000_0000, 0x20000);
+        for (i, v) in e.sdram[mem].data[..16].iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        let desc = 0x8001_0000;
+        let corners = [0, 0, 512, 0, 0, 512, 512, 512];
+        for (i, v) in corners.into_iter().enumerate() {
+            e.w32(desc + (i * 4) as u32, v);
+        }
+        e.w32(desc + 0x20, 0x8000_2000);
+        e.w8(desc + 0x24, 1);
+        e.w8(desc + 0x25, 1);
+        e.w8(desc + 0x26, 1);
+        e.w32(desc + 0x28, 0x8000_0000);
+        e.w16(desc + 0x2C, 4);
+        e.w16(desc + 0x2E, 4);
+        e.w16(desc + 0x30, 4);
+        e.w16(desc + 0x32, 2);
+        e.w16(AFN_BASE + 0x42, 1);
+        e.w32(AFN_BASE + 0x44, desc);
+        e.r[0] = AFN_BASE + 2;
+        e.r[1] = 0x4860;
+        e.run(0, 4).unwrap();
+        assert_eq!(&e.sdram[mem].data[0x2000..0x2004], &[0, 1, 4, 5]);
+        assert_ne!(e.r16(AFN_BASE + 4) & 0x80, 0);
+        e.w16(AFN_BASE + 4, 0x80);
+        assert_eq!(e.r16(AFN_BASE + 4) & 0x80, 0);
+        e.w32(desc + 0x20, 0x8000_0000);
+        let err = e.run(0, 4).unwrap_err();
+        assert!(err.contains("source/destination overlap"), "{err}");
     }
 }

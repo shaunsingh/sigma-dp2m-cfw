@@ -478,7 +478,7 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
         *slot = v as u16;
     }
 
-    // Verify Lens Distortion (0x33E) & Shutter Type (0x33F) QS copy IDs are valid Custom QS entries
+    // Verify Distortion Correction (0x33E) & Shutter Mode (0x33F) QS copy IDs are valid Custom QS entries
     for id in [0x33Eu32, 0x33Fu32] {
         let (ok, _) = base
             .cpu_mut()
@@ -506,14 +506,14 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
             nor[nor_qs_magic..nor_qs_magic + 4].copy_from_slice(b"QS04");
         }
 
-        // mix valid custom overrides (including Lens Distortion 0x33E & Shutter Type 0x33F) with random corrupt bytes in cs.qs[0..8]
+        // mix valid custom overrides (including Distortion Correction 0x33E & Shutter Mode 0x33F) with random corrupt bytes in cs.qs[0..8]
         let mut preserved_valid = [None::<u16>; 8];
         for (i, slot) in preserved_valid.iter_mut().enumerate() {
             let off = nor_qs_slots + i * 2;
             if !bad_magic && rng.range_incl(0, 2) == 0 {
                 let valid_id = match i {
-                    0 => 0x033Eu16, // Lens Distortion QS copy
-                    1 => 0x033Fu16, // Shutter Type QS copy
+                    0 => 0x033Eu16, // Distortion Correction QS copy
+                    1 => 0x033Fu16, // Shutter Mode QS copy
                     _ => defs[(i + 1) % 8],
                 };
                 nor[off..off + 2].copy_from_slice(&valid_id.to_be_bytes());
@@ -565,4 +565,170 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
         assert_eq!(cam.screen_id(), 0x15);
         assert!(cam.cpu().last_error.is_none(), "trial {trial}: CPU error {:?}", cam.cpu().last_error);
     }
+}
+
+#[test]
+fn silent_electronic_shutter_state_machine() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use dp2m_emu::arm9::HookAction;
+
+    let img = built_dp2m();
+    let mut cam = Camera::from_package(&img.pkg).expect("boot DP2M");
+    let nv = cam.model().stock().nv_block;
+    let flash_va = cam.model().stock().flash_state;
+    let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
+    let sym_mode = va("shutter_mode_hook") | 1;
+    let sym_roll_close = va("roll_close_hook") | 1;
+    let sym_dark_pre = va("dark_pre_close_hook") | 1;
+    let sym_shut_rst = va("shutter_boot_reset") | 1;
+
+    // Intercept stock_shutter_close (0xA001_AC3A) & stock_cap_busy_set (0xA003_8DB4)
+    let close_calls = Rc::new(Cell::new(0u32));
+    let close_arg = Rc::new(Cell::new(0xFFFFu32));
+    let busy_calls = Rc::new(Cell::new(0u32));
+    {
+        let cc = Rc::clone(&close_calls);
+        let ca = Rc::clone(&close_arg);
+        cam.cpu_mut().add_hook(0xA001_AC3A, move |cpu| {
+            cc.set(cc.get() + 1);
+            ca.set(cpu.r[0]);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let bc = Rc::clone(&busy_calls);
+        cam.cpu_mut().add_hook(0xA003_8DB4, move |_| {
+            bc.set(bc.get() + 1);
+            HookAction::Return(None)
+        });
+    }
+
+    // 1. Electronic + Flash Off, NO dark frame -> roll_close_hook MUST skip stock_shutter_close (+0 count, silent!)
+    cam.cpu_mut().w8(nv + 0x12, 0x08); // NV_EXIF_META bit 3 = Electronic
+    cam.cpu_mut().w8(nv + 0x411, 0);
+    cam.cpu_mut().w8(flash_va, 1);     // flash off
+    let (sm, _) = cam.cpu_mut().call(sym_mode, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_mode_hook");
+    assert_eq!(sm, 3, "Electronic + flash off must request RollingShutter (3)");
+    let (rc, _) = cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("roll_close_hook");
+    assert_eq!(rc, 0);
+    assert_eq!(close_calls.get(), 0, "Electronic mode must skip RollingShutter post-readout leaf close");
+
+    // 2. If dark frame DOES follow that Electronic shot -> dark_pre_close_hook MUST close leaf shutter ONCE
+    cam.cpu_mut().call(sym_dark_pre, &[1], &[], CALL_SP, MAX_STEPS).expect("dark_pre_close_hook #1");
+    assert_eq!(close_calls.get(), 1, "dark_pre_close_hook must close leaf shutter before dark exposure");
+    assert_eq!(close_arg.get(), 1, "dark_pre_close_hook must pass wait_flag=1");
+    assert_eq!(busy_calls.get(), 1, "dark_pre_close_hook must forward to stock_cap_busy_set");
+    // Second call without another skipped close MUST NOT double-close
+    cam.cpu_mut().call(sym_dark_pre, &[1], &[], CALL_SP, MAX_STEPS).expect("dark_pre_close_hook #2");
+    assert_eq!(close_calls.get(), 1, "dark_pre_close_hook must clear roll_open_magic and never double-close");
+    assert_eq!(busy_calls.get(), 2);
+
+    // 3. Electronic shot (no dark frame) followed by Mechanical shot (with dark frame) -> shutter_mode_hook clears flag
+    cam.cpu_mut().call(sym_mode, &[], &[], CALL_SP, MAX_STEPS).expect("elec mode");
+    cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("elec skip close");
+    assert_eq!(close_calls.get(), 1);
+    cam.cpu_mut().w8(nv + 0x12, 0x00); // switch to Mechanical
+    let (sm_m, _) = cam.cpu_mut().call(sym_mode, &[], &[], CALL_SP, MAX_STEPS).expect("mech mode");
+    assert_eq!(sm_m, 0);
+    cam.cpu_mut().call(sym_dark_pre, &[1], &[], CALL_SP, MAX_STEPS).expect("mech dark");
+    assert_eq!(close_calls.get(), 1, "Mechanical dark frame must not double-close after prior Electronic shot");
+
+    // 4. Mechanical mode calling roll_close_hook directly (e.g. stock rolling debug) MUST call stock_shutter_close
+    cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("mech roll_close");
+    assert_eq!(close_calls.get(), 2, "Mechanical mode must forward roll_close_hook to stock_shutter_close");
+
+    // 5. Electronic + Flash Ready -> falls back to mechanical AND forwards roll_close_hook cleanly
+    cam.cpu_mut().w8(nv + 0x12, 0x08);
+    cam.cpu_mut().w8(flash_va, 3);
+    let (sm_f, _) = cam.cpu_mut().call(sym_mode, &[], &[], CALL_SP, MAX_STEPS).expect("flash fallback mode");
+    assert_eq!(sm_f, 0, "Flash ready must fall back to mechanical");
+    cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("flash fallback roll_close");
+    assert_eq!(close_calls.get(), 3, "Flash fallback must call stock_shutter_close");
+
+    // 6. Boot reset (shutter_boot_reset) clears roll_open_magic even if dirty
+    cam.cpu_mut().w8(flash_va, 1);
+    cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("set roll_open_magic");
+    cam.cpu_mut().call(sym_shut_rst, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_boot_reset clears flag");
+    cam.cpu_mut().call(sym_dark_pre, &[1], &[], CALL_SP, MAX_STEPS).expect("dark after shutter_boot_reset");
+    assert_eq!(close_calls.get(), 3, "shutter_boot_reset must clear roll_open_magic");
+    assert!(cam.cpu().last_error.is_none(), "CPU error: {:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn fw_updater_screen_3b_confirm_event_contract() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use dp2m_emu::arm9::HookAction;
+
+    // Verify `dp2m cam flash --confirm` contract against real DP2M stock screen 0x3B ROM handler:
+    // posting event (4, 0x12) must enforce stock can_update == 1 before launching start_fw_update(3).
+    let img = built_dp2m();
+    let mut cam = Camera::from_package(&img.pkg).expect("boot DP2M");
+
+    const SCREEN_3B_HANDLER: u32 = 0xA005_FE7B; // screen 59 (0x3B) Thumb entry
+    const UPD_STATE: u32 = 0xA07F_27EA;         // +0x0 u8 fw_kind, +0x6 u16 can_update, +0x8 u16 updating
+
+    let back_calls = Rc::new(Cell::new(0u32));
+    let start_arg = Rc::new(Cell::new(0xFFFFu32));
+    let start_calls = Rc::new(Cell::new(0u32));
+    let flg_args = Rc::new(Cell::new((0u32, 0u32)));
+    let wait_hit = Rc::new(Cell::new(false));
+
+    // Stub peripheral/redraw/timer side effects and observe control-flow targets
+    cam.cpu_mut().add_hook(0xA000_F354, |_| HookAction::Return(Some(0)));
+    cam.cpu_mut().add_hook(0xA005_FF46, |_| HookAction::Return(None));
+    cam.cpu_mut().add_hook(0xA016_66B0, |_| HookAction::Return(Some(0)));
+    {
+        let bc = Rc::clone(&back_calls);
+        cam.cpu_mut().add_hook(0xA004_2B80, move |_| {
+            bc.set(bc.get() + 1);
+            HookAction::Return(None)
+        });
+    }
+    {
+        let sc = Rc::clone(&start_calls);
+        let sa = Rc::clone(&start_arg);
+        cam.cpu_mut().add_hook(0xA016_975E, move |cpu| {
+            sc.set(sc.get() + 1);
+            sa.set(cpu.r[0]);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let fa = Rc::clone(&flg_args);
+        cam.cpu_mut().add_hook(0xA007_2DCC, move |cpu| {
+            fa.set((cpu.r[0], cpu.r[1]));
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let wh = Rc::clone(&wait_hit);
+        cam.cpu_mut().add_hook(0xA005_FE60, move |_| {
+            wh.set(true);
+            HookAction::Jump(0xA005_FE78 | 1) // exit infinite dly_tsk(100) wait loop via function epilogue
+        });
+    }
+
+    // 1. can_update == 0: event (4, 0x12) MUST refuse flash and pop back via screen_back()
+    cam.cpu_mut().w8(UPD_STATE, 1);     // fw_kind = 1 (DP2MVxxx.bin)
+    cam.cpu_mut().w16(UPD_STATE + 6, 0); // can_update = 0
+    cam.cpu_mut().w16(UPD_STATE + 8, 0); // updating = 0
+    cam.cpu_mut().call(SCREEN_3B_HANDLER, &[4, 0x12], &[], CALL_SP, MAX_STEPS).expect("0x3B refuse");
+    assert_eq!(back_calls.get(), 1, "can_update=0 must exit screen 0x3B via screen_back()");
+    assert_eq!(start_calls.get(), 0, "can_update=0 must never call start_fw_update()");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 8), 0, "can_update=0 must leave updating_flag == 0");
+
+    // 2. can_update == 1, fw_kind == 1 (package): event (4, 0x12) MUST start package updater mode 3
+    cam.cpu_mut().w8(UPD_STATE, 1);     // fw_kind = 1 (DP2MVxxx.bin)
+    cam.cpu_mut().w16(UPD_STATE + 6, 1); // can_update = 1
+    cam.cpu_mut().w16(UPD_STATE + 8, 0); // updating = 0
+    cam.cpu_mut().call(SCREEN_3B_HANDLER, &[4, 0x12], &[], CALL_SP, MAX_STEPS).expect("0x3B confirm");
+    assert_eq!(back_calls.get(), 1, "can_update=1 must stay on screen 0x3B (no screen_back)");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 8), 1, "can_update=1 must set updating_flag == 1");
+    assert_eq!(start_calls.get(), 1, "can_update=1 must call start_fw_update once");
+    assert_eq!(start_arg.get(), 3, "DP2MVxxx.bin (fw_kind=1) must pass updater mode 3");
+    assert_eq!(flg_args.get(), (2, 4), "can_update=1 must trigger updater task via set_flg(2, 4)");
+    assert!(wait_hit.get(), "can_update=1 must enter updater wait loop");
+    assert!(cam.cpu().last_error.is_none(), "CPU error: {:?}", cam.cpu().last_error);
 }

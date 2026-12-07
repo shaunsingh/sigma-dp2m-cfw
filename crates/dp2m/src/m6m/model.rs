@@ -451,6 +451,10 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_TEMP_WAKE_OLD", 0xA004_0B76),
     ("M_SHUTTER_MODE_SITE", 0xA003_BE52),
     ("M_SHUTTER_MODE_OLD", 0xA016_85E4),
+    ("M_ROLL_CLOSE_SITE", 0xA003_B4F0),
+    ("M_ROLL_CLOSE_OLD", 0xA001_AC7A),
+    ("M_DARK_BUSY_SITE", 0xA003_C074),
+    ("M_DARK_BUSY_OLD", 0xA003_8FE8),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -641,6 +645,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_imager_write_reg", 0xA001_87B9),
     ("stock_get_shutter_mode", 0xA016_85E5),
     ("stock_flash_active", 0xA001_CA45),
+    ("stock_shutter_close", 0xA001_AC7B),
+    ("stock_cap_busy_set", 0xA003_8FE9),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1029,6 +1035,10 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_TEMP_WAKE_OLD", 0xA004_0962),
     ("M_SHUTTER_MODE_SITE", 0xA003_BC3A),
     ("M_SHUTTER_MODE_OLD", 0xA016_83CC),
+    ("M_ROLL_CLOSE_SITE", 0xA003_B2BC),
+    ("M_ROLL_CLOSE_OLD", 0xA001_AC3A),
+    ("M_DARK_BUSY_SITE", 0xA003_BE62),
+    ("M_DARK_BUSY_OLD", 0xA003_8DB4),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1219,6 +1229,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_imager_write_reg", 0xA001_8779),
     ("stock_get_shutter_mode", 0xA016_83CD),
     ("stock_flash_active", 0xA001_C87D),
+    ("stock_shutter_close", 0xA001_AC3B),
+    ("stock_cap_busy_set", 0xA003_8DB5),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1607,6 +1619,10 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_TEMP_WAKE_OLD", 0xA004_0E72),
     ("M_SHUTTER_MODE_SITE", 0xA003_C14C),
     ("M_SHUTTER_MODE_OLD", 0xA016_88C0),
+    ("M_ROLL_CLOSE_SITE", 0xA003_B7DA),
+    ("M_ROLL_CLOSE_OLD", 0xA001_AD82),
+    ("M_DARK_BUSY_SITE", 0xA003_C370),
+    ("M_DARK_BUSY_OLD", 0xA003_92CC),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1795,6 +1811,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_imager_write_reg", 0xA001_87B1),
     ("stock_get_shutter_mode", 0xA016_88C1),
     ("stock_flash_active", 0xA001_CD29),
+    ("stock_shutter_close", 0xA001_AD83),
+    ("stock_cap_busy_set", 0xA003_92CD),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -1952,8 +1970,17 @@ mod tests {
                 let old = find_val(s.macros, "M_SHUTTER_MODE_OLD").expect("M_SHUTTER_MODE_OLD");
                 let getter = find_val(s.stock_syms, "stock_get_shutter_mode").expect("stock_get_shutter_mode");
                 let flash = find_val(s.stock_syms, "stock_flash_active").expect("stock_flash_active");
+                let roll_site = find_val(s.macros, "M_ROLL_CLOSE_SITE").expect("M_ROLL_CLOSE_SITE");
+                let roll_old = find_val(s.macros, "M_ROLL_CLOSE_OLD").expect("M_ROLL_CLOSE_OLD");
+                let close_sym = find_val(s.stock_syms, "stock_shutter_close").expect("stock_shutter_close");
+                let dark_site = find_val(s.macros, "M_DARK_BUSY_SITE").expect("M_DARK_BUSY_SITE");
+                let dark_old = find_val(s.macros, "M_DARK_BUSY_OLD").expect("M_DARK_BUSY_OLD");
+                let busy_sym = find_val(s.stock_syms, "stock_cap_busy_set").expect("stock_cap_busy_set");
                 assert_eq!(getter, old | 1, "{m:?}: stock_get_shutter_mode must be Thumb entry of M_SHUTTER_MODE_OLD");
                 assert_eq!(flash & 1, 1, "{m:?}: stock_flash_active must be a Thumb symbol");
+                assert_eq!(close_sym, roll_old | 1, "{m:?}: stock_shutter_close must be Thumb entry of M_ROLL_CLOSE_OLD");
+                assert_eq!(busy_sym, dark_old | 1, "{m:?}: stock_cap_busy_set must be Thumb entry of M_DARK_BUSY_OLD");
+                assert!(roll_site < site && dark_site > site, "{m:?}: unexpected RollingShutter/DarkTask site order");
                 site
             })
             .collect();

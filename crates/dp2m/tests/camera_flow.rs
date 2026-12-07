@@ -1234,23 +1234,23 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "cancel must preserve saved Near stop");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "cancel must preserve saved Far stop");
 
-    // configure rows 1..5 inside Screen 0x22 without clobbering existing Peaking Color/Sens
+    // configure rows 1..5 inside Screen 0x22 without clobbering existing Focus Peaking Color/Level
     const NV_PEAKCOL: u32 = 0xA093_968C;
     const NV_PEAKSENS: u32 = 0xA093_9691;
     const NV_ZEBRALVL: u32 = 0xA093_9692;
     cam.cpu_mut().w8(NV_PEAKCOL, 2); // White
     cam.cpu_mut().w8(NV_PEAKSENS, 1); // High
-    cam.press(Key::Down); // row 1: Focus Ring Control -> Linear Med (2)
+    cam.press(Key::Down); // row 1: Focus Ring Control -> Linear Medium (2)
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Down);
     cam.press(Key::Ok);
-    cam.press(Key::Down); // row 2: Auto Magnification -> 2s (2)
+    cam.press(Key::Down); // row 2: Auto Magnification -> 2 sec. (2)
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Down);
     cam.press(Key::Ok);
-    cam.press(Key::Down); // row 3: Peaking Display -> MF Only (1)
+    cam.press(Key::Down); // row 3: Focus Peaking Mode -> MF Only (1)
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Ok);
@@ -1265,7 +1265,7 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r8(NV_PEAKCOL), 2 | (2 << 2) | (1 << 4) | (1 << 5), "NV_PEAKCOL must pack color=2, ring=2, mf_only=1, mf_dof=1");
     assert_eq!(cam.cpu().r8(NV_PEAKSENS), 1 | (2 << 2) | (1 << 5), "NV_PEAKSENS must pack sens=1, enlarge=2, af_priority=1");
 
-    // MENU pops Screen 0x22 -> Menu 0x1B (Shoot P5 row 5); navigate to Setup P1 (page 7) row 3 -> LV Overlays (Screen 0x23)
+    // MENU pops Screen 0x22 -> Menu 0x1B (Shoot P5 row 5); navigate to Setup P1 (page 7) row 3 -> Live View Settings (Screen 0x23)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x22 must pop back to Menu 0x1B");
     for _ in 0..6 {
@@ -1275,42 +1275,42 @@ fn af_limit_screen_and_clamp_flow() {
         cam.press(Key::Right); // Shoot P5 (4) -> Play P1 (5) -> Play P2 (6) -> Setup P1 (7)
     }
     for _ in 0..4 {
-        cam.press(Key::Down); // row 3: LV Overlays
+        cam.press(Key::Down); // row 3: Live View Settings
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x23, "Setup P1 row 3 (LV Overlays) must open Screen 0x23");
+    assert_eq!(cam.screen_id(), 0x23, "Setup P1 row 3 (Live View Settings) must open Screen 0x23");
     cam.press(Key::Ok); // row 0: Outer Frame -> Black (1)
     cam.press(Key::Down);
     cam.press(Key::Ok);
-    cam.press(Key::Down); // row 1: Zebra Level -> 70% IRE (Skin) (4)
+    cam.press(Key::Down); // row 1: Zebra Pattern Level -> 70% IRE (4)
     cam.press(Key::Ok);
     for _ in 0..4 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    cam.press(Key::Down); // row 2: Zebra Color -> Yellow (2)
+    cam.press(Key::Down); // row 2: Zebra Pattern Color -> Yellow (2)
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_ZEBRALVL), 4 | (2 << 3) | (1 << 5), "NV_ZEBRALVL must pack lvl=4, col=2, outer_frame=1");
     for _ in 0..3 {
-        cam.press(Key::Down); // row 3: Peaking Level -> row 4: Peaking Color -> row 5: Center Mark
+        cam.press(Key::Down); // row 3: Focus Peaking Level -> row 4: Focus Peaking Color -> row 5: Center Mark
     }
     cam.press(Key::Ok);
     cam.press(Key::Down); // Dot (1)
     cam.press(Key::Down); // Cross (2)
     cam.press(Key::Ok);
-    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "LV Overlays row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
+    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "Live View Settings row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
 
-    // MENU pops Screen 0x23 -> Menu 0x1B (Setup P1 row 3); Down -> row 4 (LCD Wake (t)) -> 0s (1)
+    // MENU pops Screen 0x23 -> Menu 0x1B (Setup P1 row 3); Down -> row 4 (LCD Wake Delay) -> 0 sec. (1)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x23 must pop back to Menu 0x1B");
-    cam.press(Key::Down); // row 4: LCD Wake (t)
+    cam.press(Key::Down); // row 4: LCD Wake Delay
     cam.press(Key::Ok);
-    cam.press(Key::Down); // 0s (1)
+    cam.press(Key::Down); // 0 sec. (1)
     cam.press(Key::Ok);
-    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Setup P1 row 4 (LCD Wake (t) -> 0s) must set NV_PEAKSENS[6]=1");
+    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Setup P1 row 4 (LCD Wake Delay -> 0 sec.) must set NV_PEAKSENS[6]=1");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
@@ -2132,12 +2132,12 @@ fn lens_vignette_and_long_exp_nr_flow() {
     let nv_df_nr = nv + 0x40B;
     let nv_shutter_stock = nv + 0x411;
 
-    // Fresh boot: Long Exp NR = Auto -> factory NV+0x40B == 0; NV+0x411 == 0; NV_EXIF_META == 0
+    // Fresh boot: Long Exposure NR = Auto -> factory NV+0x40B == 0; NV+0x411 == 0; NV_EXIF_META == 0
     assert_eq!(cam.cpu().r8(nv_exif), 0, "fresh boot must default NV_EXIF_META to 0");
     assert_eq!(cam.cpu().r8(nv_df_nr), 0, "fresh boot must default factory DF-NR byte to 0 (Auto)");
     assert_eq!(cam.cpu().r8(nv_shutter_stock), 0, "fresh boot must default factory NV+0x411 to 0");
 
-    // Seed HDF=2 and Quartz Date=3 so we prove Lens Vignette menu preserves both fields
+    // Seed HDF=2 and Quartz Date=3 so we prove Vignetting menu preserves both fields
     cam.write_u8(nv_extra, (3u8 << 2) | 2u8);
 
     // 1. Menu -> Setup P2 (page 8) -> row 3 = Lens & Shutter -> opens Screen 0x25
@@ -2156,44 +2156,44 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Up);
     cam.press(Key::Down);
 
-    // 1a. Row 0 = Lens Vignette (opens on current row 3 = Off) -> Up x2 -> "-2 (Medium)" (val 5)
+    // 1a. Row 0 = Vignetting (opens on current row 3 = Off) -> Up x2 -> "-2" (val 5)
     cam.press(Key::Ok);
     cam.press(Key::Up); // row 3 (Off, 0) -> row 2 (-1, 4)
     cam.press(Key::Up); // row 2 (-1, 4) -> row 1 (-2, 5)
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x25, "Lens Vignette picker commit must stay on Screen 0x25");
-    assert_eq!((cam.cpu().r8(nv_extra) >> 5) & 7, 5, "Screen 0x25 row 0 -> Lens Vignette must set NV_EXTRA_FX[7:5] = 5 (-2)");
-    assert_eq!(cam.cpu().r8(nv_extra) & 0x1F, (3u8 << 2) | 2u8, "setting Lens Vignette must preserve HDF=2 & Quartz=3");
+    assert_eq!(cam.screen_id(), 0x25, "Vignetting picker commit must stay on Screen 0x25");
+    assert_eq!((cam.cpu().r8(nv_extra) >> 5) & 7, 5, "Screen 0x25 row 0 -> Vignetting must set NV_EXTRA_FX[7:5] = 5 (-2)");
+    assert_eq!(cam.cpu().r8(nv_extra) & 0x1F, (3u8 << 2) | 2u8, "setting Vignetting must preserve HDF=2 & Quartz=3");
 
-    // 1b. Row 1 = Lens Distortion -> select On (1)
-    cam.press(Key::Down); // row 0 -> row 1 (Lens Distortion)
+    // 1b. Row 1 = Distortion Correction -> select On (1)
+    cam.press(Key::Down); // row 0 -> row 1 (Distortion Correction)
     cam.press(Key::Ok);
     cam.press(Key::Down); // Off(0) -> On(1)
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x25, "Lens Distortion picker commit must stay on Screen 0x25");
-    assert_eq!(cam.cpu().r8(nv_exif), 0x04, "Screen 0x25 row 1 -> Lens Distortion On must set NV_EXIF_META bit 2 (0x04)");
+    assert_eq!(cam.screen_id(), 0x25, "Distortion Correction picker commit must stay on Screen 0x25");
+    assert_eq!(cam.cpu().r8(nv_exif), 0x04, "Screen 0x25 row 1 -> Distortion Correction On must set NV_EXIF_META bit 2 (0x04)");
 
-    // 1c. Row 2 = Shutter Type -> select Electronic (Rolling) (1), then open picker & cancel with Left
-    cam.press(Key::Down); // row 1 -> row 2 (Shutter Type)
+    // 1c. Row 2 = Shutter Mode -> select Electronic (1), then open picker & cancel with Left
+    cam.press(Key::Down); // row 1 -> row 2 (Shutter Mode)
     cam.press(Key::Ok);
-    cam.press(Key::Down); // Mechanical(0) -> Electronic (Rolling)(1)
+    cam.press(Key::Down); // Mechanical(0) -> Electronic(1)
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x25, "Shutter Type picker commit must stay on Screen 0x25");
-    assert_eq!(cam.cpu().r8(nv_exif), 0x0C, "Screen 0x25 row 2 -> Shutter Type Electronic must set NV_EXIF_META bit 3 (0x08)");
-    assert_eq!(cam.cpu().r8(nv_shutter_stock), 0, "Shutter Type menu must not clobber stock factory NV+0x411");
+    assert_eq!(cam.screen_id(), 0x25, "Shutter Mode picker commit must stay on Screen 0x25");
+    assert_eq!(cam.cpu().r8(nv_exif), 0x0C, "Screen 0x25 row 2 -> Shutter Mode Electronic must set NV_EXIF_META bit 3 (0x08)");
+    assert_eq!(cam.cpu().r8(nv_shutter_stock), 0, "Shutter Mode menu must not clobber stock factory NV+0x411");
     cam.press(Key::Ok);   // re-open picker
     cam.press(Key::Down); // wrap Electronic -> Mechanical
     cam.press(Key::Left); // cancel -> must keep Electronic (1)
-    assert_eq!(cam.cpu().r8(nv_exif), 0x0C, "canceling Shutter Type picker with Left must keep bit 3 set");
+    assert_eq!(cam.cpu().r8(nv_exif), 0x0C, "canceling Shutter Mode picker with Left must keep bit 3 set");
 
-    // 1d. Row 3 = Long Exp NR -> select Off (1)
-    cam.press(Key::Down); // row 2 -> row 3 (Long Exp NR)
+    // 1d. Row 3 = Long Exposure NR -> select Off (1)
+    cam.press(Key::Down); // row 2 -> row 3 (Long Exposure NR)
     cam.press(Key::Ok);
     cam.press(Key::Down); // Auto(0) -> Off(1)
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x25, "Long Exp NR picker commit must stay on Screen 0x25");
-    assert_eq!(cam.cpu().r8(nv_exif), 0x0E, "Screen 0x25 row 3 -> Long Exp NR Off must set NV_EXIF_META bit 1 (0x02) while preserving bits 2 & 3");
-    assert_eq!(cam.cpu().r8(nv_df_nr), 3, "Long Exp NR Off must immediately write factory NV+0x40B = 3");
+    assert_eq!(cam.screen_id(), 0x25, "Long Exposure NR picker commit must stay on Screen 0x25");
+    assert_eq!(cam.cpu().r8(nv_exif), 0x0E, "Screen 0x25 row 3 -> Long Exposure NR Off must set NV_EXIF_META bit 1 (0x02) while preserving bits 2 & 3");
+    assert_eq!(cam.cpu().r8(nv_df_nr), 3, "Long Exposure NR Off must immediately write factory NV+0x40B = 3");
 
     // Verify rendered Screen 0x25 OSD has crisp non-blank text pixels and pops back to Menu 0x1B
     let s25_lcd = cam.render_lcd();
@@ -2220,7 +2220,7 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
-    // 3. Custom QS (Screen 0x44): bind Shutter Type (0x33F) to QS1 Up and Lens Distortion (0x33E) to QS1 Left via real UI keys
+    // 3. Custom QS (Screen 0x44): bind Shutter Mode (0x33F) to QS1 Up and Distortion Correction (0x33E) to QS1 Left via real UI keys
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
     for _ in 0..5 {
@@ -2231,38 +2231,38 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Down); // row 1 = Custom QS
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x44, "Setup P1 row 1 must open Custom QS (Screen 0x44)");
-    // Row 1 = QS1 Up (default idx 0 = ISO): Up x1 wraps to last item (Shutter Type, 0x33F)
+    // Row 1 = QS1 Up (default idx 0 = ISO): Up x1 wraps to last item (Shutter Mode, 0x33F)
     cam.press(Key::Down);
     cam.press(Key::Ok);
     cam.press(Key::Up);
     cam.press(Key::Ok);
-    // Row 2 = QS1 Left (default idx 4 = 0x62): Up x6 wraps 4->3->2->1->0->26(Shutter)->25(Lens Distortion, 0x33E)
+    // Row 2 = QS1 Left (default idx 4 = 0x62): Up x6 wraps 4->3->2->1->0->26(Shutter)->25(Distortion Correction, 0x33E)
     cam.press(Key::Down);
     cam.press(Key::Ok);
     for _ in 0..6 {
         cam.press(Key::Up);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.cpu().r32(nv_qs_slots), 0x33F, "Custom QS must persist Shutter Type (0x33F) into QS1 Up slot");
-    assert_eq!(cam.cpu().r32(nv_qs_slots + 4), 0x33E, "Custom QS must persist Lens Distortion (0x33E) into QS1 Left slot");
+    assert_eq!(cam.cpu().r32(nv_qs_slots), 0x33F, "Custom QS must persist Shutter Mode (0x33F) into QS1 Up slot");
+    assert_eq!(cam.cpu().r32(nv_qs_slots + 4), 0x33E, "Custom QS must persist Distortion Correction (0x33E) into QS1 Left slot");
     cam.press(Key::Menu); // back to Setup P1
     cam.press(Key::Menu); // back to LV
     assert_eq!(cam.screen_id(), 0x15);
 
-    // Open QS1 (Screen 0x1A) and toggle Shutter Type (Up) and Lens Distortion (Left) via DialRight
+    // Open QS1 (Screen 0x1A) and toggle Shutter Mode (Up) and Distortion Correction (Left) via DialRight
     cam.press(Key::Qs);
     assert_eq!(cam.screen_id(), 0x1A, "Key::Qs must open QS1");
     // QS1 opens with Up focused; an extra Up key would step the value before the dial.
     cam.press(Key::DialRight); // wrap Electronic(1) -> Mechanical(0)
-    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 0, "QS1 Up DialRight must toggle Shutter Type to Mechanical (0)");
+    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 0, "QS1 Up DialRight must toggle Shutter Mode to Mechanical (0)");
     cam.press(Key::DialRight); // Mechanical(0) -> Electronic(1)
-    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 1, "QS1 Up DialRight must toggle Shutter Type back to Electronic (1)");
-    cam.press(Key::Left);      // focus Lens Distortion (currently 1 = On)
+    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 1, "QS1 Up DialRight must toggle Shutter Mode back to Electronic (1)");
+    cam.press(Key::Left);      // focus Distortion Correction (currently 1 = On)
     cam.press(Key::DialRight); // On(1) -> Off(0)
-    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 0, "QS1 Left DialRight must toggle Lens Distortion to Off (0)");
+    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 0, "QS1 Left DialRight must toggle Distortion Correction to Off (0)");
     cam.press(Key::DialRight); // Off(0) -> On(1)
-    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 1, "QS1 Left DialRight must toggle Lens Distortion back to On (1)");
-    let _ = cam.render_lcd(); // verify QS1 renders custom Shutter Type + Lens Distortion label tiles without error
+    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 1, "QS1 Left DialRight must toggle Distortion Correction back to On (1)");
+    let _ = cam.render_lcd(); // verify QS1 renders custom Shutter Mode + Distortion Correction label tiles without error
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
 
@@ -2272,34 +2272,34 @@ fn lens_vignette_and_long_exp_nr_flow() {
     let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
     assert_eq!(cold.cpu().r8(nv_extra), (5u8 << 5) | (3u8 << 2) | 2u8, "cold boot must preserve NV_EXTRA_FX (vig+qd+hdf)");
     assert_eq!(cold.cpu().r8(nv_exif), 0x0E, "cold boot must preserve NV_EXIF_META bits 1, 2, and 3");
-    assert_eq!(cold.cpu().r8(nv_df_nr), 3, "cold boot must sync factory NV+0x40B = 3 when Long Exp NR = Off");
+    assert_eq!(cold.cpu().r8(nv_df_nr), 3, "cold boot must sync factory NV+0x40B = 3 when Long Exposure NR = Off");
     assert_eq!(cold.cpu().r8(nv_shutter_stock), 0, "cold boot must keep factory NV+0x411 untouched");
-    assert_eq!(cold.cpu().r32(nv_qs_slots), 0x33F, "cold boot must preserve QS1 Up = Shutter Type (0x33F)");
-    assert_eq!(cold.cpu().r32(nv_qs_slots + 4), 0x33E, "cold boot must preserve QS1 Left = Lens Distortion (0x33E)");
+    assert_eq!(cold.cpu().r32(nv_qs_slots), 0x33F, "cold boot must preserve QS1 Up = Shutter Mode (0x33F)");
+    assert_eq!(cold.cpu().r32(nv_qs_slots + 4), 0x33E, "cold boot must preserve QS1 Left = Distortion Correction (0x33E)");
 
-    // 5. Capture with Lens Vignette = -2 (5), Lens Distortion = On (bit 2), Long Exp NR = Off (bit 1), Shutter Type = Electronic (bit 3)
+    // 5. Capture with Vignetting = -2 (5), Distortion Correction = On (bit 2), Long Exposure NR = Off (bit 1), Shutter Mode = Electronic (bit 3)
     cold.write_u8(nv_extra, 5u8 << 5);
     cold.press(Key::Shutter);
-    assert!(cold.in_playback(), "capture with Lens Vignette = -2 and Lens Distortion = On failed");
+    assert!(cold.in_playback(), "capture with Vignetting = -2 and Distortion Correction = On failed");
     let cmd_va = 0xA2B0_0100u32;
     let ipc_word = u32::from(cold.cpu().r8(cmd_va + 0x2E))
         | (u32::from(cold.cpu().r8(cmd_va + 0x2F)) << 8)
         | (u32::from(cold.cpu().r8(cmd_va + 0x30)) << 16);
     assert_eq!((ipc_word >> 19) & 7, 5, "M6M->M5 IPC cmd[0x2E..=0x30] must pack vig_mode=5 in bits[21:19], got {ipc_word:#x}");
-    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x40, "Lens Distortion On must set IPC cmd[0x30] bit 6 (0x40)");
+    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x40, "Distortion Correction On must set IPC cmd[0x30] bit 6 (0x40)");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
     assert_eq!(ipc_word & 0x7FFFF, 0, "Quartz Date=Off must leave cmd[0x2E..=0x30][18:0] == 0, got {ipc_word:#x}");
     assert_eq!(cold.cpu().r8(nv_df_nr), 3, "capture must keep factory DF-NR byte = 3");
     assert_eq!(cold.cpu().r8(nv_shutter_stock), 0, "capture must keep factory NV+0x411 untouched");
 
-    // 6. Toggle Lens Distortion Off and capture again -> verify cmd[0x30] bit 6 clears while vignette stays 5
+    // 6. Toggle Distortion Correction Off and capture again -> verify cmd[0x30] bit 6 clears while vignette stays 5
     cold.press(Key::Play);
     assert_eq!(cold.screen_id(), 0x15);
-    cold.write_u8(nv_exif, 0x0A); // Long Exp NR Off (bit 1) + Shutter Electronic (bit 3), Lens Distortion Off (bit 2 = 0)
+    cold.write_u8(nv_exif, 0x0A); // Long Exposure NR Off (bit 1) + Shutter Electronic (bit 3), Distortion Correction Off (bit 2 = 0)
     cold.press(Key::Shutter);
-    assert!(cold.in_playback(), "capture with Lens Distortion = Off failed");
-    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Lens Distortion Off must clear IPC cmd[0x30] bit 6");
-    assert_eq!((cold.cpu().r8(cmd_va + 0x30) >> 3) & 7, 5, "clearing Lens Distortion must preserve vig_mode=5 in cmd[0x30][5:3]");
+    assert!(cold.in_playback(), "capture with Distortion Correction = Off failed");
+    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Distortion Correction Off must clear IPC cmd[0x30] bit 6");
+    assert_eq!((cold.cpu().r8(cmd_va + 0x30) >> 3) & 7, 5, "clearing Distortion Correction must preserve vig_mode=5 in cmd[0x30][5:3]");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }

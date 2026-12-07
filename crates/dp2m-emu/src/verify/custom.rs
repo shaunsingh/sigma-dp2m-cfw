@@ -474,7 +474,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
 
     // Film FX + packed Focusing per-slot save / switch / backup-restore / global overlay & setup isolation
     let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 1, 0x0D, 0x4E];
-    // seed non-zero global LV Overlays & Setup bits: Center Mark=2 (0x80) + Peaking Color=3 (0x03), LCD Wake=1 (0x40) + Peaking Level=2 (0x02), Zebra/Outer=0x3A
+    // seed non-zero global Live View Settings & Setup bits: Center Mark=2 (0x80) + Focus Peaking Color=3 (0x03), LCD Wake Delay=1 (0x40) + Focus Peaking Level=2 (0x02), Zebra/Outer=0x3A
     m.w8(nv_peakcol, 0x83);
     m.w8(nv_peaksens, 0x42);
     m.w8(nv_zebralvl, 0x3A);
@@ -514,7 +514,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.eq(
         (g_c1, g_f2, g_c2, g_p),
         ((0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A)),
-        "global LV Overlays (Center Mark, Peaking Color/Level, Zebra, Outer Frame) and Setup (LCD Wake) untouched across custom switches",
+        "global Live View Settings (Center Mark, Focus Peaking Color/Level, Zebra Pattern, Outer Frame) and Setup (LCD Wake Delay) untouched across custom switches",
     );
 
     // Slot save / boot reload / compare
@@ -636,7 +636,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
 
     let c1_saved = fx_slot_rd(&m, 0);
     fx_wr(&mut m, &c1_saved);
-    // flip global bits (Center Mark, Peaking Color, Peaking Level, LCD Wake, Zebra) -> still unmodified
+    // flip global bits (Center Mark, Focus Peaking Color/Level, LCD Wake Delay, Zebra Pattern) -> still unmodified
     m.w8(nv_peakcol, (m.u8(nv_peakcol) & 0x3C) | 0x41);
     m.w8(nv_peaksens, (m.u8(nv_peaksens) & 0x3C) | 0x43);
     m.w8(nv_zebralvl, 0x15);

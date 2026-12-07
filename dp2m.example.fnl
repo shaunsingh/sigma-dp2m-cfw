@@ -1,5 +1,5 @@
 ;; copy to `dp2m.fnl` to override (falls back to this file if absent)
-;; evaluated by embedded LuaJIT + Fennel; the `dp2m` global exposes the catalog:
+;; evaluated by embedded LuaJIT + Fennel; ref `dp2m` global:
 ;;   dp2m.films  [{:slug :label :kind}]  kinds: quattro mono reversal negative bw sd-lut fp duotone
 ;;   dp2m.papers {:negative [...] :bw [...] :sd-lut [...] :duotone [...]}  each [{:slug :label}]
 ;;   dp2m.grids  [{:slug :label}]
@@ -37,10 +37,11 @@
        :doom  true
        :peaking-threshold 44  ;; sobel thresh (lower = more sensitive)
        :zebra-threshold   242 ;; ~95% ire
-       ;; apex q16 min shutter: Auto(1/50.8), 1/15, 1/30, 1/60, 1/125, 1/250, 1/500
+       ;; apex q16 slowest shutter limit: Auto(1/50.8), 1/15, 1/30, 1/60, 1/125, 1/250, 1/500
        :min-shutter-q16 [0x0005AAAA 0x00040000 0x00050000 0x00060000 0x00070000 0x00080000 0x00090000]
        :grids (collect [_ g (ipairs dp2m.grids)] (values g.slug true))}
 
+ ;; `dp2m stage` copies to mounted SD; for USB flashing over PTP/EOS use `dp2m cam flash out/DP2MV200.bin [--confirm]`
  :sd {:mount   "/Volumes/SIGMA DP2M"
       :package true    ;; DP1MVxxx / DP2MVxxx / DP3MVxxx.bin, stock updater (shows version)
       :firm    false   ;; loose Firm.bin, M5 debug updater

@@ -1073,11 +1073,11 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         check_sanitized_boot(&mut cam, "fx06-roundtrip");
         let nv = cam.stock().nv_block;
 
-        // set non-zero global LV Overlays & Setup settings that MUST remain untouched across all profile switches
+        // set non-zero global Live View Settings & Setup settings that MUST remain untouched across all profile switches
         let pc0 = cam.cpu().r8(nv + 0x08);
         let ps0 = cam.cpu().r8(nv + 0x0D);
-        cam.cpu_mut().w8(nv + 0x08, (pc0 & !0x03) | 3); // Peaking Color = White (3)
-        cam.cpu_mut().w8(nv + 0x0D, (ps0 & !0x03) | 2); // Peaking Level = Low (2)
+        cam.cpu_mut().w8(nv + 0x08, (pc0 & !0x03) | 3); // Focus Peaking Color = White (3)
+        cam.cpu_mut().w8(nv + 0x0D, (ps0 & !0x03) | 2); // Focus Peaking Level = Low (2)
         cam.cpu_mut().call(sym_set_cmk, &[2], &[], CALL_SP, MAX_STEPS).expect("set center_mark");
         cam.cpu_mut().call(sym_set_wake, &[1], &[], CALL_SP, MAX_STEPS).expect("set lcd_wake");
         cam.cpu_mut().call(sym_set_zcol, &[2], &[], CALL_SP, MAX_STEPS).expect("set zebra_col");

@@ -1141,8 +1141,9 @@ static __attribute__((noinline)) USB_EOS void ptp_dbg_read_mem(uint8_t *tx, uint
 }
 
 // 0x9505 Dp2mFwStage: USB -> SD firmware staging with full D-cache-invalidated SD read-back CRC-32 verification.
-// Lives in the 11,040 B X3F flash cave; pairs with stock_screen_goto(0x3B) (0x9504(1, 0x3B)) so the stock
-// updater enforces its own battery/card/version checks, flashes M5 + M6M, and reboots cleanly.
+// Lives in the 11,040 B X3F flash cave; pairs with stock_screen_goto(0x3B) (0x9504(1, 0x3B)) and optional
+// stock_screen_post(4, 0x12) (0x9504(2, 4, 0x12)) so the stock updater enforces its own battery/card/version
+// checks (can_update == 1), flashes M5 + M6M, and reboots cleanly.
 static struct {
     uint32_t magic;
     int32_t  fd;

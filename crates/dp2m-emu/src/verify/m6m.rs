@@ -7201,9 +7201,9 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.check(
         p4.iter().all(|row| row.sid() != 354)
             && p4[5].extra() == (b.sym("focus_screen_open") | 1)
-            && m.ui_string(p4[5].sid(), 0)?.as_deref() == Some("Focusing")
+            && m.ui_string(p4[5].sid(), 0)?.as_deref() == Some("Focus Settings")
             && m.menu_table(p4[5].id())? == unmapped_sentinel,
-        "Shoot P5 moves AF Limit Mode out and places Focusing launcher at row 5 with unmapped sentinel table",
+        "Shoot P5 moves AF Limit Mode out and places Focus Settings launcher at row 5 with unmapped sentinel table",
     );
     let fm_ptr = m.menu_table(stock::MENU_FOCUSING)?;
     let fm = read_rows_mach(&m, fm_ptr, 16);
@@ -7231,7 +7231,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             354,
             Some("Focus Ring Control"),
             Some("Auto Magnification"),
-            Some("Peaking Display"),
+            Some("Focus Peaking Mode"),
             Some("MF Distance / DoF"),
             Some("AF-S Priority"),
             vec![2, 4, 5, 2, 2, 2],
@@ -7264,10 +7264,10 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         (
             6,
             Some("Outer Frame"),
-            Some("Zebra Level"),
-            Some("Zebra Color"),
-            Some("Peaking Level"),
-            Some("Peaking Color"),
+            Some("Zebra Pattern Level"),
+            Some("Zebra Pattern Color"),
+            Some("Focus Peaking Level"),
+            Some("Focus Peaking Color"),
             Some("Center Mark"),
             vec![2, 5, 4, 4, 4, 3],
         ),
@@ -7987,11 +7987,11 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
             ld_labels.iter().map(|o| o.as_deref()).collect::<Vec<_>>(),
         ),
         (
-            vec![Some("Lens Vignette"), Some("Lens Distortion"), Some("Shutter Type"), Some("Long Exp NR")],
-            vec![Some("Mechanical"), Some("Electronic (Rolling)")],
+            vec![Some("Vignetting"), Some("Distortion Correction"), Some("Shutter Mode"), Some("Long Exposure NR")],
+            vec![Some("Mechanical"), Some("Electronic")],
             vec![Some("Off"), Some("On")],
         ),
-        "Screen 0x25 MENU_LENS_SHUTTER rows & Shutter Type / Lens Distortion labels match contract (no Silent)",
+        "Screen 0x25 MENU_LENS_SHUTTER rows & Shutter Mode / Distortion Correction labels match native Sigma contract",
     );
 
     // Stub OSD draw / screen post routines and drive lens_shutter_screen directly
@@ -8074,10 +8074,10 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
         (
             "Lens & Shutter".to_owned(),
             vec![
-                (0, 1, "Lens Vignette".to_owned(), "Off".to_owned()),
-                (1, 0, "Lens Distortion".to_owned(), "Off".to_owned()),
-                (2, 0, "Shutter Type".to_owned(), "Mechanical".to_owned()),
-                (3, 0, "Long Exp NR".to_owned(), "Auto".to_owned()),
+                (0, 1, "Vignetting".to_owned(), "Off".to_owned()),
+                (1, 0, "Distortion Correction".to_owned(), "Off".to_owned()),
+                (2, 0, "Shutter Mode".to_owned(), "Mechanical".to_owned()),
+                (3, 0, "Long Exposure NR".to_owned(), "Auto".to_owned()),
             ],
         ),
         "Screen 0x25 open draws title 'Lens & Shutter' and all 4 default rows",

@@ -30,6 +30,8 @@ const SID0: u32 = 672;
 const SID_OFF: u32 = 0x05;
 const SID_ON: u32 = 0x06;
 const SID_ISO50: u32 = 53;
+const SID_AUTO: u32 = 85;
+const SID_USB_MODE: u32 = 319;
 const SID_AF_LIMIT: u32 = 354;
 const SID_DATE_TIME: u32 = 361;
 const SID_FILE_NUM: u32 = 392;
@@ -37,6 +39,7 @@ const SID_GRID: u32 = 399;
 const SID_SOUND_SETTINGS: u32 = 428;
 const SID_VIDEO_MODE: u32 = 443;
 const SID_IMAGER_TEMP: u32 = 463;
+const SID_SHUTTER_MODE: u32 = 465;
 const SID_SCREENSHOT_AEL: u32 = 507;
 const SID_SHUTTER_COUNT: u32 = 508;
 
@@ -254,30 +257,30 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             .collect();
         menus.push((id, ".data.menu", rows));
     };
-    let engine = [st.add("HW (Fast)"), st.add("3D Spectral (Slow, Quality)")];
+    let engine = [st.add("HW (Fast)"), st.add("3D Spectral (Slow)")];
     setting(MENU_ENGINE, "engine", &engine);
-    let fx_lvls = [SID_OFF, st.intern("Auto"), st.intern("Low"), st.intern("Medium"), st.intern("High")];
+    let fx_lvls = [SID_OFF, SID_AUTO, st.intern("Low"), st.intern("Medium"), st.intern("High")];
     setting(MENU_GRAIN, "grain", &fx_lvls);
     setting(MENU_HALATION, "halation", &fx_lvls);
-    let fill = [SID_OFF, st.add("Fill +0.5 (Subtle)"), st.add("Fill +1.0 (HDR)"), st.add("Fill -0.5 (Contrast)")];
+    let fill = [SID_OFF, st.add("+0.5"), st.add("+1.0"), st.add("-0.5")];
     setting(MENU_FILL, "fill", &fill);
-    let minsh = [spec.autoiso_label, "1/15s (Slow)", "1/30s", "1/60s", "1/125s", "1/250s", "1/500s (Fast)"].map(|s| st.add(s));
+    let minsh = [spec.autoiso_label, "1/15s", "1/30s", "1/60s", "1/125s", "1/250s", "1/500s"].map(|s| st.add(s));
     setting(MENU_MINSHUTTER, "minshutter", &minsh);
     let peak = ["Red", "Yellow", "White", "Black"].map(|s| st.add(s));
     setting(MENU_PEAKCOL, "peakcol", &peak);
-    let peaksens = ["Medium", "High (Fine)", "Low (Strong)", "Auto (MF High)"].map(|s| st.add(s));
+    let peaksens = [st.intern("Medium"), st.intern("High"), st.intern("Low"), SID_AUTO];
     setting(MENU_PEAKSENS, "peaksens", &peaksens);
-    let zebralvl = ["95% IRE", "90% IRE (Safe)", "100% IRE (Clip)", "Dual (Hi + Lo)", "70% IRE (Skin)"].map(|s| st.add(s));
+    let zebralvl = ["95% IRE", "90% IRE", "100% IRE", "Dual", "70% IRE"].map(|s| st.add(s));
     setting(MENU_ZEBRALVL, "zebralvl", &zebralvl);
 
     let t_engine = st.add("Film Engine");
     let t_grain = st.add("Film Grain");
     let t_halation = st.add("Halation");
     let t_fill = st.add("X3 Fill Light");
-    let t_minsh = st.add("Min Shutter");
-    let t_peak = st.add("Peaking Color");
-    let t_peaksens = st.add("Peaking Level");
-    let t_zebralvl = st.add("Zebra Level");
+    let t_minsh = st.add("Slowest Shutter Limit");
+    let t_peak = st.add("Focus Peaking Color");
+    let t_peaksens = st.add("Focus Peaking Level");
+    let t_zebralvl = st.add("Zebra Pattern Level");
     setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
     setting(MENU_EXIF_META, "exif_meta", &[SID_ON, SID_OFF]);
     let t_exif_meta = st.add("Extended EXIF");
@@ -290,7 +293,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .map(|(lbl, val)| value_row(st.intern(lbl), val, Fp::Sym(nv_get("cm_effect")), Fp::Sym(nv_set("cm_effect"))))
     .collect();
     menus.push((MENU_CM_EFFECT, ".qsmenu.menu", eff_rows));
-    let diff_rows: Vec<Row> = [SID_OFF, st.add("1/8 (Subtle)"), st.add("1/4 (Medium)"), st.add("1/2 (Strong)")]
+    let diff_rows: Vec<Row> = [SID_OFF, st.add("1/8"), st.add("1/4"), st.add("1/2")]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("diffusion")), Fp::Sym(nv_set("diffusion"))))
@@ -304,19 +307,19 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .collect();
     menus.push((MENU_QUARTZ_DATE, ".data.menu", qdate_rows));
     let vig_rows: Vec<Row> = [
-        (st.add("-3 (Strong)"), 6u32),
-        (st.add("-2 (Medium)"), 5),
-        (st.add("-1 (Subtle)"), 4),
+        (st.add("-3"), 6u32),
+        (st.add("-2"), 5),
+        (st.add("-1"), 4),
         (SID_OFF, 0),
-        (st.add("+1 (Lift)"), 1),
-        (st.add("+2 (Lift)"), 2),
-        (st.add("+3 (Max)"), 3),
+        (st.add("+1"), 1),
+        (st.add("+2"), 2),
+        (st.add("+3"), 3),
     ]
     .into_iter()
     .map(|(sid, val)| value_row(sid, val, Fp::Sym(nv_get("vignette")), Fp::Sym(nv_set("vignette"))))
     .collect();
     menus.push((MENU_VIGNETTE, ".x3f.menu", vig_rows));
-    let long_exp_nr_rows: Vec<Row> = [st.intern("Auto"), SID_OFF]
+    let long_exp_nr_rows: Vec<Row> = [SID_AUTO, SID_OFF]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("long_exp_nr")), Fp::Sym(nv_set("long_exp_nr"))))
@@ -328,7 +331,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("lens_dist")), Fp::Sym(nv_set("lens_dist"))))
         .collect();
     menus.push((MENU_LENS_DIST, ".x3f.menu", lens_dist_rows));
-    let shutter_type_rows: Vec<Row> = [st.add("Mechanical"), st.add("Electronic (Rolling)")]
+    let shutter_type_rows: Vec<Row> = [st.add("Mechanical"), st.add("Electronic")]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("shutter_type")), Fp::Sym(nv_set("shutter_type"))))
@@ -336,10 +339,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     menus.push((MENU_SHUTTER_TYPE, ".x3f.menu", shutter_type_rows));
     let t_diffusion = st.add("Highlight Diffusion");
     let t_lens_shutter = st.add("Lens & Shutter");
-    let t_vignette = st.add("Lens Vignette");
-    let t_lens_dist = st.add("Lens Distortion");
-    let t_shutter_type = st.add("Shutter Type");
-    let t_long_exp_nr = st.add("Long Exp NR");
+    let t_vignette = st.add("Vignetting");
+    let t_lens_dist = st.add("Distortion Correction");
+    let t_shutter_type = SID_SHUTTER_MODE;
+    let t_long_exp_nr = st.add("Long Exposure NR");
     let t_qdate = st.add("Quartz Date");
     let t_hdf_qs = st.intern("Diffusion");
     let t_vig_qs = st.intern("Vignette");
@@ -477,7 +480,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             }),
             MENU_SHUTTER_TYPE => Some(match val {
                 0 => ("Shutter Mech", "Mech"),
-                1 => ("Shutter Roll", "Roll"),
+                1 => ("Shutter Elec", "Elec"),
                 other => panic!("unexpected MENU_SHUTTER_TYPE value {other}"),
             }),
             id if id == spec.menu_grid => Some(match val {
@@ -577,10 +580,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             .find(|w| (w[3] >> 16) == SID_AF_LIMIT)
             .ok_or("missing AF Limit Mode row (sid 354) in Shoot P4")?,
     );
-    let t_focusing = st.add("Focusing");
+    let t_focusing = st.add("Focus Settings");
     let t_focus_ring = st.add("Focus Ring Control");
     let t_mf_enlarge = st.add("Auto Magnification");
-    let t_peak_mode = st.add("Peaking Display");
+    let t_peak_mode = st.add("Focus Peaking Mode");
     let t_mf_dof = st.add("MF Distance / DoF");
     let t_af_priority = st.add("AF-S Priority");
     let mut shoot_p4_rows: Vec<Row> = shoot_p4_stock
@@ -595,13 +598,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         extra: Fp::Sym("focus_screen_open"),
     });
     menus.push((0x11, ".menu", shoot_p4_rows));
-    let focus_ring_rows: Vec<Row> = ["Standard", "Linear Fast", "Linear Med", "Linear Fine"]
+    let focus_ring_rows: Vec<Row> = ["Standard", "Linear Fast", "Linear Medium", "Linear Fine"]
         .into_iter()
         .enumerate()
-        .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("focus_ring")), Fp::Sym(nv_set("focus_ring"))))
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("focus_ring")), Fp::Sym(nv_set("focus_ring"))))
         .collect();
     menus.push((MENU_FOCUS_RING, ".menu", focus_ring_rows));
-    let mf_enlarge_rows: Vec<Row> = [SID_OFF, st.add("1s"), st.add("2s"), st.add("5s"), st.add("Hold")]
+    let mf_enlarge_rows: Vec<Row> = [SID_OFF, st.add("1 sec."), st.add("2 sec."), st.add("5 sec."), st.add("Hold")]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("mf_enlarge")), Fp::Sym(nv_set("mf_enlarge"))))
@@ -637,12 +640,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_AF_PRIORITY, t_af_priority),
         ],
     ));
-    let t_lv_overlays = st.add("LV Overlays");
+    let t_lv_overlays = st.add("Live View Settings");
     let t_outer_frame = st.add("Outer Frame");
-    let t_zebra_col = st.add("Zebra Color");
+    let t_zebra_col = st.add("Zebra Pattern Color");
     let t_center_mark = st.add("Center Mark");
-    let t_lcd_wake = st.add("LCD Wake (t)");
-    let t_usb_mode = st.add("USB Mode");
+    let t_lcd_wake = st.add("LCD Wake Delay");
+    let t_usb_mode = SID_USB_MODE;
     let outer_frame_rows: Vec<Row> = ["Semi-transparent", "Black"]
         .into_iter()
         .enumerate()
@@ -655,13 +658,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("zebra_col")), Fp::Sym(nv_set("zebra_col"))))
         .collect();
     menus.push((MENU_ZEBRA_COL, ".focus.menu", zebra_col_rows));
-    let center_mark_rows: Vec<Row> = ["Off", "Dot", "Cross"]
+    let center_mark_rows: Vec<Row> = [SID_OFF, st.intern("Dot"), st.intern("Cross")]
         .into_iter()
         .enumerate()
-        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("center_mark")), Fp::Sym(nv_set("center_mark"))))
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("center_mark")), Fp::Sym(nv_set("center_mark"))))
         .collect();
     menus.push((MENU_CENTER_MARK, ".menu", center_mark_rows));
-    let lcd_wake_rows: Vec<Row> = ["3s", "0s"]
+    let lcd_wake_rows: Vec<Row> = ["3 sec.", "0 sec."]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("lcd_wake")), Fp::Sym(nv_set("lcd_wake"))))

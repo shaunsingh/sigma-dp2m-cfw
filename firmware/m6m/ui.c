@@ -393,6 +393,13 @@ X3F_TEXT uint32_t nv_get_long_exp_nr(void) {
     return (exif_meta_byte() >> 1) & 1u;
 }
 
+#define ROLL_OPEN_MAGIC 0x524F504Eu /* "ROPN": RollingShutter skipped post-readout leaf close */
+static volatile uint32_t roll_open_magic;
+
+X3F_TEXT void shutter_boot_reset(void) {
+    roll_open_magic = 0u;
+}
+
 X3F_TEXT void df_nr_sync(void) {
     REG8(NV_DF_NR_STOCK) = nv_get_long_exp_nr() ? 3u : 0u;
 }
@@ -419,9 +426,30 @@ X3F_TEXT void nv_set_shutter_type(uint32_t v) {
 }
 
 X3F_TEXT uint32_t shutter_mode_impl(void) {
+    roll_open_magic = 0u;
     if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u)
         return 3u;
     return stock_get_shutter_mode();
+}
+
+// Silent electronic shutter: after F20 readout + FPGA stop complete inside RollingShutter, skip
+// Shutter_Driver_Close(1) so the leaf shutter stays open (zero click, zero wear, +0 shutter count).
+// If a genuine dark frame follows (Long Exposure NR = Auto), dark_pre_close_impl closes it first.
+X3F_TEXT uint32_t roll_close_impl(uint32_t wait_flag) {
+    if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u) {
+        roll_open_magic = ROLL_OPEN_MAGIC;
+        return 0u;
+    }
+    roll_open_magic = 0u;
+    return stock_shutter_close(wait_flag);
+}
+
+X3F_TEXT void dark_pre_close_impl(uint32_t busy) {
+    if (roll_open_magic == ROLL_OPEN_MAGIC) {
+        roll_open_magic = 0u;
+        stock_shutter_close(1u);
+    }
+    stock_cap_busy_set(busy);
 }
 
 X3F_TEXT uint32_t nv_get_diffusion(void) {
@@ -1206,7 +1234,7 @@ MCAS_TEXT int32_t af_far_limit_impl(void) {
 }
 #endif
 
-/* Lens & Shutter submenu (Screen 0x25): Lens Vignette, Lens Distortion, Shutter Type, Long Exp NR */
+/* Lens & Shutter submenu (Screen 0x25): Vignetting, Distortion Correction, Shutter Mode, Long Exposure NR */
 uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg);
 
 X3F_TEXT uint32_t lens_shutter_screen_open(void) {

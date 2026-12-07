@@ -39,7 +39,7 @@ const USAGE: &str = "usage:
   dp2m sim-trace [DP2MVxxx.bin] [--config dp2m.fnl] [--sd NAME=PATH] [--keys k1,k2,...] [--ppm <out.ppm>] [--watch-text]
   dp2m audit [out_dir] [--top N] [--model dp1m|dp2m|dp3m]
   dp2m bench [--md <out.md>] [--save <snap>] [--compare <snap>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
-  dp2m cam <info|ls|pull|bench|peek|poke|act|nvram|screen|tether|raw> ...
+  dp2m cam <info|ls|pull|bench|peek|poke|act|fpga|imager|snap|nvram|screen|flash|tether|raw> ...
   dp2m disasm-fr80 <Firm.bin> <va_start_hex> <va_end_hex>
   dp2m inspect <file.bin>";
 

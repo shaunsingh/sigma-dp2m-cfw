@@ -24,7 +24,7 @@ const CAM_USAGE: &str = "usage:
   dp2m cam snap [--out <file.jpg>] [--timeout <secs>] [--device <name>]
   dp2m cam nvram [--out <file>] [--diff <base.bin>] [--device <name>]
   dp2m cam screen <out.png|out.ppm> [--osd-only] [--device <name>]
-  dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--force-battery] [--device <name>]
+  dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--confirm] [--force-battery] [--device <name>]
   dp2m cam tether <caps|poll|snap|info> [--device <name>]
   dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>] [--device <name>]";
 
@@ -703,7 +703,7 @@ fn decode_nv_exif_meta(b: u8) -> String {
     let exif = if b & 0x01 == 0 { "On" } else { "Off" };
     let nr = if b & 0x02 == 0 { "Auto" } else { "Off" };
     let dist = if b & 0x04 == 0 { "Off" } else { "On" };
-    let shutter = if b & 0x08 == 0 { "Mechanical" } else { "Electronic (Rolling)" };
+    let shutter = if b & 0x08 == 0 { "Mechanical" } else { "Electronic" };
     format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}")
 }
 
@@ -712,7 +712,7 @@ fn decode_shutter_mode_stock(b: u8) -> &'static str {
         0 => "Auto (Mechanical)",
         1 => "ForceMechSM2",
         2 => "ForceMechSM5",
-        3 => "Electronic (Rolling)",
+        3 => "Electronic",
         _ => "Auto (Mechanical)",
     }
 }
@@ -846,7 +846,23 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
 }
 
 const FW_STAGE_CHUNK: usize = 65_536; // 64 KiB (65,536 + 12 = 65,548 -> never a multiple of 64 or 512 B)
-const FW_UPDATER_SCREEN: u32 = 0x3B;  // stock Firmware Update confirmation screen (DP1M/DP2M/DP3M)
+const FW_UPDATER_SCREEN: u32 = 0x3B; // stock Firmware Update confirmation screen (DP1M/DP2M/DP3M)
+const FW_UPDATER_EVT_KIND: u32 = 4; // stock dialog_post event group (screen_post(4, sub))
+const FW_UPDATER_EVT_CONFIRM: u32 = 0x12; // dialog "Yes" confirm; screen 0x3B still enforces stock can_update == 1
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FlashOpts {
+    stage_only: bool,
+    confirm: bool,
+    force_battery: bool,
+}
+
+fn validate_flash_opts(opts: FlashOpts) -> Result<(), String> {
+    if opts.stage_only && opts.confirm {
+        return Err("--confirm cannot be combined with --stage-only".into());
+    }
+    Ok(())
+}
 
 fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -924,7 +940,8 @@ fn next_fw_chunk_len(remaining: usize) -> usize {
     n
 }
 
-fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, force_battery: bool) -> Result<(), String> {
+fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<(), String> {
+    validate_flash_opts(opts)?;
     let bytes = read(fw_path)?;
     let meta = validate_fw_package(&bytes)?;
     let host_crc = crc32_ieee(&bytes);
@@ -941,7 +958,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, force_batte
     if let Some(mv) = info.bat_mv
         && mv != 0
         && mv < 3650
-        && !force_battery
+        && !opts.force_battery
     {
         return Err(format!(
             "REFUSING flash on low battery ({:.2} V < 3.65 V); charge battery or pass --force-battery",
@@ -1043,7 +1060,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, force_batte
         tv.elapsed().as_secs_f64()
     );
 
-    if stage_only {
+    if opts.stage_only {
         println!("Staged {sd_name} (--stage-only; run `dp2m cam act screen 0x3b` or Setup > Firmware Update to apply).");
         return Ok(());
     }
@@ -1052,7 +1069,54 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, force_batte
     if rl.code != PTP_OK {
         return Err(format!("launch stock updater screen 0x3B failed: {:#06x} ({})", rl.code, ptp_resp_name(rl.code)));
     }
-    println!("Opened stock Firmware Update screen (0x3B) on camera — press OK on camera to flash (do not power off!).");
+    if !opts.confirm {
+        println!(
+            "Opened stock Firmware Update screen (0x3B) on camera — select Yes and press OK to flash (or pass --confirm; do not power off!)."
+        );
+        return Ok(());
+    }
+
+    // Wait for UI task to enter screen 0x3B and finish its SD header / battery pre-flight scan before posting Yes confirm
+    let wait_t0 = Instant::now();
+    let mut on_updater = false;
+    while wait_t0.elapsed() < std::time::Duration::from_secs(5) {
+        if let Ok(cur) = cam.bridge_info()
+            && cur.screen_id == FW_UPDATER_SCREEN
+        {
+            on_updater = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !on_updater {
+        return Err("camera did not enter Firmware Update screen (0x3B) within 5s; NOT sending --confirm".into());
+    }
+    // Allow at least one 300 ms stock updater refresh tick so can_update reflects the newly staged package
+    std::thread::sleep(std::time::Duration::from_millis(350));
+
+    let rc = cam.send(0x9504, &[2, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM], &[])?;
+    if rc.code != PTP_OK {
+        return Err(format!(
+            "confirm Firmware Update (screen 0x3B event 4/0x12) failed: {:#06x} ({})",
+            rc.code,
+            ptp_resp_name(rc.code)
+        ));
+    }
+
+    // On can_update == 0, screen 0x3B immediately pops back via screen_back(); on can_update == 1 it stays on 0x3B
+    // showing Updating... and reboots (dropping USB).
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    if let Ok(after) = cam.bridge_info()
+        && after.screen_id != FW_UPDATER_SCREEN
+    {
+        return Err(format!(
+            "camera exited Firmware Update screen (0x3B -> {:#04x}): stock pre-flight check refused update (check battery, SD card, or version)",
+            after.screen_id
+        ));
+    }
+    println!(
+        "Confirmed Firmware Update on camera (screen 0x3B -> event 4/0x12) — flashing in progress; do not power off until camera reboots!"
+    );
     Ok(())
 }
 
@@ -1066,9 +1130,11 @@ fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {
         if sz < 8 || off + sz > data.len() {
             break;
         }
-        if code == 0xC186 && sz >= 20 {
+        // Match firmware/m6m/usb.c (libgphoto2 PTP_cee_OI_* layout):
+        // +0x08 handle, +0x0C format (0x3801), +0x10 reserved (0), +0x14 ObjectSize, +0x18 reserved (0), +0x1C name.
+        if code == 0xC186 && sz >= 24 {
             let handle = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
-            let obj_sz = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
+            let obj_sz = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
             out.push((handle, obj_sz));
         }
         off += sz;
@@ -1349,19 +1415,25 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         }
         "screen" => {
             let a = Args::parse(rest, &["--device"], &["--osd-only"])?;
-            let out = PathBuf::from(a.positional.first().ok_or("usage: dp2m cam screen <out.ppm> [--osd-only]")?);
+            let out = PathBuf::from(a.positional.first().ok_or("usage: dp2m cam screen <out.png|out.ppm> [--osd-only]")?);
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
             cmd_screen(&mut cam, &out, a.has("--osd-only"))
         }
         "flash" => {
-            let a = Args::parse(rest, &["--device"], &["--stage-only", "--force-battery"])?;
+            let a = Args::parse(rest, &["--device"], &["--stage-only", "--confirm", "--force-battery"])?;
             let fw = PathBuf::from(
                 a.positional
                     .first()
-                    .ok_or("usage: dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--force-battery]")?,
+                    .ok_or("usage: dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--confirm] [--force-battery]")?,
             );
+            let opts = FlashOpts {
+                stage_only: a.has("--stage-only"),
+                confirm: a.has("--confirm"),
+                force_battery: a.has("--force-battery"),
+            };
+            validate_flash_opts(opts)?;
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_flash(&mut cam, &fw, a.has("--stage-only"), a.has("--force-battery"))
+            cmd_flash(&mut cam, &fw, opts)
         }
         "tether" => {
             let a = Args::parse(rest, &["--device"], &[])?;
@@ -1466,6 +1538,14 @@ mod tests {
                 left -= n;
             }
         }
+
+        // --stage-only and --confirm are mutually exclusive; all other flag combos are accepted
+        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: true, force_battery: false }).is_err());
+        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: true, force_battery: true }).is_err());
+        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: true, force_battery: false }).is_ok());
+        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: false, force_battery: false }).is_ok());
+        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: false, force_battery: false }).is_ok());
+        assert_eq!((FW_UPDATER_SCREEN, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM), (0x3B, 4, 0x12));
     }
 
     #[test]
@@ -1475,10 +1555,11 @@ mod tests {
         for w in [16u32, 0xC189, 0xD101, 0x20] {
             buf.extend_from_slice(&w.to_le_bytes());
         }
-        // 0xC186 RequestObjectTransfer (24 B): handle=0x2000_0007, fmt=0x3801, size=6_384_123
-        for w in [24u32, 0xC186, 0x2000_0007, 0x3801, 6_384_123, 0] {
+        // 0xC186 RequestObjectTransfer matching usb.c (44 B): +0x08 handle, +0x0C fmt, +0x10 rsv=0, +0x14 size, +0x18 rsv=0, +0x1C name
+        for w in [44u32, 0xC186, 0x2000_0007, 0x3801, 0, 6_384_123, 0] {
             buf.extend_from_slice(&w.to_le_bytes());
         }
+        buf.extend_from_slice(b"SDIM0001.JPG\0\0\0\0");
         // terminator record
         for w in [8u32, 0] {
             buf.extend_from_slice(&w.to_le_bytes());
@@ -1498,15 +1579,14 @@ mod tests {
         );
         assert_eq!(
             decode_nv_exif_meta(0x08),
-            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Electronic (Rolling)"
+            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Electronic"
         );
         assert_eq!(
             decode_nv_exif_meta(0x0F),
-            "EXIF=Off, LongExpNR=Off, LensDist=On, Shutter=Electronic (Rolling)"
+            "EXIF=Off, LongExpNR=Off, LensDist=On, Shutter=Electronic"
         );
         for b in 0u8..=0x0Fu8 {
             let s = decode_nv_exif_meta(b);
-            assert!(!s.contains("Silent"), "must never label shutter mode Silent: {s}");
             assert!(!s.contains("invalid"), "valid byte {b:#04x} must decode cleanly: {s}");
         }
         assert!(decode_nv_exif_meta(0x10).contains("invalid >0x0f"));
@@ -1514,7 +1594,7 @@ mod tests {
         assert_eq!(decode_shutter_mode_stock(0), "Auto (Mechanical)");
         assert_eq!(decode_shutter_mode_stock(1), "ForceMechSM2");
         assert_eq!(decode_shutter_mode_stock(2), "ForceMechSM5");
-        assert_eq!(decode_shutter_mode_stock(3), "Electronic (Rolling)");
+        assert_eq!(decode_shutter_mode_stock(3), "Electronic");
     }
 
     #[test]

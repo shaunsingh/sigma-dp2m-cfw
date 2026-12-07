@@ -723,3 +723,29 @@ shutter_mode_hook:
     pop  {r4, pc}
     .size shutter_mode_hook, . - shutter_mode_hook
     hook HOOK_CALL, M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD
+
+// skip RollingShutter post-readout leaf-shutter close in Electronic mode (truly silent, +0 count)
+    .section .x3f_text.roll_close_hook, "ax", %progbits
+    .balign 2
+    .globl roll_close_hook
+    .type roll_close_hook, %function
+    .thumb_func
+roll_close_hook:
+    push {r4, lr}
+    bl   roll_close_impl
+    pop  {r4, pc}
+    .size roll_close_hook, . - roll_close_hook
+    hook HOOK_CALL, M_ROLL_CLOSE_SITE, roll_close_hook, M_ROLL_CLOSE_OLD
+
+// close leaf shutter before dark-frame exposure when RollingShutter left it open
+    .section .x3f_text.dark_pre_close_hook, "ax", %progbits
+    .balign 2
+    .globl dark_pre_close_hook
+    .type dark_pre_close_hook, %function
+    .thumb_func
+dark_pre_close_hook:
+    push {r4, lr}
+    bl   dark_pre_close_impl
+    pop  {r4, pc}
+    .size dark_pre_close_hook, . - dark_pre_close_hook
+    hook HOOK_CALL, M_DARK_BUSY_SITE, dark_pre_close_hook, M_DARK_BUSY_OLD

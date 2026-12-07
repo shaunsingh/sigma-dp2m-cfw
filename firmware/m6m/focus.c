@@ -58,7 +58,7 @@ HOOK_CALL(M_TEMP_WAKE_DIAL2_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 HOOK_CALL(M_TEMP_WAKE_S1_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 HOOK_CALL(M_TEMP_WAKE_KEY_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 
-/* shared submenu engine for Focusing (Screen 0x22) and LV Overlays (Screen 0x23) */
+/* shared submenu engine for Focus Settings (Screen 0x22) and Live View Settings (Screen 0x23) */
 static struct {
     uint16_t full_redraw;
     uint16_t in_picker;

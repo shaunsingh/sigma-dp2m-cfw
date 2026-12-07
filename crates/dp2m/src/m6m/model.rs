@@ -633,6 +633,10 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_bat_mv", 0xA001_0839),
     ("stock_imager_temp", 0xA001_B173),
     ("stock_shutter_cnt", 0xA001_B067),
+    ("stock_fpga_read_reg", 0xA001_5B4F),
+    ("stock_fpga_write_reg", 0xA001_5BAF),
+    ("stock_imager_read_reg", 0xA001_867D),
+    ("stock_imager_write_reg", 0xA001_87B9),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1203,6 +1207,10 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_bat_mv", 0xA001_07FD),
     ("stock_imager_temp", 0xA001_B133),
     ("stock_shutter_cnt", 0xA001_B027),
+    ("stock_fpga_read_reg", 0xA001_5B0F),
+    ("stock_fpga_write_reg", 0xA001_5B6F),
+    ("stock_imager_read_reg", 0xA001_863D),
+    ("stock_imager_write_reg", 0xA001_8779),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1771,6 +1779,10 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_bat_mv", 0xA001_0835),
     ("stock_imager_temp", 0xA001_B27B),
     ("stock_shutter_cnt", 0xA001_B16F),
+    ("stock_fpga_read_reg", 0xA001_5B47),
+    ("stock_fpga_write_reg", 0xA001_5BA7),
+    ("stock_imager_read_reg", 0xA001_8675),
+    ("stock_imager_write_reg", 0xA001_87B1),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {

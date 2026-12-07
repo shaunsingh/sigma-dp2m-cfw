@@ -194,6 +194,10 @@ uint32_t stock_wb_get(void);
 int32_t stock_bat_mv(uint16_t *mv_out);
 int32_t stock_imager_temp(int8_t *degc_out);
 uint32_t stock_shutter_cnt(void);
+int32_t stock_fpga_read_reg(uint32_t reg, uint8_t *val_out);
+int32_t stock_fpga_write_reg(uint32_t reg, uint32_t val);
+int32_t stock_imager_read_reg(uint32_t reg, uint8_t *val_out);
+int32_t stock_imager_write_reg(uint32_t reg, uint32_t val);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);

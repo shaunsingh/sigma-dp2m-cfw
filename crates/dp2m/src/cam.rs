@@ -17,8 +17,11 @@ const CAM_USAGE: &str = "usage:
   dp2m cam pull <handle_hex|all> [--out <file|dir>] [--device <name>]
   dp2m cam bench [--handle <hex>] [--bytes <N>] [--device <name>]
   dp2m cam peek <va|sym> [len] [--syms <m6m.syms>] [--mmio] [--out <file>] [--device <name>]
-  dp2m cam poke <va|sym> <val> [--width 1|2|4] [--syms <m6m.syms>] [--device <name>]
+  dp2m cam poke <va|sym> <val> [--width 1|2|4] [--mmio] [--syms <m6m.syms>] [--device <name>]
   dp2m cam act <screen|post|focus|refresh|flush> [a1] [a2] [--device <name>]
+  dp2m cam fpga <read <reg>|write <reg> <val>|dump [--out <file>] [--diff <base.bin>]> [--device <name>]
+  dp2m cam imager <read <reg>|write <reg> <val>|dump [--out <file>] [--diff <base.bin>]> [--device <name>]
+  dp2m cam snap [--out <file.jpg>] [--timeout <secs>] [--device <name>]
   dp2m cam nvram [--out <file>] [--diff <base.bin>] [--device <name>]
   dp2m cam screen <out.png|out.ppm> [--osd-only] [--device <name>]
   dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--force-battery] [--device <name>]
@@ -726,6 +729,10 @@ fn cmd_nvram(cam: &mut CamSession, out_opt: Option<PathBuf>, diff_opt: Option<Pa
         let mode = match df[0] { 0 => "Auto", 1 => "ForceShort", 2 => "ForceLong", 3 => "Off", _ => "?" };
         println!("  +0x40b {:<26} = {:#04x} ({mode})", "df_nr_stock", df[0]);
     }
+    if let Ok(rs) = cam.read_mem(info.nv_block + 0x411, 1, false) {
+        let mode = match rs[0] { 0 => "Mechanical", 3 => "ElectronicRolling", _ => "Factory" };
+        println!("  +0x411 {:<26} = {:#04x} ({mode})", "shutter_mode_stock", rs[0]);
+    }
     if let Some(base_path) = diff_opt {
         let base = read(&base_path)?;
         let n = base.len().min(nv.len());
@@ -1024,6 +1031,159 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, force_batte
     Ok(())
 }
 
+/// Parse Canon EOS `0x9116` GetEventData records and return any `0xC186` RequestObjectTransfer `(handle, size)` pairs.
+fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off + 8 <= data.len() {
+        let sz = u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as usize;
+        let code = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+        if sz < 8 || off + sz > data.len() {
+            break;
+        }
+        if code == 0xC186 && sz >= 20 {
+            let handle = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+            let obj_sz = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
+            out.push((handle, obj_sz));
+        }
+        off += sz;
+    }
+    out
+}
+
+fn cmd_reg_io(
+    cam: &mut CamSession,
+    kind: &str,
+    sub: &str,
+    pos: &[&str],
+    out_opt: Option<PathBuf>,
+    diff_opt: Option<PathBuf>,
+) -> Result<(), String> {
+    let (base_sub, max_reg, label) = match kind {
+        "fpga" => (1u32, 0xF4u32, "FPGA"),
+        "imager" => (4u32, 0xFBu32, "F20 Imager"),
+        _ => unreachable!(),
+    };
+    match sub {
+        "read" => {
+            let reg_s = pos.get(1).ok_or_else(|| format!("usage: dp2m cam {kind} read <reg>"))?;
+            let reg = parse_u32_auto(reg_s)?;
+            if reg >= max_reg {
+                return Err(format!("{label} reg {reg:#04x} out of range (0x00..{:#04x})", max_reg - 1));
+            }
+            let r = cam.send(0x9506, &[base_sub, reg, 0], &[])?;
+            if r.code != PTP_OK || r.params.is_empty() {
+                return Err(format!("Dp2mRegIO({label} read {reg:#04x}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
+            }
+            let val = r.params[0] & 0xFF;
+            println!("{label}[{reg:#04x}] = {val:#04x} ({val})");
+            Ok(())
+        }
+        "write" => {
+            let reg_s = pos.get(1).ok_or_else(|| format!("usage: dp2m cam {kind} write <reg> <val>"))?;
+            let val_s = pos.get(2).ok_or_else(|| format!("usage: dp2m cam {kind} write <reg> <val>"))?;
+            let reg = parse_u32_auto(reg_s)?;
+            let val = parse_u32_auto(val_s)?;
+            if reg >= max_reg || val > 0xFF {
+                return Err(format!("{label} write({reg:#x}, {val:#x}) out of range"));
+            }
+            let r = cam.send(0x9506, &[base_sub + 1, reg, val], &[])?;
+            if r.code != PTP_OK {
+                return Err(format!(
+                    "Dp2mRegIO({label} write {reg:#04x}={val:#04x}) failed: {:#06x} ({})",
+                    r.code,
+                    ptp_resp_name(r.code)
+                ));
+            }
+            println!("{label}[{reg:#04x}] <- {val:#04x} [OK]");
+            Ok(())
+        }
+        "dump" => {
+            let r = cam.send(0x9506, &[base_sub + 2, 0, 0], &[])?;
+            if r.code != PTP_OK || r.data.len() != max_reg as usize {
+                return Err(format!(
+                    "Dp2mRegIO({label} dump) failed: {:#06x} ({}), {} B",
+                    r.code,
+                    ptp_resp_name(r.code),
+                    r.data.len()
+                ));
+            }
+            if let Some(p) = out_opt {
+                write(&p, &r.data)?;
+                println!("wrote {} {label} registers to {}", r.data.len(), p.display());
+            } else {
+                println!("{label} registers (0x00..{:#04x}, {} regs):", max_reg - 1, r.data.len());
+                print_hexdump(0, &r.data);
+            }
+            if let Some(base_path) = diff_opt {
+                let base = read(&base_path)?;
+                let n = base.len().min(r.data.len());
+                let mut diffs = 0usize;
+                println!("\nDiff vs {}:", base_path.display());
+                for i in 0..n {
+                    if base[i] != r.data[i] {
+                        println!("  reg {i:#04x}: {:#04x} -> {:#04x}", base[i], r.data[i]);
+                        diffs += 1;
+                    }
+                }
+                println!("  total: {diffs} register(s) changed");
+            }
+            Ok(())
+        }
+        _ => Err(format!("unknown {kind} subcommand '{sub}' (expected read|write|dump)")),
+    }
+}
+
+fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -> Result<(), String> {
+    let _ = cam.send(0x9114, &[1], &[])?; // SetRemoteMode(1)
+    let _ = cam.send(0x9115, &[1], &[])?; // SetEventMode(1)
+    let _ = cam.send(0x9116, &[], &[])?;  // drain any stale pending EOS events
+    let t0 = Instant::now();
+    let r = cam.send(0x910F, &[], &[])?;  // RemoteRelease
+    if r.code != PTP_OK {
+        return Err(format!(
+            "EOS RemoteRelease (0x910F) failed: {:#06x} ({}) — check USB Mode = EOS",
+            r.code,
+            ptp_resp_name(r.code)
+        ));
+    }
+    let deadline = std::time::Duration::from_secs(timeout_secs.max(1));
+    let (handle, size) = loop {
+        let ev = cam.send(0x9116, &[], &[])?;
+        if ev.code == PTP_OK
+            && let Some(&found) = parse_eos_transfer_events(&ev.data).last()
+        {
+            break found;
+        }
+        if t0.elapsed() >= deadline {
+            return Err(format!("timed out after {timeout_secs}s waiting for EOS 0xC186 capture event"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    let dt_cap = t0.elapsed().as_secs_f64();
+    let oi = cam.send(0x9103, &[handle], &[])?;
+    let name = if oi.code == PTP_OK {
+        parse_object_info(&oi.data)
+            .map(|i| sanitize_ptp_filename(&i.filename, handle))
+            .unwrap_or_else(|_| format!("snap_{handle:08x}.jpg"))
+    } else {
+        format!("snap_{handle:08x}.jpg")
+    };
+    let dest = out_opt.unwrap_or_else(|| PathBuf::from(&name));
+    let tp = Instant::now();
+    let bytes = pull_handle_bytes(cam, handle, size)?;
+    let _ = cam.send(0x9117, &[handle], &[])?; // TransferComplete
+    let dt_pull = tp.elapsed().as_secs_f64().max(1e-6);
+    write(&dest, &bytes)?;
+    println!(
+        "captured {handle:#010x} ({name}, {} B) in {dt_cap:.2}s; pulled -> {} in {dt_pull:.2}s ({:.2} MB/s)",
+        bytes.len(),
+        dest.display(),
+        bytes.len() as f64 / 1e6 / dt_pull
+    );
+    Ok(())
+}
+
 fn cmd_tether(cam: &mut CamSession, sub: &str) -> Result<(), String> {
     match sub {
         "caps" => {
@@ -1097,19 +1257,41 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "poke" => {
-            let a = Args::parse(rest, &["--device", "--syms", "--width"], &[])?;
-            let tok = a.positional.first().ok_or("usage: dp2m cam poke <va|sym> <val> [--width 1|2|4]")?;
-            let val_s = a.positional.get(1).ok_or("usage: dp2m cam poke <va|sym> <val> [--width 1|2|4]")?;
+            let a = Args::parse(rest, &["--device", "--syms", "--width"], &["--mmio"])?;
+            let tok = a.positional.first().ok_or("usage: dp2m cam poke <va|sym> <val> [--width 1|2|4] [--mmio]")?;
+            let val_s = a.positional.get(1).ok_or("usage: dp2m cam poke <va|sym> <val> [--width 1|2|4] [--mmio]")?;
             let va = parse_u32_or_sym(root, tok, a.path("--syms"))?;
             let val = parse_u32_auto(val_s)?;
             let width: u32 = a.get("--width", 4)?;
+            let p3 = if a.has("--mmio") {
+                if width != 2 && width != 4 {
+                    return Err("--mmio poke requires --width 2 or 4".into());
+                }
+                0x4D4D_4900 | width
+            } else {
+                width
+            };
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            let r = cam.send(0x9503, &[va, val, width], &[])?;
+            let r = cam.send(0x9503, &[va, val, p3], &[])?;
             if r.code != PTP_OK {
                 return Err(format!("Dp2mWriteMem({va:#010x}, {val:#x}, w={width}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
             }
-            println!("wrote {val:#x} ({width} B) -> {va:#010x} [OK]");
+            println!("wrote {val:#x} ({width} B{}) -> {va:#010x} [OK]", if a.has("--mmio") { " MMIO" } else { "" });
             Ok(())
+        }
+        "fpga" | "imager" => {
+            let a = Args::parse(rest, &["--device", "--out", "--diff"], &[])?;
+            let rsub = a.positional.first().copied().ok_or_else(|| {
+                format!("usage: dp2m cam {sub} <read <reg>|write <reg> <val>|dump [--out <file>] [--diff <base.bin>]>")
+            })?;
+            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+            cmd_reg_io(&mut cam, sub, rsub, &a.positional, a.path("--out"), a.path("--diff"))
+        }
+        "snap" => {
+            let a = Args::parse(rest, &["--device", "--out", "--timeout"], &[])?;
+            let timeout: u64 = a.get("--timeout", 20)?;
+            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+            cmd_snap(&mut cam, a.path("--out"), timeout)
         }
         "act" => {
             let a = Args::parse(rest, &["--device"], &[])?;
@@ -1259,6 +1441,24 @@ mod tests {
                 left -= n;
             }
         }
+    }
+
+    #[test]
+    fn eos_transfer_event_parser_extracts_c186() {
+        let mut buf = Vec::new();
+        // unrelated 0xC189 event (16 B)
+        for w in [16u32, 0xC189, 0xD101, 0x20] {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        // 0xC186 RequestObjectTransfer (24 B): handle=0x2000_0007, fmt=0x3801, size=6_384_123
+        for w in [24u32, 0xC186, 0x2000_0007, 0x3801, 6_384_123, 0] {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        // terminator record
+        for w in [8u32, 0] {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        assert_eq!(parse_eos_transfer_events(&buf), vec![(0x2000_0007, 6_384_123)]);
     }
 
     #[test]

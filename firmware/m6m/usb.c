@@ -396,7 +396,7 @@ USB_TEXT uint32_t ptp_get_object_handles_hook(void) {
 }
 
 // extract real DCF folder name from first file's FAT path (e.g. "A:/DCIM/100SIGMA/SDIM0001.JPG" -> "100SIGMA")
-static __attribute__((noinline)) USB_TEXT void ptp_folder_name(uint32_t f, uint32_t first_h, char out[32]) {
+static __attribute__((noinline)) USB_X3F void ptp_folder_name(uint32_t f, uint32_t first_h, char out[32]) {
     static char path[192];
     path[0] = '\0';
     stock_dcf_select(0u, 1u, 0u);
@@ -448,14 +448,14 @@ static __attribute__((noinline)) USB_TEXT uint32_t ptp_send_obj_info(uint16_t fm
     return 0u;
 }
 
-static __attribute__((noinline)) USB_TEXT const char *eos_basename(const char *path) {
+static __attribute__((noinline)) USB_X3F const char *eos_basename(const char *path) {
     const char *base = path;
     for (const char *p = path; *p; p++)
         if (*p == '/' || *p == '\\') base = p + 1;
     return *base ? base : "IMG_0001.JPG";
 }
 
-static __attribute__((noinline)) USB_TEXT struct eos_cap *eos_find_cap(uint32_t handle) {
+static __attribute__((noinline)) USB_X3F struct eos_cap *eos_find_cap(uint32_t handle) {
     if (eos.magic != EOS_MAGIC || (handle & 0xF0000000u) != EOS_CAP_PREFIX)
         return (struct eos_cap *)0;
     for (uint32_t i = 0u; i < EOS_CAP_SLOTS; i++) {
@@ -549,9 +549,14 @@ USB_TEXT uint32_t ptp_get_object_info_hook(void) {
     const uint8_t *rx = *(uint8_t *const *)(M_USB_PTP_STATE + 0x1Cu);
     uint32_t handle = bswap32(*(const uint32_t *)(rx + 0x0Cu));
 
-    const struct eos_cap *c = eos_find_cap(handle);
-    if (c)
+    if ((handle & 0xF0000000u) == EOS_CAP_PREFIX) {
+        const struct eos_cap *c = eos_find_cap(handle);
+        if (!c) {
+            stock_ptp_send_resp(0x2009u); // InvalidObjectHandle (never fall through to DCF slot 0)
+            return 1u;
+        }
         return ptp_send_obj_info(0x3801u, c->size, 0u, 0u, eos_basename(c->path));
+    }
 
     if (handle == PTP_DCIM_HANDLE) {
         uint32_t dcf_base = 0u, handles = 0u, f_lo = 0u, f_hi = 0u;
@@ -587,9 +592,14 @@ USB_TEXT uint32_t ptp_get_object_info_hook(void) {
 USB_EOS uint32_t ptp_get_object_hook(void) {
     const uint8_t *rx = *(uint8_t *const *)(M_USB_PTP_STATE + 0x1Cu);
     uint32_t handle = bswap32(*(const uint32_t *)(rx + 0x0Cu));
-    const struct eos_cap *c = eos_find_cap(handle);
-    if (c)
+    if ((handle & 0xF0000000u) == EOS_CAP_PREFIX) {
+        const struct eos_cap *c = eos_find_cap(handle);
+        if (!c) {
+            stock_ptp_send_resp(0x2009u);
+            return 1u;
+        }
         return eos_stream_cap_file(c, 0u, c->size, 0u);
+    }
     return stock_ptp_get_object();
 }
 
@@ -597,10 +607,15 @@ USB_EOS uint32_t ptp_get_object_hook(void) {
 USB_TEXT2 uint32_t ptp_get_partial_object_hook(void) {
     const uint8_t *rx = *(uint8_t *const *)(M_USB_PTP_STATE + 0x1Cu);
     uint32_t handle = bswap32(*(const uint32_t *)(rx + 0x0Cu));
-    const struct eos_cap *c = eos_find_cap(handle);
-    if (c)
+    if ((handle & 0xF0000000u) == EOS_CAP_PREFIX) {
+        const struct eos_cap *c = eos_find_cap(handle);
+        if (!c) {
+            stock_ptp_send_resp(0x2009u);
+            return 1u;
+        }
         return eos_stream_cap_file(c, bswap32(*(const uint32_t *)(rx + 0x10u)),
                                    bswap32(*(const uint32_t *)(rx + 0x14u)), 1u);
+    }
     return stock_ptp_get_partial_object();
 }
 
@@ -1095,6 +1110,14 @@ static __attribute__((noinline)) USB_TEXT2 void ptp_dbg_info(uint8_t *tx) {
     ptp_tx_send_ok(tx, (uint32_t)(p - start));
 }
 
+// MPU-verified uncached MMIO ranges (MPU R0 AP=RW; R4=0x40000000..0x5FFFFFFF & R5=0xD0000000..0xDFFFFFFF have AP=0)
+static __attribute__((noinline)) USB_X3F uint32_t dbg_mmio_ok(uint32_t va, uint32_t end) {
+    return (va >= 0x60000000u && end <= 0x60080000u)   // Milbeaut ISP (PRO/B2Y/DISP/JPEG/AFN)
+        || (va >= 0x74000000u && end <= 0x74100000u)   // Companion FPGA parallel bus window
+        || (va >= 0x90000000u && end <= 0x90010000u)   // Board GPIO / I/O control
+        || (va >= 0xC0000000u && end <= 0xD0000000u);  // Peripherals / F_USB20 / SDIO
+}
+
 static __attribute__((noinline)) USB_EOS void ptp_dbg_read_mem(uint8_t *tx, uint32_t va, uint32_t len, uint32_t flags) {
     uint32_t end = va + len;
     if (len == 0u || len > PTP_GPO_FIRST_MAX || end < va) {
@@ -1102,12 +1125,12 @@ static __attribute__((noinline)) USB_EOS void ptp_dbg_read_mem(uint8_t *tx, uint
         return;
     }
     uint8_t *dst = tx + 0x0Cu;
-    if (end <= 0x00008000u) {
+    if (end <= 0x00001000u) {
         memcpy(dst, (const void *)va, len);
     } else if (va >= 0xA0000000u && end <= 0xB0000000u) {
         hw_dcache_clean_inv_range((const void *)va, len);
         memcpy(dst, (const void *)va, len);
-    } else if (flags == 0x4D4D494Fu && ((va | len) & 3u) == 0u && va >= 0xC0000000u && end <= 0xE0000000u) {
+    } else if (flags == 0x4D4D494Fu && ((va | len) & 3u) == 0u && dbg_mmio_ok(va, end)) {
         for (uint32_t i = 0u; i < len; i += 4u)
             *(uint32_t *)(dst + i) = REG32(va + i);
     } else {
@@ -1314,6 +1337,53 @@ static __attribute__((noinline)) USB_X3F void ptp_fw_stage(uint8_t *tx, uint32_t
     stock_ptp_send_resp(0x201Du);
 }
 
+// 0x9506 Dp2mRegIO: direct live Companion FPGA (0x00..0xF3) and Foveon F20 Imager (0x00..0xFA) register RPC
+static __attribute__((noinline)) USB_X3F void ptp_dbg_reg_io(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
+    uint8_t val = 0u;
+    uint8_t *dst = tx + 0x0Cu;
+    if (sub == 1u) { // FPGA read single
+        if (p2 >= 0xF4u) { stock_ptp_send_resp(0x201Du); return; }
+        if (stock_fpga_read_reg(p2, &val) != 0) { stock_ptp_send_resp(0x2002u); return; }
+        stock_ptp_send_resp_ex(1u, 0x2001u, val, 0u, 0u, 0u, 0u);
+        return;
+    }
+    if (sub == 2u) { // FPGA write single
+        if (p2 >= 0xF4u || p3 > 0xFFu) { stock_ptp_send_resp(0x201Du); return; }
+        stock_ptp_send_resp(stock_fpga_write_reg(p2, p3) == 0 ? 0x2001u : 0x2002u);
+        return;
+    }
+    if (sub == 3u) { // FPGA dump all (244 regs)
+        for (uint32_t i = 0u; i < 0xF4u; i++) {
+            uint8_t b = 0u;
+            if (stock_fpga_read_reg(i, &b) != 0) { stock_ptp_send_resp(0x2002u); return; }
+            dst[i] = b;
+        }
+        ptp_tx_send_ok(tx, 0xF4u);
+        return;
+    }
+    if (sub == 4u) { // Imager read single
+        if (p2 >= 0xFBu) { stock_ptp_send_resp(0x201Du); return; }
+        if (stock_imager_read_reg(p2, &val) != 0) { stock_ptp_send_resp(0x2002u); return; }
+        stock_ptp_send_resp_ex(1u, 0x2001u, val, 0u, 0u, 0u, 0u);
+        return;
+    }
+    if (sub == 5u) { // Imager write single
+        if (p2 >= 0xFBu || p3 > 0xFFu) { stock_ptp_send_resp(0x201Du); return; }
+        stock_ptp_send_resp(stock_imager_write_reg(p2, p3) == 0 ? 0x2001u : 0x2002u);
+        return;
+    }
+    if (sub == 6u) { // Imager dump all (251 regs)
+        for (uint32_t i = 0u; i < 0xFBu; i++) {
+            uint8_t b = 0u;
+            if (stock_imager_read_reg(i, &b) != 0) { stock_ptp_send_resp(0x2002u); return; }
+            dst[i] = b;
+        }
+        ptp_tx_send_ok(tx, 0xFBu);
+        return;
+    }
+    stock_ptp_send_resp(0x201Du);
+}
+
 USB_TEXT2 void ptp_default_hook(void) {
     uint32_t st = M_USB_PTP_STATE;
     const uint8_t *rx = *(uint8_t *const *)(st + 0x1Cu);
@@ -1337,6 +1407,18 @@ USB_TEXT2 void ptp_default_hook(void) {
         return;
     }
     if (op == 0x9503u) {
+        if ((p3 == 0x4D4D4902u || p3 == 0x4D4D4904u)) {
+            uint32_t w = p3 & 0xFFu;
+            uint32_t end = p1 + w;
+            if (end < p1 || (p1 & (w - 1u)) != 0u || !dbg_mmio_ok(p1, end)) {
+                stock_ptp_send_resp(0x201Du);
+                return;
+            }
+            if (w == 2u) REG16(p1) = (uint16_t)p2;
+            else REG32(p1) = p2;
+            stock_ptp_send_resp(0x2001u);
+            return;
+        }
         if (p1 < 0xA0700000u || p1 > 0xA8000000u - p3 || (p3 != 1u && p3 != 2u && p3 != 4u) || (p1 & (p3 - 1u)) != 0u) {
             stock_ptp_send_resp(0x201Du);
             return;
@@ -1363,6 +1445,10 @@ USB_TEXT2 void ptp_default_hook(void) {
     }
     if (op == 0x9505u) {
         ptp_fw_stage(tx, p1, p2, p3);
+        return;
+    }
+    if (op == 0x9506u) {
+        ptp_dbg_reg_io(tx, p1, p2, p3);
         return;
     }
     stock_ptp_send_resp(0x2005u);

@@ -658,6 +658,16 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         pm.call(ptp_goi_fn, &[])?;
         let bad_dir_resp = sent_resps.borrow().clone();
 
+        sent_resps.borrow_mut().clear();
+        pm.cpu.write_bytes(rx_va + 0x0C, &0x2000_0001u32.to_le_bytes()); // unpopulated EOS handle -> InvalidObjectHandle (never falls through to DCF 0)
+        pm.call(ptp_goi_fn, &[])?;
+        let bad_eos_resp = sent_resps.borrow().clone();
+        r.eq(
+            (bad_eos_resp, *stock_goi_calls.borrow()),
+            (vec![0x2009], 0),
+            "ptp_get_object_info_hook: unpopulated 0x2000000x EOS handle returns 0x2009 InvalidObjectHandle without stock fallthrough",
+        );
+
         pm.cpu.write_bytes(rx_va + 0x0C, &0x0003_0002u32.to_le_bytes()); // real file -> delegates to stock_ptp_get_object_info
         pm.call(ptp_goi_fn, &[])?;
         // ptp_send_object_info_hook patches ParentObject (+0x26) on stock file ObjectInfo to folder handle (0x0003_0000)
@@ -1020,6 +1030,90 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 (fv_lens, fv_resps, fv_bytes, fv_crc, sd_path.borrow().as_str(), *rx_done_cnt.borrow(), sd_data.borrow().as_slice() == pkg.as_slice()),
                 (vec![8], vec![0x2001], 1200, exp_crc, exp_path.as_str(), 3, true),
                 "ptp_default_hook (0x9505 Dp2mFwStage verify): model-jailed SD path, multi/single-pkt RX, bit-exact SD read-back CRC-32",
+            );
+        }
+
+        // 6a2. MPU-safe MMIO whitelist (0x9502/0x9503) + 0x9506 Dp2mRegIO (live FPGA & F20 Imager RPC)
+        {
+            pm.cpu.w32(0x0000_0FFC, 0xCAFE_BABE);
+            pm.cpu.w32(0x6000_0000, 0x1122_3344);
+            pm.cpu.w32(0x7400_0000, 0x5566_7788);
+            let (itcm_ok_l, itcm_ok_r) = call_dbg(&mut pm, 0x9502, &[0x0000_0FFC, 4, 0])?;
+            let (_, itcm_hi_r) = call_dbg(&mut pm, 0x9502, &[0x0000_1000, 4, 0])?;
+            let (isp_ok_l, isp_ok_r) = call_dbg(&mut pm, 0x9502, &[0x6000_0000, 4, 0x4D4D_494F])?;
+            let (fpga_ok_l, fpga_ok_r) = call_dbg(&mut pm, 0x9502, &[0x7400_0000, 4, 0x4D4D_494F])?;
+            let (_, mpu_ap0_r) = call_dbg(&mut pm, 0x9502, &[0xD000_0000, 4, 0x4D4D_494F])?;
+            let (_, wr_mmio4) = call_dbg(&mut pm, 0x9503, &[0x6000_0008, 0xA5A5_5A5A, 0x4D4D_4904])?;
+            let (_, wr_mmio2) = call_dbg(&mut pm, 0x9503, &[0x7400_0004, 0xBEEF, 0x4D4D_4902])?;
+            let (_, wr_mmio_ap0) = call_dbg(&mut pm, 0x9503, &[0xD000_0000, 0, 0x4D4D_4904])?;
+            let (_, wr_mmio_unal) = call_dbg(&mut pm, 0x9503, &[0x6000_0001, 0, 0x4D4D_4904])?;
+            r.eq(
+                (itcm_ok_l, itcm_ok_r, itcm_hi_r, isp_ok_l, isp_ok_r, fpga_ok_l, fpga_ok_r, mpu_ap0_r),
+                (vec![4], vec![0x2001], vec![0x201D], vec![4], vec![0x2001], vec![4], vec![0x2001], vec![0x201D]),
+                "ptp_default_hook (0x9502 MPU MMIO): 4 KiB ITCM clamp, ISP/FPGA MMIO read, rejects AP=0 0xD0000000",
+            );
+            r.eq(
+                (wr_mmio4, pm.u32(0x6000_0008), wr_mmio2, pm.u16(0x7400_0004), wr_mmio_ap0, wr_mmio_unal),
+                (vec![0x2001], 0xA5A5_5A5A, vec![0x2001], 0xBEEF, vec![0x201D], vec![0x201D]),
+                "ptp_default_hook (0x9503 MPU MMIO): 32/16-bit MMIO write, rejects AP=0 0xD0000000 & unaligned",
+            );
+
+            // 0x9506 Dp2mRegIO: stub stock FPGA & F20 Imager read/write helpers (int fn(u32 reg, u8 *out))
+            let fpga_regs = Rc::new(RefCell::new([0u8; 244]));
+            let img_regs = Rc::new(RefCell::new([0u8; 251]));
+            for i in 0..244 {
+                fpga_regs.borrow_mut()[i] = (i as u8).wrapping_mul(3).wrapping_add(1);
+            }
+            for i in 0..251 {
+                img_regs.borrow_mut()[i] = (i as u8).wrapping_mul(5).wrapping_add(2);
+            }
+            let fr_r = fpga_regs.clone();
+            pm.stub_on(b.sym("stock_fpga_read_reg"), move |c| {
+                let v = fr_r.borrow()[(c.r[0] as usize) % 244];
+                c.w8(c.r[1], v);
+                Some(0)
+            });
+            let fr_w = fpga_regs.clone();
+            pm.stub_on(b.sym("stock_fpga_write_reg"), move |c| {
+                fr_w.borrow_mut()[(c.r[0] as usize) % 244] = c.r[1] as u8;
+                Some(0)
+            });
+            let ir_r = img_regs.clone();
+            pm.stub_on(b.sym("stock_imager_read_reg"), move |c| {
+                let v = ir_r.borrow()[(c.r[0] as usize) % 251];
+                c.w8(c.r[1], v);
+                Some(0)
+            });
+            let ir_w = img_regs.clone();
+            pm.stub_on(b.sym("stock_imager_write_reg"), move |c| {
+                ir_w.borrow_mut()[(c.r[0] as usize) % 251] = c.r[1] as u8;
+                Some(0)
+            });
+
+            gno_resps.borrow_mut().clear();
+            let (_, _) = call_dbg(&mut pm, 0x9506, &[1, 0x20, 0])?;
+            let fr_resp = gno_resps.borrow().last().copied();
+            let (_, fw_resp) = call_dbg(&mut pm, 0x9506, &[2, 0x20, 0x77])?;
+            let (fd_l, fd_resp) = call_dbg(&mut pm, 0x9506, &[3, 0, 0])?;
+            let fd_20 = pm.u8(tx_va + 12 + 0x20);
+            gno_resps.borrow_mut().clear();
+            let (_, _) = call_dbg(&mut pm, 0x9506, &[4, 0x34, 0])?;
+            let ir_resp = gno_resps.borrow().last().copied();
+            let (_, iw_resp) = call_dbg(&mut pm, 0x9506, &[5, 0x34, 0x99])?;
+            let (id_l, id_resp) = call_dbg(&mut pm, 0x9506, &[6, 0, 0])?;
+            let id_34 = pm.u8(tx_va + 12 + 0x34);
+            let (_, bad_fr) = call_dbg(&mut pm, 0x9506, &[1, 244, 0])?;
+            let (_, bad_ir) = call_dbg(&mut pm, 0x9506, &[4, 251, 0])?;
+            let (_, bad_sub) = call_dbg(&mut pm, 0x9506, &[99, 0, 0])?;
+            r.eq(
+                (fr_resp, fw_resp, fd_l, fd_resp, fd_20, bad_fr),
+                (Some((1, 0x2001, 0x61)), vec![0x2001], vec![244], vec![0x2001], 0x77, vec![0x201D]),
+                "ptp_default_hook (0x9506 Dp2mRegIO FPGA): read/write/244B dump + out-of-range guard",
+            );
+            r.eq(
+                (ir_resp, iw_resp, id_l, id_resp, id_34, bad_ir, bad_sub),
+                (Some((1, 0x2001, 0x06)), vec![0x2001], vec![251], vec![0x2001], 0x99, vec![0x201D], vec![0x201D]),
+                "ptp_default_hook (0x9506 Dp2mRegIO F20 Imager): read/write/251B dump + out-of-range guard",
             );
         }
 

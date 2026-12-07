@@ -312,6 +312,9 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     let sym_grid_draw = va("grid_draw_hook") | 1;
     let sym_get_diff = va("nv_get_diffusion") | 1;
     let sym_get_qd = va("nv_get_quartz_date") | 1;
+    let sym_get_vig = va("nv_get_vignette") | 1;
+    let sym_get_exif = va("nv_get_exif_meta") | 1;
+    let sym_get_nr = va("nv_get_long_exp_nr") | 1;
 
     // 1. Exhaustively fuzz all 256 byte values (0x00..=0xFF) across every custom NVRAM slot (+0x04..=+0x13)
     for b in 0x00u8..=0xFFu8 {
@@ -320,10 +323,18 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         }
         let (diff, _) = cam.cpu_mut().call(sym_get_diff, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_diffusion");
         let (qd, _) = cam.cpu_mut().call(sym_get_qd, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_quartz_date");
+        let (vig, _) = cam.cpu_mut().call(sym_get_vig, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_vignette");
+        let (exif, _) = cam.cpu_mut().call(sym_get_exif, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_exif_meta");
+        let (nr, _) = cam.cpu_mut().call(sym_get_nr, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_long_exp_nr");
         assert!(diff <= 3, "byte {b:#04x}: nv_get_diffusion returned bogus {diff}");
         assert!(qd <= 4, "byte {b:#04x}: nv_get_quartz_date returned bogus {qd}");
-        if (b & 0xE0) != 0 || ((b >> 2) & 7) > 4 {
-            assert_eq!((diff, qd), (0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize both fields to 0");
+        assert!(vig <= 6, "byte {b:#04x}: nv_get_vignette returned bogus {vig}");
+        assert!(exif <= 1 && nr <= 1, "byte {b:#04x}: exif/nr returned bogus ({exif},{nr})");
+        if b > 0xD3 || ((b >> 2) & 7) > 4 || ((b >> 5) & 7) > 6 {
+            assert_eq!((diff, qd, vig), (0, 0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize all 3 fields to 0");
+        }
+        if b > 3 {
+            assert_eq!((exif, nr), (0, 0), "corrupt NV_EXIF_META {b:#04x} must sanitize both bits to 0");
         }
         cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS).expect("lv_cmcm_hook");
         cam.cpu_mut().call(sym_lv_gamma, &[0, 0], &[], CALL_SP, MAX_STEPS).expect("lv_gamma_hook");

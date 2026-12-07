@@ -231,6 +231,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let doom_scr = elf.symbol("doom_screen").map(|s| s.value);
     let focus_scr = elf.symbol("focus_screen").ok_or("payload lacks focus_screen")?.value;
     let overlay_scr = elf.symbol("overlay_screen").ok_or("payload lacks overlay_screen")?.value;
+    let display_scr = elf.symbol("display_screen").ok_or("payload lacks display_screen")?.value;
     for slot in (spec.dead_screen_slots.0..spec.dead_screen_slots.1).step_by(4) {
         let old = be32(stock_s3, slot);
         if !(spec.regions[0].1..spec.regions[0].2).contains(&(old & !1)) {
@@ -242,6 +243,8 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             focus_scr
         } else if slot == spec.dead_screen_slots.0 + 8 {
             overlay_scr
+        } else if slot == spec.dead_screen_slots.0 + 12 {
+            display_scr
         } else {
             ret0
         };

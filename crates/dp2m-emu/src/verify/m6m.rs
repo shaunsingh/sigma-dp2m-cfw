@@ -1588,6 +1588,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let doom_scr = b.syms.get("doom_screen").map(|s| s.va() | 1);
     let focus_scr = b.syms.get("focus_screen").map(|s| s.va() | 1);
     let overlay_scr = b.syms.get("overlay_screen").map(|s| s.va() | 1);
+    let display_scr = b.syms.get("display_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
@@ -1596,12 +1597,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             focus_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 8 {
             overlay_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 12 {
+            display_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
@@ -1840,13 +1843,20 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let setup_p2_tbl = m.menu_table(0x15)?;
     let setup_p2_rows = read_rows_mach(&m, setup_p2_tbl, 16);
     let setup_p2_ids: Vec<u32> = setup_p2_rows.iter().map(|r| r.id()).collect();
+    let dp_tbl = m.menu_table(stock::MENU_DISPLAY_POWER)?;
+    let dp_rows = read_rows_mach(&m, dp_tbl, 16);
     r.check(
         setup_p2_ids.len() == 6
             && setup_p2_rows[1].sid() == 392
             && setup_p2_ids[2] == stock::MENU_EXIF_META
+            && setup_p2_ids[3] == stock::MENU_VIGNETTE
+            && setup_p2_ids[4] == stock::MENU_LONG_EXP_NR
+            && setup_p2_ids[5] == 0x117
+            && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1)
+            && dp_rows.len() == 3
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) puts Extended EXIF (0x12C) at row 2 directly below File Numbering",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Lens Vignette, Long Exp NR, Display & Power (0x13D: 3 rows)]",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
@@ -1883,7 +1893,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 10;
+        let mut ok = items.len() == 11;
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
@@ -2066,8 +2076,22 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             .filter(|&i| before[i] != after[i])
             .map(|i| s.nv_block + i as u32)
             .collect();
-        let addr = (changed.len() == 1).then(|| changed[0]);
-        let ok = addr.is_some_and(|a| a >= nv_reserved.0 && a < nv_reserved.1 && outside(&log, &[(a, a + 1)]).is_empty());
+        let df_nr_addr = s.nv_block + 0x40B;
+        let (addr, ok) = if name == "long_exp_nr" {
+            let res_chg: Vec<u32> = changed.iter().copied().filter(|&a| a != df_nr_addr).collect();
+            let a = (res_chg.len() == 1).then(|| res_chg[0]);
+            let ok = a.is_some_and(|a| {
+                a >= nv_reserved.0
+                    && a < nv_reserved.1
+                    && m.u8(df_nr_addr) == 3
+                    && outside(&log, &[(a, a + 1), (df_nr_addr, df_nr_addr + 1)]).is_empty()
+            });
+            (a, ok)
+        } else {
+            let a = (changed.len() == 1).then(|| changed[0]);
+            let ok = a.is_some_and(|a| a >= nv_reserved.0 && a < nv_reserved.1 && outside(&log, &[(a, a + 1)]).is_empty());
+            (a, ok)
+        };
         r.check(
             ok,
             format!("nv_set_{name} writes only NVRAM {:?} (reserved +0x04..+0x13)", addr.map(|a| format!("{a:#x}"))),
@@ -2076,16 +2100,18 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         let mut rt = Vec::new();
         for &v in &vs {
             m.call(put, &[v])?;
-            if m.call(get, &[])? != v {
+            if m.call(get, &[])? != v || (name == "long_exp_nr" && m.u8(df_nr_addr) != if v != 0 { 3 } else { 0 }) {
                 rt.push(v);
             }
         }
         let oob = *vs.last().unwrap() + 1;
-        // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E), NV_EXTRA_FX (+0x13)
+        // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E), NV_EXIF_META (+0x12), NV_EXTRA_FX (+0x13)
         let oob_raw = if name == "quartz_date" || name == "mf_enlarge" {
             (oob << 2) as u8
-        } else if name == "diffusion" {
-            0x20u8 // upper reserved bit non-zero in NV_EXTRA_FX -> reads as 0
+        } else if matches!(name.as_str(), "diffusion" | "vignette") {
+            0xE0u8 // vig==7 (> 0xD3) -> entire NV_EXTRA_FX reads as 0
+        } else if matches!(name.as_str(), "exif_meta" | "long_exp_nr") {
+            0x04u8 // > 3 -> entire NV_EXIF_META reads as 0
         } else if matches!(
             name.as_str(),
             "peakcol" | "focus_ring" | "peak_mf_only" | "mf_dof" | "center_mark"
@@ -2106,23 +2132,46 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
             format!("nv {name}: {}..{} round-trip, corrupt {oob_raw:#x} reads as 0", vs[0], vs.last().unwrap()),
         );
         m.w8(a, 0);
+        if name == "long_exp_nr" {
+            m.w8(df_nr_addr, 0);
+        }
         addrs.insert(name.clone(), a);
         vals.insert(name.clone(), *vs.last().unwrap());
     }
-    if addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") {
+    if addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") && addrs.contains_key("vignette") {
         let mut cross_bad = Vec::new();
         for d in 0..=3u32 {
             for q in 0..=4u32 {
-                m.call(b.sym("nv_set_diffusion"), &[d])?;
-                m.call(b.sym("nv_set_quartz_date"), &[q])?;
-                let gd = m.call(b.sym("nv_get_diffusion"), &[])?;
-                let gq = m.call(b.sym("nv_get_quartz_date"), &[])?;
-                if gd != d || gq != q {
-                    cross_bad.push((d, q, gd, gq));
+                for v in 0..=6u32 {
+                    m.call(b.sym("nv_set_diffusion"), &[d])?;
+                    m.call(b.sym("nv_set_quartz_date"), &[q])?;
+                    m.call(b.sym("nv_set_vignette"), &[v])?;
+                    let gd = m.call(b.sym("nv_get_diffusion"), &[])?;
+                    let gq = m.call(b.sym("nv_get_quartz_date"), &[])?;
+                    let gv = m.call(b.sym("nv_get_vignette"), &[])?;
+                    if (gd, gq, gv) != (d, q, v) {
+                        cross_bad.push((d, q, v, gd, gq, gv));
+                    }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion (bits[1:0]) & quartz_date (bits[4:2]) 4x5 cross-product");
+        r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion[1:0] + quartz_date[4:2] + vignette[7:5] 4x5x7 cross-product");
+    }
+    if addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr") {
+        let mut cross_bad = Vec::new();
+        for em in 0..=1u32 {
+            for nr in 0..=1u32 {
+                m.call(b.sym("nv_set_exif_meta"), &[em])?;
+                m.call(b.sym("nv_set_long_exp_nr"), &[nr])?;
+                let gem = m.call(b.sym("nv_get_exif_meta"), &[])?;
+                let gnr = m.call(b.sym("nv_get_long_exp_nr"), &[])?;
+                let df = m.u8(s.nv_block + 0x40B);
+                if (gem, gnr, df) != (em, nr, if nr != 0 { 3 } else { 0 }) {
+                    cross_bad.push((em, nr, gem, gnr, df));
+                }
+            }
+        }
+        r.eq(cross_bad, vec![], "NV_EXIF_META packed exif_meta[0] + long_exp_nr[1] & factory DF-NR (+0x40B) 2x2 cross-product");
     }
     if addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark") {
         let mut cross_bad = Vec::new();
@@ -2198,12 +2247,13 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] + usb_mode[7:6] 5x4x2x3 cross-product");
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
-    let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
+    let shared = 2 * usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") && addrs.contains_key("vignette"))
+        + usize::from(addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr"))
         + 4 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark"))
         + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("lcd_wake"))
         + 3 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") && addrs.contains_key("usb_mode"));
     let expected_uniq = addrs.len() - shared;
-    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_ZEBRALVL, NV_EXTRA_FX)");
+    r.eq(uniq.len(), expected_uniq, "settings use distinct NVRAM bytes (packed NV_PEAKCOL, NV_PEAKSENS, NV_ZEBRALVL, NV_EXIF_META, NV_EXTRA_FX)");
 
     let nor = Nor::install(&mut m);
     for (name, &v) in &vals {
@@ -2216,8 +2266,11 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         for (name, &a) in &addrs {
             let raw = buf[0x18 + (a - s.nv_block) as usize] as u32;
             let unpacked = match name.as_str() {
+                "exif_meta" => raw & 1,
+                "long_exp_nr" => (raw >> 1) & 1,
                 "diffusion" => raw & 3,
                 "quartz_date" => (raw >> 2) & 7,
+                "vignette" => (raw >> 5) & 7,
                 "peakcol" => raw & 3,
                 "focus_ring" => (raw >> 2) & 3,
                 "peak_mf_only" => (raw >> 4) & 1,
@@ -2634,11 +2687,11 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         for eff in [0u8, 1, 2, 5, 6, 10, 11, 255] {
             m.w8(ce_addr, eff);
             let exp_s = if eff <= 10 { eff } else { 0 };
-            for extra in [0x00u8, 0x01, 0x02, 0x03, 0x13, 0x23, 0xFF] {
+            for extra in [0x00u8, 0x01, 0x02, 0x03, 0x13, 0x23, 0xD3, 0xD4, 0xE3, 0xFF] {
                 if let Some(da) = diff_addr {
                     m.w8(da, extra);
                 }
-                let exp_d = if diff_addr.is_some() && (extra & 0xE0) == 0 && ((extra >> 2) & 7) <= 4 {
+                let exp_d = if diff_addr.is_some() && extra <= 0xD3 && ((extra >> 2) & 7) <= 4 {
                     extra & 3
                 } else {
                     0

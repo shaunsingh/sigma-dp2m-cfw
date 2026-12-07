@@ -266,9 +266,10 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* 0 = On, 1 = Off */
-#define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=0 */
-#define NV_EXTRA_FX_MAX    0x13u
+#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* bit 0: Extended EXIF (0=On,1=Off), bit 1: Long Exp NR (0=Auto,1=Off) */
+#define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=Vignette(0..6) */
+#define NV_EXTRA_FX_MAX    0xD3u
+#define NV_DF_NR_STOCK     (M_NV_BLOCK + 0x40Bu) /* factory Dark-Frame NR override (0=Auto, 3=Off; identical DP1M/DP2M/DP3M) */
 #define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
 #define ROM_QS_SLOTS       (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
@@ -291,6 +292,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_DOOM     0x21u
 #define SCREEN_FOCUSING    0x22u
 #define SCREEN_LV_OVERLAYS 0x23u
+#define SCREEN_DISPLAY     0x24u
 #define FILM_MODE0      9u
 
 struct menu_row {
@@ -427,6 +429,7 @@ void hud_qs_preview(void);
 void hud_qs_clear(void);
 void focus_boot_reset(void);
 void usb_boot_reset(void);
+void df_nr_sync(void);
 void eos_notify_captured(void);
 uint32_t nv_get_peak_mf_only(void);
 uint32_t nv_get_outer_frame(void);

@@ -202,10 +202,17 @@ const VA_FP_LUTS_SRGB: u32 = 0x0075_E400;
 const VA_FP_LUTS_ARGB: u32 = 0x0075_FE00;
 const VA_FP_TONER: u32 = 0x0076_1800;
 pub(super) const VA_CMCM_INVG_Q10: u32 = 0x0076_2800;
+pub(super) const VA_SGAIN_BUILD_HOOK: u32 = 0x0076_2A00;
+pub(super) const VA_SGAIN_MOD_HOOK: u32 = 0x0076_2B00;
+pub(super) const VA_VIG_COEFFS: u32 = 0x0076_2C00;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = 0x0076_2A00;
+const VA_BANK_A_USED_END: u32 = 0x0076_2C10;
+
+/// Q10 radial gain coefficients for hardware SpatialGain vignette:
+/// 0=Off (stock), 1..=3=Lift +1..+3 (+10%/+20%/+30%), 4..=6=Vig -1..-3 (-15%/-30%/-45%)
+pub(super) const VIG_COEFFS_Q10: [i16; 7] = [0, 102, 205, 307, -154, -307, -461];
 
 /// 3-row mean CMCM row sum in Q10 (matching FR80 str_blend_cmcm), fallback 1024 outside [256, 4096]
 pub(super) fn cmcm_gain_q10(mat: &[i16; 9]) -> i32 {
@@ -314,6 +321,9 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
         ("fp_toner", VA_FP_TONER, 8 * 512),
         ("cmcm_invg_q10", VA_CMCM_INVG_Q10, 256 * 2),
+        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, (VA_SGAIN_MOD_HOOK - VA_SGAIN_BUILD_HOOK) as usize),
+        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, (VA_VIG_COEFFS - VA_SGAIN_MOD_HOOK) as usize),
+        ("vig_coeffs", VA_VIG_COEFFS, VIG_COEFFS_Q10.len() * 2),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -383,6 +393,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         (0x004D_7222, [0x9F, 0x8C, 0x00, 0x4D, 0xD5, 0x5C], VA_SPATIAL_DRV),
         (0x004D_4120, [0x9F, 0x8C, 0x00, 0x4D, 0x84, 0x96], VA_CROP_ENC_HOOK),
         (0x004D_73D2, [0x9F, 0x8C, 0x00, 0x4D, 0x38, 0xAA], VA_CROP_PREV_HOOK),
+        (0x004E_94BA, [0x9F, 0x8C, 0x00, 0x53, 0xDD, 0xE4], VA_SGAIN_BUILD_HOOK),
+        (0x0054_6D06, [0x9F, 0x8C, 0x00, 0x53, 0x07, 0xD6], VA_SGAIN_MOD_HOOK),
     ];
     for &(va, expected, dst) in sites {
         let o = va_off(va);
@@ -464,6 +476,12 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         .map_err(|e| format!("scatter.fr80: {}", e))?;
     let quartz_code = assemble_file(&asm_dir.join("quartz.fr80"), VA_QUARTZ_IMPRINT, &empty)
         .map_err(|e| format!("quartz.fr80: {}", e))?;
+    let sgain_vas = HashMap::from([
+        ("sgain_build_hook".into(), VA_SGAIN_BUILD_HOOK),
+        ("sgain_mod_hook".into(), VA_SGAIN_MOD_HOOK),
+    ]);
+    let sgain = assemble_sections(&asm_dir.join("hook_sgain.fr80"), &sgain_vas, &empty)
+        .map_err(|e| format!("hook_sgain.fr80: {}", e))?;
 
     let placements: &[(&str, u32, u32, &[u8])] = &[
         ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, &mat_code),
@@ -496,6 +514,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, &quartz_code),
         ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, scatter_code.get("grain_fast").ok_or("scatter.fr80: missing grain_fast")?),
         ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, scatter_code.get("scatter_fast").ok_or("scatter.fr80: missing scatter_fast")?),
+        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, sgain.get("sgain_build_hook").ok_or("hook_sgain.fr80: missing sgain_build_hook")?),
+        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, sgain.get("sgain_mod_hook").ok_or("hook_sgain.fr80: missing sgain_mod_hook")?),
     ];
     for &(name, va, limit, code) in placements {
         if va < VA_BANK_A_START || limit > VA_NOR_END {
@@ -566,6 +586,10 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         cfg.m5.halo_levels[2].max(1),
     ];
     s2[va_off(VA_FX_LEVELS)..va_off(VA_FX_LEVELS) + 8].copy_from_slice(&fx_levels);
+    for (i, &c) in VIG_COEFFS_Q10.iter().enumerate() {
+        let vo = va_off(VA_VIG_COEFFS + (i as u32) * 2);
+        s2[vo..vo + 2].copy_from_slice(&c.to_be_bytes());
+    }
     s2[va_off(VA_HDF_OPT_LUT)..va_off(VA_HDF_OPT_LUT) + 256].copy_from_slice(&quartz::build_hdf_opt_lut());
     s2[va_off(VA_HDF_LEVELS)..va_off(VA_HDF_LEVELS) + 4].copy_from_slice(&quartz::HDF_LEVELS);
     s2[va_off(VA_QUARTZ_LUT)..va_off(VA_QUARTZ_LUT) + 1024].copy_from_slice(&quartz::build_quartz_lut());

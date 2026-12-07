@@ -7,7 +7,8 @@ use dp2m_emu::stock::{
     MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
-    MENU_LCD_WAKE, MENU_SAVED_CROP, MENU_USB_MODE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_DISPLAY_POWER, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_SAVED_CROP, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL,
+    MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -297,9 +298,31 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("quartz_date")), Fp::Sym(nv_set("quartz_date"))))
         .collect();
     menus.push((MENU_QUARTZ_DATE, ".data.menu", qdate_rows));
+    let vig_rows: Vec<Row> = [
+        (st.add("-3 (Strong)"), 6u32),
+        (st.add("-2 (Medium)"), 5),
+        (st.add("-1 (Subtle)"), 4),
+        (SID_OFF, 0),
+        (st.add("+1 (Lift)"), 1),
+        (st.add("+2 (Lift)"), 2),
+        (st.add("+3 (Max)"), 3),
+    ]
+    .into_iter()
+    .map(|(sid, val)| value_row(sid, val, Fp::Sym(nv_get("vignette")), Fp::Sym(nv_set("vignette"))))
+    .collect();
+    menus.push((MENU_VIGNETTE, ".x3f.menu", vig_rows));
+    let long_exp_nr_rows: Vec<Row> = [st.intern("Auto"), SID_OFF]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("long_exp_nr")), Fp::Sym(nv_set("long_exp_nr"))))
+        .collect();
+    menus.push((MENU_LONG_EXP_NR, ".x3f.menu", long_exp_nr_rows));
     let t_diffusion = st.add("Highlight Diffusion");
+    let t_vignette = st.add("Lens Vignette");
+    let t_long_exp_nr = st.add("Long Exp NR");
     let t_qdate = st.add("Quartz Date");
     let t_hdf_qs = st.intern("Diffusion");
+    let t_vig_qs = st.intern("Vignette");
     let t_date_qs = st.intern("Date");
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
@@ -307,7 +330,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_cfx_qs = st.intern("CFX");
     menus.push((
         MENU_FILM_PAGE,
-        ".data.menu",
+        ".x3f.menu",
         vec![
             Row::page(MENU_PAPER, paper_title),
             Row::page(MENU_ENGINE, t_engine),
@@ -329,7 +352,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_SAVED_CROP, t_saved_crop, t_mask_qs),
         (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
         (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
+        (MENU_VIGNETTE, t_vignette, t_vig_qs),
     ];
+    assert!(QS_ROW0 + qs_items.len() as u32 <= 0x114, "qs_items row IDs collide with 0x114 (DOOM/Focusing/Overlays)");
     let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
         let pair: Option<(&str, &str)> = match menu_id {
             id if id == MENU_PAPER_CLS0 => Some(("Paper Off", "Off")),
@@ -400,6 +425,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 3 => ("MM DD 'YY", "MM DD"),
                 4 => ("DD MM 'YY", "DD MM"),
                 other => panic!("unexpected MENU_QUARTZ_DATE value {other}"),
+            }),
+            MENU_VIGNETTE => Some(match val {
+                0 => ("Vig Off", "Off"),
+                1 => ("Vig +1", "+1"),
+                2 => ("Vig +2", "+2"),
+                3 => ("Vig +3", "+3"),
+                4 => ("Vig -1", "-1"),
+                5 => ("Vig -2", "-2"),
+                6 => ("Vig -3", "-3"),
+                other => panic!("unexpected MENU_VIGNETTE value {other}"),
             }),
             id if id == spec.menu_grid => Some(match val {
                 0 => ("Grid Off", "Off"),
@@ -628,13 +663,26 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     setup_p1_rows.push(Row::page(MENU_LCD_WAKE, t_lcd_wake));
     setup_p1_rows.push(Row::page(MENU_USB_MODE, t_usb_mode));
     menus.push((0x14, ".data.menu", setup_p1_rows));
-    let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
-    let fnum_idx = setup_p2_rows
+    let t_display_power = st.add("Display & Power");
+    let setup_p2_stock: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
+    let fnum_idx = setup_p2_stock
         .iter()
         .position(|r| (r.w[3] >> 16) == SID_FILE_NUM)
         .ok_or("missing File Numbering row in Setup P2")?;
-    setup_p2_rows.insert(fnum_idx + 1, Row::page(MENU_EXIF_META, t_exif_meta));
-    menus.push((0x15, ".qsmenu.menu", setup_p2_rows));
+    let mut setup_p2_rows: Vec<Row> = setup_p2_stock[..=fnum_idx].to_vec();
+    let display_power_rows: Vec<Row> = setup_p2_stock[fnum_idx + 1..].to_vec();
+    assert_eq!(display_power_rows.len(), 3, "expected 3 stock display/power rows after File Numbering in Setup P2");
+    setup_p2_rows.push(Row::page(MENU_EXIF_META, t_exif_meta));
+    setup_p2_rows.push(Row::page(MENU_VIGNETTE, t_vignette));
+    setup_p2_rows.push(Row::page(MENU_LONG_EXP_NR, t_long_exp_nr));
+    setup_p2_rows.push(Row {
+        w: [0x117, 0x0100_0000, 0, t_display_power << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("display_screen_open"),
+    });
+    menus.push((0x15, ".x3f.menu", setup_p2_rows));
+    menus.push((MENU_DISPLAY_POWER, ".x3f.menu", display_power_rows));
     let mut setup_p3_rows: Vec<Row> = stock_rows(s3, sm.setup_p3, 1)?.into_iter().map(Row::stock).collect();
     let vid_idx = setup_p3_rows
         .iter()
@@ -733,10 +781,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_CENTER_MARK", MENU_CENTER_MARK),
         ("MENU_LCD_WAKE", MENU_LCD_WAKE),
         ("MENU_USB_MODE", MENU_USB_MODE),
+        ("MENU_VIGNETTE", MENU_VIGNETTE),
+        ("MENU_LONG_EXP_NR", MENU_LONG_EXP_NR),
+        ("MENU_DISPLAY_POWER", MENU_DISPLAY_POWER),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
         ("SID_LV_OVERLAYS", t_lv_overlays),
+        ("SID_DISPLAY_POWER", t_display_power),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -779,7 +831,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         writeln!(c, "uint32_t doom_open(void);").unwrap();
     }
     writeln!(c, "uint32_t focus_screen_open(void);
-uint32_t overlay_screen_open(void);").unwrap();
+uint32_t overlay_screen_open(void);
+uint32_t display_screen_open(void);").unwrap();
     for &(nv, get, set) in NV_SETTINGS {
         let _ = nv;
         writeln!(c, "uint32_t {get}(void);\nvoid {set}(uint32_t);").unwrap();
@@ -789,7 +842,7 @@ uint32_t overlay_screen_open(void);").unwrap();
     if strs.len() > (ICON_LABEL_S - ICON_LABEL_L) as usize {
         return Err(format!("{} strings overflow the label icon index (class << 10 | string index)", strs.len()));
     }
-    writeln!(c, "\nconst char dp2m_string_pool[] =").unwrap();
+    writeln!(c, "\nconst char __attribute__((section(\".x3f_rodata.strpool\"))) dp2m_string_pool[] =").unwrap();
     let mut str_offs: Vec<u16> = Vec::with_capacity(strs.len());
     let mut pool_off: usize = 0;
     for s in strs {
@@ -964,6 +1017,8 @@ const NV_SETTINGS: &[(&str, &str, &str)] = &[
     ("minshutter", "nv_get_minshutter", "nv_set_minshutter"),
     ("diffusion", "nv_get_diffusion", "nv_set_diffusion"),
     ("quartz_date", "nv_get_quartz_date", "nv_set_quartz_date"),
+    ("vignette", "nv_get_vignette", "nv_set_vignette"),
+    ("long_exp_nr", "nv_get_long_exp_nr", "nv_set_long_exp_nr"),
     ("peakcol", "nv_get_peakcol", "nv_set_peakcol"),
     ("peaksens", "nv_get_peaksens", "nv_set_peaksens"),
     ("zebralvl", "nv_get_zebralvl", "nv_set_zebralvl"),

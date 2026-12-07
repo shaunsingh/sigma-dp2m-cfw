@@ -204,6 +204,7 @@ pub struct Emulator<'a> {
     rom_delta: u32,
     pub r: [u32; 16],
     pub rp: u32,
+    pub mdh: u32,
     pub mdl: u32,
     pub flags: (bool, bool, bool, bool), // (N, Z, V, C)
     pub irq_enabled: bool,
@@ -233,6 +234,7 @@ impl<'a> Emulator<'a> {
             rom_delta,
             r: [0; 16],
             rp: 0,
+            mdh: 0,
             mdl: 0,
             flags: (false, false, false, false),
             irq_enabled: true,
@@ -685,6 +687,7 @@ impl<'a> Emulator<'a> {
         let mut pc = start_va;
         let mut r = self.r;
         let mut rp = RETURN;
+        let mut mdh = self.mdh;
         let mut mdl = self.mdl;
         let (mut fl_n, mut fl_z, mut fl_v, mut fl_c) = self.flags;
         let mut mem = self.mem;
@@ -697,6 +700,7 @@ impl<'a> Emulator<'a> {
             () => {
                 self.r = r;
                 self.rp = rp;
+                self.mdh = mdh;
                 self.mdl = mdl;
                 self.flags = (fl_n, fl_z, fl_v, fl_c);
                 self.mem = mem;
@@ -805,6 +809,7 @@ impl<'a> Emulator<'a> {
                 self.handlers[idx].1 = Some(h);
                 r = self.r;
                 rp = self.rp;
+                mdh = self.mdh;
                 mdl = self.mdl;
                 (fl_n, fl_z, fl_v, fl_c) = self.flags;
                 mem = self.mem;
@@ -925,6 +930,16 @@ impl<'a> Emulator<'a> {
                     let a = check_red_zone!(r[14].wrapping_add(d as u32), true);
                     wr32!(a, r[n0]);
                 }
+                0x60..=0x6F => {
+                    let d = ((op >> 4) as u8 as i8) as i32;
+                    let a = check_red_zone!(r[14].wrapping_add(d as u32), false);
+                    r[n0] = rd8!(a);
+                }
+                0x70..=0x7F => {
+                    let d = ((op >> 4) as u8 as i8) as i32;
+                    let a = check_red_zone!(r[14].wrapping_add(d as u32), true);
+                    wr8!(a, r[n0]);
+                }
                 0x82 => {
                     r[n0] &= r[n1];
                     set_nz!(r[n0]);
@@ -1029,8 +1044,17 @@ impl<'a> Emulator<'a> {
                 0xA8 => { sub!(r[n0], n1 as u32); }
                 0xAA => { sub!(r[n0], r[n1]); }
                 0xAC => r[n0] = sub!(r[n0], r[n1]),
+                0xAB => {
+                    let prod = (r[n0] as u64) * (r[n1] as u64);
+                    mdh = (prod >> 32) as u32;
+                    mdl = prod as u32;
+                    fl_n = (mdl as i32) < 0;
+                    fl_z = prod == 0;
+                    fl_v = mdh != 0;
+                }
                 0xAF => {
                     let prod = r[n0] as i32 as i64 * r[n1] as i32 as i64;
+                    mdh = ((prod as u64) >> 32) as u32;
                     mdl = prod as u32;
                     fl_n = (mdl as i32) < 0;
                     fl_z = prod == 0;
@@ -1050,6 +1074,7 @@ impl<'a> Emulator<'a> {
                     fl_c = amount != 0 && old.wrapping_shr(32 - amount) & 1 != 0;
                     set_nz!(r[n0]);
                 }
+                0xB7 if n1 == 4 => r[n0] = mdh,
                 0xB7 if n1 == 5 => r[n0] = mdl,
                 0xBB => {
                     // muluh rj, ri: unsigned 16x16->32 into mdl; updates n, z and preserves v, c

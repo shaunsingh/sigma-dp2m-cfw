@@ -35,7 +35,7 @@ static const uint8_t fx_off[FX_RAW_N] = {
     NV_EXIF_META - NV_COLOR_PAPER, NV_EXTRA_FX - NV_COLOR_PAPER,
 };
 static const uint8_t fx_max[FX_RAW_N] __attribute__((section(".qsmenu.fx"))) = {
-    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 1u, NV_EXTRA_FX_MAX,
+    10u, 1u, 3u, 6u, 4u, 4u, 10u, 8u, 1u, 10u, 8u, 3u, NV_EXTRA_FX_MAX,
 };
 _Static_assert(NV_EXTRA_FX - NV_COLOR_PAPER < 256u, "fx_off exceeds uint8_t range");
 
@@ -79,6 +79,7 @@ static __attribute__((section(".applet.text"), minsize)) void fx_sanitize(void) 
         uint8_t *s = i < 5u ? cs.fx[i] : cs.fx_bak;
         for (uint32_t j = 0; j < FX_RAW_N; j++)
             if (s[j] > fx_max[j]) s[j] = 0u;
+        if (((s[12] >> 2) & 7u) > 4u) s[12] = 0u;
         if (((s[FX_FOCUS_IDX] >> 4) & 7u) > 4u) s[FX_FOCUS_IDX] &= (uint8_t)~0x70u;
     }
 }
@@ -168,6 +169,7 @@ static void fx_capture(uint8_t *dst) {
 static void fx_apply(const uint8_t *src) {
     for (uint32_t i = 0; i < FX_RAW_N; i++) REG8(NV_COLOR_PAPER + fx_off[i]) = src[i];
     focus_apply_byte(src[FX_FOCUS_IDX]);
+    df_nr_sync();
 }
 
 static uint32_t fx_same(const uint8_t *src) {
@@ -330,6 +332,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     cs_ready();
     fx_sanitize();
     qs_ext_sanitize();
+    df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);
 
@@ -350,5 +353,6 @@ HOOK_CALL(M_NV_FLUSH_SITE, nv_flush_write, M_NOR_WRITE_OLD);
 void nv_reset_copy(void *dst, const void *src, uint32_t n) {
     memcpy(dst, src, n);
     cs_reset();
+    df_nr_sync();
 }
 HOOK_CALL(M_NV_RESET_SITE, nv_reset_copy, M_MEMCPY_OLD);

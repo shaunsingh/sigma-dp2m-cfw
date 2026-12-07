@@ -37,12 +37,14 @@ static uint32_t active_crop_mode(void) {
 
 static uint32_t extra_fx_byte(void) {
     uint32_t v = REG8(NV_EXTRA_FX);
-    return v <= NV_EXTRA_FX_MAX ? v : 0u;
+    if (v > NV_EXTRA_FX_MAX || ((v >> 2) & 7u) > 4u || ((v >> 5) & 7u) > 6u) return 0u;
+    return v;
 }
 
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs (fx b0 = raw_neg when no_paper)
 // cmd[0x0C] = (halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit
 // cmd[0x2E..0x30] = 3-byte LE 19-bit quartz date (fmt[2:0], (year-2000)[9:3], mm[13:10], dd[18:14]), 0 = Off
+__attribute__((section(".x3f_text"), minsize))
 void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t cm = meta[0x1E];
     uint32_t no_paper = neg_no_paper(cm);
@@ -61,7 +63,8 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
 
     uint32_t efx = extra_fx_byte();
     uint32_t qd = (efx >> 2) & 7u;
-    uint32_t qword = 0u;
+    uint32_t vig = (efx >> 5) & 7u;
+    uint32_t qword = vig << 19;
     if (qd - 1u < 4u) {
         uint32_t y = ((uint32_t)meta[-0x22] << 8) | meta[-0x21];
         uint32_t m = meta[-0x20];
@@ -72,7 +75,7 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
             y = t.y; m = t.m; d = t.d;
         }
         if (y - 2000u <= 127u && m - 1u <= 11u && d - 1u <= 30u)
-            qword = qd | ((y - 2000u) << 3) | (m << 10) | (d << 14);
+            qword |= qd | ((y - 2000u) << 3) | (m << 10) | (d << 14);
     }
     cmd[0x2E] = (uint8_t)(qword & 0xFFu);
     cmd[0x2F] = (uint8_t)((qword >> 8) & 0xFFu);
@@ -365,30 +368,64 @@ uint32_t nv_get_zebralvl(void) { uint32_t v = zebralvl_byte() & 7u; return v <= 
 void nv_set_zebralvl(uint32_t v) { if (v > 4u) v = 0u; REG8(NV_ZEBRALVL) = (uint8_t)((zebralvl_byte() & ~7u) | v); }
 NV_SETTING(saved_crop, NV_SAVED_CROP, 1u, (void)0)
 NV_SETTING(cm_effect, NV_CM_EFFECT, 10u, stock_lv_refresh())
-NV_SETTING(exif_meta, NV_EXIF_META, 1u, (void)0)
 
 #define APPLET_TEXT __attribute__((section(".applet.text")))
 #define QS_TEXT __attribute__((section(".qs_text")))
 #define CQS_TEXT __attribute__((section(".cqs_text")))
 #define LV_TEXT     __attribute__((section(".lv_text")))
 #define FOCUS_TEXT  __attribute__((section(".focus.text")))
+#define X3F_TEXT    __attribute__((section(".x3f_text"), minsize))
 
+static inline uint32_t exif_meta_byte(void) {
+    uint32_t v = REG8(NV_EXIF_META);
+    return v <= 3u ? v : 0u;
+}
 
-APPLET_TEXT uint32_t nv_get_diffusion(void) {
+X3F_TEXT uint32_t nv_get_exif_meta(void) {
+    return exif_meta_byte() & 1u;
+}
+
+X3F_TEXT void nv_set_exif_meta(uint32_t v) {
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 2u) | (v & 1u));
+}
+
+X3F_TEXT uint32_t nv_get_long_exp_nr(void) {
+    return (exif_meta_byte() >> 1) & 1u;
+}
+
+X3F_TEXT void df_nr_sync(void) {
+    REG8(NV_DF_NR_STOCK) = nv_get_long_exp_nr() ? 3u : 0u;
+}
+
+X3F_TEXT void nv_set_long_exp_nr(uint32_t v) {
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 1u) | ((v & 1u) << 1));
+    df_nr_sync();
+}
+
+X3F_TEXT uint32_t nv_get_diffusion(void) {
     return extra_fx_byte() & 3u;
 }
 
-APPLET_TEXT void nv_set_diffusion(uint32_t v) {
-    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0x1Cu) | (v & 3u));
+X3F_TEXT void nv_set_diffusion(uint32_t v) {
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0xFCu) | (v & 3u));
 }
 
-APPLET_TEXT uint32_t nv_get_quartz_date(void) {
+X3F_TEXT uint32_t nv_get_quartz_date(void) {
     return (extra_fx_byte() >> 2) & 7u;
 }
 
-APPLET_TEXT void nv_set_quartz_date(uint32_t v) {
+X3F_TEXT void nv_set_quartz_date(uint32_t v) {
     if (v > 4u) v = 0u;
-    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 3u) | (v << 2));
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0xE3u) | (v << 2));
+}
+
+X3F_TEXT uint32_t nv_get_vignette(void) {
+    return (extra_fx_byte() >> 5) & 7u;
+}
+
+X3F_TEXT void nv_set_vignette(uint32_t v) {
+    if (v > 6u) v = 0u;
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0x1Fu) | (v << 5));
 }
 
 // screen 61 (0x3D, Auto ISO Settings): stock hardcodes 2 rows (Lower/Upper limit) and a 2-row UP/DOWN toggle;
@@ -488,11 +525,13 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
     } else if ((zl & 7u) > 4u) {
         nv_base[0x0Eu] = (uint8_t)(zl & 0xF8u);
     }
+    if (nv_base[0x12u] > 3u)
+        nv_base[0x12u] = 0u;
     uint32_t efx = nv_base[0x13u];
-    if (efx > 0x1Fu) {
+    if (efx > NV_EXTRA_FX_MAX) {
         nv_base[0x13u] = 0u;
     } else if (((efx >> 2) & 7u) > 4u) {
-        nv_base[0x13u] = (uint8_t)(efx & 3u);
+        nv_base[0x13u] = (uint8_t)(efx & 0xE3u);
     }
 }
 

@@ -36,6 +36,9 @@
 .equ SYM_STRIDE_3,        0x00490968
 .equ SYM_STRIDE_4,        0x00490B06
 .equ SYM_STRIDE_5,        0x00490CA4
+.equ SYM_SGAIN_BUILD,     0x0053DDE4
+.equ SYM_SGAIN_CACHE_AP,  0x80001614
+.equ SYM_F32_TO_U32,      0x005307D6
 
 // verified 1-cycle CPU-local SRAM: dead T01 boot stack 0x00008F3C..0x000096EB (1,968 B; identical DP1M/DP2M/DP3M)
 .equ SCRATCH_CLAMP_LUT,   0x00008F40  // 1024 B 1-cycle SRAM copy of VA_CLAMP_LUT (384 zero + 256 id + 384 0xFF)
@@ -66,6 +69,9 @@
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
 .equ SCRATCH_SD_PATH,     0x80104550
+.equ SCRATCH_VIG_MODE,    0x801047E0  // active lens vignette mode (0..6) for SpatialGain_Fill
+.equ SCRATCH_VIG_MAGIC,   0x801047E4  // "VIG1" (0x56494731) guarding unzeroed SDRAM on cold boot
+.equ SCRATCH_VIG_CACHED,  0x801047E8  // last vignette mode baked into hardware SpatialGain LUT
 .equ SCRATCH_SAK_STR,     0x801047F4  // cached strength for SCRATCH_SAK_VERTS
 .equ SCRATCH_SAK_MAGIC,   0x801047F8  // +0 magic 'SAK2', +4 cached lut3d VA
 .equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 x 4 B Y:Cb words (5,508 B, ends 0x8010DD84)
@@ -125,6 +131,9 @@
 .equ VA_FP_LUTS_ARGB,     0x0075FE00  // 13 x 512 B packed 1D LUT AdobeRGB (220..=232)
 .equ VA_FP_TONER,         0x00761800  // 8 x 512 B DuoTone (dCb, dCr) toner (225..=232)
 .equ VA_CMCM_INVG_Q10,    0x00762800  // 256 x u16 Q10 inverse mean CMCM row gain for gain-aligned 1D LUT strength blend
+.equ VA_SGAIN_BUILD_HOOK, 0x00762A00  // SpatialGain_Build (0x4E94BA) hook: job vig_mode + cache invalidation
+.equ VA_SGAIN_MOD_HOOK,   0x00762B00  // SpatialGain_Fill  (0x546D06) hook: circular 14-bit RAW vignette
+.equ VA_VIG_COEFFS,       0x00762C00  // 7 x i16 Q10 radial coefficients [0, +102, +205, +307, -154, -307, -461]
 .equ VA_HDF_OPT_LUT,      0x0074AC00  // 256 B GR HDF highlight energy curve
 .equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 72, 148, 255]
 .equ VA_IPC_UNPK_EXT,     0x0074AD20  // ipc_unpack extension: HDF [20:19] + validated quartz date

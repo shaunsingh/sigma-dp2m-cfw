@@ -83,6 +83,7 @@ void focus_boot_reset(void) {
 
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
 uint32_t overlay_screen(uint32_t msg, uint32_t arg);
+uint32_t display_screen(uint32_t msg, uint32_t arg);
 
 uint32_t focus_screen_open(void) {
     /* keep focus_screen alive under --gc-sections */
@@ -149,6 +150,10 @@ static void sub_key(uint32_t ev) {
             if (!has_extra) sub_draw_list();
         } else {
             const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
+            if (tbl[sub_scr.sel_row].extra) {
+                tbl[sub_scr.sel_row].extra();
+                return;
+            }
             const struct menu_row *ptbl = stock_get_menu_table(tbl[sub_scr.sel_row].id & 0xFFFFu);
             uint32_t cnt = ptbl ? stock_menu_count(ptbl) : 0u;
             if (!cnt) return;
@@ -231,6 +236,19 @@ uint32_t focus_screen(uint32_t msg, uint32_t arg) {
 
 uint32_t overlay_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_LV_OVERLAYS, SID_LV_OVERLAYS, OVERLAY_ROWS);
+}
+
+__attribute__((section(".x3f_text"), minsize))
+uint32_t display_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)display_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_DISPLAY);
+    return 0u;
+}
+
+__attribute__((section(".x3f_text"), minsize))
+uint32_t display_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 3u);
 }
 
 /* auto magnification: trigger stock MF loupe only in manual focus (focus_mode == 4), decoupled from 1.35s coil sleep */

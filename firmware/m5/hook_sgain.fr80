@@ -1,0 +1,144 @@
+// hardware 14-bit linear RAW SpatialGain lens vignette / shading hooks
+// identical ROM sites across DP1M v1.04, DP2M v1.05, DP3M v1.02:
+//   0x004E94BA: call SpatialGain_Build (0x0053DDE4) -> sgain_build_hook
+//   0x00546D06: call f32_to_u32        (0x005307D6) -> sgain_mod_hook
+
+.include "m5_addrs.inc"
+
+// Hook 1 @ 0x004E94BA: read job vig_mode = slot[+0x14C][23:21] (0..6), mirror to SCRATCH_VIG_MODE,
+// and invalidate stock SpatialGain cache key (0x80001614 = -1.0f) whenever vig_mode changes.
+.section sgain_build_hook
+    st      r4, @-r15
+    st      r5, @-r15
+    st      RP, @-r15
+    ld      @(r14, #8), r0
+    ld      @r0, r4
+    ldi:32  #SYM_GET_JOB_1D, r12
+    call    @r12
+    lsr2    #21, r4
+    ldi:8   #7, r0
+    and     r0, r4
+    cmp     #6, r4
+    bls     sgb_vig_ok
+    ldi:8   #0, r4
+sgb_vig_ok:
+    ldi:32  #SCRATCH_VIG_MODE, r12
+    st      r4, @r12
+    ldi:32  #SCRATCH_VIG_MAGIC, r12
+    ld      @r12, r0
+    ldi:32  #0x56494731, r1         // "VIG1"
+    cmp     r1, r0
+    bne     sgb_cold
+    ldi:32  #SCRATCH_VIG_CACHED, r12
+    ld      @r12, r2
+    cmp     r4, r2
+    beq     sgb_done
+    bra     sgb_inval
+sgb_cold:
+    cmp     #0, r4
+    beq     sgb_store_meta
+sgb_inval:
+    ldi:32  #SYM_SGAIN_CACHE_AP, r12
+    ldi:32  #0xBF800000, r0         // -1.0f forces rebuild on next fcmp
+    st      r0, @r12
+sgb_store_meta:
+    ldi:32  #SCRATCH_VIG_MAGIC, r12
+    st      r1, @r12
+    ldi:32  #SCRATCH_VIG_CACHED, r12
+    st      r4, @r12
+sgb_done:
+    ld      @r15+, RP
+    ld      @r15+, r5
+    ld      @r15+, r4
+    ldi:32  #SYM_SGAIN_BUILD, r12
+    jmp     @r12
+
+// Hook 2 @ 0x00546D06: apply circular multiplicative radial gain g' = g * (1 + k * r^2)
+// identically across ch0 (241x161) and ch1/ch2 (78x52) to preserve factory per-layer color shading.
+// Live callee-saved context from SpatialGain_Fill (0x546B80):
+//   r9 = col x (ch0: 240..0, ch1/2: 77..0), *(r14-16) = global row y (ch0: 160..0, ch1/2: 51..0),
+//   r10 = ch * 4 (0=ch0, 4=ch1, 8=ch2).
+.section sgain_mod_hook
+    ldi:32  #SCRATCH_VIG_MODE, r12
+    ld      @r12, r0
+    cmp     #0, r0
+    beq     sgm_orig
+    cmp     #6, r0
+    bls     sgm_active
+sgm_orig:
+    ldi:32  #SYM_F32_TO_U32, r12
+    jmp     @r12
+
+sgm_active:
+    st      RP, @-r15
+    ldi:32  #SYM_F32_TO_U32, r12
+    call    @r12                    // r4 = stock q = round((g - 0.5) * 256) in 0..255
+    ldi:8   #128, r5
+    add     r4, r5                  // r5 = g_q8 = q + 128 (256 = 1.00x)
+    ld      @(r14, #-16), r1        // global y row
+    mov     r9, r0                  // col x
+    cmp     #0, r10
+    bne     sgm_ch12
+    // ch0: 241x161 (3:2), center (120, 80), r_max^2 = 120^2 + 80^2 = 20800
+    ldi:8   #120, r2
+    sub     r2, r0
+    ldi:8   #80, r2
+    sub     r2, r1
+    mul     r0, r0
+    mov     MDL, r2
+    mul     r1, r1
+    mov     MDL, r3
+    add     r3, r2
+    ldi:20  #3226, r3               // (20800 * 3226 + 32768) >> 16 = 1024
+    bra     sgm_norm
+sgm_ch12:
+    // ch1/ch2: 78x52 (3:2), doubled center (77, 51), r_max^2 = 77^2 + 51^2 = 8530
+    lsl     #1, r0
+    ldi:8   #77, r2
+    sub     r2, r0
+    lsl     #1, r1
+    ldi:8   #51, r2
+    sub     r2, r1
+    mul     r0, r0
+    mov     MDL, r2
+    mul     r1, r1
+    mov     MDL, r3
+    add     r3, r2
+    ldi:20  #7867, r3               // (8530 * 7867 + 32768) >> 16 = 1024
+sgm_norm:
+    mul     r3, r2
+    mov     MDL, r2
+    ldi:20  #32768, r3
+    add     r3, r2
+    lsr2    #16, r2                 // r2_q10 in [0..1024]
+    ldi:32  #SCRATCH_VIG_MODE, r12
+    ld      @r12, r0
+    lsl     #1, r0
+    mov     r0, r13
+    ldi:32  #VA_VIG_COEFFS, r12
+    lduh    @(r13, r12), r0
+    extsh   r0                      // signed Q10 coeff (-461..+307)
+    mul     r2, r0
+    mov     MDL, r0
+    asr     #10, r0                 // delta_q10
+    ldi:20  #1024, r3
+    add     r3, r0                  // scale_q10 = 1024 + delta_q10
+    mul     r5, r0
+    mov     MDL, r4                 // g_q8 * scale_q10
+    ldi:20  #512, r3
+    add     r3, r4
+    lsr     #10, r4                 // g_new_q8
+    ldi:8   #128, r3
+    sub     r3, r4                  // q_new = g_new_q8 - 128
+    cmp     #0, r4
+    bge     sgm_chk_hi
+    ldi:8   #0, r4
+    bra     sgm_ret
+sgm_chk_hi:
+    ldi:8   #255, r3
+    cmp     r3, r4
+    ble     sgm_ret
+    mov     r3, r4
+sgm_ret:
+    ld      @r15+, RP
+    ret

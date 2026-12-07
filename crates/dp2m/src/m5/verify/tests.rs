@@ -1148,16 +1148,41 @@ fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
         (pack_date(1, 26, 0, 17), false),
         (pack_date(1, 26, 13, 17), false),
         (pack_date(1, 26, 4, 0), false),
-        (valid_31 | (1 << 19), false),
+        (valid_31 | (1 << 22), false),
+        (valid_31 | (7 << 19), false),
         (valid_31, true),
     ] {
         let b = word.to_le_bytes();
-        let (_, q_got) = run_ipc(0, b[0], b[1], b[2]);
+        let (slot_got, q_got) = run_ipc(0, b[0], b[1], b[2]);
         if expect_ok {
             assert_eq!(q_got, word, "valid quartz date {word:#x} must pass");
         } else {
             assert_eq!(q_got, 0, "invalid quartz date {word:#x} must be rejected to 0");
+            assert_eq!((slot_got >> 21) & 7, 0, "invalid cmd[0x2E..=0x30] {word:#x} must also zero vig_mode");
         }
+    }
+    // vig_mode 0..=6 in bits [21:19] unpacks into slot[+0x14C][23:21] both with and without quartz date
+    for vig in 0u32..=6 {
+        let b_only = (vig << 19).to_le_bytes();
+        let (slot_v, q_v) = run_ipc(0, b_only[0], b_only[1], b_only[2]);
+        assert_eq!((slot_v >> 21) & 7, vig, "vig={vig} without quartz date must unpack cleanly");
+        assert_eq!(q_v, 0, "vig={vig} without quartz date must keep quartz=0");
+
+        let b_both = ((vig << 19) | valid_31).to_le_bytes();
+        let (slot_b, q_b) = run_ipc(0, b_both[0], b_both[1], b_both[2]);
+        assert_eq!((slot_b >> 21) & 7, vig, "vig={vig} with quartz date must unpack cleanly");
+        assert_eq!(q_b, valid_31, "vig={vig} with quartz date must preserve quartz date");
+    }
+}
+
+#[test]
+fn spatial_gain_vignette_hooks_and_radial_geometry() {
+    verify_spatial_gain_vignette(&FIRM).expect("SpatialGain vignette verification must pass");
+    // Monotonicity at corner (stock_q = 140 -> 1.047x): -3 < -2 < -1 < Off < +1 < +2 < +3
+    let order = [6u32, 5, 4, 0, 1, 2, 3];
+    let vals: Vec<u8> = order.iter().map(|&v| ref_sgain_mod(140, 0, 0, 0, v)).collect();
+    for w in vals.windows(2) {
+        assert!(w[0] < w[1], "corner gain must be strictly increasing from -3 to +3: {vals:?}");
     }
 }
 

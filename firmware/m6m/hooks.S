@@ -148,7 +148,13 @@ fn ipc_fx23_hook
     orrs r0, r1
     ldr  r1, =M_NV_BLOCK + 0x13
     ldrb r1, [r1]
-    cmp  r1, #0x13
+    cmp  r1, #0xD3
+    bhi  3f
+    push {r2}
+    lsls r2, r1, #27
+    lsrs r2, r2, #29
+    cmp  r2, #4
+    pop  {r2}
     bhi  3f
     lsls r1, r1, #30
     lsrs r1, r1, #29

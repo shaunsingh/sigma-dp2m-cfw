@@ -373,6 +373,7 @@ void labels_boot(void) {
     hud_boot_reset();
     focus_boot_reset();
     usb_boot_reset();
+    df_nr_sync();
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
     labels_boot_state = 2u;

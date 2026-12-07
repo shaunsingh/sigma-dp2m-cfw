@@ -49,6 +49,9 @@ pub const MENU_ZEBRA_COL: u32 = 0x137;
 pub const MENU_CENTER_MARK: u32 = 0x138;
 pub const MENU_LCD_WAKE: u32 = 0x139;
 pub const MENU_USB_MODE: u32 = 0x13A;
+pub const MENU_VIGNETTE: u32 = 0x13B;
+pub const MENU_LONG_EXP_NR: u32 = 0x13C;
+pub const MENU_DISPLAY_POWER: u32 = 0x13D;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

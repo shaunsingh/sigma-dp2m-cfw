@@ -169,7 +169,10 @@ static EXIF_NOINL void copy_desc_inline(uint8_t *dst, const uint8_t *src, uint32
 EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     g_exif_tail_active = 0u;
     if (!job) return 0u;
-    if (REG8(NV_EXIF_META) == 1u) return 0u;
+    {
+        uint32_t em = REG8(NV_EXIF_META);
+        if (em <= 3u && (em & 1u)) return 0u;
+    }
 
     struct dev_snap snap;
     snap_lookup(job, &snap);
@@ -178,13 +181,17 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     uint32_t is_neg   = (f && f->paper_cls - 1u < 2u);
     uint32_t no_paper = is_neg && (snap.paper == 9u || snap.paper == 10u);
     uint32_t raw_neg  = is_neg && (snap.paper == 10u);
-    uint32_t hdf      = snap.extra_fx & 3u;
-    uint32_t qdate    = (snap.extra_fx >> 2) & 7u;
-    if (qdate > 4u || raw_neg) qdate = 0u;
+    uint32_t efx_raw  = snap.extra_fx;
+    if (efx_raw > NV_EXTRA_FX_MAX || ((efx_raw >> 2) & 7u) > 4u || ((efx_raw >> 5) & 7u) > 6u)
+        efx_raw = 0u;
+    uint32_t hdf      = efx_raw & 3u;
+    uint32_t qdate    = (efx_raw >> 2) & 7u;
+    if (raw_neg) qdate = 0u;
+    uint32_t vig      = (efx_raw >> 5) & 7u;
     uint32_t crop = crop_from_dims(*(const uint16_t *)(job + 0x1Cu), *(const uint16_t *)(job + 0x1Eu));
     uint32_t eff  = (f || snap.cm == 1u || snap.cm >= 4u) ? snap.cm_effect : 0u;
 
-    if (!f && !snap.fill && !eff && !snap.grain && !snap.halation && !hdf && !qdate && !crop)
+    if (!f && !snap.fill && !eff && !snap.grain && !snap.halation && !hdf && !qdate && !vig && !crop)
         return 0u;
 
     write_fill_tag(snap.fill);
@@ -250,6 +257,12 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     if (snap.fill - 1u < 3u) {
         static const char fill_s[] = "+0.5\0+1.0\0-0.5";
         sb_kv_nth(&b, "Fill ", fill_s, snap.fill - 1u);
+    }
+
+    if (vig - 1u < 6u) {
+        sb_sep(&b, "Vig ");
+        sb_ch(&b, vig >= 4u ? '-' : '+');
+        sb_ch(&b, (char)('0' + (vig >= 4u ? (vig - 3u) : vig)));
     }
 
     if (qdate - 1u < 4u) {

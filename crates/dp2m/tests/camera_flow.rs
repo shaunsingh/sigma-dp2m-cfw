@@ -2120,3 +2120,82 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     );
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
+
+#[test]
+fn lens_vignette_and_long_exp_nr_flow() {
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M");
+    let nv = cam.stock().nv_block;
+    let nv_exif = nv + 0x12;
+    let nv_extra = nv + 0x13;
+    let nv_df_nr = nv + 0x40B;
+
+    // Fresh boot: Long Exp NR = Auto -> factory NV+0x40B == 0
+    assert_eq!(cam.cpu().r8(nv_df_nr), 0, "fresh boot must default factory DF-NR byte to 0 (Auto)");
+
+    // Seed HDF=2 and Quartz Date=3 so we prove Lens Vignette menu preserves both fields
+    cam.write_u8(nv_extra, (3u8 << 2) | 2u8);
+
+    // 1. Menu -> Setup P2 (page 8) -> row 3 = Lens Vignette (opens on current row 3 = Off) -> Up x2 -> "-2 (Medium)" (val 5)
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B);
+    for _ in 0..8 {
+        cam.press(Key::Right); // page 0 -> page 8 (Setup P2)
+    }
+    for _ in 0..4 {
+        cam.press(Key::Down); // tab bar -> rows 0, 1, 2 (Extended EXIF), 3 (Lens Vignette)
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Up); // row 3 (Off, 0) -> row 2 (-1, 4)
+    cam.press(Key::Up); // row 2 (-1, 4) -> row 1 (-2, 5)
+    cam.press(Key::Ok);
+    assert_eq!((cam.cpu().r8(nv_extra) >> 5) & 7, 5, "Setup P2 row 3 -> Lens Vignette must set NV_EXTRA_FX[7:5] = 5 (-2)");
+    assert_eq!(cam.cpu().r8(nv_extra) & 0x1F, (3u8 << 2) | 2u8, "setting Lens Vignette must preserve HDF=2 & Quartz=3");
+
+    // 2. Setup P2 row 4 = Long Exp NR -> select Off (1)
+    cam.press(Key::Down); // row 3 -> row 4 (Long Exp NR)
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // Auto(0) -> Off(1)
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r8(nv_exif), 2, "Setup P2 row 4 -> Long Exp NR Off must set NV_EXIF_META bit 1 (0x02)");
+    assert_eq!(cam.cpu().r8(nv_df_nr), 3, "Long Exp NR Off must immediately write factory NV+0x40B = 3");
+
+    // 3. Setup P2 row 5 = Display & Power -> opens Screen 0x24; verify both stock extra screen (LCD Brightness 0x41) and picker row (LCD Off)
+    cam.press(Key::Down); // row 4 -> row 5 (Display & Power)
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24, "Setup P2 row 5 (Display & Power) must open Screen 0x24");
+    cam.press(Key::Ok); // row 0 = LCD Brightness -> opens stock brightness screen (extra handler)
+    assert_ne!(cam.screen_id(), 0x24, "LCD Brightness row inside Screen 0x24 must open stock brightness screen");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x24, "MENU from LCD Brightness must return to Screen 0x24");
+    cam.press(Key::Down); // row 0 -> row 1 (LCD Off)
+    cam.press(Key::Ok);   // open LCD Off value picker
+    cam.press(Key::Down);
+    cam.press(Key::Ok);   // commit picker and return to list
+    assert_eq!(cam.screen_id(), 0x24, "LCD Off picker commit must stay on Screen 0x24");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x24 must pop back to Menu 0x1B");
+
+    // 4. Cold-boot persistence across NOR flush + dirty .bss: NV_EXTRA_FX & NV+0x40B must survive & auto-sync!
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+    cam.flush_nvram();
+    let nor = cam.nor_bytes();
+    let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(cold.cpu().r8(nv_extra), (5u8 << 5) | (3u8 << 2) | 2u8, "cold boot must preserve NV_EXTRA_FX (vig+qd+hdf)");
+    assert_eq!(cold.cpu().r8(nv_exif), 2, "cold boot must preserve NV_EXIF_META bit 1");
+    assert_eq!(cold.cpu().r8(nv_df_nr), 3, "cold boot must sync factory NV+0x40B = 3 when Long Exp NR = Off");
+
+    // 5. Capture with Lens Vignette = -2 (5), Extended EXIF = On -> verify IPC cmd[0x2E..=0x30] packs vig=5 in bits[21:19]
+    cold.write_u8(nv_extra, 5u8 << 5);
+    cold.press(Key::Shutter);
+    assert!(cold.in_playback(), "capture with Lens Vignette = -2 failed");
+    let cmd_va = 0xA2B0_0100u32;
+    let ipc_word = u32::from(cold.cpu().r8(cmd_va + 0x2E))
+        | (u32::from(cold.cpu().r8(cmd_va + 0x2F)) << 8)
+        | (u32::from(cold.cpu().r8(cmd_va + 0x30)) << 16);
+    assert_eq!((ipc_word >> 19) & 7, 5, "M6M->M5 IPC cmd[0x2E..=0x30] must pack vig_mode=5 in bits[21:19], got {ipc_word:#x}");
+    assert_eq!(ipc_word & 0x7FFFF, 0, "Quartz Date=Off must leave cmd[0x2E..=0x30][18:0] == 0, got {ipc_word:#x}");
+    assert_eq!(cold.cpu().r8(nv_df_nr), 3, "capture must keep factory DF-NR byte = 3");
+    assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
+}

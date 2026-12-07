@@ -47,6 +47,7 @@ SECTIONS {
   .x3f : {
     *(.x3f_text .x3f_text.*)
     *(.x3f_rodata .x3f_rodata.*)
+    *(.x3f.menu .x3f.menu.*)
   } > X3F
 
   .menu : {

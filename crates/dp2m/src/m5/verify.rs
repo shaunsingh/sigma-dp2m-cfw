@@ -991,6 +991,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     }
 
     verify_color_effect_m5(s2, &img, &sd)?;
+    verify_spatial_gain_vignette(s2)?;
 
     println!(
         "  [VERIFY M5Slave] {} modes x 2 CS, signed CCMatrix, IPC/EXIF, 4704x3136 pyramid ({} insns), 4704x8 fx 0..7 (fx=7 fill=1: {} insns, {} SDRAM/pair), {} fx x fill x CS stage runs, fx levels + raw neg + color effect (-5..+5) + zero-collision 0x80100000: PASS",
@@ -1594,5 +1595,226 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
     }
 
+    Ok(())
+}
+
+/// Reference model for hardware 14-bit linear RAW SpatialGain vignette (ch0 241x161, ch1/ch2 78x52)
+fn ref_sgain_mod(stock_q: u8, ch_byte_off: u32, x: u32, y: u32, vig: u32) -> u8 {
+    if vig == 0 || vig > 6 {
+        return stock_q;
+    }
+    let g_q8 = i32::from(stock_q) + 128;
+    let r2_q10 = if ch_byte_off == 0 {
+        let dx = x as i32 - 120;
+        let dy = y as i32 - 80;
+        let r2 = dx * dx + dy * dy;
+        (r2 * 3226 + 32768) >> 16
+    } else {
+        let dx2 = (x as i32) * 2 - 77;
+        let dy2 = (y as i32) * 2 - 51;
+        let r2 = dx2 * dx2 + dy2 * dy2;
+        (r2 * 7867 + 32768) >> 16
+    };
+    let coeff = i32::from(VIG_COEFFS_Q10[vig as usize]);
+    let delta_q10 = (coeff * r2_q10) >> 10;
+    let scale_q10 = 1024 + delta_q10;
+    let g_new_q8 = (g_q8 * scale_q10 + 512) >> 10;
+    (g_new_q8 - 128).clamp(0, 255) as u8
+}
+
+fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
+    use std::{cell::Cell, rc::Rc};
+
+    const SCRATCH_VIG_MODE: u32 = 0x8010_47E0;
+    const SCRATCH_VIG_MAGIC: u32 = 0x8010_47E4;
+    const SCRATCH_VIG_CACHED: u32 = 0x8010_47E8;
+    const SYM_SGAIN_BUILD: u32 = 0x0053_DDE4;
+    const SYM_SGAIN_CACHE_AP: u32 = 0x8000_1614;
+    const SYM_F32_TO_U32: u32 = 0x0053_07D6;
+
+    // 1. Verify Hook 1 (VA_SGAIN_BUILD_HOOK): cold vig=0 keeps cache; cold/warm change writes -1.0f; repeat keeps cache; OOB vig=7 clamps to 0
+    let mut scratch = vec![0xA5u8; SCRATCH_LEN]; // dirty cold boot SDRAM
+    let mut cache_ap = 0x4033_3333u32; // f/2.8 already cached
+    let seq: &[(u32, u32, bool)] = &[
+        (0, 0, false), // cold boot, vig=0: do NOT invalidate stock cache
+        (0, 0, false), // warm repeat vig=0: cache hit
+        (5, 5, true),  // 0 -> 5 (-2): MUST invalidate cache to -1.0f
+        (5, 5, false), // warm repeat vig=5: cache hit
+        (2, 2, true),  // 5 -> 2 (+2): MUST invalidate
+        (7, 0, true),  // OOB vig=7 -> clamped 0; 2 -> 0: MUST invalidate
+        (0, 0, false), // warm repeat 0: cache hit
+    ];
+    for &(in_vig, exp_vig, exp_inval) in seq {
+        let mut e = Emulator::new(s2, DELTA);
+        let si = e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.sdram[si].data.copy_from_slice(&scratch);
+        e.w32(SYM_SGAIN_CACHE_AP, cache_ap);
+        let job_ptr = 0x8008_1000u32;
+        e.w32(job_ptr, 0x0000_0042);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0100;
+        e.w32(0x8008_0200 + 8, job_ptr);
+        e.r[4] = 0x1122_3344;
+        e.r[5] = 0x5566_7788;
+        let saw_build = Rc::new(Cell::new((0u32, 0u32)));
+        let sb = saw_build.clone();
+        e.set_handler(SYM_GET_JOB_1D, move |em| {
+            assert_eq!(em.r[4], 0x42, "sgain_build_hook must pass job_id to SYM_GET_JOB_1D");
+            em.r[4] = (in_vig << 21) | 0x0005_4321;
+            em.rp
+        });
+        e.set_handler(SYM_SGAIN_BUILD, move |em| {
+            sb.set((em.r[4], em.r[5]));
+            em.r[4] = 1;
+            em.rp
+        });
+        e.run(VA_SGAIN_BUILD_HOOK, 500)?;
+        if e.r[15] != 0x8008_0100 || saw_build.get() != (0x1122_3344, 0x5566_7788) {
+            return Err(format!("sgain_build_hook SP/args corrupted for vig={in_vig}: sp={:#x} args={:?}", e.r[15], saw_build.get()));
+        }
+        let got_ap = e.r32(SYM_SGAIN_CACHE_AP);
+        let exp_ap = if exp_inval { 0xBF80_0000 } else { cache_ap };
+        if got_ap != exp_ap {
+            return Err(format!("sgain_build_hook vig={in_vig}: cache_ap={got_ap:#010x} != expected {exp_ap:#010x}"));
+        }
+        if e.r32(SCRATCH_VIG_MODE) != exp_vig || e.r32(SCRATCH_VIG_MAGIC) != 0x5649_4731 || e.r32(SCRATCH_VIG_CACHED) != exp_vig {
+            return Err(format!("sgain_build_hook scratch state mismatch for vig={in_vig}"));
+        }
+        scratch.copy_from_slice(&e.sdram[si].data);
+        cache_ap = 0x4080_0000; // simulate SpatialGain_Build updating cache to f/4.0
+    }
+
+    // 2. Verify Hook 2 (VA_SGAIN_MOD_HOOK): bit-exact against ref_sgain_mod across all 7 modes, all 3 channels,
+    //    center, edges, all 4 corners, clamping extremes (stock_q=0 and 255), and cross-layer color neutrality
+    let samples: &[(u32, u32, u32)] = &[
+        (0, 120, 80),  // ch0 center
+        (0, 0, 0),     // ch0 TL corner
+        (0, 240, 0),   // ch0 TR corner
+        (0, 0, 160),   // ch0 BL corner
+        (0, 240, 160), // ch0 BR corner
+        (0, 240, 80),  // ch0 right edge
+        (0, 120, 0),   // ch0 top edge
+        (4, 38, 25),   // ch1 near-center
+        (4, 0, 0),     // ch1 TL corner
+        (4, 77, 0),    // ch1 TR corner
+        (4, 0, 51),    // ch1 BL corner
+        (4, 77, 51),   // ch1 BR corner
+        (8, 0, 0),     // ch2 TL corner
+        (8, 77, 51),   // ch2 BR corner
+    ];
+    for vig in 0u32..=7 {
+        for &(ch, x, y) in samples {
+            for &stock_q in &[0u8, 64, 128, 192, 255] {
+                let mut e = Emulator::new(s2, DELTA);
+                e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+                e.w32(SCRATCH_VIG_MODE, vig);
+                e.r[14] = 0x8008_0200;
+                e.r[15] = 0x8008_0100;
+                e.w32(0x8008_0200 - 16, y);
+                e.r[8] = 0xDEAD_0008;
+                e.r[9] = x;
+                e.r[10] = ch;
+                e.r[11] = 0xDEAD_000B;
+                e.set_handler(SYM_F32_TO_U32, move |em| {
+                    em.r[4] = u32::from(stock_q);
+                    em.rp
+                });
+                e.run(VA_SGAIN_MOD_HOOK, 500)?;
+                let exp = u32::from(ref_sgain_mod(stock_q, ch, x, y, vig));
+                if e.r[4] != exp || e.r[15] != 0x8008_0100 || e.r[8] != 0xDEAD_0008 || e.r[9] != x || e.r[10] != ch || e.r[11] != 0xDEAD_000B {
+                    return Err(format!(
+                        "sgain_mod_hook mismatch vig={vig} ch={ch} ({x},{y}) stock={stock_q}: got {} != exp {exp}",
+                        e.r[4]
+                    ));
+                }
+            }
+        }
+        // Circular symmetry + zero color cast check: ch0 corners == ch1 corners == ch2 corners for identical stock gain!
+        if (1..=6).contains(&vig) {
+            let c0 = ref_sgain_mod(160, 0, 0, 0, vig);
+            let c0_br = ref_sgain_mod(160, 0, 240, 160, vig);
+            let c1 = ref_sgain_mod(160, 4, 0, 0, vig);
+            let c2 = ref_sgain_mod(160, 8, 77, 51, vig);
+            if c0 != c0_br || c0 != c1 || c1 != c2 {
+                return Err(format!("SpatialGain vig={vig} corner symmetry/color-neutrality mismatch: {c0} {c0_br} {c1} {c2}"));
+            }
+            if ref_sgain_mod(160, 0, 120, 80, vig) != 160 {
+                return Err(format!("SpatialGain vig={vig} shifted center brightness!"));
+            }
+        }
+    }
+    // 3. Caller-level test through real stock SpatialGain_Fill (0x546B80) across all 3 channels (ch0/ch1/ch2)
+    //    verifies exact live r9 (col x), *(r14-16) (global row y), and r10 (ch*4) wiring with zero clobber.
+    for &vig in &[0u32, 3, 5] {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.w32(SCRATCH_VIG_MODE, vig);
+
+        // ctx @ 0x8008_2000 (0x40 B): 12 input float ptrs (4x3) + 4 float weights (1.0, 0.0, 1.0, 0.0)
+        // desc @ 0x8008_2100 (0x30 B): buf[3], nx[3], stride[3], ny_slice[3]
+        let (ctx, desc, fval) = (0x8008_2000u32, 0x8008_2100u32, 0x8008_2200u32);
+        let bufs = [0x8008_3000u32, 0x8008_4000u32, 0x8008_5000u32];
+        // stock float gain g = 1.125f -> stock_q = round((1.125 - 0.5)*256) = 160
+        for i in 0..16u32 {
+            e.w32(fval + i * 4, 1.125f32.to_bits());
+        }
+        let end_ptr = fval + 12 * 4;
+        for ch in 0..3u32 {
+            for tbl in 0..4u32 {
+                e.w32(ctx + tbl * 12 + ch * 4, end_ptr);
+            }
+        }
+        e.w32(ctx + 0x30, 1.0f32.to_bits());
+        e.w32(ctx + 0x34, 0.0f32.to_bits());
+        e.w32(ctx + 0x38, 1.0f32.to_bits());
+        e.w32(ctx + 0x3C, 0.0f32.to_bits());
+
+        // Use 2x2 top-left corner rows for each channel:
+        // ch0: total_rows=2 (y=1,0), nx=2 (x=1,0), stride=8, ny_slice=2
+        // ch1/ch2: total_rows=2 (y=1,0), nx=2 (x=1,0), stride=8, ny_slice=2
+        for ch in 0..3u32 {
+            e.w32(0x8000_6044 + ch * 4, 2); // g_rows_left[ch] = 2 -> y = 1, then y = 0
+            e.w32(desc + ch * 4, bufs[ch as usize]);
+            e.w32(desc + 12 + ch * 4, 2); // nx = 2
+            e.w32(desc + 24 + ch * 4, 8); // stride = 8
+            e.w32(desc + 36 + ch * 4, 2); // ny_slice = 2
+        }
+        e.set_handler(0x0053_0282, |em| {
+            em.r[4] = (f32::from_bits(em.r[4]) - f32::from_bits(em.r[5])).to_bits();
+            em.rp
+        });
+        e.set_handler(0x0053_0288, |em| {
+            em.r[4] = (f32::from_bits(em.r[4]) + f32::from_bits(em.r[5])).to_bits();
+            em.rp
+        });
+        e.set_handler(0x0053_09E2, |em| {
+            em.r[4] = (f32::from_bits(em.r[4]) * f32::from_bits(em.r[5])).to_bits();
+            em.rp
+        });
+        e.set_handler(SYM_F32_TO_U32, |em| {
+            em.r[4] = f32::from_bits(em.r[4]).max(0.0) as u32;
+            em.rp
+        });
+        e.r[4] = ctx;
+        e.r[5] = desc;
+        e.r[15] = 0x8008_0400;
+        e.run(0x0054_6B80, 200_000)?;
+        if e.r[15] != 0x8008_0400 {
+            return Err(format!("stock SpatialGain_Fill SP unbalanced for vig={vig}: {:#x}", e.r[15]));
+        }
+        for ch in 0..3u32 {
+            for y in 0..2u32 {
+                for x in 0..2u32 {
+                    let got = e.r8(bufs[ch as usize] + y * 8 + x);
+                    let exp = ref_sgain_mod(160, ch * 4, x, y, vig);
+                    if got != exp {
+                        return Err(format!(
+                            "stock SpatialGain_Fill vig={vig} ch={ch} ({x},{y}): got {got} != exp {exp}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }

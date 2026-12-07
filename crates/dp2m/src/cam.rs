@@ -716,11 +716,15 @@ fn cmd_nvram(cam: &mut CamSession, out_opt: Option<PathBuf>, diff_opt: Option<Pa
         (0x0F, "saved_crop"),
         (0x10, "cm_effect"),
         (0x11, "duotone_pal"),
-        (0x12, "exif_meta"),
-        (0x13, "extra_fx(hdf/qdate)"),
+        (0x12, "exif_meta/df_nr"),
+        (0x13, "extra_fx(hdf/qd/vig)"),
     ];
     for (off, name) in labels {
         println!("  +{off:#04x}  {:<26} = {:#04x} ({})", name, nv[off], nv[off]);
+    }
+    if let Ok(df) = cam.read_mem(info.nv_block + 0x40B, 1, false) {
+        let mode = match df[0] { 0 => "Auto", 1 => "ForceShort", 2 => "ForceLong", 3 => "Off", _ => "?" };
+        println!("  +0x40b {:<26} = {:#04x} ({mode})", "df_nr_stock", df[0]);
     }
     if let Some(base_path) = diff_opt {
         let base = read(&base_path)?;

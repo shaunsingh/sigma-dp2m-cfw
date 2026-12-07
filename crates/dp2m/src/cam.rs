@@ -1110,7 +1110,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
         && after.screen_id != FW_UPDATER_SCREEN
     {
         return Err(format!(
-            "camera exited Firmware Update screen (0x3B -> {:#04x}): stock pre-flight check refused update (check battery, SD card, or version)",
+            "camera exited Firmware Update screen (0x3B -> {:#04x}): stock pre-flight check refused update (check battery, SD card, version, or USB cable guard on older firmware — if running older firmware, unplug USB and confirm on LCD)",
             after.screen_id
         ));
     }

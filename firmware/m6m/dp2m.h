@@ -202,6 +202,7 @@ uint32_t stock_get_shutter_mode(void);
 uint32_t stock_flash_active(void);
 uint32_t stock_shutter_close(uint32_t wait_flag);
 void stock_cap_busy_set(uint32_t busy);
+void stock_get_cable_flags(uint32_t *out);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -458,6 +459,7 @@ uint32_t nv_get_lcd_wake(void);
 void nv_set_lcd_wake(uint32_t v);
 uint32_t nv_get_usb_mode(void);
 void nv_set_usb_mode(uint32_t v);
+void fw_upd_cable_flags_impl(uint32_t *out);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

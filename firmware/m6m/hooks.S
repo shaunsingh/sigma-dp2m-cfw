@@ -749,3 +749,16 @@ dark_pre_close_hook:
     pop  {r4, pc}
     .size dark_pre_close_hook, . - dark_pre_close_hook
     hook HOOK_CALL, M_DARK_BUSY_SITE, dark_pre_close_hook, M_DARK_BUSY_OLD
+
+// Screen 0x3B Firmware Update pre-flight: allow USB plugged in when USB Mode is PTP/EOS (not MSC)
+    .section .x3f_text.fw_upd_cable_flags_hook, "ax", %progbits
+    .balign 2
+    .globl fw_upd_cable_flags_hook
+    .type fw_upd_cable_flags_hook, %function
+    .thumb_func
+fw_upd_cable_flags_hook:
+    push {r4, lr}
+    bl   fw_upd_cable_flags_impl
+    pop  {r4, pc}
+    .size fw_upd_cable_flags_hook, . - fw_upd_cable_flags_hook
+    hook HOOK_CALL, M_FW_UPD_CABLE_SITE, fw_upd_cable_flags_hook, M_FW_UPD_CABLE_OLD

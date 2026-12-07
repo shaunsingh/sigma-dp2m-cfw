@@ -1515,3 +1515,13 @@ USB_CODE uint32_t usb_vbus_hook(void) {
         return 1u;
     return stock_is_mwusb_vbus();
 }
+
+// Screen 0x3B firmware updater pre-flight cable check: stock refuses while USB is plugged in (err 0x08
+// "Connecting cable.") because stock USB is MSC (host mounts the SD card). In PTP/EOS mode the host
+// never mounts SD as a block device, so mask only bit 31 (USB cable) while keeping MSC, AV (bit 26),
+// Remote (bit 27), battery, version, and external-flash checks intact.
+USB_X3F void fw_upd_cable_flags_impl(uint32_t *out) {
+    stock_get_cable_flags(out);
+    if (nv_get_usb_mode() != 0u)
+        *out &= ~0x80000000u;
+}

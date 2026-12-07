@@ -455,6 +455,8 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_ROLL_CLOSE_OLD", 0xA001_AC7A),
     ("M_DARK_BUSY_SITE", 0xA003_C074),
     ("M_DARK_BUSY_OLD", 0xA003_8FE8),
+    ("M_FW_UPD_CABLE_SITE", 0xA005_FF62),
+    ("M_FW_UPD_CABLE_OLD", 0xA016_E05C),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -647,6 +649,7 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_flash_active", 0xA001_CA45),
     ("stock_shutter_close", 0xA001_AC7B),
     ("stock_cap_busy_set", 0xA003_8FE9),
+    ("stock_get_cable_flags", 0xA016_E05D),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1039,6 +1042,8 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_ROLL_CLOSE_OLD", 0xA001_AC3A),
     ("M_DARK_BUSY_SITE", 0xA003_BE62),
     ("M_DARK_BUSY_OLD", 0xA003_8DB4),
+    ("M_FW_UPD_CABLE_SITE", 0xA005_FD4E),
+    ("M_FW_UPD_CABLE_OLD", 0xA016_DE3C),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1231,6 +1236,7 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_flash_active", 0xA001_C87D),
     ("stock_shutter_close", 0xA001_AC3B),
     ("stock_cap_busy_set", 0xA003_8DB5),
+    ("stock_get_cable_flags", 0xA016_DE3D),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1623,6 +1629,8 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_ROLL_CLOSE_OLD", 0xA001_AD82),
     ("M_DARK_BUSY_SITE", 0xA003_C370),
     ("M_DARK_BUSY_OLD", 0xA003_92CC),
+    ("M_FW_UPD_CABLE_SITE", 0xA006_026A),
+    ("M_FW_UPD_CABLE_OLD", 0xA016_E3A8),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1813,6 +1821,7 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_flash_active", 0xA001_CD29),
     ("stock_shutter_close", 0xA001_AD83),
     ("stock_cap_busy_set", 0xA003_92CD),
+    ("stock_get_cable_flags", 0xA016_E3A9),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -1979,7 +1988,12 @@ mod tests {
                 assert_eq!(getter, old | 1, "{m:?}: stock_get_shutter_mode must be Thumb entry of M_SHUTTER_MODE_OLD");
                 assert_eq!(flash & 1, 1, "{m:?}: stock_flash_active must be a Thumb symbol");
                 assert_eq!(close_sym, roll_old | 1, "{m:?}: stock_shutter_close must be Thumb entry of M_ROLL_CLOSE_OLD");
+                let upd_cable_site = find_val(s.macros, "M_FW_UPD_CABLE_SITE").expect("M_FW_UPD_CABLE_SITE");
+                let upd_cable_old = find_val(s.macros, "M_FW_UPD_CABLE_OLD").expect("M_FW_UPD_CABLE_OLD");
+                let cable_sym = find_val(s.stock_syms, "stock_get_cable_flags").expect("stock_get_cable_flags");
                 assert_eq!(busy_sym, dark_old | 1, "{m:?}: stock_cap_busy_set must be Thumb entry of M_DARK_BUSY_OLD");
+                assert_eq!(cable_sym, upd_cable_old | 1, "{m:?}: stock_get_cable_flags must be Thumb entry of M_FW_UPD_CABLE_OLD");
+                assert!(upd_cable_site > dark_site, "{m:?}: unexpected updater cable-check site");
                 assert!(roll_site < site && dark_site > site, "{m:?}: unexpected RollingShutter/DarkTask site order");
                 site
             })

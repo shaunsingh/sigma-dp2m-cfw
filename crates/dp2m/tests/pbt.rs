@@ -730,5 +730,48 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     assert_eq!(start_arg.get(), 3, "DP2MVxxx.bin (fw_kind=1) must pass updater mode 3");
     assert_eq!(flg_args.get(), (2, 4), "can_update=1 must trigger updater task via set_flg(2, 4)");
     assert!(wait_hit.get(), "can_update=1 must enter updater wait loop");
+
+    // 3. Real stock pre-flight routine (0xA005_FD1D) with fw_upd_cable_flags_hook:
+    //    MSC mode (usb_mode=0) MUST refuse when USB cable bit 31 is set (err 0x08 "Connecting cable.");
+    //    PTP/EOS mode (usb_mode=1/2) MUST clear only bit 31 (allowing can_update=1) while still
+    //    rejecting AV (bit 26 -> err 0x10) and Remote (bit 27 -> err 0x20) cables.
+    const PREFLIGHT_FN: u32 = 0xA005_FD1D;
+    const CABLE_FLAGS_RAM: u32 = 0xA07F_AA28;
+    const NV_ZEBRALVL_VA: u32 = 0xA093_9692;
+    cam.cpu_mut().add_hook(0xA016_809A, |_| HookAction::Return(Some(2))); // SD card mounted
+    cam.cpu_mut().add_hook(0xA005_FB04, |_| HookAction::Return(Some(1))); // fw_kind = 1 (DP2MVxxx.bin)
+    cam.cpu_mut().add_hook(0xA004_0CC0, |_| HookAction::Return(Some(1))); // battery present
+    cam.cpu_mut().add_hook(0xA016_80B2, |_| HookAction::Return(Some(4))); // battery level >= 4
+    cam.cpu_mut().add_hook(0xA004_03E0, |_| HookAction::Return(Some(0))); // no external flash
+
+    // MSC (usb_mode=0) + USB cable connected (0xC000_0000): must refuse with err 0x08
+    cam.cpu_mut().w8(NV_ZEBRALVL_VA, 0x00); // usb_mode = 0 (MSC)
+    cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0xC000_0000);
+    cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight MSC+USB");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 6), 0, "MSC mode must still block USB cable during update");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0x08, "MSC + USB cable must report err 0x08");
+
+    // PTP (usb_mode=1) & EOS (usb_mode=2) + USB cable connected: must allow can_update=1
+    for (mode, nv_byte) in [(1u8, 0x40u8), (2u8, 0x80u8)] {
+        cam.cpu_mut().w8(NV_ZEBRALVL_VA, nv_byte);
+        cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0xC000_0000);
+        cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight PTP/EOS+USB");
+        assert_eq!(cam.cpu().r16(UPD_STATE + 6), 1, "usb_mode={mode} must allow USB cable during update");
+        assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0, "usb_mode={mode} must clear error code");
+    }
+
+    // EOS (usb_mode=2) + AV cable (bit 26 = 0x0400_0000): MUST still refuse with err 0x10
+    cam.cpu_mut().w8(NV_ZEBRALVL_VA, 0x80);
+    cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0x8400_0000);
+    cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight EOS+AV");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 6), 0, "EOS mode must still block AV cable (bit 26)");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0x10, "AV cable must report err 0x10");
+
+    // EOS (usb_mode=2) + Remote cable (bit 27 = 0x0800_0000): MUST still refuse with err 0x20
+    cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0x8800_0000);
+    cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight EOS+Remote");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 6), 0, "EOS mode must still block Remote cable (bit 27)");
+    assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0x20, "Remote cable must report err 0x20");
+
     assert!(cam.cpu().last_error.is_none(), "CPU error: {:?}", cam.cpu().last_error);
 }

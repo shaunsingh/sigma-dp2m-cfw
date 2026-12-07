@@ -1309,6 +1309,7 @@ static __attribute__((noinline)) USB_X3F void ptp_fw_stage(uint8_t *tx, uint32_t
             hw_dcache_sync();
             int32_t rc = stock_mdf_read(fd, tx, FW_CHUNK_MAX, &got);
             hw_dcache_sync();
+            if (rc == -501 && got == 0u) break; // real silicon MDF_ERR_EOF (DP2M 0xA00B8698: mvn r0, #500)
             if (rc != 0) {
                 stock_mdf_close(fd);
                 stock_ptp_send_resp(0x2002u);

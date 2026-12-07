@@ -790,7 +790,11 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
                 let Some(f) = (if fd >= 3 { s.sd_fds.get_mut(idx).and_then(Option::as_mut) } else { None }) else {
                     return HookAction::Return(Some(-9i32 as u32));
                 };
-                let avail = f.data.len().saturating_sub(f.pos);
+                // Real silicon FAT read (DP2M 0xA00B8674..0xA00B869C): returns -501 (MDF_ERR_EOF) when cur_pos >= file_size.
+                if f.pos >= f.data.len() {
+                    return HookAction::Return(Some(-501i32 as u32));
+                }
+                let avail = f.data.len() - f.pos;
                 let n = req.min(avail);
                 let start = f.pos;
                 f.pos += n;

@@ -934,7 +934,12 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 let (buf, len, got_va) = (c.r[1], c.r[2] as usize, c.r[3]);
                 let v = sd_r.borrow();
                 let mut pos = sd_rp2.borrow_mut();
-                let n = len.min(v.len().saturating_sub(*pos));
+                // Real silicon FAT read (DP2M 0xA00B8674..0xA00B869C): returns -501 (MDF_ERR_EOF) when cur_pos >= file_size.
+                if *pos >= v.len() {
+                    c.w32(got_va, 0);
+                    return Some(-501i32 as u32);
+                }
+                let n = len.min(v.len() - *pos);
                 for i in 0..n {
                     c.w8(buf + i as u32, v[*pos + i]);
                 }

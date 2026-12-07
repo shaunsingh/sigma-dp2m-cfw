@@ -577,6 +577,7 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
         uint32_t chunk = (want - total > 65536u) ? 65536u : (uint32_t)(want - total);
         uint32_t got = 0u;
         int32_t rc = g_dp2m_api->mdf_read(stream->fd, dst + total, chunk, &got);
+        if (rc == -501 && got == 0u) { stream->eof = 1u; break; }
         if (rc != 0 || got > chunk) { stream->err = 1u; break; }
         if (got == 0u) { stream->eof = 1u; break; }
         total += got;

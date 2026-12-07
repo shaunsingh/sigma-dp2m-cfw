@@ -227,7 +227,7 @@ pub(super) fn afn_profile(model: CameraModel) -> [u32; 4] {
 pub(super) fn afn_size_record(index: usize) -> [u32; 12] {
     let (w, h) = AFN_SIZES[index];
     let (cx, cy) = (w / 2, h / 2);
-    let rn2 = (((1u64 << 30) + u64::from(cx * cx + cy * cy) / 2) / u64::from(cx * cx + cy * cy)) as u32;
+    let rn2 = (((1u64 << 38) + u64::from(cx * cx + cy * cy) / 2) / u64::from(cx * cx + cy * cy)) as u32;
     let (cols, rows) = (w.div_ceil(64), h.div_ceil(128));
     let tpp = cols * rows;
     [w, h, cx, cy, rn2, w * h, (w / 2) * h, (w / 2) * h, tpp, cols, rows, tpp * 64]

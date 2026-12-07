@@ -1710,15 +1710,28 @@ struct AfnShot<'a> {
     dst: [u32; 3],
 }
 
+const AFN_STOCK_BANK0: u32 = 0x8104_B580;
+const AFN_STOCK_BANK1: u32 = 0x8555_2D90;
+
 fn afn_layout(mode: u32, base: u32) -> ([u32; 3], [u32; 3]) {
     let index = match mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() };
     let rec = afn_size_record(index);
     let (ysize, csize) = (rec[5], rec[6]);
-    if matches!(mode, 3 | 5) {
-        let src_y = base + 0x00EA_6000;
-        ([src_y, base + 0x01E0_0000, base + 0x01E0_0000 + csize], [base, base + ysize, base + ysize + csize])
-    } else {
-        ([base, base + 0x01E0_0000, base + 0x01E0_0000 + csize], [base + 0x00EA_6000, base, base + csize])
+    match mode {
+        // Exact stock Firm_stock.bin stage[4] bank layouts (0x4d70a2..0x4d71ca, 0x4d9c2c):
+        1 => (
+            [base, base + 0x02E0_5000, base + 0x02E0_5000 + 0x0075_3000],
+            [base + 0x00EA_6000, base, base + csize],
+        ),
+        4 => (
+            [base, base + 0x00B8_1400, base + 0x00B8_1400 + 0x0075_3000],
+            [base + 0x00EA_6000, base, base + csize],
+        ),
+        3 | 5 => (
+            [base + 0x00EA_6000, base + 0x015F_9000, base + 0x019A_2800],
+            [base, base + ysize, base + ysize + csize],
+        ),
+        _ => unreachable!(),
     }
 }
 
@@ -1758,16 +1771,19 @@ fn afn_invoke(shot: &mut AfnShot, src: [u32; 3], p1d: u32) -> u64 {
     shot.e.run(VA_AFN_HOOK, 1_000_000_000).unwrap()
 }
 
-fn afn_new_shot(s2: &[u8], mode: u32) -> AfnShot<'_> {
-    let base = 0x8200_0000;
+fn afn_new_shot_at(s2: &[u8], mode: u32, base: u32) -> AfnShot<'_> {
     let (src, dst) = afn_layout(mode, base);
     let mut e = Emulator::new(s2, DELTA);
-    let mem = e.map_sdram(base, 0x02E0_0000);
+    let mem = e.map_sdram(base, 0x03E0_0000);
     e.map_sdram(0x8008_0000, 0x1000);
     e.map_sdram(0x8012_0000, 0x60000);
     let mut shot = AfnShot { e, mem, base, mode, src, dst };
     afn_fill_source(&mut shot, src);
     shot
+}
+
+fn afn_new_shot(s2: &[u8], mode: u32) -> AfnShot<'_> {
+    afn_new_shot_at(s2, mode, AFN_STOCK_BANK0)
 }
 
 fn afn_map_float(model: CameraModel, w: u32, h: u32, x: f64, y: f64, chroma: bool) -> (f64, f64) {
@@ -1819,6 +1835,14 @@ fn afn_golden(shot: &AfnShot, model: CameraModel) -> (f64, i32, f64) {
             let (x0, y0) = (src_off % stride, src_off / stride);
             let dst_off = shot.e.r32(desc + 0x20);
             let (dx, dy) = (dst_off % stride, dst_off / stride);
+            let win_w = u32::from(shot.e.r16(desc + 0x2E));
+            let win_h = u32::from(shot.e.r16(desc + 0x30));
+            let tile_w_exp = if p == 0 { 64u32 } else { 32u32 };
+            assert!(
+                (2..=tile_w_exp + 16).contains(&win_w) && (2..=128 + 16).contains(&win_h),
+                "{} mode={} p={} i={}: bogus tile window {win_w}x{win_h} (origin=({x0},{y0}))",
+                model.name(), shot.mode, p, i
+            );
             for corner in 0..4 {
                 let rx = shot.e.r32(desc + corner * 8);
                 let ry = shot.e.r32(desc + corner * 8 + 4);
@@ -1836,7 +1860,7 @@ fn afn_golden(shot: &AfnShot, model: CameraModel) -> (f64, i32, f64) {
             }
         }
     }
-    assert!(mesh_max < 0.25, "{} mode={}: mesh error {mesh_max} px", model.name(), shot.mode);
+    assert!(mesh_max < 0.02, "{} mode={}: mesh error {mesh_max} px", model.name(), shot.mode);
 
     let mut pixel_max = 0i32;
     let mut worst_pixel = (0, 0, 0, 0, 0, 0.0, 0.0);
@@ -1964,8 +1988,51 @@ fn afn_timeout_restores_clock_offsets_and_stock_triple() {
 }
 
 #[test]
+fn afn_real_banks_unsigned_guards_and_pass2_overlap_regression() {
+    // 1. Real stock bank[0]=0x8104B580 and bank[1]=0x85552D90 both execute cleanly on HI and LOW
+    for &bank in &[AFN_STOCK_BANK0, AFN_STOCK_BANK1] {
+        for &mode in &[1u32, 5] {
+            let mut shot = afn_new_shot_at(&FIRM, mode, bank);
+            let src = shot.src;
+            afn_invoke(&mut shot, src, 1 << 24);
+            assert_eq!(shot.e.afn_stats().1, if mode == 1 { 2 } else { 1 }, "bank={bank:#X} mode={mode}");
+            assert_eq!(shot.e.r32(0x8008_0800 - 168), shot.dst[0]);
+            assert_eq!(shot.e.r32(0x8008_0800 - 164), shot.dst[1]);
+            assert_eq!(shot.e.r32(0x8008_0800 - 160), shot.dst[2]);
+        }
+    }
+
+    // 2. Low (< 0x80200000, bit31=0) and JPEG-output-buffer (< 0x8104B580) pointers must be rejected (unsigned compare!)
+    for bad_y in [0x0000_1000u32, 0x4000_0000, 0x8060_0000, AFN_STOCK_BANK0 - 0x10] {
+        let mut shot = afn_new_shot(&FIRM, 1);
+        let mut src = shot.src;
+        src[0] = bad_y;
+        afn_invoke(&mut shot, src, 1 << 24);
+        assert_eq!(shot.e.afn_stats(), (0, 0), "bad_y={bad_y:#X} must be rejected before MMIO");
+        assert_eq!(shot.e.r32(0x8008_0800 - 168), bad_y);
+    }
+
+    // 3. Pass-2 chroma source overlap with dst_Cb/dst_Cr (B..B+2*Csize) must be caught using true Csize (r7)
+    {
+        let mut shot = afn_new_shot(&FIRM, 4);
+        let rec = afn_size_record(2);
+        let csize = rec[6];
+        let mut bad_src = shot.src;
+        // Put src_Cb right before B so its tail overlaps dst_Cb=[B, B+csize), disjoint from Pass-1 F=B+0xEA6000
+        bad_src[1] = AFN_STOCK_BANK0 + csize - 0x1000;
+        afn_invoke(&mut shot, bad_src, 1 << 24);
+        assert_eq!(shot.e.afn_stats(), (0, 0), "Pass-2 src_Cb overlap with dst_Cb must abort before MMIO");
+        assert_eq!(shot.e.r32(0x8008_0800 - 168), bad_src[0]);
+    }
+}
+
+#[test]
 fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
-    for (cmd30, expected_afn) in [(0x40u32, 1u32), (0x00, 0)] {
+    for (cmd30, expected_afn, expected_vig) in [
+        (0x40u32 | (3 << 3), 1u32, 3u32),
+        (3 << 3, 0, 3),
+        (0x40 | (7 << 3), 0, 0), // invalid vig=7 must reject BOTH vig and AFN
+    ] {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         let cmd = SCRATCH_BASE + 0x1000;
@@ -1979,11 +2046,11 @@ fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
         e.w32(fp - 16, 0);
         e.w8(cmd + 5, 23);
         e.w8(cmd + 6, 1);
-        e.w8(cmd + 0x30, (cmd30 | (3 << 3)) as u8);
+        e.w8(cmd + 0x30, cmd30 as u8);
         e.set_handler(0x004D_CC48, |em| em.rp);
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
         let packed = e.r32(slot + 0x14C);
-        assert_eq!((packed >> 24) & 1, expected_afn);
-        assert_eq!((packed >> 21) & 7, 3);
+        assert_eq!((packed >> 24) & 1, expected_afn, "cmd30={cmd30:#X}");
+        assert_eq!((packed >> 21) & 7, expected_vig, "cmd30={cmd30:#X}");
     }
 }

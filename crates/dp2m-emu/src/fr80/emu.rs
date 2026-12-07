@@ -10,7 +10,7 @@ pub const RETURN: u32 = 0xDEAD_BEEF;
 /// no stack red zone on FR80; REALOS delayed-IRQ preemption pushes 84 B below `r15`
 pub const STACK_RED_ZONE: u32 = 84;
 
-const TLB_PAGES: usize = 1024; // 64 MB SDRAM window: 0x8000_0000..0x8400_0000 in 64 KB pages
+const TLB_PAGES: usize = 4096; // 256 MB SDRAM window: 0x8000_0000..0x9000_0000 in 64 KB pages
 const TLB_NONE: u8 = 0xFF;
 const TLB_MULTI: u8 = 0xFE;
 
@@ -73,7 +73,7 @@ impl AfnDevice {
         if off == 4 && N == 2 {
             let value = u16::from_be_bytes([bytes[0], bytes[1]]);
             let old = self.reg16(4);
-            self.set16(4, (old & !0x0080) | (value & 0x8000));
+            self.set16(4, (old & !(value & 0x0080)) | (value & 0x8000));
             return Ok(true);
         }
         self.regs[off..off + N].copy_from_slice(&bytes);
@@ -92,6 +92,14 @@ impl AfnDevice {
     }
 
     fn warp(&mut self, sdram: &mut [SdramRegion]) -> Result<(), String> {
+        let ctrl = self.reg16(0x02);
+        let cfg40 = self.reg16(0x40);
+        let cfg50 = self.reg16(0x50);
+        if ctrl & 0x0860 != 0x0860 || cfg40 != 0x04FF || cfg50 & 0x0040 == 0 {
+            return Err(format!(
+                "AFN invalid FREE-mode MMIO config ctrl={ctrl:#06X} +0x40={cfg40:#06X} +0x50={cfg50:#06X}"
+            ));
+        }
         let count = self.reg16(0x42) as u32;
         let base = self.reg32(0x44);
         if count == 0 || base & 0x3F != 0 {
@@ -117,8 +125,16 @@ impl AfnDevice {
             let win_w = u32::from(half(0x2E));
             let win_h = u32::from(half(0x30));
             let dst_stride = u32::from(half(0x32));
-            if src_stride < win_w || dst_stride < tile_w || win_w < 2 || win_h < 2 {
-                return Err(format!("AFN invalid strides/window in descriptor {index}"));
+            if src_stride < win_w
+                || dst_stride < tile_w
+                || win_w < 2
+                || win_h < 2
+                || win_w > tile_w * 2
+                || win_h > tile_h * 2
+            {
+                return Err(format!(
+                    "AFN invalid strides/window in descriptor {index}: win={win_w}x{win_h} tile={tile_w}x{tile_h} src_stride={src_stride}"
+                ));
             }
             let src_end = src as u64 + u64::from(win_h - 1) * u64::from(src_stride) + u64::from(win_w);
             let dst_end = dst as u64 + u64::from(tile_h - 1) * u64::from(dst_stride) + u64::from(tile_w);
@@ -443,12 +459,14 @@ impl<'a> Emulator<'a> {
         if size > 0 && base >= 0x8000_0000 {
             let first = ((base - 0x8000_0000) >> 16) as usize;
             let last = ((base.saturating_add(size as u32 - 1) - 0x8000_0000) >> 16) as usize;
-            for slot in &mut self.sdram_tlb[first..=last.min(TLB_PAGES - 1)] {
+            if first < TLB_PAGES {
+                for slot in &mut self.sdram_tlb[first..=last.min(TLB_PAGES - 1)] {
                 *slot = if *slot == TLB_NONE && idx < TLB_MULTI as usize {
                     idx as u8
                 } else {
                     TLB_MULTI
                 };
+                }
             }
         }
         idx
@@ -1817,12 +1835,16 @@ mod tests {
         e.w16(desc + 0x2E, 4);
         e.w16(desc + 0x30, 4);
         e.w16(desc + 0x32, 2);
+        e.w16(AFN_BASE + 0x40, 0x04FF);
         e.w16(AFN_BASE + 0x42, 1);
         e.w32(AFN_BASE + 0x44, desc);
+        e.w16(AFN_BASE + 0x50, 0x0040);
         e.r[0] = AFN_BASE + 2;
         e.r[1] = 0x4860;
         e.run(0, 4).unwrap();
         assert_eq!(&e.sdram[mem].data[0x2000..0x2004], &[0, 1, 4, 5]);
+        assert_ne!(e.r16(AFN_BASE + 4) & 0x80, 0);
+        e.w16(AFN_BASE + 4, 0);
         assert_ne!(e.r16(AFN_BASE + 4) & 0x80, 0);
         e.w16(AFN_BASE + 4, 0x80);
         assert_eq!(e.r16(AFN_BASE + 4) & 0x80, 0);

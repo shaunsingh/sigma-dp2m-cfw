@@ -137,11 +137,17 @@ afn_size_sel:
     call.far afn_guard_range
     cmp     #0, r4
     bne.far afn_out
+    ld      @(r14, #-4), r0
+    ldi:8   #24, r13
+    ld      @(r13, r0), r7
     ld      @(r14, #-12), r6
     ld      @(r14, #-24), r4
     call.far afn_overlap
     cmp     #0, r4
     bne.far afn_out
+    ld      @(r14, #-4), r0
+    ldi:8   #28, r13
+    ld      @(r13, r0), r7
     ld      @(r14, #-8), r6
     ld      @(r14, #-24), r4
     call.far afn_overlap
@@ -154,11 +160,17 @@ afn_size_sel:
     call.far afn_guard_range
     cmp     #0, r4
     bne.far afn_out
+    ld      @(r14, #-4), r0
+    ldi:8   #24, r13
+    ld      @(r13, r0), r7
     ld      @(r14, #-12), r6
     ld      @(r14, #-20), r4
     call.far afn_overlap
     cmp     #0, r4
     bne.far afn_out
+    ld      @(r14, #-4), r0
+    ldi:8   #28, r13
+    ld      @(r13, r0), r7
     ld      @(r14, #-8), r6
     ld      @(r14, #-20), r4
     call.far afn_overlap
@@ -358,14 +370,15 @@ afn_out:
     ld      @r15+, RP
     ret
 
-// r4=base, r5=len -> r4=0 for a mapped, non-reserved SDRAM range.
+// r4=base, r5=len -> r4=0 for a mapped, non-reserved SDRAM range (unsigned pointer compares!).
+// Stock JPEG output buffer occupies 0x8050E000..0x8104B580; stock bank[0] starts at 0x8104B580.
 afn_guard_range:
     ldi:32  #0x80200000, r0
     cmp     r0, r4
-    blt     afn_guard_bad
+    blo     afn_guard_bad
     ldi:32  #0xA0000000, r0
     cmp     r0, r4
-    bge     afn_guard_bad
+    bhs     afn_guard_bad
     cmp     #0, r5
     beq     afn_guard_bad
     mov     r4, r1
@@ -377,9 +390,9 @@ afn_guard_range:
     ldi:32  #0x8050E000, r0
     cmp     r0, r1
     bls     afn_guard_ok
-    ldi:32  #0x8105A580, r0
+    ldi:32  #0x8104B580, r0
     cmp     r0, r4
-    bge     afn_guard_ok
+    bhs     afn_guard_ok
 afn_guard_bad:
     ldi:8   #1, r4
     ret
@@ -387,7 +400,7 @@ afn_guard_ok:
     ldi:8   #0, r4
     ret
 
-// r4/r5 and r6/r7 are base/len pairs -> r4=1 when the ranges intersect.
+// r4/r5 and r6/r7 are base/len pairs -> r4=1 when the ranges intersect (unsigned pointer compares!).
 afn_overlap:
     mov     r4, r0
     add     r5, r0
@@ -398,9 +411,9 @@ afn_overlap:
     cmp     r6, r1
     bls     afn_overlap_yes
     cmp     r1, r4
-    bge     afn_overlap_no
+    bhs     afn_overlap_no
     cmp     r0, r6
-    bge     afn_overlap_no
+    bhs     afn_overlap_no
 afn_overlap_yes:
     ldi:8   #1, r4
     ret
@@ -691,15 +704,13 @@ afn_bm_ymin_ok:
     ldi:8   #24, r13
     ld      @(r13, r8), r1
     cmp     r1, r0
-    bge     afn_bm_xmax_ok
+    bhs     afn_bm_xmax_ok
     mov     r1, r0
 afn_bm_xmax_ok:
-    ld      @(r14, #-24), r1
-    extub   r1
-    add     r1, r0
-    ldi:20  #255, r1
-    add     r1, r0
     lsr     #8, r0
+    ld      @(r14, #-16), r1
+    sub     r1, r0
+    add     #2, r0                      // floor(max(TR.x, BR.x)) - x0 + 2 guarantees bilinear sx+1 < wwin
     st      r0, @(r14, #-32)            // window width
 
     ldi:8   #20, r13
@@ -707,15 +718,13 @@ afn_bm_xmax_ok:
     ldi:8   #28, r13
     ld      @(r13, r8), r1
     cmp     r1, r0
-    bge     afn_bm_ymax_ok
+    bhs     afn_bm_ymax_ok
     mov     r1, r0
 afn_bm_ymax_ok:
-    ld      @(r14, #-28), r1
-    extub   r1
-    add     r1, r0
-    ldi:20  #255, r1
-    add     r1, r0
     lsr     #8, r0
+    ld      @(r14, #-20), r1
+    sub     r1, r0
+    add     #2, r0                      // floor(max(BL.y, BR.y)) - y0 + 2 guarantees bilinear sy+1 < hwin
     st      r0, @(r14, #-36)            // window height
 
     // Clamp windows to the source plane, leaving both bilinear taps in bounds.
@@ -837,8 +846,12 @@ afn_map:
     add     r2, r1
     ldi:8   #16, r13
     ld      @(r13, r6), r2
-    mul     r2, r1
-    mov     MDL, r2                     // integer r^2 times Q30 Rn^2 is already Q30
+    mul     r2, r1                      // (dx^2 + dy^2) * round(2^38 / (cx^2 + cy^2)) -> Q38 in MDH:MDL
+    mov     MDH, r0
+    lsl2    #24, r0
+    mov     MDL, r2
+    lsr     #8, r2
+    or      r0, r2                      // Q30 normalized r^2 (sub-0.005 px precision at HI)
 
     ldi:32  #VA_AFN_PROFILE+12, r0
     ld      @r0, r3

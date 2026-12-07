@@ -120,6 +120,7 @@ EXIF_TEXT int32_t jpg_save1_hook(uint8_t *job) {
     uint32_t mode = exif_prepare(job, 1u);
     int32_t rc = stock_jpg_save1(job);
     exif_restore(mode);
+    if (rc == 0) eos_notify_captured();
     return rc;
 }
 
@@ -128,6 +129,7 @@ EXIF_TEXT int32_t jpg_save2_hook(uint8_t *job) {
     uint32_t mode = exif_prepare(job, 0u);
     int32_t rc = stock_jpg_save2(job);
     exif_restore(mode);
+    if (rc == 0) eos_notify_captured();
     return rc;
 }
 HOOK_CALL(M_JPG_SAVE1_SITE, jpg_save1_hook, M_JPG_SAVE1_OLD);
@@ -354,7 +356,7 @@ NV_SETTING(fill, NV_FILL, 3u, (void)0)
 NV_SETTING(minshutter, NV_MINSHUTTER, 6u, (void)0)
 static inline uint32_t peakcol_byte(void) { uint32_t v = REG8(NV_PEAKCOL); return v <= 0xBFu ? v : 0u; }
 static inline uint32_t peaksens_byte(void) { uint32_t v = REG8(NV_PEAKSENS); return v <= 0x7Fu ? v : 0u; }
-static inline uint32_t zebralvl_byte(void) { uint32_t v = REG8(NV_ZEBRALVL); return v <= 0x7Fu ? v : 0u; }
+static inline uint32_t zebralvl_byte(void) { uint32_t v = REG8(NV_ZEBRALVL); return v <= 0xBFu ? v : 0u; }
 uint32_t nv_get_peakcol(void) { return peakcol_byte() & 3u; }
 void nv_set_peakcol(uint32_t v) { REG8(NV_PEAKCOL) = (uint8_t)((peakcol_byte() & ~3u) | (v & 3u)); }
 uint32_t nv_get_peaksens(void) { return peaksens_byte() & 3u; }
@@ -481,10 +483,10 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
         nv_base[0x0Du] = (uint8_t)(ps & 0x63u);
     }
     uint32_t zl = nv_base[0x0Eu];
-    if (zl > 0x7Fu) {
+    if (zl > 0xBFu) {
         nv_base[0x0Eu] = 0u;
     } else if ((zl & 7u) > 4u) {
-        nv_base[0x0Eu] = (uint8_t)(zl & 0x78u);
+        nv_base[0x0Eu] = (uint8_t)(zl & 0xF8u);
     }
     uint32_t efx = nv_base[0x13u];
     if (efx > 0x1Fu) {

@@ -135,7 +135,7 @@ fn check_invariants(b: &Build, r: &mut Report) {
     r.check(
         b.img.rd(s.live_screens.0, (s.live_screens.1 - s.live_screens.0) as usize)
             == b.stock.rd(s.live_screens.0, (s.live_screens.1 - s.live_screens.0) as usize),
-        "live screens 50..55 intact",
+        "live screens 52..55 intact",
     );
     let bss_end = b.sym("__bss_end");
     r.check(
@@ -758,6 +758,15 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             pm.cpu.stub(b.sym("stock_get_exp_comp"), Some(18));
             pm.cpu.stub(b.sym("stock_get_focus_mode"), Some(1));
             pm.cpu.stub(b.sym("stock_focus_get_pos"), Some(4321));
+            pm.stub_on(b.sym("stock_bat_mv"), |c| {
+                c.w16(c.r[0], 3920);
+                Some(0)
+            });
+            pm.stub_on(b.sym("stock_imager_temp"), |c| {
+                c.w8(c.r[0], 31);
+                Some(0)
+            });
+            pm.cpu.stub(b.sym("stock_shutter_cnt"), Some(4201));
             let lv_va = b.sym("lv_planes");
             pm.cpu.w32(lv_va, 0xA240_0000);
             pm.cpu.w32(lv_va + 4, 0xA245_0000);
@@ -795,9 +804,9 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             pm.call(ptp_def_fn, &[])?;
             Ok((sent_lens.borrow().clone(), sent_resps.borrow().clone()))
         };
-        // 0x9501 Dp2mInfo
+        // 0x9501 Dp2mInfo (84B: 18 base fields + bat_mv, imager_temp, shutter_cnt)
         let (info_lens, info_resps) = call_dbg(&mut pm, 0x9501, &[])?;
-        let mut info_w = [0u32; 18];
+        let mut info_w = [0u32; 21];
         for (i, slot) in info_w.iter_mut().enumerate() {
             let off = tx_va + 0x0C + 4 * i as u32;
             *slot = u32::from_le_bytes([pm.u8(off), pm.u8(off + 1), pm.u8(off + 2), pm.u8(off + 3)]);
@@ -810,14 +819,15 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         r.eq(
             (info_lens, info_resps, info_w),
             (
-                vec![72],
+                vec![84],
                 vec![0x2001],
                 [
                     0x314D_3244, exp_ver, 123_456, 0x15, 14, 7, 2, 18, 1, 4321,
                     s.nv_block, s.clut, 0xA213_0000, 0xA21D_8C00, 0xA240_0000, 0xA245_0000, 0xA247_0000, 99,
+                    3920, 31, 4201,
                 ],
             ),
-            "ptp_default_hook (0x9501 Dp2mInfo): 72B live telemetry & buffer address snapshot",
+            "ptp_default_hook (0x9501 Dp2mInfo): 84B live telemetry (incl. battery mV, temp, shutter count) & buffer snapshot",
         );
         // 0x9502 Dp2mReadMem: SDRAM read + bounds/alignment rejections
         let sample_va = 0xA1E0_0100u32;
@@ -865,6 +875,264 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             ),
             "ptp_default_hook (0x9504 Dp2mAction & fallback): dispatches actions 1..5 and returns 0x2005 for unknown ops",
         );
+
+        // 6b. Canon EOS 0x91xx tethering: dynamic 5D MkII VID/PID + strings + DeviceInfo, attach keepalive, GetEvent, SetProp, capture push
+        {
+            *stock_mode.borrow_mut() = 0;
+            pm.call(nv_set_usb, &[2])?; // EOS mode
+            let eos_m = pm.call(usb_mode_fn, &[])?;
+            let dev_va = s.usb_desc_base + 0x028;
+            let vid_eos = u16::from_le_bytes([pm.u8(dev_va + 8), pm.u8(dev_va + 9)]);
+            let pid_eos = u16::from_le_bytes([pm.u8(dev_va + 10), pm.u8(dev_va + 11)]);
+            let str2_va = s.usb_desc_base + 0x250;
+            let str2_len = pm.u8(str2_va) as usize;
+            let str2_eos: String = (2..str2_len).step_by(2).map(|i| pm.u8(str2_va + i as u32) as char).collect();
+            // switching back to PTP restores Sigma VID/PID + product string
+            pm.call(nv_set_usb, &[1])?;
+            let _ = pm.call(usb_mode_fn, &[])?;
+            let vid_ptp = u16::from_le_bytes([pm.u8(dev_va + 8), pm.u8(dev_va + 9)]);
+            let pid_ptp = u16::from_le_bytes([pm.u8(dev_va + 10), pm.u8(dev_va + 11)]);
+            let exp_pid = match b.img.model {
+                CameraModel::Dp1m => 0xC772,
+                CameraModel::Dp2m => 0xC782,
+                CameraModel::Dp3m => 0xC792,
+            };
+            r.eq(
+                (eos_m, vid_eos, pid_eos, str2_eos.as_str(), vid_ptp, pid_ptp),
+                (2, 0x04A9, 0x3199, "Canon EOS 5D Mark II", 0x1003, exp_pid),
+                "EOS usb_mode_hook: routes EOS to native Mode 2 live tether & switches SDRAM VID/PID/strings",
+            );
+
+            // Live-tether hooks: usb_mode_get_hook returns 0/1/2; banner skipped & LV conn=0 in EOS mode
+            let alert_cnt = Rc::new(RefCell::new(0u32));
+            {
+                let a = alert_cnt.clone();
+                pm.stub_on(b.sym("stock_set_alert_flag"), move |_| { *a.borrow_mut() += 1; Some(0) });
+                pm.cpu.stub(b.sym("stock_is_usb_connected"), Some(1));
+            }
+            pm.call(nv_set_usb, &[1])?;
+            let ptp_m = pm.call(b.sym("usb_mode_get_hook"), &[])?;
+            pm.call(b.sym("usb_attach_banner_hook"), &[4])?;
+            let ptp_conn = pm.call(b.sym("usb_lv_conn_hook"), &[])?;
+            let ptp_alerts = *alert_cnt.borrow();
+            pm.call(nv_set_usb, &[2])?;
+            let eos_m2 = pm.call(b.sym("usb_mode_get_hook"), &[])?;
+            pm.call(b.sym("usb_attach_banner_hook"), &[4])?;
+            let eos_conn = pm.call(b.sym("usb_lv_conn_hook"), &[])?;
+            let eos_alerts = *alert_cnt.borrow();
+            r.eq(
+                (ptp_m, ptp_alerts, ptp_conn, eos_m2, eos_alerts, eos_conn),
+                (1, 1, 1, 2, 1, 0),
+                "EOS live-tether hooks: Mode 2 UI/RLS/S1 unlock, skips 'Now connecting' banner, keeps LV HUD/resume live",
+            );
+
+            // GetDeviceInfo in EOS mode reports Canon VendorExtID 0x0B, 44 ops (0x91xx + EVF 0x915x), Canon EOS 5D Mark II
+            sent_lens.borrow_mut().clear();
+            sent_resps.borrow_mut().clear();
+            pm.call(ptp_gdi_fn, &[])?;
+            let egdi_len = sent_lens.borrow()[0] as usize;
+            let egdi: Vec<u8> = (0..egdi_len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            let vext = u32::from_le_bytes(egdi[2..6].try_into().unwrap());
+            let eops = u32::from_le_bytes(egdi[11..15].try_into().unwrap());
+            let egdi_ascii: String = egdi.iter().copied().filter(|&b| (0x20..0x7F).contains(&b)).map(char::from).collect();
+            r.check(
+                vext == 0x0000_000B
+                    && eops == 44
+                    && sent_resps.borrow().as_slice() == [0x2001]
+                    && egdi_ascii.contains("Canon Inc.")
+                    && egdi_ascii.contains("Canon EOS 5D Mark II")
+                    && egdi_ascii.contains("3-2.1.2"),
+                "ptp_get_devinfo_hook (EOS mode): VendorExtID 0x0B, 44 ops (0x91xx + 0x915x EVF), Canon EOS 5D Mark II",
+            );
+
+            // Live exposure getters/setters + 0x9114/0x9115/0x9116 GetEvent + 0x9110 SetDevicePropValueEx + 0x910F capture
+            let set_log: Rc<RefCell<Vec<(&'static str, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+            pm.cpu.stub(b.sym("stock_av_get"), Some(1));   // f/2.8 -> 0x20
+            pm.cpu.stub(b.sym("stock_tv_get"), Some(25));  // 1/8s  -> 0x50
+            pm.cpu.stub(b.sym("stock_iso_get"), Some(0x28)); // ISO 200 -> 0x50
+            pm.cpu.stub(b.sym("stock_wb_get"), Some(2));   // Daylight -> 1
+            {
+                let sl = set_log.clone();
+                pm.stub_on(b.sym("stock_av_set"), move |c| { sl.borrow_mut().push(("av", c.r[0])); Some(0) });
+                let sl = set_log.clone();
+                pm.stub_on(b.sym("stock_tv_set"), move |c| { sl.borrow_mut().push(("tv", c.r[0])); Some(0) });
+                let sl = set_log.clone();
+                pm.stub_on(b.sym("stock_iso_set"), move |c| { sl.borrow_mut().push(("iso", c.r[0])); Some(0) });
+                let sl = set_log.clone();
+                pm.stub_on(b.sym("stock_wb_set"), move |c| { sl.borrow_mut().push(("wb", c.r[0])); Some(0) });
+                let sl = set_log.clone();
+                pm.stub_on(b.sym("stock_usb_snap_set"), move |c| { sl.borrow_mut().push(("snap", c.r[0])); Some(0) });
+            }
+            let (_, r14) = call_dbg(&mut pm, 0x9114, &[1])?;
+            let (_, r15) = call_dbg(&mut pm, 0x9115, &[1])?;
+            let (ev_lens, ev_resps) = call_dbg(&mut pm, 0x9116, &[])?;
+            let ev_len = ev_lens[0] as usize;
+            let ev_buf: Vec<u8> = (0..ev_len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            // parse Canon EOS TLV stream: [u32 len, u32 type, ...] terminated by [8, 0]
+            let mut props = std::collections::BTreeMap::<u32, u32>::new();
+            let mut avail_cnt = 0u32;
+            let mut off = 0usize;
+            while off + 8 <= ev_buf.len() {
+                let sz = u32::from_le_bytes(ev_buf[off..off + 4].try_into().unwrap()) as usize;
+                let ty = u32::from_le_bytes(ev_buf[off + 4..off + 8].try_into().unwrap());
+                if ty == 0 { break; }
+                if ty == 0xC189 && off + 16 <= ev_buf.len() {
+                    let pid = u32::from_le_bytes(ev_buf[off + 8..off + 12].try_into().unwrap());
+                    let val = u32::from_le_bytes(ev_buf[off + 12..off + 16].try_into().unwrap());
+                    props.insert(pid, val);
+                } else if ty == 0xC18A {
+                    avail_cnt += 1;
+                }
+                if sz < 8 { break; }
+                off += sz;
+            }
+            r.eq(
+                (
+                    r14, r15, ev_resps, avail_cnt,
+                    props.get(&0xD116).copied(),
+                    props.get(&0xD101).copied(),
+                    props.get(&0xD102).copied(),
+                    props.get(&0xD103).copied(),
+                    props.get(&0xD109).copied(),
+                    props.get(&0xD111).copied(),
+                ),
+                (
+                    vec![0x2001], vec![0x2001], vec![0x2001], 8,
+                    Some(0x8000_0218), Some(0x20), Some(0x50), Some(0x50), Some(1), Some(2),
+                ),
+                "EOS 0x9114/0x9115/0x9116: initial dump emits live ModelID, Av/Tv/ISO/WB, BatteryPower & 8 0xC18A lists (incl. EVF)",
+            );
+
+            // 0x9110 SetDevicePropValueEx: Av=0x30 (f/5.6 -> idx 7), ISO=0x58 (ISO 400 -> 0x30), WB=3 (Tungsten -> 5), + 0x910F snap
+            let eos_rx_va = 0xA1E1_0000u32;
+            pm.stub_on(b.sym("stock_ptp_recv_data"), move |c| {
+                c.w32(c.r[0], eos_rx_va);
+                Some(12)
+            });
+            for (prop, val) in [(0xD101u32, 0x30u32), (0xD103, 0x58), (0xD109, 3)] {
+                pm.cpu.write_bytes(eos_rx_va + 0x0C, &12u32.to_le_bytes());
+                pm.cpu.write_bytes(eos_rx_va + 0x10, &prop.to_le_bytes());
+                pm.cpu.write_bytes(eos_rx_va + 0x14, &val.to_le_bytes());
+                let (_, rp) = call_dbg(&mut pm, 0x9110, &[])?;
+                assert_eq!(rp, vec![0x2001]);
+            }
+            let (_, rsnap) = call_dbg(&mut pm, 0x910F, &[])?;
+            r.eq(
+                (rsnap, set_log.borrow().clone()),
+                (vec![0x2001], vec![("av", 7), ("iso", 0x30), ("wb", 5), ("snap", 1)]),
+                "EOS 0x9110 SetDevicePropValueEx & 0x910F RemoteRelease: writes live Av/ISO/WB setters & kicks capture",
+            );
+
+            // SD-backed capture push: eos_jpg_create_hook -> eos_notify_captured -> 0x9116 emits 0xC186 -> 0x9103 GOI -> 0x9117 clears
+            let path_va = 0xA1E1_0100u32;
+            pm.cpu.write_bytes(path_va, b"D:/DCIM/100SIGMA/SDI00001.JPG ");
+            pm.cpu.stub(b.sym("stock_mdf_create"), Some(3));
+            pm.cpu.stub(b.sym("stock_mdf_open"), Some(4));
+            pm.stub_on(b.sym("stock_mdf_lseek"), |c| {
+                c.w32(c.r[3], 4096);
+                Some(0)
+            });
+            pm.cpu.stub(b.sym("stock_mdf_close"), Some(0));
+            pm.call(b.sym("eos_jpg_create_hook"), &[path_va, 0])?;
+            pm.call(b.sym("eos_notify_captured"), &[])?;
+            let (c186_lens, _) = call_dbg(&mut pm, 0x9116, &[])?;
+            let c186_buf: Vec<u8> = (0..c186_lens[0] as usize).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            let mut got_c186 = None;
+            let mut off = 0usize;
+            while off + 8 <= c186_buf.len() {
+                let sz = u32::from_le_bytes(c186_buf[off..off + 4].try_into().unwrap()) as usize;
+                let ty = u32::from_le_bytes(c186_buf[off + 4..off + 8].try_into().unwrap());
+                if ty == 0 { break; }
+                if ty == 0xC186 && sz >= 0x20 && off + sz <= c186_buf.len() {
+                    let h = u32::from_le_bytes(c186_buf[off + 8..off + 12].try_into().unwrap());
+                    let fmt = u16::from_le_bytes(c186_buf[off + 12..off + 14].try_into().unwrap()) as u32;
+                    let fsz = u32::from_le_bytes(c186_buf[off + 0x14..off + 0x18].try_into().unwrap());
+                    let name_end = c186_buf[off + 0x1C..off + sz].iter().position(|&b| b == 0).unwrap_or(0);
+                    let fname = String::from_utf8_lossy(&c186_buf[off + 0x1C..off + 0x1C + name_end]).into_owned();
+                    got_c186 = Some((h, fmt, fsz, fname));
+                }
+                if sz < 8 { break; }
+                off += sz;
+            }
+            let (goi_l, goi_r) = call_dbg(&mut pm, 0x9103, &[0x2000_0001])?;
+            let goi_buf: Vec<u8> = (0..goi_l[0] as usize).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            let goi_ascii: String = goi_buf[0x34..].iter().copied().filter(|&b| (0x20..0x7F).contains(&b)).map(char::from).collect();
+            let (_, r17) = call_dbg(&mut pm, 0x9117, &[0x2000_0001])?;
+            r.eq(
+                (got_c186, goi_r, goi_ascii.as_str(), r17),
+                (Some((0x2000_0001, 0x3801, 4096, "SDI00001.JPG".into())), vec![0x2001], "SDI00001.JPG", vec![0x2001]),
+                "EOS capture pipeline: eos_jpg_create/notify -> 0xC186 (+0x14 size, +0x1C name) -> 0x9103 -> 0x9117 ack",
+            );
+
+            // USB Live View (0x9151/0x9152/0x9153 GetViewFinderData via M6M hardware Im_JPEG encoder)
+            let lv_va = b.sym("lv_planes");
+            for i in 0..4u32 { pm.cpu.w32(lv_va + i * 4, 0); }
+            let (_, r_uninit) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
+            pm.cpu.w32(lv_va + 0, 0xA200_0000);
+            pm.cpu.w32(lv_va + 4, 0xA208_0000);
+            pm.cpu.w32(lv_va + 8, 0xA20C_0000);
+            pm.cpu.w32(lv_va + 12, 7);
+            let jpg_open_rc = Rc::new(RefCell::new(-1i32));
+            let jpg_qual = Rc::new(RefCell::new(0u32));
+            let jpg_closed = Rc::new(RefCell::new(0u32));
+            let jpg_geom = Rc::new(RefCell::new((0u16, 0u16, 0u16, 0u16, 0u8, false)));
+            {
+                let orc = jpg_open_rc.clone();
+                pm.stub_on(b.sym("stock_im_jpeg_open"), move |_| Some(*orc.borrow() as u32));
+                pm.cpu.stub(b.sym("stock_im_jpeg_init"), Some(0));
+                let q = jpg_qual.clone();
+                pm.stub_on(b.sym("stock_im_jpeg_set_qual"), move |c| { *q.borrow_mut() = c.r[0]; Some(0) });
+                pm.cpu.stub(b.sym("stock_im_jpeg_set_enc"), Some(0));
+                let g = jpg_geom.clone();
+                pm.stub_on(b.sym("stock_im_jpeg_start_enc"), move |c| {
+                    let mng = c.r[0];
+                    let ys = c.r16(mng);
+                    let cs = c.r16(mng + 2);
+                    let w  = c.r16(mng + 4);
+                    let h  = c.r16(mng + 6);
+                    let smpl = c.r8(mng + 0x29);
+                    let dst = c.r32(mng + 0x24);
+                    *g.borrow_mut() = (ys, cs, w, h, smpl, (dst & 63) == 0);
+                    let mut jpg = vec![0xAAu8; 512];
+                    jpg[0] = 0xFF; jpg[1] = 0xD8; jpg[510] = 0xFF; jpg[511] = 0xD9;
+                    c.write_bytes(dst, &jpg);
+                    c.w32(mng + 8, 512);
+                    Some(0)
+                });
+                let cl = jpg_closed.clone();
+                pm.stub_on(b.sym("stock_im_jpeg_close"), move |_| { *cl.borrow_mut() += 1; Some(0) });
+            }
+            let (_, r_busy) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
+            *jpg_open_rc.borrow_mut() = 0;
+            let (evf_lens, r_evf) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
+            let evf_len = evf_lens[0] as usize;
+            let evf_buf: Vec<u8> = (0..evf_len).map(|i| pm.u8(tx_va + 0x0C + i as u32)).collect();
+            let b1_len = u32::from_le_bytes(evf_buf[0..4].try_into().unwrap());
+            let b1_ty  = u32::from_le_bytes(evf_buf[4..8].try_into().unwrap());
+            let soi = (evf_buf[8], evf_buf[9], evf_buf[8 + 510], evf_buf[8 + 511]);
+            // parse trailing TLV types after Block 1
+            let mut evf_types = Vec::new();
+            let mut off = 0usize;
+            while off + 8 <= evf_buf.len() {
+                let sz = u32::from_le_bytes(evf_buf[off..off + 4].try_into().unwrap()) as usize;
+                let ty = u32::from_le_bytes(evf_buf[off + 4..off + 8].try_into().unwrap());
+                evf_types.push(ty);
+                if sz < 8 { break; }
+                off += sz;
+            }
+            let (_, r51) = call_dbg(&mut pm, 0x9151, &[])?;
+            let (_, r52) = call_dbg(&mut pm, 0x9152, &[])?;
+            r.eq(
+                (r_uninit, r_busy, r_evf, *jpg_qual.borrow(), *jpg_closed.borrow(), *jpg_geom.borrow(), b1_len, b1_ty, soi, evf_types, r51, r52),
+                (
+                    vec![0xA102], vec![0xA102], vec![0x2001], 0x0700, 1,
+                    (640, 320, 640, 426, 2, true), 520, 1, (0xFF, 0xD8, 0xFF, 0xD9),
+                    vec![1, 4, 5, 6, 7, 8, 0x0E], vec![0x2001], vec![0x2001],
+                ),
+                "EOS 0x9153 GetViewFinderData: hardware 640x426 Im_JPEG -> EOS TLV (JPEG + Zoom/Rect/CoordSys) & 0xA102 guards",
+            );
+            pm.call(nv_set_usb, &[1])?;
+        }
 
         // 7. end-to-end through REAL patched bus-reset & disconnect sites (exact branch/pop + stack balance)
         *ptp_resets.borrow_mut() = 0;
@@ -1079,9 +1347,11 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
+            && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
+            && b.img.u32(s.dead_screen_slots.1 + 4) == ret0
             && b.img.rd(s.live_vtable.0, (s.live_vtable.1 - s.live_vtable.0) as usize)
                 == b.stock.rd(s.live_vtable.0, (s.live_vtable.1 - s.live_vtable.0) as usize),
-        "live screen vtable slots 0..32 & 50..55 intact",
+        "live screen vtable slots 0..32, 50 & 52..55 intact (S51 EOS cave -> dp2m_ret0)",
     );
     let mut m = Machine::new(&b.img, 0);
     r.eq(m.call(b.sym("dp2m_ret0"), &[])?, 0, "dp2m_ret0 returns 0");
@@ -1562,13 +1832,14 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         } else if matches!(
             name.as_str(),
             "peakcol" | "focus_ring" | "peak_mf_only" | "mf_dof" | "center_mark"
+                | "zebralvl" | "zebra_col" | "outer_frame" | "usb_mode"
         ) {
-            0xC0u8 // center_mark==3 (> 0xBF) -> entire NV_PEAKCOL reads as 0
+            0xC0u8 // center_mark==3 / usb_mode==3 (> 0xBF) -> entire NV_PEAKCOL / NV_ZEBRALVL reads as 0
         } else if matches!(
             name.as_str(),
-            "peaksens" | "af_priority" | "lcd_wake" | "zebralvl" | "zebra_col" | "outer_frame" | "usb_mode"
+            "peaksens" | "af_priority" | "lcd_wake"
         ) {
-            0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS / NV_ZEBRALVL reads as 0
+            0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS reads as 0
         } else {
             oob as u8
         };
@@ -1651,7 +1922,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         for zl in 0..=4u32 {
             for zc in 0..=3u32 {
                 for of in 0..=1u32 {
-                    for um in 0..=1u32 {
+                    for um in 0..=2u32 {
                         m.call(b.sym("nv_set_zebralvl"), &[zl])?;
                         m.call(b.sym("nv_set_zebra_col"), &[zc])?;
                         m.call(b.sym("nv_set_outer_frame"), &[of])?;
@@ -1667,7 +1938,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] + usb_mode[6] 5x4x2x2 cross-product");
+        r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] + usb_mode[7:6] 5x4x2x3 cross-product");
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date"))
@@ -1702,7 +1973,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 "zebralvl" => raw & 7,
                 "zebra_col" => (raw >> 3) & 3,
                 "outer_frame" => (raw >> 5) & 1,
-                "usb_mode" => (raw >> 6) & 1,
+                "usb_mode" => (raw >> 6) & 3,
                 _ => raw,
             };
             rec.insert(name.clone(), unpacked);

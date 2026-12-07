@@ -247,6 +247,12 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         };
         write(s3, slot, &(target | 1).to_be_bytes());
     }
+    let eos_reg = spec.regions.iter().find(|r| r.0 == "EOS").ok_or("model spec lacks EOS region")?;
+    let eos_old = be32(stock_s3, spec.eos_screen_slot);
+    if !(eos_reg.1..eos_reg.2).contains(&(eos_old & !1)) {
+        return Err(format!("EOS screen vtable {:#x} = {eos_old:#x} is not inside EOS region", spec.eos_screen_slot));
+    }
+    write(s3, spec.eos_screen_slot, &(ret0 | 1).to_be_bytes());
 
     let section = elf.section(".dp2m.hooks").ok_or("payload has no .dp2m.hooks")?;
     let (hooks, partial) = section.data.as_chunks::<16>();
@@ -326,7 +332,7 @@ fn verify_m6m_invariants(c78: &[u8], stock: &[u8], spec: &ModelSpec) -> Result<(
     let same = |lo: u32, hi: u32| read(s3, lo, (hi - lo) as usize) == read(st, lo, (hi - lo) as usize);
     for (what, (lo, hi)) in [
         ("Spartan-6 FPGA bitstream", spec.fpga),
-        ("live screens 50..55", spec.live_screens),
+        ("live screens 52..55", spec.live_screens),
         ("live screen vtable", spec.live_vtable),
         ("exception vector source", spec.vector_source),
     ] {

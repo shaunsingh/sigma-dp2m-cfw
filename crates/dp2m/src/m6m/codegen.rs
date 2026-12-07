@@ -588,7 +588,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("lcd_wake")), Fp::Sym(nv_set("lcd_wake"))))
         .collect();
     menus.push((MENU_LCD_WAKE, ".menu", lcd_wake_rows));
-    let usb_mode_rows: Vec<Row> = ["MSC", "PTP"]
+    let usb_mode_rows: Vec<Row> = ["MSC", "PTP", "EOS"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("usb_mode")), Fp::Sym(nv_set("usb_mode"))))

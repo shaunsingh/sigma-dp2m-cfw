@@ -543,7 +543,22 @@ fn usb_scsi_prevent_hook
     hook HOOK_HALF, M_USB_PTP_GPO_CHUNK_SH, 0x043F, 0x02BF
     hook HOOK_CALL, M_USB_PTP_GDI_BL, ptp_get_devinfo_hook, M_USB_PTP_GDI_FN
     hook HOOK_CALL, M_USB_PTP_GSI_BL, ptp_get_storage_info_hook, M_USB_PTP_GSI_FN
+    hook HOOK_CALL, M_USB_PTP_GO_BL, ptp_get_object_hook, M_USB_PTP_GO_FN
+    hook HOOK_CALL, M_USB_PTP_GPO_BL, ptp_get_partial_object_hook, M_USB_PTP_GPO_FN
     hook HOOK_CALL, M_USB_PTP_DEF_BL, ptp_default_hook, M_USB_PTP_DEF_FN
+    // EOS mode: widen vendor opcode gate (0x9500..0x95FF -> 0x9000..0x9FFF), keep LV/sensor alive, track saved JPEGs
+    hook HOOK_HALF, M_USB_PTP_OP_GATE + 0, 0x0B08, 0x2095
+    hook HOOK_HALF, M_USB_PTP_OP_GATE + 2, 0x46C0, 0x0200
+    hook HOOK_HALF, M_USB_PTP_OP_GATE + 4, 0x46C0, 0x1A08
+    hook HOOK_HALF, M_USB_PTP_OP_GATE + 6, 0x2809, 0x28FF
+    hook HOOK_HALF, M_USB_PTP_OP_GATE + 8, 0xD003, 0xD903
+    hook HOOK_CALL, M_USB_MODE_BL_UI, usb_mode_get_hook, M_USB_MODE_FN
+    hook HOOK_CALL, M_USB_MODE_BL_RLS, usb_mode_get_hook, M_USB_MODE_FN
+    hook HOOK_CALL, M_USB_MODE_BL_S1, usb_mode_get_hook, M_USB_MODE_FN
+    hook HOOK_CALL, M_USB_ATTACH_BANNER_BL, usb_attach_banner_hook, M_USB_ALERT_SET_FN
+    hook HOOK_CALL, M_USB_LV_HUD_CONN_BL, usb_lv_conn_hook, M_USB_CONN_FN
+    hook HOOK_CALL, M_USB_LV_RESUME_CONN_BL, usb_lv_conn_hook, M_USB_CONN_FN
+    hook HOOK_CALL, M_JPG_CREATE_BL, eos_jpg_create_hook, M_MDF_CREATE_FN
 
 // unified 2-pin USB/AV cable debouncer & VBUS latch: prevents false TV-out (OSD0 corruption) on USB plug-in/dip
 // and prevents unthrottled MWUSB VBUS polling loop from aborting transfers on transient VBUS glitches

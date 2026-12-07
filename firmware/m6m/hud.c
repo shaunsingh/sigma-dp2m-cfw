@@ -471,7 +471,7 @@ static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
 
 static MCAS_TEXT HUD_CTRL uint32_t draw_zebras(const uint8_t *Y) {
     uint32_t raw = REG8(NV_ZEBRALVL);
-    if (raw > 0x7Fu) raw = 0u;
+    if (raw > 0xBFu) raw = 0u;
     uint32_t lvl = raw & 7u;
     if (lvl > 4u) lvl = 0u;
     uint32_t col = (raw >> 3) & 3u;

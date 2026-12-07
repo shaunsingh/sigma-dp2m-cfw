@@ -39,6 +39,10 @@ SECTIONS {
     *(.text .text.*)
   } > CODE
 
+  .eos : {
+    *(.eos_text .eos_text.*)
+  } > EOS
+
   .menu : {
     *(.menu .menu.*)
     *(.data.menu.121 .data.menu.122 .data.menu.125 .data.menu.126 .data.menu.1f1)

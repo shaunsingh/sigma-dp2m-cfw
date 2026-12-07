@@ -22,11 +22,21 @@ pub const HOT_HOOK_SYMS: &[&str] = &[
     "usb_cable_hook",
     "usb_vbus_hook",
     "usb_ep0_class_req_hook",
+    "usb_ptp_reset_hook",
+    "ptp_get_num_objects_hook",
     "ptp_get_object_handles_hook",
     "ptp_get_object_info_hook",
+    "ptp_send_object_info_hook",
+    "ptp_gpo_first_chunk_hook",
     "ptp_get_devinfo_hook",
     "ptp_get_storage_info_hook",
+    "ptp_get_object_hook",
+    "ptp_get_partial_object_hook",
     "ptp_default_hook",
+    "usb_mode_get_hook",
+    "usb_attach_banner_hook",
+    "usb_lv_conn_hook",
+    "eos_jpg_create_hook",
 ];
 
 /// standalone D2AP applet arena base (payload `.bss` must stay strictly below this)
@@ -667,7 +677,7 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
     );
     println!("  M5 SRAM : {m5_equs} .equ checked (0 DCHCR, all within verified SRAM windows)");
 
-    println!("\n== M6M 10-Cave Budget & Top-{top_n} Symbols");
+    println!("\n== M6M {}-Cave Budget & Top-{top_n} Symbols", rep.caves.len());
     let (mut tot_used, mut tot_lim) = (0u32, 0u32);
     for (c, (_, syms)) in rep.caves.iter().zip(&top) {
         tot_used += c.used;

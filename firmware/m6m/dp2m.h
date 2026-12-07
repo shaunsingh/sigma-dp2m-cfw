@@ -165,6 +165,33 @@ void stock_ptp_disk_init(void *drv);                                 /* ARM */
 void stock_ptp_disk_stat(void *drv, uint32_t *cl_sz, uint32_t *tot, uint32_t *free_cl); /* ARM */
 uint32_t stock_is_usb_cable(void);
 uint32_t stock_is_mwusb_vbus(void);
+void stock_set_alert_flag(uint32_t mask);
+uint32_t stock_is_usb_connected(void);
+int32_t stock_im_jpeg_open(int32_t tmout_ms);       /* ARM */
+void stock_im_jpeg_init(void);                      /* ARM */
+int32_t stock_im_jpeg_set_qual(uint32_t quality);   /* ARM */
+int32_t stock_im_jpeg_set_enc(const void *mng);     /* ARM */
+int32_t stock_im_jpeg_start_enc(void *mng);         /* ARM */
+int32_t stock_im_jpeg_close(void);                  /* ARM */
+int32_t stock_ptp_recv_data(uint8_t **buf_out, uint16_t *err_resp_out);
+uint32_t stock_ptp_get_object(void);
+uint32_t stock_ptp_get_partial_object(void);
+void stock_ptp_send_first(uint32_t total_len, uint32_t first_len);
+void stock_usb_bulk_send(const void *buf, uint32_t len, uint32_t ep);
+uint32_t stock_usb_ep_maxpkt(uint32_t ep);
+void stock_usb_send_zlp(uint32_t ep);
+uint32_t stock_usb_snap_set(uint32_t code);
+void stock_tv_set(uint32_t idx);
+uint32_t stock_tv_get(void);
+void stock_av_set(uint32_t idx);
+uint32_t stock_av_get(void);
+void stock_iso_set(uint32_t val);
+uint32_t stock_iso_get(void);
+void stock_wb_set(uint32_t idx);
+uint32_t stock_wb_get(void);
+int32_t stock_bat_mv(uint16_t *mv_out);
+int32_t stock_imager_temp(int8_t *degc_out);
+uint32_t stock_shutter_cnt(void);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -233,7 +260,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
 #define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
 #define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4), [5]=af-s priority(0=rel,1=foc), [6]=lcd wake(0=3s,1=0s) */
-#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk), [6]=usb mode(0=MSC,1=PTP) */
+#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk), [7:6]=usb mode(0=MSC,1=PTP,2=EOS) */
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
@@ -394,6 +421,7 @@ void hud_qs_preview(void);
 void hud_qs_clear(void);
 void focus_boot_reset(void);
 void usb_boot_reset(void);
+void eos_notify_captured(void);
 uint32_t nv_get_peak_mf_only(void);
 uint32_t nv_get_outer_frame(void);
 uint32_t nv_get_zebra_col(void);

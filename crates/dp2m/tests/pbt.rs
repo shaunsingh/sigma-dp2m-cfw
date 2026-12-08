@@ -666,7 +666,7 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     const CABLE_FLAGS_RAM: u32 = 0xA07F_AA28;
     const NV_ZEBRALVL_VA: u32 = 0xA093_9692;
 
-    // Verify `dp2m cam flash --confirm` contract against real DP2M stock screen 0x3B ROM handler:
+    // verify dp2m cam flash --confirm contract against real DP2M stock screen 0x3B ROM handler
     // posting event (4, 0x12) must enforce stock can_update == 1 before launching start_fw_update(3).
     let img = built_dp2m();
     let mut cam = Camera::from_package(&img.pkg).expect("boot DP2M");

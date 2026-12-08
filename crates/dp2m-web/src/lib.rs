@@ -32,7 +32,7 @@ pub extern "C" fn wasm_alloc(len: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_free(ptr: *mut u8, cap: usize) {
     if !ptr.is_null() && cap > 0 {
-        // SAFETY: caller guarantees `ptr` and `cap` came from a prior `wasm_alloc(cap)`
+        // SAFETY: caller guarantees ptr & cap came from a prior wasm_alloc(cap)
         drop(unsafe { Vec::from_raw_parts(ptr, 0, cap) });
     }
 }
@@ -49,9 +49,9 @@ pub unsafe extern "C" fn cam_boot_split(
     if c78_ptr.is_null() || firm_ptr.is_null() {
         return 0;
     }
-    // SAFETY: caller guarantees `c78_ptr..+c78_len` is valid in linear memory
+    // SAFETY: caller guarantees c78_ptr..+c78_len is valid in linear memory
     let c78 = unsafe { slice::from_raw_parts(c78_ptr, c78_len) };
-    // SAFETY: caller guarantees `firm_ptr..+firm_len` is valid in linear memory
+    // SAFETY: caller guarantees firm_ptr..+firm_len is valid in linear memory
     let firm = unsafe { slice::from_raw_parts(firm_ptr, firm_len) };
     if Camera::validate_split(c78, firm).is_err() {
         return 0;
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn cam_boot_pkg(pkg_ptr: *const u8, pkg_len: usize) -> u32
     if pkg_ptr.is_null() {
         return 0;
     }
-    // SAFETY: caller guarantees `pkg_ptr..+pkg_len` is valid in linear memory
+    // SAFETY: caller guarantees pkg_ptr..+pkg_len is valid in linear memory
     let pkg = unsafe { slice::from_raw_parts(pkg_ptr, pkg_len) };
     if Camera::validate_package(pkg).is_err() {
         return 0;
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn cam_set_scene(rgba_ptr: *const u8, w: usize, h: usize) 
     if rgba_ptr.is_null() || len == 0 {
         return;
     }
-    // SAFETY: caller guarantees `rgba_ptr..+len` is valid in linear memory
+    // SAFETY: caller guarantees rgba_ptr..+len is valid in linear memory
     let rgba = unsafe { slice::from_raw_parts(rgba_ptr, len) };
     CAM.with(|slot| {
         if let Some(c) = slot.borrow_mut().as_mut() {
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn cam_set_sd_lut(lut_slot: usize, ptr: *const u8, len: us
     if ptr.is_null() || len == 0 {
         return 0;
     }
-    // SAFETY: caller guarantees `ptr..+len` is valid in linear memory
+    // SAFETY: caller guarantees ptr..+len is valid in linear memory
     let data = unsafe { slice::from_raw_parts(ptr, len) }.to_vec();
     CAM.with(|slot| {
         slot.borrow_mut()
@@ -202,11 +202,11 @@ pub unsafe extern "C" fn cam_mount_sd_file(
     if name_ptr.is_null() || name_len == 0 || data_ptr.is_null() || data_len == 0 {
         return 0;
     }
-    // SAFETY: caller guarantees `name_ptr..+name_len` is valid in linear memory
+    // SAFETY: caller guarantees name_ptr..+name_len is valid in linear memory
     let Ok(name) = core::str::from_utf8(unsafe { slice::from_raw_parts(name_ptr, name_len) }) else {
         return 0;
     };
-    // SAFETY: caller guarantees `data_ptr..+data_len` is valid in linear memory
+    // SAFETY: caller guarantees data_ptr..+data_len is valid in linear memory
     let data = unsafe { slice::from_raw_parts(data_ptr, data_len) }.to_vec();
     CAM.with(|slot| {
         if let Some(c) = slot.borrow_mut().as_mut() {
@@ -319,7 +319,7 @@ pub unsafe extern "C" fn cam_copy_last_capture_rgba(dst: *mut u8, cap: usize) ->
             .and_then(|c| {
                 c.with_last_capture(|frame| {
                     let n = frame.rgba.len().min(cap);
-                    // SAFETY: caller guarantees `dst..+cap` is valid writable linear memory and `n <= cap`
+                    // SAFETY: caller guarantees dst..+cap is valid writable linear memory & n <= cap
                     let out = unsafe { slice::from_raw_parts_mut(dst, n) };
                     out.copy_from_slice(&frame.rgba[..n]);
                     n as u32
@@ -357,13 +357,13 @@ mod tests {
         assert!(wasm_alloc(0).is_null());
         let ptr = wasm_alloc(128);
         assert!(!ptr.is_null());
-        // SAFETY: `ptr` was allocated with capacity 128 by `wasm_alloc`
+        // SAFETY: ptr was allocated w/ capacity 128 by wasm_alloc
         unsafe { slice::from_raw_parts_mut(ptr, 128) }.fill(0x5A);
-        // SAFETY: matches `wasm_alloc(128)` above
+        // SAFETY: matches wasm_alloc(128) above
         unsafe { wasm_free(ptr, 128); }
-        // SAFETY: null pointer is a documented no-op in `wasm_free`
+        // SAFETY: null pointer is a no-op in wasm_free
         unsafe { wasm_free(core::ptr::null_mut(), 128); }
-        // SAFETY: zero capacity is a documented no-op in `wasm_free`
+        // SAFETY: zero capacity is a no-op in wasm_free
         unsafe { wasm_free(ptr, 0); }
     }
 
@@ -408,23 +408,23 @@ mod tests {
         let mut out = [0u8; 16];
         // SAFETY: null pointer is checked and rejected before dereference
         assert_eq!(unsafe { cam_boot_pkg(core::ptr::null(), 0) }, 0);
-        // SAFETY: `junk` is a valid 64-byte slice
+        // SAFETY: junk is a valid 64-byte slice
         assert_eq!(unsafe { cam_boot_pkg(junk.as_ptr(), junk.len()) }, 0);
-        // SAFETY: null first pointer is checked before dereference; `junk` is valid
+        // SAFETY: null first pointer is checked before dereference; junk is valid
         assert_eq!(unsafe { cam_boot_split(core::ptr::null(), 0, junk.as_ptr(), junk.len()) }, 0);
-        // SAFETY: `junk` is a valid 64-byte slice
+        // SAFETY: junk is a valid 64-byte slice
         assert_eq!(unsafe { cam_boot_split(junk.as_ptr(), junk.len(), junk.as_ptr(), junk.len()) }, 0);
         // SAFETY: null pointer is checked before dereference
         assert_eq!(unsafe { cam_set_sd_lut(1, core::ptr::null(), 0) }, 0);
-        // SAFETY: null name pointer is checked before dereference; `junk` is valid
+        // SAFETY: null name pointer is checked before dereference; junk is valid
         assert_eq!(unsafe { cam_mount_sd_file(core::ptr::null(), 0, junk.as_ptr(), junk.len()) }, 0);
         // SAFETY: null output pointer is checked before dereference
         assert_eq!(unsafe { cam_copy_last_capture_rgba(core::ptr::null_mut(), 16) }, 0);
-        // SAFETY: `out` is a valid writable 16-byte buffer
+        // SAFETY: out is a valid writable 16-byte buffer
         assert_eq!(unsafe { cam_copy_last_capture_rgba(out.as_mut_ptr(), out.len()) }, 0);
         // SAFETY: null pointer is checked before dereference
         unsafe { cam_set_scene(core::ptr::null(), 10, 10); }
-        // SAFETY: `w * h * 4` overflows checked_mul and returns early before dereference
+        // SAFETY: w * h * 4 overflows checked_mul & returns early before dereference
         unsafe { cam_set_scene(junk.as_ptr(), usize::MAX, usize::MAX); }
     }
 }

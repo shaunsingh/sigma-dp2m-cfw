@@ -702,11 +702,11 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
         .positional
         .first().map_or_else(|| root.join("out"), std::path::PathBuf::from);
     let elf_path = if out_dir.is_file() {
-        out_dir.clone()
+        std::borrow::Cow::Borrowed(out_dir.as_path())
     } else if out_dir.join("m6m/m6m.elf").is_file() {
-        out_dir.join("m6m/m6m.elf")
+        std::borrow::Cow::Owned(out_dir.join("m6m/m6m.elf"))
     } else {
-        out_dir.join("m6m.elf")
+        std::borrow::Cow::Owned(out_dir.join("m6m.elf"))
     };
     let elf_bytes = crate::read(&elf_path)?;
 

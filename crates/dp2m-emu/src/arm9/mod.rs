@@ -8,7 +8,7 @@ pub const RET_SENTINEL: u32 = 0xA27F_0000;
 const CODE_BITMAP_SPAN: usize = 0x0020_0000; // 2 MB of code halfwords (0xA0000000..0xA0200000)
 const PAGE_BITMAP_WORDS: usize = (CODE_BITMAP_SPAN / 4096) / 64; // 512 x 4 KB pages = 64 B
 
-// bit `nzcv = (N<<3)|(Z<<2)|(C<<1)|V` in entry `cond` gives ARM condition pass/fail
+// bit nzcv = (N<<3)|(Z<<2)|(C<<1)|V in entry cond gives ARM condition pass/fail
 const COND_LUT: [u16; 16] = [
     0xF0F0, 0x0F0F, 0xCCCC, 0x3333,
     0xFF00, 0x00FF, 0xAAAA, 0x5555,

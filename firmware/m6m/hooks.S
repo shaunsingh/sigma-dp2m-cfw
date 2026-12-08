@@ -67,7 +67,7 @@ fn dp2m_ret0
     movs r0, #0
     bx   lr
 
-// iso 1-EV clamp: `movs r1,r0; push {lr}; movs r0,#5` -> `push {lr}; bl`; ISO 50 (1) passes through
+// iso 1-EV clamp: movs r1,r0; push {lr}; movs r0,#5 -> push {lr}; bl; ISO 50 (1) passes through
 fn iso50_clamp_1
     cmp  r0, #1
     bne  1f
@@ -94,7 +94,7 @@ fn iso50_clamp_2
 // - clamp initial Auto-ISO Sv to [min_sv, max_sv] around 4.0 (identical to stock for min >= ISO 100)
 // - sv_to_iso_idx scans from index 1 (ISO 50) instead of 2 (ISO 100)
 // - ae_commit_solved_iso map table[1] = 1 (stock has 2, clamping ISO 50 -> 100)
-// - up-loops (A/S/P1/P2): `adds r4,r4,r6; adds r5,r5,r6`; jump 4.0 -> 5.0 by 1.0 EV so 1/3-EV mode never lands on 64/80
+// - up-loops (A/S/P1/P2): adds r4,r4,r6; adds r5,r5,r6; jump 4.0 -> 5.0 by 1.0 EV so 1/3-EV never lands on 64/80
 fn autoiso_sv_step
     movs r2, #4
     lsls r2, r2, #16
@@ -114,7 +114,7 @@ fn autoiso_sv_step
     hook HOOK_BL, M_AUTOISO_SV_P2, autoiso_sv_step, 0x19A419AD
 
 
-// UI string lookup after `push {r4-r6,lr}` (SP 8B-aligned): r0 sid, r1 lang
+// UI string lookup after push {r4-r6,lr} (SP 8B-aligned): r0 sid, r1 lang
 fn str_hook
     push {r0, r1, r2, lr}
     bl   dp2m_str
@@ -129,7 +129,7 @@ fn str_hook
     pop  {r4, r5, r6, pc}
     hook HOOK_BL, M_STR_HOOK_SITE, str_hook, 0x0005002C
 
-// Get_Menu_Table after `push {r4,lr}`; the miss path leaves `cmp r0,#M_MENU_SPLIT_ID` flags for the stock `bgt`
+// Get_Menu_Table after push {r4,lr}; miss path leaves cmp r0,#M_MENU_SPLIT_ID flags for stock bgt
 fn menu_hook
     push {r0, r1, r2, lr}
     bl   menu_lookup
@@ -199,7 +199,7 @@ fn ipc_fx23_hook
     hook HOOK_HALF, M_IPC_CMD20_TX + 2,    0xAA0E, 0xAA0D
     hook HOOK_HALF, M_IPC_CMD20_TX + 0x10, 0x7E18, 0x7D18
 
-// maker note color mode switch (`blx __ARM_common_switch8`, r3 = cm, table at lr): films skip the
+// maker note color mode switch (blx __ARM_common_switch8, r3 = cm, table at lr): films skip the
 // stock switch, whose default writes "Standard", and rejoin after its common tail memcpy
 fn mn_cm_hook
     cmp  r3, #9
@@ -233,7 +233,7 @@ fn \name
     pb_cm pb_cm_jpg, M_PB_CM_JPG_SITE, r7, r4, 0x48, 0x75E09812
     pb_cm pb_cm_x3f, M_PB_CM_X3F_SITE, r6, r5, 0xE4, 0x75E89839
 
-// LV YCC capture after `push {r4-r7,lr}`: replaces `ldr r5,=lit; movs r7,r0`
+// LV YCC capture after push {r4-r7,lr}: replaces ldr r5,=lit; movs r7,r0
 fn lv_ycap_hook
     movs r7, r0
     ldr  r3, =lv_planes
@@ -251,7 +251,7 @@ fn lv_ycap_hook
     .ltorg
     hook HOOK_BL, M_LV_YCAP_SITE, lv_ycap_hook, 0x4D730007
 
-// Get_Bkt_EV_Q16 after `push {r4-r6,lr}`; orders 4/6/7 are 5-shot:
+// Get_Bkt_EV_Q16 after push {r4-r6,lr}; orders 4/6/7 are 5-shot:
 //   4: [0,+2,+1,-1,-2]  6: [+2,+1,0,-1,-2]  7: [-2,-1,0,+1,+2]  (x step q16)
 fn bkt5_hook
     movs r5, r0
@@ -338,7 +338,7 @@ fn autoiso_p_hook
     hook HOOK_BL, M_AUTOISO_P1_SITE, autoiso_p_hook, M_AUTOISO_P1_EXPECT
     hook HOOK_BL, M_AUTOISO_P2_SITE, autoiso_p_hook, M_AUTOISO_P2_EXPECT
 
-// icon lookup after `push {r4-r6,lr}`: ids >= 0x400 are dp2m label icons
+// icon lookup after push {r4-r6,lr}: ids >= 0x400 are dp2m label icons
 fn icon_hook
     lsrs r1, r0, #10
     bne  1f
@@ -452,7 +452,7 @@ fn expo_switch_hook
     pop  {r4, r5, r6, pc}
     hook HOOK_BL, M_EXPO_SWITCH_SITE, expo_switch_hook, 0x1F2BF003
 
-// program resolver after `push {lr}`: r3 = mode; map F1/F2 (9/10) onto the C1..C3 case
+// program resolver after push {lr}: r3 = mode; map F1/F2 (9/10) onto the C1..C3 case
 fn program_hook
     movs r0, #3
     movs r2, r3

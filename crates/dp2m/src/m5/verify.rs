@@ -143,6 +143,12 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
     run_driver_with_options(s2, cm, p1d, img, sd, engine, scratch, 0)
 }
 
+struct ShotTrace {
+    ldc_arg: Option<u32>,
+    call: Option<Result<EngineCall, String>>,
+    post: Option<PostCall>,
+}
+
 #[expect(clippy::too_many_arguments, reason = "test driver helper configuring full M5 job context")]
 fn run_driver_with_options(
     s2: &[u8],
@@ -168,13 +174,15 @@ fn run_driver_with_options(
     let saved = [0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
     e.r[8..12].copy_from_slice(&saved);
     let (w, h) = (img.w, img.h);
-    let ldc_arg = Rc::new(std::cell::Cell::new(None));
-    let lc = Rc::clone(&ldc_arg);
-    e.set_handler(SYM_GET_JOB_LDC, move |em| {
-        lc.set(Some(em.r[4]));
-        em.r[4] = is_wide;
-        em.rp
-    });
+    let trace = Rc::new(RefCell::new(ShotTrace { ldc_arg: None, call: None, post: None }));
+    {
+        let tr = Rc::clone(&trace);
+        e.set_handler(SYM_GET_JOB_LDC, move |em| {
+            tr.borrow_mut().ldc_arg = Some(em.r[4]);
+            em.r[4] = is_wide;
+            em.rp
+        });
+    }
     e.set_handler(SYM_GET_JOB_1D, move |em| { em.r[4] = p1d; em.rp });
     e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
     e.set_handler(SYM_GET_IMG_DIM, move |em| { em.r[4] = if em.r[4] == 0 { w } else { h }; em.rp });
@@ -197,45 +205,49 @@ fn run_driver_with_options(
         });
         e.set_handler(SYM_MDF_CLOSE, |em| { em.r[4] = 0; em.rp });
     }
-    let call = Rc::new(RefCell::new(None::<Result<EngineCall, String>>));
-    let cc = Rc::clone(&call);
-    e.set_handler(VA_YCC_SUB, move |em| {
-        let (ret, sp) = (em.rp, em.r[15]);
-        let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
-        let scratch = em.sdram[si].data.clone();
-        let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
-        let cpu_sram_t01 = em.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].to_vec();
-        let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
-        let toner_sram = em.work_sram[toner_off..toner_off + 512].to_vec();
-        let sc_off = (SCRATCH_SAK_CACHE_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
-        let sak_cache_sram = em.work_sram[sc_off..sc_off + SCRATCH_SAK_CACHE_LEN].to_vec();
-        let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
-        let sak_verts_sram = em.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].to_vec();
-        let result = if engine { em.run(VA_YCC_SUB, EMU_STEPS) } else { Ok(0) };
-        *cc.borrow_mut() = Some(result.and_then(|_| {
-            if em.r[15] != sp {
-                return Err("ycc engine stack imbalance".into());
-            }
-            Ok(EngineCall { ctx, scratch, cpu_sram_t01, toner_sram, sak_cache_sram, sak_verts_sram })
-        }));
-        ret
-    });
-    let post = Rc::new(RefCell::new(None::<PostCall>));
+    {
+        let tr = Rc::clone(&trace);
+        e.set_handler(VA_YCC_SUB, move |em| {
+            let (ret, sp) = (em.rp, em.r[15]);
+            let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
+            let scratch = em.sdram[si].data.clone();
+            let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
+            let cpu_sram_t01 = em.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].to_vec();
+            let toner_off = (SCRATCH_TONER_BUF - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+            let toner_sram = em.work_sram[toner_off..toner_off + 512].to_vec();
+            let sc_off = (SCRATCH_SAK_CACHE_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+            let sak_cache_sram = em.work_sram[sc_off..sc_off + SCRATCH_SAK_CACHE_LEN].to_vec();
+            let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
+            let sak_verts_sram = em.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].to_vec();
+            let result = if engine { em.run(VA_YCC_SUB, EMU_STEPS) } else { Ok(0) };
+            tr.borrow_mut().call = Some(result.and_then(|_| {
+                if em.r[15] != sp {
+                    return Err("ycc engine stack imbalance".into());
+                }
+                Ok(EngineCall { ctx, scratch, cpu_sram_t01, toner_sram, sak_cache_sram, sak_verts_sram })
+            }));
+            ret
+        });
+    }
     if !engine {
         for post_va in [VA_NEG_INV_SUB, VA_STR_SEPIA_SCALE] {
-            let pc = Rc::clone(&post);
+            let tr = Rc::clone(&trace);
             e.set_handler(post_va, move |em| {
                 let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
                 let scratch = em.sdram[si].data.clone();
                 let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
                 let cpu_sram_t01 = em.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].to_vec();
-                *pc.borrow_mut() = Some(PostCall { va: post_va, arg_r5: em.r[5], ctx, scratch, cpu_sram_t01 });
+                tr.borrow_mut().post = Some(PostCall { va: post_va, arg_r5: em.r[5], ctx, scratch, cpu_sram_t01 });
                 em.rp
             });
         }
     }
     let steps = e.run(VA_SPATIAL_DRV, EMU_STEPS)?;
-    if ldc_arg.get() != Some(3)
+    let (ldc_arg, call, post) = {
+        let mut tr = trace.borrow_mut();
+        (tr.ldc_arg, tr.call.take(), tr.post.take())
+    };
+    if ldc_arg != Some(3)
         || e.r[4] != is_wide
         || e.r[14] != EMU_FP
         || e.r[15] != EMU_SP
@@ -243,15 +255,14 @@ fn run_driver_with_options(
     {
         return Err(format!(
             "cm={} p1d={:#x}: 0x4D7222 ABI mismatch (ldc={:?} r4={} fp={:#x} sp={:#x} r8..11={:#x?})",
-            cm, p1d, ldc_arg.get(), e.r[4], e.r[14], e.r[15], &e.r[8..12]
+            cm, p1d, ldc_arg, e.r[4], e.r[14], e.r[15], &e.r[8..12]
         ));
     }
     let exp_crop = (p1d >> 8) & 7;
     if e.r32(SCRATCH_CROP_MODE) != exp_crop {
         return Err(format!("cm={} p1d={:#x}: SCRATCH_CROP_MODE={} != {}", cm, p1d, e.r32(SCRATCH_CROP_MODE), exp_crop));
     }
-    let call = call.borrow_mut().take().transpose()?;
-    let post = post.borrow_mut().take();
+    let call = call.transpose()?;
     let out = if engine {
         Some(emu_out(&e, planes, img)?)
     } else {

@@ -45,6 +45,12 @@ const M5_SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
 const M5_SCRATCH_LEN: usize = 0x13A00;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
+struct M5HookState {
+    cc: [i32; 9],
+    mcas_buf_va: u32,
+    gma_shared: bool,
+    b2y_lut_va: [u32; 4],
+}
 type M5CaptureOut = (Vec<u8>, (u16, u16), u64);
 
 #[expect(clippy::too_many_arguments, reason = "M5 capture passes full camera ISP exposure and tone state")]
@@ -103,19 +109,24 @@ pub(crate) fn run_m5_capture(
         for (k, &v) in wb_mat.iter().enumerate() {
             emu.w16(M5_RAM_CC_ACTIVE + (k as u32) * 2, (v as u16) & 0x0FFF);
         }
-        let committed_cc = Rc::new(RefCell::new(wb_mat));
+        let state = Rc::new(RefCell::new(M5HookState {
+            cc: wb_mat,
+            mcas_buf_va: 0,
+            gma_shared: true,
+            b2y_lut_va: [0; 4],
+        }));
         if has_m5_hooks {
             emu.set_handler(M5_SYM_ORIG_CC, |e| e.rp);
             emu.set_handler(M5_SYM_ORIG_CC_CM, |e| e.rp);
             {
-                let cc_c = Rc::clone(&committed_cc);
+                let st = Rc::clone(&state);
                 emu.set_handler(M5_SYM_COMMIT_CC, move |e| {
                     let mut m = [0i32; 9];
                     for (k, slot) in m.iter_mut().enumerate() {
                         let raw = e.r16(e.r[4] + 2 + (k as u32) * 2) as i32;
                         *slot = if raw & 0x800 != 0 { raw - 4096 } else { raw };
                     }
-                    *cc_c.borrow_mut() = m;
+                    st.borrow_mut().cc = m;
                     e.rp
                 });
             }
@@ -140,23 +151,21 @@ pub(crate) fn run_m5_capture(
             M5_STD_LUT_VA
         };
 
-        let mcas_buf_va = Rc::new(RefCell::new(0u32));
-        let gma_shared = Rc::new(Cell::new(true));
-        let b2y_lut_va = Rc::new(RefCell::new([lut_va; 4]));
+        state.borrow_mut().b2y_lut_va = [lut_va; 4];
         if has_m5_hooks {
             {
-                let gs = Rc::clone(&gma_shared);
+                let st = Rc::clone(&state);
                 emu.set_handler(M5_SYM_SET_GMACTL, move |e| {
-                    gs.set(e.r[4] != 0);
+                    st.borrow_mut().gma_shared = e.r[4] != 0;
                     e.rp
                 });
             }
             {
-                let lv = Rc::clone(&b2y_lut_va);
+                let st = Rc::clone(&state);
                 emu.set_handler(M5_SYM_ORIG_MCAS, move |e| {
                     let ch = e.r[4] as usize;
                     if ch < 4 && e.r[5] != 0 {
-                        lv.borrow_mut()[ch] = e.r[5];
+                        st.borrow_mut().b2y_lut_va[ch] = e.r[5];
                     }
                     e.rp
                 });
@@ -178,9 +187,9 @@ pub(crate) fn run_m5_capture(
                 e.rp
             });
             {
-                let mc = Rc::clone(&mcas_buf_va);
+                let st = Rc::clone(&state);
                 emu.set_handler(M5_SYM_COMMIT_MCAS, move |e| {
-                    *mc.borrow_mut() = e.r[5];
+                    st.borrow_mut().mcas_buf_va = e.r[5];
                     e.rp
                 });
             }
@@ -193,8 +202,10 @@ pub(crate) fn run_m5_capture(
             m5_insns += emu.run(M5_MCAS_HOOK, 500_000).map_err(|e| format!("M5 mcas: {e}"))?;
         }
 
-        let cc = *committed_cc.borrow();
-        let lut_vas = *b2y_lut_va.borrow();
+        let (cc, lut_vas, gma_shared, mcas_va) = {
+            let st = state.borrow();
+            (st.cc, st.b2y_lut_va, st.gma_shared, st.mcas_buf_va)
+        };
         let read_lut4096 = |va: u32| -> [u8; 4096] {
             let mut buf = [0u8; 4096];
             for (i, b) in buf.iter_mut().enumerate() {
@@ -202,13 +213,12 @@ pub(crate) fn run_m5_capture(
             }
             buf
         };
-        let (lut_r, lut_g, lut_b) = if gma_shared.get() {
+        let (lut_r, lut_g, lut_b) = if gma_shared {
             let shared = read_lut4096(lut_vas[0]);
             (shared, shared, shared)
         } else {
             (read_lut4096(lut_vas[1]), read_lut4096(lut_vas[2]), read_lut4096(lut_vas[3]))
         };
-        let mcas_va = *mcas_buf_va.borrow();
         let mcas_sectors = (mcas_va != 0).then(|| {
             let mut mck = [[0i32; 9]; 12];
             for (s, sec) in mck.iter_mut().enumerate() {

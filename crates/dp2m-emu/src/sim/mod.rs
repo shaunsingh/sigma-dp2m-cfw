@@ -1091,7 +1091,7 @@ impl Camera {
         // reset PB_STATE current DCF index (+0x34) to 0 so SCREEN_PB queries PB_STEP_OR_CUR for the newest photo
         self.cpu.w32(s.pb_cur_index, 0);
         if self.last_screen_id == 0x15 {
-            // If LV EV/dial bar is active (`0xA0020148() == 2`), first Play dismisses it, second enters SCREEN_PB
+            // if LV EV/dial bar is active (0xA0020148() == 2), first Play dismisses it, second enters SCREEN_PB
             for _ in 0..2 {
                 if self.last_screen_id == 0x19 {
                     break;

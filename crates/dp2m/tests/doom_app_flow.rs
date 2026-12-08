@@ -57,7 +57,7 @@ fn stack_probe_high_water(cam: &mut Camera) -> usize {
 
 const APP_STACK_LEN: usize = 8192;
 const APP_STACK_GUARD: u32 = 0x4432_5347;
-// Offsets into `struct dp2m_doom_telemetry` (`firmware/doom/dp2m_doom.h`); `inp` starts at 248.
+// offsets into struct dp2m_doom_telemetry (firmware/doom/dp2m_doom.h); inp starts at 248
 const TELEMETRY_HUD_MODE_OFF: u32 = 52;
 const TELEMETRY_TILT_STRAFE_OFF: u32 = 56;
 const TELEMETRY_PEEK_IDX_OFF: u32 = 60;
@@ -477,11 +477,11 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     assert!(app_stack_evt > 0, "private-stack probe must observe real engine frames");
     assert_eq!(cam.cpu().r32_be(warp_stack), APP_STACK_GUARD, "private stack guard overwritten");
 
-    // C) Autonomous hardware UI-task flow (`tid = 7`) with standard Title-Screen DOOM.BIN + DOOM1.WAD
+    // C) autonomous hardware UI-task flow (tid = 7) w/ standard Title-Screen DOOM.BIN + DOOM1.WAD
     //    plus re-entry check: inherited holds (OK, MODE and release lines that read closed), shutter
     //    half-press from the release state, full press from the release lines and OK through
     //    Menu -> New Game, dial polling, QS+AEL Tilt-Strafe, HUD modes, Explorer region stepping
-    //    (`QS+Down`), MBX drain, PSAVE bit release, and zero heap leak.
+    //    (QS+Down), MBX drain, PSAVE bit release & zero heap leak
     cam.mount_sd_file("DOOM.BIN", doom_std);
     cam.set_tilt(28, 64);
     cam.enqueue_mbx_packet(0xA080_3000);
@@ -496,7 +496,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     let stage_cb = Rc::clone(&stage);
 
     // Each stage drives its inputs until the applet shows the stated effect, so the script does not
-    // depend on how many `dly_tsk` calls a frame makes (the level-start melt sleeps without polling).
+    // depend on how many dly_tsk calls a frame makes (the level-start melt sleeps w/o polling)
     let auto_insns = cam
         .run_autonomous_open(SCREEN_DOOM, 7, 450_000_000, move |cpu, step| {
             let tel = |off: u32| cpu.r32_be(std_telemetry + off);

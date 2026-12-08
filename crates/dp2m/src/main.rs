@@ -112,11 +112,11 @@ impl<'a> Args<'a> {
 }
 
 fn output_dir(root: &Path, explicit: Option<PathBuf>, cfg: &Config) -> PathBuf {
-    explicit.or_else(|| cfg.out_dir.clone().map(|p| rel(root, p))).unwrap_or_else(|| root.join("out"))
+    explicit.or_else(|| cfg.out_dir.as_deref().map(|p| rel(root, p))).unwrap_or_else(|| root.join("out"))
 }
 
-fn rel(root: &Path, p: PathBuf) -> PathBuf {
-    if p.is_absolute() { p } else { root.join(p) }
+fn rel(root: &Path, p: &Path) -> PathBuf {
+    if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
 }
 
 fn read(p: &Path) -> Result<Vec<u8>, String> {
@@ -134,9 +134,9 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
         cfg.m6m.boot_trace = true;
         println!("  [boot-trace ENABLED: opt-in M6M top-left 11-milestone LCD strip (-DDP2M_BOOT_TRACE=1)]");
     }
-    let raw = a.positional.first().map(PathBuf::from).or_else(|| cfg.firmware.clone().map(|p| rel(root, p))).ok_or("provide <DP2MV105.bin> or set :firmware")?;
+    let raw = a.positional.first().map(PathBuf::from).or_else(|| cfg.firmware.as_deref().map(|p| rel(root, p))).ok_or("provide <DP2MV105.bin> or set :firmware")?;
     let out = output_dir(root, a.path("--out"), &cfg);
-    let pack_path = a.path("--pack").or_else(|| cfg.pack.clone().map(|p| rel(root, p))).unwrap_or_else(|| root.join("data/film_pack.bin"));
+    let pack_path = a.path("--pack").or_else(|| cfg.pack.as_deref().map(|p| rel(root, p))).unwrap_or_else(|| root.join("data/film_pack.bin"));
 
     let fw = read(&raw)?;
     let model = CameraModel::from_pkg_bytes(&fw)

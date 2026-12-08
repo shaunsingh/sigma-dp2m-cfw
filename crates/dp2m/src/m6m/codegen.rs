@@ -52,7 +52,7 @@ const MENU_LENS_DIST: u32 = 0x13E;
 const MENU_SHUTTER_TYPE: u32 = 0x13F;
 const MENU_LENS_SHUTTER: u32 = 0x140;
 
-// label icons rendered on camera from string index (`class + index`): 110x70 QS value, 54x42 QS strip,
+// label icons rendered on camera from string index (class + index): 110x70 QS value, 54x42 QS strip,
 // 76x26 OSD, 51x31 MODE screen, 35x20 LV widget, 42x34 QS item
 const ICON_LABEL_L: u32 = 0x400;
 const ICON_LABEL_S: u32 = 0x800;
@@ -219,7 +219,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         }
     }
 
-    // paper menus by class: none / color / bw / lut / duotone; titles are contiguous so the UI picks `title0 + class`
+    // paper menus by class: none / color / bw / lut / duotone; titles are contiguous so UI picks title0 + class
     let paper_title = st.add("Print Paper");
     for t in ["Print Paper", "Darkroom Paper", "LUT Slot", "DuoTone Palette"] {
         st.add(t);

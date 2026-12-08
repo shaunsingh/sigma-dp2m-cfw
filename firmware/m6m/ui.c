@@ -211,18 +211,20 @@ static __attribute__((noinline, minsize, section(".lv_mcas"))) void duotone_appl
     duotone_yuv420_arm(y, cb, cr, duo_lut);
 }
 
-// matte post-capture quick-preview 640x426 YUV420 frame to match active LV crop mask & DuoTone 2-color toner
-LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
+// shared quiescent 640x426 YUV420 post-pass for DuoTone chroma remap & optional QV crop matte
+static LV_TEXT __attribute__((noinline)) void qv_apply_frame(
+    const uint32_t *planes, uint32_t w, uint32_t h, uint32_t crop) {
     stock_qv_black(planes, w, h);
-    uint32_t crop = active_crop_mode();
     uint32_t duo = packed_cm(stock_get_cm()) - PACKED_DUOTONE0;
     if ((!crop && duo >= 8u) || !planes || w != 640u || h != 54u) return;
     if (!qv_planes_ok(planes)) return;
+    uint32_t do_duo = (duo < 8u) && !((planes[0] | planes[1] | planes[2]) & 3u);
+    if (!crop && !do_duo) return;
     uint8_t *y  = (uint8_t *)(planes[0] - QV_Y_BYTES);
     uint8_t *cb = (uint8_t *)(planes[1] - QV_C_BYTES);
     uint8_t *cr = (uint8_t *)(planes[2] - QV_C_BYTES);
     hw_dcache_sync();
-    if (duo < 8u && !((planes[0] | planes[1] | planes[2]) & 3u))
+    if (do_duo)
         duotone_apply_yuv420(duo, y, cb, cr);
     if (crop) {
         static const struct { uint8_t vert, size; } bars[6] = {
@@ -239,20 +241,21 @@ LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
     }
     hw_dcache_clean();
 }
+
+// matte post-capture quick-preview 640x426 YUV420 frame w/ active crop mask & DuoTone toner
+LV_TEXT void qv_crop_fill(const uint32_t *planes, uint32_t w, uint32_t h) {
+    qv_apply_frame(planes, w, h, active_crop_mode());
+}
 HOOK_CALL(M_QV_CROP1_SITE, qv_crop_fill, M_QV_BLACK_OLD);
 HOOK_CALL(M_QV_CROP2_SITE, qv_crop_fill, M_QV_BLACK_OLD);
 
 // tear-free live view DuoTone 2-color chroma remap on quiescent YUV420 back-buffer before DISP flip
 __attribute__((section(".lv_mcas"))) void lv_duotone_hook(const uint32_t *planes, uint32_t w, uint32_t h) {
-    stock_qv_black(planes, w, h);
-    uint32_t duo = packed_cm(stock_get_cm()) - PACKED_DUOTONE0;
-    if (duo >= 8u || stock_lv_disp_get() == 3u || !planes || w != 640u || h != 54u) return;
-    if (!qv_planes_ok(planes)) return;
-    if ((planes[0] | planes[1] | planes[2]) & 3u) return;
-    hw_dcache_sync();
-    duotone_apply_yuv420(duo, (const uint8_t *)(planes[0] - QV_Y_BYTES),
-                         (uint8_t *)(planes[1] - QV_C_BYTES), (uint8_t *)(planes[2] - QV_C_BYTES));
-    hw_dcache_clean();
+    if (stock_lv_disp_get() == 3u) {
+        stock_qv_black(planes, w, h);
+        return;
+    }
+    qv_apply_frame(planes, w, h, 0u);
 }
 HOOK_CALL(M_LV_DUO1_SITE, lv_duotone_hook, M_QV_BLACK_OLD);
 HOOK_CALL(M_LV_DUO2_SITE, lv_duotone_hook, M_QV_BLACK_OLD);

@@ -342,7 +342,7 @@ fn menus_exposure_wb_and_native_playback_views() {
         "Native AE EV comp must brighten/darken Live View: minus={minus_rgb:?} base={base_rgb:?} plus={plus_rgb:?}"
     );
 
-    // 4. Auto-ISO + Custom Min Shutter Speed hook (`autoiso_p_hook` @ 0xA093968B)
+    // 4. Auto-ISO + Custom Min Shutter Speed hook (autoiso_p_hook @ 0xA093968B)
     let indoor_scene = vec![110u8; LCD_W * 424 * 4];
     cam.set_scene_rgba(&indoor_scene, LCD_W, 424);
     cam.write_u8(0xA093_96DC, 14); // Auto-ISO Max = ISO 1600

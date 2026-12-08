@@ -644,7 +644,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         HookAction::Return(Some(0))
     });
 
-    // Milbeaut IIP YCbCr420 -> planar RGB888 converter (`0xA0054AB2`) for SCREEN_PB R/G/B histograms
+    // milbeaut iip ycbcr420 -> planar rgb888 converter (0xA0054AB2) for SCREEN_PB R/G/B histograms
     cpu.add_hook(sm.pb_ycbcr_to_rgb_planar, |c| {
         let y_va = c.r[0];
         let cb_va = c.r[1];
@@ -690,7 +690,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         HookAction::Return(Some(0))
     });
 
-    // Milbeaut IIP 256-bin byte-plane histogram engine (`0xA004A7AC` -> `0xA00B1D60`)
+    // milbeaut iip 256-bin byte-plane histogram engine (0xA004A7AC -> 0xA00B1D60)
     cpu.add_hook(sm.pb_iip_hist, |c| {
         let src_va = c.r[0];
         let w = c.r[1] as usize;
@@ -960,7 +960,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static S
         let st = Rc::clone(hw);
         cpu.add_hook(sm.get_tim, move |c| {
             let out = c.r[0];
-            // Stock 0xA0074614 uses ARMv5TE `strd`, which faults if `out` is not 8B-aligned.
+            // stock 0xA0074614 uses ARMv5TE strd, which faults if out is not 8B-aligned
             if !out_in_sdram(c, out, 8, 8) {
                 return HookAction::Return(Some(E_PAR));
             }

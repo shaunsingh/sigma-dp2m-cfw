@@ -83,7 +83,7 @@ Foveon F20 3-Layer Sensor (12-bit nonlinear companded ADC, 33-segment sqrt(2) ra
 
 ## 3. Hardware B&W Optical Filters & Pure Foveon Top-Layer Monochrome
 
-`B&W Filter` (`Image Processing` row 6, `iq_pipe[30:28]`, IPC `cmd[0x32][6:4]`) runs in hardware inside `hook_matrix.fr80` (`VA_MATRIX_BODY`) with **zero capture-time overhead (`+0.00 s`)**, overriding any active color mode's matrix:
+`B&W Filter` (`Image Processing` row 6, `iq_pipe[30:28]`, IPC `cmd[0x32][6:4]`) runs in hardware inside `hook_matrix.fr80` (`VA_MATRIX_BODY`) with **zero capture-time overhead (`+0.00 s`)**, active on any monochrome mode (`Monochrome`, `Sepia`, `BwSilver` films, `DuoTone`, `OpticalMono`) and bypassed on color modes:
 
 | Value | Label | Mode | Matrix Form |
 | --- | --- | --- | --- |

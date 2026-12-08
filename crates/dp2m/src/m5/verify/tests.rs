@@ -236,7 +236,7 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
             let sentinel = Ycc { w: 16, h: 8, p: [vec![0x5A; 16 * 8], vec![0x6B; 8 * 8], vec![0x7C; 8 * 8]] };
             let (mut e, planes, si) = emu_job(&FIRM, &sentinel);
             e.sdram[si].data.copy_from_slice(&call.scratch);
-            // set V=true on entry so entry guard cannot rely on stale V after `and`
+            // set V=true on entry so entry guard cannot rely on stale V after and
             e.flags = (false, false, true, false);
             let hdr = [IMG_VA[0], IMG_VA[1], IMG_VA[2], w, h, 16, 8];
             for (i, v) in hdr.into_iter().chain(call.ctx[7..].iter().copied()).enumerate() {

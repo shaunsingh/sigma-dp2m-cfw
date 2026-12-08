@@ -178,7 +178,7 @@ impl XrefIndex {
                 }
             }
         }
-        // Also literal loads whose pool slot equals `value`
+        // literal loads whose pool slot equals value
         if filter.is_none_or(|f| f.contains(&RefKind::Tlit) || f.contains(&RefKind::Alit)) {
             for r in &self.by_val {
                 if r.slot == value && r.slot != r.src && filter.is_none_or(|f| f.contains(&r.kind)) {

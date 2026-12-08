@@ -259,7 +259,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let cfg = load_config(a.path("--config").as_deref(), root)?;
     let pack_path = a
         .path("--pack")
-        .or_else(|| cfg.pack.as_deref().map(|p| crate::rel(root, p.to_path_buf())))
+        .or_else(|| cfg.pack.as_deref().map(|p| crate::rel(root, p)))
         .unwrap_or_else(|| root.join("data/film_pack.bin"));
     let pack = FilmPack::load(&pack_path)?;
     let m5_src = root.join("firmware/m5");

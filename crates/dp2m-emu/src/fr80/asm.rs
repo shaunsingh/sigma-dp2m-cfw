@@ -248,7 +248,7 @@ impl Preproc {
 }
 
 fn strip_comment(line: &str) -> &str {
-    // `#` only strips at line start since `#imm` is immediate syntax
+    // # only strips at line start since #imm is immediate syntax
     let mut s = line;
     if let Some(i) = s.find("//") {
         s = &s[..i];
@@ -583,7 +583,10 @@ fn assemble_lines(
                     if let Some(&tgt) = labels.get(target) {
                         let disp = (tgt as i64) - ((cur as i64) + 2);
                         if disp % 2 == 0 && (-256..=254).contains(&disp) {
-                            *it = Item::Branch { loc: loc.clone(), cc: *cc, target: target.clone() };
+                            let cond = *cc;
+                            let loc = std::mem::take(loc);
+                            let target = std::mem::take(target);
+                            *it = Item::Branch { loc, cc: cond, target };
                             shrunk = true;
                         }
                     }
@@ -593,7 +596,9 @@ fn assemble_lines(
                     if let Some(&tgt) = labels.get(target) {
                         let disp = (tgt as i64) - ((cur as i64) + 2);
                         if disp % 2 == 0 && (-256..=254).contains(&disp) {
-                            *it = Item::Branch { loc: loc.clone(), cc: BRA, target: target.clone() };
+                            let loc = std::mem::take(loc);
+                            let target = std::mem::take(target);
+                            *it = Item::Branch { loc, cc: BRA, target };
                             shrunk = true;
                         }
                     }
@@ -603,7 +608,9 @@ fn assemble_lines(
                     if let Some(&tgt) = labels.get(target) {
                         let disp = (tgt as i64) - ((cur as i64) + 2);
                         if disp % 2 == 0 && (-2048..=2046).contains(&disp) {
-                            *it = Item::CallRel { loc: loc.clone(), target: target.clone(), delayed: false };
+                            let loc = std::mem::take(loc);
+                            let target = std::mem::take(target);
+                            *it = Item::CallRel { loc, target, delayed: false };
                             shrunk = true;
                         }
                     }
@@ -718,45 +725,36 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         }
         return Ok(Item::Bytes { loc: loc.to_owned(), bytes: (value as u16).to_be_bytes().to_vec() });
     }
-    if mnem == "jmp.far" || mnem == "bra.far" {
+    let take_target = |mut ops: Vec<String>| -> Result<String, AsmError> {
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
         }
-        return Ok(Item::JmpFar { loc: loc.to_owned(), target: ops[0].clone() });
+        Ok(ops.swap_remove(0))
+    };
+    if mnem == "jmp.far" || mnem == "bra.far" {
+        return Ok(Item::JmpFar { loc: loc.to_owned(), target: take_target(ops)? });
     }
     if mnem == "call" && ops.len() == 1 && !ops[0].starts_with('@') {
-        return Ok(Item::CallRel { loc: loc.to_owned(), target: ops[0].clone(), delayed: false });
+        return Ok(Item::CallRel { loc: loc.to_owned(), target: take_target(ops)?, delayed: false });
     }
     if mnem == "call:d" && ops.len() == 1 && !ops[0].starts_with('@') {
-        return Ok(Item::CallRel { loc: loc.to_owned(), target: ops[0].clone(), delayed: true });
+        return Ok(Item::CallRel { loc: loc.to_owned(), target: take_target(ops)?, delayed: true });
     }
     if mnem == "call.far" {
-        if ops.len() != 1 {
-            return Err(e("expected 1 target label".into()));
-        }
-        return Ok(Item::CallFar { loc: loc.to_owned(), target: ops[0].clone() });
+        return Ok(Item::CallFar { loc: loc.to_owned(), target: take_target(ops)? });
     }
     if let Some(base) = mnem.strip_suffix(".far")
         && let Some(cc) = cc_from_name(base)
     {
-        if ops.len() != 1 {
-            return Err(e("expected 1 target label".into()));
-        }
-        return Ok(Item::BranchFar { loc: loc.to_owned(), cc, target: ops[0].clone() });
+        return Ok(Item::BranchFar { loc: loc.to_owned(), cc, target: take_target(ops)? });
     }
     if let Some(base) = mnem.strip_suffix(":d")
         && let Some(cc) = cc_from_name(base)
     {
-        if ops.len() != 1 {
-            return Err(e("expected 1 target label".into()));
-        }
-        return Ok(Item::Branch { loc: loc.to_owned(), cc: cc + 0x10, target: ops[0].clone() });
+        return Ok(Item::Branch { loc: loc.to_owned(), cc: cc + 0x10, target: take_target(ops)? });
     }
     if let Some(cc) = cc_from_name(&mnem) {
-        if ops.len() != 1 {
-            return Err(e("expected 1 target label".into()));
-        }
-        return Ok(Item::Branch { loc: loc.to_owned(), cc, target: ops[0].clone() });
+        return Ok(Item::Branch { loc: loc.to_owned(), cc, target: take_target(ops)? });
     }
 
     let bytes: Vec<u8> = match mnem.as_str() {
@@ -890,7 +888,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             };
             vec![op, ((u4 as u8) << 4) | dst]
         }
-        // *2 forms shift by 16..31 (stock `b1f1 lsr2 #31` @ 0x4D3F6E)
+        // *2 forms shift by 16..31 (stock b1f1 lsr2 #31 @ 0x4D3F6E)
         "lsr2" | "lsl2" | "asr2" => {
             let n = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
@@ -1049,7 +1047,7 @@ mod tests {
 
     #[test]
     fn call_rel11_matches_stock_firm() {
-        // stock Firm.bin @ 0x4d37d8: `d73c` calls 0x4d3652 (disp = -0x188)
+        // stock Firm.bin @ 0x4d37d8: d73c calls 0x4d3652 (disp = -0x188)
         let empty = HashMap::new();
         let mut src = String::from("tgt:\n");
         for _ in 0..195 {

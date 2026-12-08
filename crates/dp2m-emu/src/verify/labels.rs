@@ -519,7 +519,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
     r.check(stale_ok, "QS ISO strip clamps stale scroll values 2, 3, and 0xffff");
 
-    // Narrow QS strip clamp (`qs_sel_clamp`): stock menu_sel stays unmodified
+    // narrow QS strip clamp (qs_sel_clamp): stock menu_sel stays unmodified
     // (returning row count n on no-match for callers like QS slot icons), while
     // the strip clamps sel >= n to n-1 so the 8-tile loop never dereferences the terminator.
     let menu_sel = s.menu_sel;

@@ -53,7 +53,7 @@ class Bridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
 
     func start() {
         browser.start()
-        // Run timeout on main queue so `ready` is accessed exclusively on main thread (no data race)
+        // run timeout on main queue so ready is accessed exclusively on main thread (no data race)
         DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec) {
             if !self.ready && !self.closing {
                 fputs("error: timed out waiting for SIGMA Merrill PTP camera (check USB Mode = PTP & cable)\n", stderr)

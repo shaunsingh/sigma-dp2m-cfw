@@ -757,39 +757,60 @@ zebra_hi_col:
     .word   0xF40EF40E, 0xF11EF11E, 0xFE1EFE1E, 0xFFFEFFFE
     .size zebra_load_hi, . - zebra_load_hi
 
-// big-endian ARM YUV420 2-color chroma remap over 640x426 (2x1 Y subsample, 4 chroma blocks / iter)
+// big-endian ARM YUV420 2-color chroma remap over 640x426 (2x1 Y subsample, 8 chroma px / iter w/ stmia bursts)
 // r0=y (640x426, 4B aligned), r1=cb (320x213, 4B aligned), r2=cr (320x213, 4B aligned), r3=lut[256] ((cb<<16)|cr)
 itcm_fn duotone_yuv420_arm, .lv_mcas.duotone_yuv420_arm
-    stmfd   sp!, {r4-r9, r11, lr}
-    mov     r11, #0xFF
-    mov     r12, #213
+    stmfd   sp!, {r4-r11, lr}
+    sub     sp, sp, #4
+    mov     r12, #0xFF
+    mov     r4, #213
+    str     r4, [sp]
 .Ldt_row:
-    mov     lr, #80
+    mov     lr, #40
 .Ldt_col:
     ldmia   r0!, {r4, r5}
     mov     r6, r4, lsr #24
-    and     r7, r11, r4, lsr #8
-    mov     r8, r5, lsr #24
-    and     r9, r11, r5, lsr #8
+    and     r7, r12, r4, lsr #8
     ldr     r4, [r3, r6, lsl #2]
+    ldr     r6, [r3, r7, lsl #2]
+    mov     r7, r5, lsr #24
+    and     r8, r12, r5, lsr #8
     ldr     r5, [r3, r7, lsl #2]
-    ldr     r6, [r3, r8, lsl #2]
-    ldr     r7, [r3, r9, lsl #2]
-    orr     r4, r5, r4, lsl #8      // p01 = cb0|cb1|cr0|cr1
-    orr     r6, r7, r6, lsl #8      // p23 = cb2|cb3|cr2|cr3
-    mov     r5, r4, lsl #16         // cr  = cr0|cr1|0|0
-    eor     r4, r4, r5, lsr #16     // p01 = cb0|cb1|0|0
-    orr     r4, r4, r6, lsr #16     // cb  = cb0|cb1|cb2|cb3
-    eor     r6, r6, r4, lsl #16     // p23 = 0|0|cr2|cr3
-    orr     r5, r5, r6              // cr  = cr0|cr1|cr2|cr3
-    str     r4, [r1], #4
-    str     r5, [r2], #4
+    ldr     r7, [r3, r8, lsl #2]
+    orr     r4, r6, r4, lsl #8      // p01 = cb0|cb1|cr0|cr1
+    orr     r5, r7, r5, lsl #8      // p23 = cb2|cb3|cr2|cr3
+    mov     r9, r4, lsl #16         // cr  = cr0|cr1|0|0
+    eor     r4, r4, r9, lsr #16     // p01 = cb0|cb1|0|0
+    orr     r8, r4, r5, lsr #16     // cb0..3
+    eor     r5, r5, r8, lsl #16     // p23 = 0|0|cr2|cr3
+    orr     r9, r9, r5              // cr0..3
+    ldmia   r0!, {r4, r5}
+    mov     r6, r4, lsr #24
+    and     r7, r12, r4, lsr #8
+    ldr     r4, [r3, r6, lsl #2]
+    ldr     r6, [r3, r7, lsl #2]
+    mov     r7, r5, lsr #24
+    and     r10, r12, r5, lsr #8
+    ldr     r5, [r3, r7, lsl #2]
+    ldr     r7, [r3, r10, lsl #2]
+    orr     r4, r6, r4, lsl #8      // p45 = cb4|cb5|cr4|cr5
+    orr     r5, r7, r5, lsl #8      // p67 = cb6|cb7|cr6|cr7
+    mov     r11, r4, lsl #16        // cr  = cr4|cr5|0|0
+    eor     r4, r4, r11, lsr #16    // p45 = cb4|cb5|0|0
+    orr     r10, r4, r5, lsr #16    // cb4..7
+    eor     r5, r5, r10, lsl #16    // p67 = 0|0|cr6|cr7
+    orr     r11, r11, r5            // cr4..7
+    stmia   r1!, {r8, r10}
+    stmia   r2!, {r9, r11}
     subs    lr, lr, #1
     bne     .Ldt_col
     add     r0, r0, #0x280          // skip odd luma row (+640 B)
-    subs    r12, r12, #1
+    ldr     r4, [sp]
+    subs    r4, r4, #1
+    str     r4, [sp]
     bne     .Ldt_row
-    ldmfd   sp!, {r4-r9, r11, pc}
+    add     sp, sp, #4
+    ldmfd   sp!, {r4-r11, pc}
     .size duotone_yuv420_arm_itcm, . - duotone_yuv420_arm_itcm
 
 // uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint32_t col)

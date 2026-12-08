@@ -325,7 +325,7 @@ void slot_save(uint32_t i) {
 }
 HOOK_CALL(M_SLOT_SAVE_SITE, slot_save, M_SLOT_SAVE_OLD); // custom mode setting "Yes"
 
-// slot compare reads the slot relative to `NVRAM + 0x194`: `cmp r0,#3; bhs` -> bl slot_ptr; r0 -= 0x194
+// slot compare reads slot relative to NVRAM + 0x194: cmp r0,#3; bhs -> bl slot_ptr; r0 -= 0x194
 HOOK_BL(M_SLOT_PTR_SITE, slot_ptr, M_SLOT_PTR_EXPECT);
 HOOK_HALF(M_SLOT_PTR_H1, 0x38FF, 0x4350);
 HOOK_HALF(M_SLOT_PTR_H2, 0x3895, 0x1880);
@@ -464,7 +464,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);
 
-// flush writes buf to bank 0 from `off` = 8: extend it over a zeroed gap and the F1/F2 record
+// flush writes buf to bank 0 from off = 8: extend over a zeroed gap & the F1/F2 record
 void nv_flush_write(uint32_t off, uint32_t n, uint8_t *buf) {
     if (off > NOR_REC || n > NOR_REC - off) {
         stock_nor_write(off, n, buf);

@@ -17,6 +17,7 @@ const FX_MAGIC: u32 = 0x4658_3036;
 const QS_MAGIC: u32 = 0x5153_3034;
 const IQ_MAGIC: u32 = 0x4951_3031;
 const AEL_MAGIC: u32 = 0x4145_3031;
+const CM_MAGIC: u32 = 0x434D_3031;
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -178,6 +179,9 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&AEL_MAGIC.to_be_bytes());
     cs_rom.extend_from_slice(&AEL_TAP_DEF.to_be_bytes());
     cs_rom.extend_from_slice(&AEL_HOLD_DEF.to_be_bytes());
+    cs_rom.extend_from_slice(&CM_MAGIC.to_be_bytes());
+    cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+    cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -206,6 +210,9 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&AEL_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&(stock::MENU_SAVED_CROP as u16).to_be_bytes());
     cs_test.extend_from_slice(&(stock::MENU_GRAIN as u16).to_be_bytes());
+    cs_test.extend_from_slice(&CM_MAGIC.to_be_bytes());
+    cs_test.extend_from_slice(&0xFFFF_FFFBu32.to_be_bytes());
+    cs_test.extend_from_slice(&0xFFFF_FEFFu32.to_be_bytes());
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {

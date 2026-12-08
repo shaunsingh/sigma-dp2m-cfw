@@ -338,6 +338,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_IQ_PIPE      0x26u
 #define SCREEN_FBRK         0x27u
 #define SCREEN_AEL_CUSTOM   0x28u
+#define SCREEN_CM_FILTER    0x29u
 #define FILM_MODE0      9u
 
 struct menu_row {
@@ -531,6 +532,18 @@ uint32_t iq_get_long_exp(void);
 void iq_set_long_exp(uint32_t v);
 uint32_t iq_get_bw_filter(void);
 void iq_set_bw_filter(uint32_t v);
+uint32_t iq_get_pocket_lock(void);
+void iq_set_pocket_lock(uint32_t v);
+uint32_t stock_boot_early_init(void);
+uint32_t stock_boot_mode_get(void);
+void stock_read_boot_keys(uint32_t *out);
+void stock_pmic_power_off(void);
+extern struct menu_row m_9[];
+uint32_t cm_row_enabled(uint32_t idx);
+void cm_row_toggle(uint32_t idx);
+void cm_mask_get(uint32_t *lo, uint32_t *hi);
+uint32_t cm_filter_screen_open(void);
+uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
 void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
 void stock_imager_pwr_wake(void);
 uint32_t stock_imager_pwr_start(uint32_t f32_us);

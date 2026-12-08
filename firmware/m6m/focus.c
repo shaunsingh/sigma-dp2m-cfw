@@ -73,11 +73,20 @@ static struct {
     const struct menu_row *picker_tbl;
 } sub_scr;
 
+static struct {
+    uint16_t full_redraw;
+    uint16_t sel;
+    uint16_t prev_sel;
+    uint16_t top;
+    uint16_t n_rows;
+} cm_scr;
+
 static volatile uint8_t g_auto_enlarged;
 static volatile uint16_t g_idle_ticks;
 
 void focus_boot_reset(void) {
     memset(&sub_scr, 0, sizeof sub_scr);
+    memset(&cm_scr, 0, sizeof cm_scr);
     g_auto_enlarged = 0u;
     g_idle_ticks = 0u;
 }
@@ -200,7 +209,24 @@ static void sub_key(uint32_t ev) {
             sub_scr.in_picker = 0u;
             sub_draw_list();
         }
-    } else if (ev == 6u) {
+    } else {
+        if (ev == 6u) {
+            stock_screen_post(3u, 0u);
+        } else if (ev == 9u) {
+            stock_screen_post(2u, SCREEN_LV);
+            stock_screen_post(1u, SCREEN_QS);
+        } else if (ev == 10u) {
+            stock_screen_post(2u, SCREEN_LV);
+            stock_open_play();
+        } else if (ev == 12u) {
+            if (stock_get_expo_mode() == 8u) stock_movie_exit();
+            else { stock_screen_post(2u, SCREEN_LV); stock_lv_goto(); }
+        }
+    }
+}
+
+static __attribute__((section(".code_text"), noinline, minsize)) void sub_nav_exit(uint32_t ev) {
+    if (ev == 6u) {
         stock_screen_post(3u, 0u);
     } else if (ev == 9u) {
         stock_screen_post(2u, SCREEN_LV);
@@ -209,12 +235,8 @@ static void sub_key(uint32_t ev) {
         stock_screen_post(2u, SCREEN_LV);
         stock_open_play();
     } else if (ev == 12u) {
-        if (stock_get_expo_mode() == 8u) {
-            stock_movie_exit();
-        } else {
-            stock_screen_post(2u, SCREEN_LV);
-            stock_lv_goto();
-        }
+        if (stock_get_expo_mode() == 8u) stock_movie_exit();
+        else { stock_screen_post(2u, SCREEN_LV); stock_lv_goto(); }
     }
 }
 
@@ -225,13 +247,13 @@ static uint32_t sub_screen(uint32_t msg, uint32_t arg, uint32_t menu_id, uint32_
     if (msg == 5u) {
         sub_key(arg);
     } else if (msg == 4u) {
-        if (arg == 0u || arg == 3u) {
+        if (arg == 0u || arg == 1u) {
             sub_scr.full_redraw = 1u;
             sub_scr.in_picker = 0u;
             sub_scr.sel_row = 0u;
             sub_scr.top = 0u;
             sub_draw_list();
-        } else if (arg == 2u) {
+        } else if (arg == 2u || arg == 3u) {
             sub_scr.full_redraw = 1u;
             if (sub_scr.in_picker == 1u && sub_scr.picker_tbl) sub_draw_picker();
             else sub_draw_list();
@@ -258,7 +280,7 @@ uint32_t display_screen_open(void) {
 
 __attribute__((section(".x3f_text"), minsize))
 uint32_t display_screen(uint32_t msg, uint32_t arg) {
-    return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 4u);
+    return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 5u);
 }
 
 __attribute__((section(".x3f_text"), minsize))
@@ -274,7 +296,7 @@ uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_LENS_SHUTTER, SID_LENS_SHUTTER, 7u);
 }
 
-__attribute__((section(".x3f_text"), minsize))
+__attribute__((section(".x3f_text.iq_open"), minsize))
 uint32_t iq_screen_open(void) {
     volatile uint32_t keep = (uint32_t)(uintptr_t)iq_screen;
     (void)keep;
@@ -282,9 +304,9 @@ uint32_t iq_screen_open(void) {
     return 0u;
 }
 
-__attribute__((section(".x3f_text"), minsize))
+__attribute__((section(".x3f_text.iq_scr"), minsize))
 uint32_t iq_screen(uint32_t msg, uint32_t arg) {
-    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 7u);
+    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 8u);
 }
 
 __attribute__((section(".code_text"), minsize))
@@ -311,6 +333,89 @@ uint32_t ael_custom_screen_open(void) {
 __attribute__((section(".code_text"), minsize))
 uint32_t ael_custom_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_AEL_CUSTOM, SID_AEL_CUSTOM, 2u);
+}
+
+/* Color Modes visibility toggle screen (Screen 0x29): enable/disable individual Color Modes */
+static __attribute__((section(".code_text"), minsize)) void cm_filter_draw(uint32_t force_cur) {
+    uint32_t n = cm_scr.n_rows;
+    if (!n) return;
+    if (cm_scr.sel >= n) cm_scr.sel = 0u;
+    uint32_t top = cm_scr.top;
+    if (cm_scr.sel < top) top = cm_scr.sel;
+    else if (cm_scr.sel >= top + 6u) top = cm_scr.sel - 5u;
+    if (n <= 6u) top = 0u;
+    else if (top > n - 6u) top = n - 6u;
+    uint32_t full = (cm_scr.full_redraw == 1u) || (top != cm_scr.top);
+    cm_scr.top = (uint16_t)top;
+    uint32_t lang = stock_get_lang();
+    if (full) {
+        stock_osd_clear_bg(0x98u);
+        stock_draw_title_bar(stock_ui_string(SID_CM_FILTER, lang), 0x24u, 0x25u);
+        stock_qs_draw_bar_bg(6u, 0u);
+        cm_scr.full_redraw = 0u;
+    }
+    uint32_t vis = n - top;
+    if (vis > 6u) vis = 6u;
+    for (uint32_t slot = 0u; slot < vis; slot++) {
+        uint32_t i = top + slot;
+        if (!full && !(force_cur && i == cm_scr.sel) && i != cm_scr.sel && i != cm_scr.prev_sel) continue;
+        const char *lbl = stock_ui_string(m_9[i].sid >> 16, lang);
+        const char *val = stock_ui_string(cm_row_enabled(i) ? 0x06u : 0x05u, lang);
+        stock_draw_menu_row(slot, i == cm_scr.sel ? 1u : 0u, m_9[i].value != 3u ? 1u : 0u, 1u, lbl, val, 0u, 4u, 0u);
+    }
+    cm_scr.prev_sel = cm_scr.sel;
+    stock_osd_commit();
+}
+
+__attribute__((section(".code_text"), minsize))
+uint32_t cm_filter_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)cm_filter_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_CM_FILTER);
+    return 0u;
+}
+
+__attribute__((section(".exif_text"), minsize))
+uint32_t cm_filter_screen(uint32_t msg, uint32_t arg) {
+    uint32_t n = 0u;
+    while (n < 63u && (m_9[n].id || m_9[n].flags || m_9[n].sid)) n++;
+    cm_scr.n_rows = (uint16_t)n;
+    if (msg == 5u && n) {
+        if (cm_scr.sel >= n) cm_scr.sel = 0u;
+        if (arg == 1u || arg == 5u) {
+            uint32_t idx = cm_scr.sel;
+            if (m_9[idx].value != 3u) {
+                uint32_t was_on = cm_row_enabled(idx);
+                cm_row_toggle(idx);
+                if (was_on && stock_get_cm() == m_9[idx].value && m_9[idx].set)
+                    m_9[idx].set(3u);
+                cm_filter_draw(1u);
+            }
+        } else if (arg == 2u) {
+            cm_scr.sel = cm_scr.sel ? (uint16_t)(cm_scr.sel - 1u) : (uint16_t)(n - 1u);
+            cm_filter_draw(0u);
+        } else if (arg == 3u) {
+            cm_scr.sel = (uint16_t)(cm_scr.sel + 1u);
+            if (cm_scr.sel >= n) cm_scr.sel = 0u;
+            cm_filter_draw(0u);
+        } else if (arg == 4u) {
+            cm_scr.sel = cm_scr.sel >= 6u ? (uint16_t)(cm_scr.sel - 6u) : 0u;
+            cm_filter_draw(0u);
+        } else {
+            sub_nav_exit(arg);
+        }
+    } else if (msg == 4u) {
+        if (arg == 0u || arg == 1u) {
+            cm_scr.sel = 0u;
+            cm_scr.prev_sel = 0u;
+            cm_scr.top = 0u;
+        }
+        if (arg <= 3u) {
+            cm_scr.full_redraw = 1u;
+            cm_filter_draw(0u);
+        }
+    }
+    return 0u;
 }
 
 /* auto magnification: trigger stock MF loupe only in manual focus (focus_mode == 4), decoupled from 1.35s coil sleep */

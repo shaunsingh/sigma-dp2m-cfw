@@ -1713,6 +1713,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let iq_scr = b.syms.get("iq_screen").map(|s| s.va() | 1);
     let fbrk_scr = b.syms.get("fbrk_screen").map(|s| s.va() | 1);
     let ael_custom_scr = b.syms.get("ael_custom_screen").map(|s| s.va() | 1);
+    let cm_filter_scr = b.syms.get("cm_filter_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
@@ -1731,12 +1732,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             fbrk_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 28 {
             ael_custom_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 32 {
+            cm_filter_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / fbrk / ael_custom / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq? / fbrk / ael_custom / cm_filter / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
@@ -1980,20 +1983,13 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let ls_tbl = m.menu_table(MENU_LENS_SHUTTER)?;
     let ls_rows = read_rows_mach(&m, ls_tbl, 16);
     let ls_ids: Vec<u32> = ls_rows.iter().map(|r| r.id()).collect();
-    let iq_tbl = m.menu_table(stock::MENU_IQ_PIPE)?;
-    let iq_rows = read_rows_mach(&m, iq_tbl, 16);
-    let iq_ids: Vec<u32> = iq_rows.iter().map(|r| r.id()).collect();
-    r.check(
-        setup_p2_ids.len() == 6
-            && setup_p2_rows[1].sid() == 392
-            && setup_p2_ids[2] == stock::MENU_EXIF_META
-            && setup_p2_ids[3] == 0x119
-            && setup_p2_rows[3].extra() == (b.sym("iq_screen_open") | 1)
-            && setup_p2_ids[4] == 0x118
-            && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
-            && setup_p2_ids[5] == 0x117
-            && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1)
-            && iq_ids == vec![
+    let has_iq_menu = b.syms.contains_key("iq_screen_open");
+    let iq_ok = if has_iq_menu {
+        let iq_tbl = m.menu_table(stock::MENU_IQ_PIPE)?;
+        let iq_rows = read_rows_mach(&m, iq_tbl, 16);
+        let iq_ids: Vec<u32> = iq_rows.iter().map(|r| r.id()).collect();
+        iq_ids
+            == vec![
                 stock::MENU_CHROMA_NR,
                 stock::MENU_LUMA_NR,
                 stock::MENU_SHARP_MODE,
@@ -2001,7 +1997,23 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_RGB_LUT,
                 stock::MENU_AE_ETTR,
                 stock::MENU_BW_FILTER,
+                0x11C,
             ]
+    } else {
+        m.call(b.sym("menu_lookup") | 1, &[stock::MENU_IQ_PIPE])? == 0
+    };
+    let setup_p2_ok = setup_p2_ids.len() == 6
+        && setup_p2_ids[3] == if has_iq_menu { 0x119 } else { 0x11C }
+        && setup_p2_rows[3].extra() == (b.sym(if has_iq_menu { "iq_screen_open" } else { "cm_filter_screen_open" }) | 1)
+        && setup_p2_ids[4] == 0x118
+        && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
+        && setup_p2_ids[5] == 0x117
+        && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1);
+    r.check(
+        setup_p2_ok
+            && setup_p2_rows[1].sid() == 392
+            && setup_p2_ids[2] == stock::MENU_EXIF_META
+            && iq_ok
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
                 MENU_LENS_DIST,
@@ -2011,10 +2023,11 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_AUTO_HORIZON,
                 stock::MENU_LONG_EXP,
             ]
-            && dp_rows.len() == 4
+            && dp_rows.len() == 5
+            && dp_rows[4].id() == stock::MENU_POCKET_LOCK
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 7 rows), Lens & Shutter (0x140: 7 rows), Display & Power (0x13D: 4 rows)]",
+        "Setup P2 (0x15) has Color Modes, optional Image Processing, Lens & Shutter (7 rows), Display & Power (5 rows incl. Pocket Lock)",
     );
     let bw_tbl = m.menu_table(stock::MENU_BW_FILTER)?;
     let bw_rows = read_rows_mach(&m, bw_tbl, 16);
@@ -7027,9 +7040,13 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
     m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
     r.eq(
-        (m.call(b.sym("iq_get_bw_filter"), &[])?, flushed_iq.get()),
-        (5, 0x5980_00C0),
-        "wave 3b: iq_sanitize preserves valid bw_filter=5 and strips bit 31",
+        (
+            m.call(b.sym("iq_get_bw_filter"), &[])?,
+            m.call(b.sym("iq_get_pocket_lock"), &[])?,
+            flushed_iq.get(),
+        ),
+        (5, 1, 0xD980_00C0),
+        "wave 3b: iq_sanitize preserves valid bw_filter=5 and bit 31 (Pocket Lock)",
     );
 
     m.call(b.sym("iq_set_bw_filter"), &[3])?;
@@ -7137,6 +7154,18 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
         (vec![], 1, true),
         "wave 3b: live view lv_cmcm_hook emits direct Q7 [0, 0, 128] for Blue (Top) on mono modes and leaves color modes stock",
     );
+    // BTOP standalone Color Mode (packed 233) emits direct Q7 [0, 0, 128] even with bw_flt == 0
+    if let Some(btop) = b.catalog.films.iter().find(|f| f.packed == 233) {
+        m.call(b.sym("iq_set_bw_filter"), &[0])?;
+        *got_mat.borrow_mut() = None;
+        hit_stock_lv.set(0);
+        m.call(b.sym("lv_cmcm_hook"), &[1, btop.cm])?;
+        r.eq(
+            (*got_mat.borrow(), hit_stock_lv.get()),
+            (Some(exp_top), 0),
+            "BTOP color mode (packed 233) emits direct Q7 [0, 0, 128] in LV with bw_flt=0",
+        );
+    }
 
     // 2. wave 3a: long-exposure >60s timeout fix, lock-free countdown hud, [OK] early-close & race guard
     let mut lm = Machine::new(&b.img, 0);
@@ -9720,12 +9749,12 @@ fn check_wave2c_dr_and_long_exp(b: &Build, r: &mut Report) -> Result<(), String>
             flushed_iq.get(),
         ))
     };
-    let san_valid = test_sanitize(&mut m, 0xF980_00C0)?; // [31:28]=F, [27:24]=9, [23]=1, [7:6]=3
+    let san_valid = test_sanitize(&mut m, 0xF980_00C0)?; // [31]=1 (pocket lock), [30:28]=7 (>6 -> stripped), [27:24]=9, [23]=1, [7:6]=3
     let san_bad = test_sanitize(&mut m, 0x0A80_0080)?; // [27:24]=10 (>9), [23]=1 with [7:6]=2 (!=3)
     r.eq(
         (san_valid, san_bad),
-        ((4, 9, 0x0980_00C0), (2, 0, 0x0000_0080)),
-        "iq_sanitize preserves valid dr400+long_exp=9, strips [31:28], clears orphan bit 23 and long_exp > 9",
+        ((4, 9, 0x8980_00C0), (2, 0, 0x0000_0080)),
+        "iq_sanitize preserves pocket_lock[31] + dr400 + long_exp=9, strips invalid bw_filter=7, clears orphan bit 23 and long_exp > 9",
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, std/dr200/dr400, fast shutter + ipc_pack latching
@@ -10038,6 +10067,144 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;
     check_pic_settings_color_effect(b, r)?;
+    check_pocket_lock_and_cm_filter(b, r)?;
     check_updater_and_package(b, r)?;
     Ok(true)
+}
+
+fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Result<(), String> {
+    if !b.has_all(&["boot_pocket_lock_hook", "cm_filter_screen", "cm_row_toggle"]) {
+        return Ok(());
+    }
+    let boot_site = match b.img.model {
+        crate::image::CameraModel::Dp1m => 0xA016_5B74,
+        crate::image::CameraModel::Dp2m => 0xA016_595C,
+        crate::image::CameraModel::Dp3m => 0xA016_5E7C,
+    };
+    r.eq(
+        b.img.bl_target(boot_site),
+        Some(b.sym("boot_pocket_lock_hook")),
+        "BootMain pocket lock BL hook -> boot_pocket_lock_hook",
+    );
+
+    // 1. Pocket Lock boot hook: Off, AEL held, PLAY recovery, retry-pass, and locked power-off
+    let mut pm = Machine::new(&b.img, 0);
+    pm.load_nv_defaults();
+    let boot_mode = Rc::new(std::cell::Cell::new(0u32));
+    let keys_seq = Rc::new(RefCell::new(Vec::<u32>::new()));
+    let early_cnt = Rc::new(std::cell::Cell::new(0u32));
+    let pwroff_cnt = Rc::new(std::cell::Cell::new(0u32));
+    let dly_cnt = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let bm = Rc::clone(&boot_mode);
+        pm.stub_on(b.sym("stock_boot_mode_get"), move |_| Some(bm.get()));
+    }
+    {
+        let ks = Rc::clone(&keys_seq);
+        pm.stub_on(b.sym("stock_read_boot_keys"), move |cpu| {
+            let v = {
+                let mut q = ks.borrow_mut();
+                if q.is_empty() { 0 } else { q.remove(0) }
+            };
+            cpu.w32(cpu.r[0], v);
+            Some(0)
+        });
+    }
+    {
+        let ec = Rc::clone(&early_cnt);
+        pm.stub_on(b.sym("stock_boot_early_init"), move |_| {
+            ec.set(ec.get() + 1);
+            Some(0x5A)
+        });
+    }
+    {
+        let pc = Rc::clone(&pwroff_cnt);
+        pm.stub_on(b.sym("stock_pmic_power_off"), move |_| {
+            pc.set(pc.get() + 1);
+            Some(0)
+        });
+    }
+    {
+        let dc = Rc::clone(&dly_cnt);
+        pm.stub_on(b.sym("stock_dly_tsk"), move |_| {
+            dc.set(dc.get() + 1);
+            Some(0)
+        });
+    }
+
+    let run_boot = |mach: &mut Machine, lock: u32, mode: u32, seq: &[u32]| -> Result<(u32, u32, u32, bool), String> {
+        mach.call(b.sym("iq_set_pocket_lock"), &[lock])?;
+        boot_mode.set(mode);
+        *keys_seq.borrow_mut() = seq.to_vec();
+        early_cnt.set(0);
+        pwroff_cnt.set(0);
+        dly_cnt.set(0);
+        let returned = mach.call_ext(b.sym("boot_pocket_lock_hook"), &[], &[], 2_000).is_ok();
+        Ok((early_cnt.get(), pwroff_cnt.get(), dly_cnt.get().min(2), returned))
+    };
+    let c_off = run_boot(&mut pm, 0, 0, &[0])?;
+    let c_ael = run_boot(&mut pm, 1, 0, &[1u32 << 28])?;
+    let c_play = run_boot(&mut pm, 1, 1, &[0])?;
+    let c_retry = run_boot(&mut pm, 1, 0, &[0, 1u32 << 28])?;
+    let c_lock = run_boot(&mut pm, 1, 0, &[0, 0])?;
+    r.eq(
+        (c_off, c_ael, c_play, c_retry, c_lock),
+        (
+            (1, 0, 0, true),
+            (1, 0, 0, true),
+            (1, 0, 0, true),
+            (1, 0, 1, true),
+            (0, 1, 2, false),
+        ),
+        "Pocket Lock: Off/AEL/PLAY/retry boot cleanly; locked POWER without AEL powers off and never returns",
+    );
+
+    // 2. Color Mode enable/disable filtering + active-mode & Standard guards
+    let mut cm_m = Machine::new(&b.img, 0);
+    cm_m.load_nv_defaults();
+    cm_m.call(b.sym("qs_slots_reset"), &[])?;
+    let active_cm = Rc::new(std::cell::Cell::new(3u32));
+    {
+        let ac = Rc::clone(&active_cm);
+        cm_m.stub_on(b.sym("stock_get_cm"), move |_| Some(ac.get()));
+    }
+    let full_tbl = cm_m.call(b.sym("menu_lookup"), &[0x09])?;
+    let full_rows = read_rows_mach(&cm_m, full_tbl, 64);
+    let n_all = full_rows.len();
+    let has_btop = full_rows.iter().any(|row| row.value() == 9 + 42);
+    // Standard (row 0, value 3) cannot be disabled
+    cm_m.call(b.sym("cm_row_toggle"), &[0])?;
+    let std_still_on = cm_m.call(b.sym("cm_row_enabled"), &[0])?;
+    // Disable Vivid (row 1, value 4) and last row (BTOP)
+    let last_idx = (n_all - 1) as u32;
+    cm_m.call(b.sym("cm_row_toggle"), &[1])?;
+    cm_m.call(b.sym("cm_row_toggle"), &[last_idx])?;
+    let filt_tbl = cm_m.call(b.sym("menu_lookup"), &[0x09])?;
+    let filt_rows = read_rows_mach(&cm_m, filt_tbl, 64);
+    let vivid_val = full_rows[1].value();
+    let last_val = full_rows[last_idx as usize].value();
+    // If active CM is disabled (e.g. Custom bank), menu_lookup(0x09) still keeps active CM visible
+    active_cm.set(vivid_val);
+    let keep_active_tbl = cm_m.call(b.sym("menu_lookup"), &[0x09])?;
+    let keep_active_rows = read_rows_mach(&cm_m, keep_active_tbl, 64);
+    // Re-enable both -> returns exact ROM table m_9 again
+    active_cm.set(3);
+    cm_m.call(b.sym("cm_row_toggle"), &[1])?;
+    cm_m.call(b.sym("cm_row_toggle"), &[last_idx])?;
+    let restored_tbl = cm_m.call(b.sym("menu_lookup"), &[0x09])?;
+    r.eq(
+        (
+            has_btop,
+            std_still_on,
+            filt_rows.len(),
+            filt_rows.iter().any(|row| row.value() == vivid_val),
+            filt_rows.iter().any(|row| row.value() == last_val),
+            keep_active_rows.len(),
+            keep_active_rows.iter().any(|row| row.value() == vivid_val),
+            restored_tbl == full_tbl,
+        ),
+        (true, 1, n_all - 2, false, false, n_all - 1, true, true),
+        "Color Mode filter: BTOP present, Standard locked On, hide/show filters menu 0x09, active mode stays visible",
+    );
+    Ok(())
 }

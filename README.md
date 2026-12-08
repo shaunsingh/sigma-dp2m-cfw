@@ -19,19 +19,19 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 
 
 - Support for the full Merrill lineup (DP1M / DP2M / DP3M)
-- 42 built-in color & film modes w/ physically accurate emulation
+- 43 built-in color & film modes w/ physically accurate emulation & in-camera show/hide (`Color Modes`)
   - Custom 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
   - Print & darkroom papers, `Flat Scan`, & `Raw Negative`
   - Film grain, halation, highlight diffusion, & quartz date back
-  - Backported Quattro & Sigma fp/BF modes, zero-cost DuoTone, & B&W filters
+  - Backported Quattro & Sigma fp/BF modes, zero-cost DuoTone, `BTOP` (top-layer B&W), & B&W filters
 - Hardware ISP & shooting controls
-  - Luma/Chroma NR, sharpness, highlight tone (`DR200`/`DR400`), & `Auto-ETTR / HL`
+  - Opt-in `Image Processing` menu (`:image-processing true`): Luma/Chroma NR, sharpness, highlight tone (`DR200`/`DR400`), & `Auto-ETTR / HL`
   - Distortion & lateral CA corrections (on by default), vignetting, & auto-horizon
   - Silent electronic shutter (up to `1/8000s`), timed long exposure, focus bracketing, & interval timer
 - Live View & focusing
   - 20 grid/HUD/aspect modes (XPan, zebras, RGB histogram, false color) & Night Vision LV
   - Focus peaking, linear focus ring, auto magnification, & MF distance / DoF HUD
-- Extra custom modes (`F1`/`F2`), ISO 50, `±5.0 EV` comp, 5-shot bracketing, `QS3`/`QS4` w/ auto-hide, & custom AEL remap
+- Extra custom modes (`F1`/`F2`), ISO 50, `±5.0 EV` comp, 5-shot bracketing, `QS3`/`QS4` w/ auto-hide, custom AEL remap, & Pocket Lock (`AEL + Power`)
 - Revised USB stack: native PTP transfer, live debug/flash bridge, & emulated Canon EOS tethering
 - Service menus (imager temp, shutter count, screenshots), DOOM, & Wasm emulator
 
@@ -51,7 +51,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 </p>
 </details>
 
-See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md) ([ISP pipeline](docs/isp-pipeline.md), [controls & UI](docs/controls-and-ui.md)) for internals.
+See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md) ([ISP pipeline](docs/isp-pipeline.md)) for internals.
 
 ## Requirements
 

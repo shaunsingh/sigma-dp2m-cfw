@@ -24,6 +24,7 @@
     cmp     #6, r1
     bhi     no_bw_flt
     bne     bw_flt_q10
+commit_btop:
     ldi:32  #VA_BW_FLT_TOP_Q7, r4       // pure Foveon top-silicon photodiode Q7 [0, 0, 128] bypassing CCMatrix
     ldi:32  #SYM_COMMIT_CCMAT, r12
     jmp     @r12
@@ -44,6 +45,9 @@ bw_flt_q10:
 
 no_bw_flt:
     ld      @(r14, #12), r0
+    ldi:8   #PACKED_BTOP, r1
+    cmp     r1, r0
+    beq     commit_btop
     cmp     #9, r0
     blt     chk_stock_cm
     ldi:8   #190, r1

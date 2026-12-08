@@ -4,6 +4,12 @@
 
     cmp     #9, r5
     blt     stock
+    ldi:8   #PACKED_BTOP, r0
+    cmp     r0, r5
+    bne     chk_max
+    ldi:8   #2, r5                      // BTOP uses stock Monochrome 1D tone LUT (sRGB & AdobeRGB)
+    bra     stock
+chk_max:
     ldi:8   #MAX_PACKED_MODE, r0
     cmp     r0, r5
     bgt     stock

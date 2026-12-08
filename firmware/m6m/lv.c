@@ -190,7 +190,7 @@ static void expand_knots(const uint8_t *k, uint32_t *out) {
 
 static inline uint32_t gamma_str(const struct lv_look *l, uint32_t packed, uint32_t no_mcas, uint32_t str) {
     if (!l || !(l->flags & LV_KNOTS) || no_mcas) return 0u;
-    return (packed >= PACKED_DUOTONE0 && str <= 5u) ? 0u : str;
+    return (packed >= PACKED_DUOTONE0 && packed <= PACKED_DUOTONE_END && str <= 5u) ? 0u : str;
 }
 
 static inline uint32_t gamma_key(const struct lv_look *l, uint32_t packed, uint32_t no_mcas, uint32_t str) {
@@ -374,7 +374,8 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t is_mono_cmcm = 0u;
     uint32_t is_stock = 0u;
     uint32_t is_stock_blend = 0u;
-    if (bw_flt == 6u) {
+    uint32_t is_top_mono = (bw_flt == 6u) || (bw_flt == 0u && packed == PACKED_BTOP);
+    if (is_top_mono) {
         /* direct Q7 pure Foveon top-layer luminance (bypasses CCMatrix) */
     } else if (bw_flt != 0u) {
         cmcm_src = bw_flt_cmcm_q10[bw_flt - 1u];
@@ -402,7 +403,7 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint16_t m[14];
     if (!cmcm_src && !is_stock) {
         if (cache_ok && cmcm_cache.mat_key == mkey) return;
-        if (bw_flt == 6u) {
+        if (is_top_mono) {
             for (uint32_t i = 0; i < 3u; i++) {
                 m[i * 3u + 0u] = 0u;
                 m[i * 3u + 1u] = 0u;

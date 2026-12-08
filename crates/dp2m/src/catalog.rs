@@ -4,6 +4,7 @@
 pub enum FilmKind {
     Quattro,
     OpticalMono,
+    TopMono,
     Reversal,
     Negative,
     BwSilver,
@@ -16,7 +17,7 @@ impl FilmKind {
     pub const fn key(self) -> &'static str {
         match self {
             Self::Quattro => "quattro",
-            Self::OpticalMono => "mono",
+            Self::OpticalMono | Self::TopMono => "mono",
             Self::Reversal => "reversal",
             Self::Negative => "negative",
             Self::BwSilver => "bw",
@@ -27,7 +28,7 @@ impl FilmKind {
     }
 
     pub const fn is_mono(self) -> bool {
-        matches!(self, Self::OpticalMono | Self::BwSilver | Self::Duotone)
+        matches!(self, Self::OpticalMono | Self::TopMono | Self::BwSilver | Self::Duotone)
     }
 
     /// paper menu for this kind (color/bw papers, sd lut slots, or duotone palettes)
@@ -108,6 +109,7 @@ pub const FILMS: &[Film] = films! {
     BwSilver "kodak-tmax-100" "Kodak T-Max 100";
     BwSilver "rollei-retro-80s" "Rollei Retro 80S";
     SdLut "sd-custom-lut" "SD Custom LUT";
+    TopMono "btop" "BTOP";
 };
 
 macro_rules! papers {
@@ -205,6 +207,7 @@ pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
         FilmKind::SdLut => PACKED_SD0 + paper,
         FilmKind::FpColor => PACKED_FP0 + k,
         FilmKind::Duotone => PACKED_DUOTONE0 + paper,
+        FilmKind::TopMono => PACKED_BTOP,
     }
 }
 
@@ -218,7 +221,9 @@ pub const PACKED_NEG_FLAT0: u8 = 199;
 pub const PACKED_BW_FLAT0: u8 = 215;
 pub const PACKED_FP0: u8 = 220;
 pub const PACKED_DUOTONE0: u8 = 225;
-pub const PACKED_MAX: u8 = 232;
+pub const PACKED_DUOTONE_END: u8 = 232;
+pub const PACKED_BTOP: u8 = 233;
+pub const PACKED_MAX: u8 = 233;
 
 /// packed mode for paperless negative output (Flat Scan / Raw Negative)
 pub fn packed_flat_mode(film_idx: usize) -> Option<u8> {
@@ -240,7 +245,7 @@ mod tests {
 
     #[test]
     fn packed_layout_is_dense() {
-        assert_eq!(FILMS.len(), 42);
+        assert_eq!(FILMS.len(), 43);
         // Sigma digital/Quattro/fp/BF modes sit together before True Mono and analog film stocks
         assert_eq!(film("teal-and-orange").unwrap().0, 4);
         assert_eq!(film("powder-blue").unwrap().0, 5);
@@ -269,7 +274,11 @@ mod tests {
         assert_eq!(packed_mode(film("calm").unwrap().0, 0), PACKED_FP0 + 3);
         assert_eq!(packed_mode(film("709-look").unwrap().0, 0), PACKED_FP0 + 4);
         assert_eq!(packed_mode(film("duotone").unwrap().0, 0), PACKED_DUOTONE0);
-        assert_eq!(packed_mode(film("duotone").unwrap().0, 7), PACKED_MAX);
+        assert_eq!(packed_mode(film("duotone").unwrap().0, 7), PACKED_DUOTONE_END);
         assert_eq!(packed_flat_mode(film("duotone").unwrap().0), None);
+        assert_eq!(film("btop").unwrap().0, 42);
+        assert_eq!(packed_mode(film("btop").unwrap().0, 0), PACKED_BTOP);
+        assert_eq!(PACKED_BTOP, PACKED_MAX);
+        assert_eq!(packed_flat_mode(film("btop").unwrap().0), None);
     }
 }

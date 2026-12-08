@@ -8,13 +8,13 @@ use dp2m_emu::stock::{
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV,
+    MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV, MENU_POCKET_LOCK,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
-    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0,
-    PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
+    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BTOP, PACKED_BW0, PACKED_BW_FLAT0,
+    PACKED_DUOTONE0, PACKED_DUOTONE_END, PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
 };
 use crate::config::Config;
 use crate::fp::fp_profiles;
@@ -317,7 +317,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("quartz_date")), Fp::Sym(nv_set("quartz_date"))))
         .collect();
-    menus.push((MENU_QUARTZ_DATE, ".data.menu", qdate_rows));
+    menus.push((MENU_QUARTZ_DATE, ".lv2.menu", qdate_rows));
     let vig_rows: Vec<Row> = [
         (st.add("-3"), 6u32),
         (st.add("-2"), 5),
@@ -411,43 +411,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ],
     ));
     let t_iq_pipe = st.add("Image Processing");
-    let t_chroma_nr = st.add("Chroma NR");
-    let t_luma_nr = st.add("Luma NR");
-    let t_sharp_mode = st.add("Sharpness Mode");
     let t_tone_curve = st.add("Highlight Tone");
-    let t_rgb_lut = st.add("Tone & LUT Mode");
     let t_ae_ettr = st.add("Auto-ETTR / HL");
     let t_bw_filter = st.add("B&W Filter");
-    let chroma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
-        .into_iter()
-        .enumerate()
-        .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_chroma_nr"), Fp::Sym("iq_set_chroma_nr")))
-        .collect();
-    menus.push((MENU_CHROMA_NR, ".x3f.menu", chroma_nr_rows));
-    let luma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
-        .into_iter()
-        .enumerate()
-        .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_luma_nr"), Fp::Sym("iq_set_luma_nr")))
-        .collect();
-    menus.push((MENU_LUMA_NR, ".x3f.menu", luma_nr_rows));
-    let sharp_mode_rows: Vec<Row> = ["Standard", "Off", "Anti-Halo", "Clarity"]
-        .into_iter()
-        .enumerate()
-        .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
-        .collect();
-    menus.push((MENU_SHARP_MODE, ".x3f.menu", sharp_mode_rows));
     let tone_curve_rows: Vec<Row> = ["Standard", "Soft", "Filmic", "DR200", "DR400"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_tone_curve"), Fp::Sym("iq_set_tone_curve")))
         .collect();
     menus.push((MENU_TONE_CURVE, ".x3f.menu", tone_curve_rows));
-    let rgb_lut_rows: Vec<Row> = ["Standard", "HW Split", "Matte", "Matte + Split"]
-        .into_iter()
-        .enumerate()
-        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_rgb_lut"), Fp::Sym("iq_set_rgb_lut")))
-        .collect();
-    menus.push((MENU_RGB_LUT, ".x3f.menu", rgb_lut_rows));
     let ae_ettr_rows: Vec<Row> = [SID_OFF, st.intern("HL Protect"), st.intern("Auto-ETTR")]
         .into_iter()
         .enumerate()
@@ -468,19 +440,57 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_bw_filter"), Fp::Sym("iq_set_bw_filter")))
     .collect();
     menus.push((MENU_BW_FILTER, ".x3f.menu", bw_filter_rows));
-    menus.push((
-        MENU_IQ_PIPE,
-        ".x3f.menu",
-        vec![
-            Row::page(MENU_CHROMA_NR, t_chroma_nr),
-            Row::page(MENU_LUMA_NR, t_luma_nr),
-            Row::page(MENU_SHARP_MODE, t_sharp_mode),
-            Row::page(MENU_TONE_CURVE, t_tone_curve),
-            Row::page(MENU_RGB_LUT, t_rgb_lut),
-            Row::page(MENU_AE_ETTR, t_ae_ettr),
-            Row::page(MENU_BW_FILTER, t_bw_filter),
-        ],
-    ));
+    let t_cm_filter = st.add("Color Modes");
+    let cm_filter_row = Row {
+        w: [0x11C, 0x0100_0000, 0, t_cm_filter << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("cm_filter_screen_open"),
+    };
+    if cfg.m6m.image_processing {
+        let t_chroma_nr = st.add("Chroma NR");
+        let t_luma_nr = st.add("Luma NR");
+        let t_sharp_mode = st.add("Sharpness Mode");
+        let t_rgb_lut = st.add("Tone & LUT Mode");
+        let chroma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
+            .into_iter()
+            .enumerate()
+            .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_chroma_nr"), Fp::Sym("iq_set_chroma_nr")))
+            .collect();
+        menus.push((MENU_CHROMA_NR, ".x3f.menu", chroma_nr_rows));
+        let luma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
+            .into_iter()
+            .enumerate()
+            .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_luma_nr"), Fp::Sym("iq_set_luma_nr")))
+            .collect();
+        menus.push((MENU_LUMA_NR, ".x3f.menu", luma_nr_rows));
+        let sharp_mode_rows: Vec<Row> = ["Standard", "Off", "Anti-Halo", "Clarity"]
+            .into_iter()
+            .enumerate()
+            .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
+            .collect();
+        menus.push((MENU_SHARP_MODE, ".x3f.menu", sharp_mode_rows));
+        let rgb_lut_rows: Vec<Row> = ["Standard", "HW Split", "Matte", "Matte + Split"]
+            .into_iter()
+            .enumerate()
+            .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_rgb_lut"), Fp::Sym("iq_set_rgb_lut")))
+            .collect();
+        menus.push((MENU_RGB_LUT, ".x3f.menu", rgb_lut_rows));
+        menus.push((
+            MENU_IQ_PIPE,
+            ".x3f.menu",
+            vec![
+                Row::page(MENU_CHROMA_NR, t_chroma_nr),
+                Row::page(MENU_LUMA_NR, t_luma_nr),
+                Row::page(MENU_SHARP_MODE, t_sharp_mode),
+                Row::page(MENU_TONE_CURVE, t_tone_curve),
+                Row::page(MENU_RGB_LUT, t_rgb_lut),
+                Row::page(MENU_AE_ETTR, t_ae_ettr),
+                Row::page(MENU_BW_FILTER, t_bw_filter),
+                cm_filter_row,
+            ],
+        ));
+    }
     menus.push((
         MENU_FILM_PAGE,
         ".x3f.menu",
@@ -900,15 +910,27 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
         .collect();
-    menus.push((MENU_NIGHT_LV, ".data.menu", night_lv_rows));
+    menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
     display_power_rows.push(Row::page(MENU_NIGHT_LV, t_night_lv));
+    let t_pocket_lock = st.add("Pocket Lock");
+    let pocket_lock_rows: Vec<Row> = [SID_OFF, st.add("AEL + Power")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_pocket_lock"), Fp::Sym("iq_set_pocket_lock")))
+        .collect();
+    menus.push((MENU_POCKET_LOCK, ".hif_rodata.menu", pocket_lock_rows));
+    display_power_rows.push(Row::page(MENU_POCKET_LOCK, t_pocket_lock));
     setup_p2_rows.push(Row::page(MENU_EXIF_META, t_exif_meta));
-    setup_p2_rows.push(Row {
-        w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
-        get: Fp::Null,
-        set: Fp::Null,
-        extra: Fp::Sym("iq_screen_open"),
-    });
+    if cfg.m6m.image_processing {
+        setup_p2_rows.push(Row {
+            w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("iq_screen_open"),
+        });
+    } else {
+        setup_p2_rows.push(cm_filter_row);
+    }
     setup_p2_rows.push(Row {
         w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
         get: Fp::Null,
@@ -921,8 +943,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         set: Fp::Null,
         extra: Fp::Sym("display_screen_open"),
     });
-    menus.push((0x15, ".x3f.menu", setup_p2_rows));
-    menus.push((MENU_DISPLAY_POWER, ".data.menu", display_power_rows));
+    menus.push((0x15, ".data.menu", setup_p2_rows));
+    menus.push((MENU_DISPLAY_POWER, ".menu", display_power_rows));
     let mut setup_p3_rows: Vec<Row> = stock_rows(s3, sm.setup_p3, 1)?.into_iter().map(Row::stock).collect();
     let vid_idx = setup_p3_rows
         .iter()
@@ -1123,6 +1145,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_AEL_CUSTOM", MENU_AEL_CUSTOM),
         ("MENU_AEL_TAP", MENU_AEL_TAP),
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
+        ("MENU_POCKET_LOCK", MENU_POCKET_LOCK),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -1132,6 +1155,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
         ("SID_AEL_CUSTOM", t_ael_custom),
+        ("SID_CM_FILTER", t_cm_filter),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -1149,6 +1173,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PACKED_BW_FLAT0", PACKED_BW_FLAT0 as u32),
         ("PACKED_FP0", PACKED_FP0 as u32),
         ("PACKED_DUOTONE0", PACKED_DUOTONE0 as u32),
+        ("PACKED_DUOTONE_END", PACKED_DUOTONE_END as u32),
+        ("PACKED_BTOP", PACKED_BTOP as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
         ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
@@ -1183,6 +1209,7 @@ uint32_t fbrk_start_now(void);
 uint32_t fbrk_get_armed(void);
 void fbrk_set_armed(uint32_t);
 uint32_t ael_custom_screen_open(void);
+uint32_t cm_filter_screen_open(void);
 uint32_t ael_get_tap(void);
 void ael_set_tap(uint32_t);
 uint32_t ael_get_hold(void);
@@ -1516,6 +1543,8 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
     for (k, d) in fp.duotone.iter().enumerate() {
         out[at(PACKED_DUOTONE0 + k as u8)] = with(&d.cmcm_q10, &d.lut_srgb_raw, 0, 0);
     }
+    // BTOP (233): pure top-layer Foveon photodiode B&W (direct Q7 [0, 0, 128])
+    out[at(PACKED_BTOP)] = ([0, 0, 128, 0, 0, 128, 0, 0, 128], [0; 18], LV_MONO_Q7, 0);
     for (i, l) in out.iter().enumerate() {
         if l.2 & LV_KNOTS != 0 && !l.1.windows(2).all(|w| w[0] <= w[1]) {
             return Err(format!("non-monotonic LV knots for packed mode {}", i + FILM_MODE0 as usize));
@@ -1554,8 +1583,13 @@ mod tests {
         let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
-        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 42 films");
-        assert!(gen_all.stats.contains("films=42/42 grids=14/14"), "stats={}", gen_all.stats);
+        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 43 films");
+        assert!(gen_all.stats.contains("films=43/43 grids=14/14"), "stats={}", gen_all.stats);
+        assert!(!cfg_all.m6m.image_processing, "example config must keep image-processing off by default");
+        let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
+        assert_eq!(parsed_all.menus["m_15"].len(), 6, "Setup P2 must stay 6 rows");
+        assert_eq!(parsed_all.menus["m_15"][3][7], "cm_filter_screen_open");
+        assert!(!parsed_all.menus.contains_key("m_175"), "default build must omit MENU_IQ_PIPE");
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
@@ -1563,9 +1597,18 @@ mod tests {
         assert_eq!(menu_values(&gen_rust_default.source, "m_9"), all_values);
         let work = std::env::temp_dir().join(format!("dp2m-m6m40-{}", std::process::id()));
         let c78 = super::super::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg_all)
-            .expect("link all 42 films + 13 grids within M6M payload regions");
+            .expect("link all 43 films + 14 grids within M6M payload regions");
         assert_eq!(c78.len(), super::super::C78_LEN);
         let _ = std::fs::remove_dir_all(&work);
+
+        let cfg_iq = load_cfg("iq", "{:m6m {:image-processing true}}");
+        assert!(cfg_iq.m6m.image_processing);
+        let gen_iq = generate(s3, spec, &pack, &cfg_iq).expect("codegen with image-processing enabled");
+        let parsed_iq = dp2m_emu::verify::Generated::parse(&gen_iq.source).unwrap();
+        assert_eq!(parsed_iq.menus["m_15"].len(), 6, "Setup P2 must stay 6 rows");
+        assert_eq!(parsed_iq.menus["m_15"][3][7], "iq_screen_open");
+        assert_eq!(parsed_iq.menus["m_175"].len(), 8, "MENU_IQ_PIPE must include 7 IQ rows + Color Modes");
+        assert_eq!(parsed_iq.menus["m_175"][7][7], "cm_filter_screen_open");
 
         let cfg_sub = load_cfg(
             "sub",
@@ -1573,7 +1616,7 @@ mod tests {
               :m6m {:grids {:peaking false :zebras false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=40/42 grids=12/14"), "stats={}", gen_sub.stats);
+        assert!(gen_sub.stats.contains("films=41/43 grids=12/14"), "stats={}", gen_sub.stats);
         all_values.retain(|v| !matches!(v, 23 | 49));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");

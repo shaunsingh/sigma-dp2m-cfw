@@ -20,9 +20,10 @@
 #define QS_MAGIC     0x51533034u       /* "QS04" */
 #define IQ_MAGIC     0x49513031u       /* "IQ01" m5 hw iq + shooting tools settings */
 #define AEL_MAGIC    0x41453031u       /* "AE01" AEL Custom remap (tap toggle + hold+dial) */
+#define CM_MAGIC     0x434D3031u       /* "CM01" in-camera Color Mode enable bitmask */
 #define AEL_TAP_DEF  MENU_SHUTTER_TYPE /* default Tap Toggle: Shutter Mode */
 #define AEL_HOLD_DEF 0x0001u           /* default Hold + Dial: ISO Sensitivity */
-#define IQ_PIPE_MASK 0x7FFFFFFFu       /* [9:0]=hw_iq, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir, [22:21]=ae_ettr, [23]=dr400, [27:24]=long_exp, [30:28]=bw_filter */
+#define IQ_PIPE_MASK 0xFFFFFFFFu       /* [9:0]=hw_iq, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir, [22:21]=ae_ettr, [23]=dr400, [27:24]=long_exp, [30:28]=bw_filter, [31]=pocket_lock */
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
 #define FX_N         14u
@@ -66,13 +67,16 @@ static struct {
     volatile uint32_t qs_magic;
     uint16_t qs[8];                    /* QS3 (0..3) & QS4 (4..7) menu IDs */
     volatile uint32_t iq_magic;        /* "IQ01" */
-    uint32_t iq_pipe;                  /* M5 HW IQ + shooting tools bitfield (IQ_PIPE_MASK, bits [30:0]) */
+    uint32_t iq_pipe;                  /* M5 HW IQ + shooting tools + Pocket Lock bitfield (IQ_PIPE_MASK, bits [31:0]) */
     volatile uint32_t ael_magic;       /* "AE01" */
     uint16_t ael_tap;                  /* AEL Custom Tap Toggle menu ID (0 = Off) */
     uint16_t ael_hold;                 /* AEL Custom Hold + Dial menu ID (0 = Off) */
+    volatile uint32_t cm_magic;        /* "CM01" */
+    uint32_t cm_mask_lo;               /* enabled bitmask for m_9 rows 0..31 (1 = enabled) */
+    uint32_t cm_mask_hi;               /* enabled bitmask for m_9 rows 32..63 (1 = enabled) */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
-_Static_assert(sizeof cs == 0x198u, "unexpected cs record size");
+_Static_assert(sizeof cs == 0x1A4u, "unexpected cs record size");
 
 static uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
@@ -152,6 +156,23 @@ static APPLET_TEXT void ael_sanitize(void) {
     if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
 }
 
+#define EX_MIN __attribute__((section(".exif_text"), minsize))
+
+static EX_MIN void cm_reset(void) {
+    cs.cm_magic = CM_MAGIC;
+    cs.cm_mask_lo = 0xFFFFFFFFu;
+    cs.cm_mask_hi = 0xFFFFFFFFu;
+}
+
+static EX_MIN void cm_sanitize(void) {
+    if (cs.cm_magic != CM_MAGIC) {
+        cm_reset();
+        return;
+    }
+    /* row 0 is always Standard (value == 3); keep bit 0 set */
+    if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
+}
+
 static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
@@ -161,6 +182,7 @@ static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
     qs_ext_reset();
     iq_reset();
     ael_reset();
+    cm_reset();
 }
 
 // payload RAM is not cleared at boot and the boot load skips the copy if its buffer allocation fails
@@ -173,6 +195,7 @@ static void cs_ready(void) {
     if (cs.qs_magic != QS_MAGIC) qs_ext_reset();
     if (cs.iq_magic != IQ_MAGIC) iq_reset();
     if (cs.ael_magic != AEL_MAGIC) ael_reset();
+    if (cs.cm_magic != CM_MAGIC) cm_reset();
 }
 
 APPLET_TEXT uint32_t iq_pipe_word(void) {
@@ -227,6 +250,48 @@ APPLET_TEXT uint32_t iq_get_long_exp(void) { uint32_t v = iq_get_field(24u, 0xFu
 APPLET_TEXT void iq_set_long_exp(uint32_t v) { iq_set_field(24u, 0xFu, v <= 9u ? v : 0u); }
 APPLET_TEXT uint32_t iq_get_bw_filter(void) { uint32_t v = iq_get_field(28u, 7u); return v <= 6u ? v : 0u; }
 APPLET_TEXT void iq_set_bw_filter(uint32_t v) { iq_set_field(28u, 7u, v <= 6u ? v : 0u); stock_lv_refresh(); }
+EX_MIN uint32_t iq_get_pocket_lock(void) { return iq_get_field(31u, 1u); }
+EX_MIN void iq_set_pocket_lock(uint32_t v) { iq_set_field(31u, 1u, v ? 1u : 0u); }
+
+EX_MIN void cm_mask_get(uint32_t *lo, uint32_t *hi) {
+    uint32_t ok = (cs.magic == CS_MAGIC && cs.cm_magic == CM_MAGIC);
+    *lo = ok ? cs.cm_mask_lo : 0xFFFFFFFFu;
+    *hi = ok ? cs.cm_mask_hi : 0xFFFFFFFFu;
+}
+
+EX_MIN uint32_t cm_row_enabled(uint32_t idx) {
+    if (idx >= 63u) return 0u;
+    if (m_9[idx].value == 3u) return 1u;
+    uint32_t lo, hi;
+    cm_mask_get(&lo, &hi);
+    return (idx < 32u ? lo >> idx : hi >> (idx - 32u)) & 1u;
+}
+
+__attribute__((section(".focus.text"), minsize)) void cm_row_toggle(uint32_t idx) {
+    if (idx >= 63u || m_9[idx].value == 3u) return;
+    cs_ready();
+    if (idx < 32u) cs.cm_mask_lo ^= 1u << idx;
+    else cs.cm_mask_hi ^= 1u << (idx - 32u);
+}
+
+/* Pocket Lock: runs in BootMain right after nv_load_copy() and before LCD/lens/FPGA bringup.
+ * Only enforces AEL + Power on POWER-button boot (boot_mode == 0); PLAY recovery boot is never locked. */
+EX_MIN uint32_t boot_pocket_lock_hook(void) {
+    if (iq_get_pocket_lock() != 0u && stock_boot_mode_get() == 0u) {
+        uint32_t keys = 0u;
+        stock_read_boot_keys(&keys);
+        if ((keys & (1u << 28)) == 0u) {
+            stock_dly_tsk(20u);
+            stock_read_boot_keys(&keys);
+            if ((keys & (1u << 28)) == 0u) {
+                stock_pmic_power_off();
+                for (;;) stock_dly_tsk(100u);
+            }
+        }
+    }
+    return stock_boot_early_init();
+}
+HOOK_CALL(M_BOOT_POCKET_SITE, boot_pocket_lock_hook, M_BOOT_POCKET_OLD);
 
 APPLET_TEXT uint32_t ael_get_tap(void) {
     if (cs.magic != CS_MAGIC || cs.ael_magic != AEL_MAGIC) return AEL_TAP_DEF;
@@ -460,6 +525,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     qs_ext_sanitize();
     iq_sanitize();
     ael_sanitize();
+    cm_sanitize();
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

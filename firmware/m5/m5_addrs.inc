@@ -1,10 +1,12 @@
 // fr80 BE address map (m5slave Firm.bin)
 
-.equ MAX_PACKED_MODE,     232
+.equ MAX_PACKED_MODE,     233
 .equ PACKED_NEG_FLAT0,    199
 .equ PACKED_BW_FLAT0,     215
 .equ PACKED_FP0,          220
 .equ PACKED_DUOTONE0,     225
+.equ PACKED_DUOTONE_END,  232
+.equ PACKED_BTOP,         233
 .equ LUT3D_STRIDE,        0x1028
 
 .equ SYM_MDF_OPEN,        0x0048AB80

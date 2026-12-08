@@ -12,7 +12,7 @@ use dp2m_emu::fr80::{assemble_file, assemble_sections};
 use dp2m_emu::image::CameraModel;
 
 use crate::catalog::{
-    FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
+    FILM_MODE0, MONO_FILTER_Q7, PACKED_BTOP, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
     PACKED_NEG_FLAT0, PACKED_SD0,
 };
 use crate::config::Config;
@@ -1086,6 +1086,11 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         write_fp_mode(&mut s2, 5 + k, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &ls, &la, d.meta);
         let to = va_off(VA_FP_TONER + (k as u32) * 512);
         s2[to..to + 512].copy_from_slice(&d.toner_cb_cr);
+    }
+    // BTOP (top-layer Foveon photodiode B&W, packed 233) spatial grain/halo defaults (B&W profile)
+    {
+        let mo = va_off(VA_MODE_META + ((PACKED_BTOP - FILM_MODE0) as u32) * 4);
+        s2[mo..mo + 4].copy_from_slice(&scale_meta([38, 2, 56, 1], cfg));
     }
 
     // 256 x u16 Q10 inverse mean CMCM row gain table for gain-aligned 1D LUT strength blending

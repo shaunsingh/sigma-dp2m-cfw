@@ -592,7 +592,7 @@ ilc_rgb:
     ldi:8   #PACKED_DUOTONE0, r1
     cmp     r1, r4
     blt     ilc_no_toner
-    ldi:8   #MAX_PACKED_MODE, r1
+    ldi:8   #PACKED_DUOTONE_END, r1
     cmp     r1, r4
     bgt     ilc_no_toner
 ilc_do_toner:

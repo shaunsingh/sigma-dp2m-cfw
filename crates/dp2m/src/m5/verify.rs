@@ -1,6 +1,6 @@
 #[cfg_attr(not(test), expect(clippy::wildcard_imports, reason = "m5::verify tests internal m5 constants and builders"))]
 use super::*;
-use crate::{catalog::{PACKED_MAX, PACKED_NEG0}, lut::D2ML_LEN};
+use crate::{catalog::{PACKED_BTOP, PACKED_DUOTONE_END, PACKED_MAX, PACKED_NEG0}, lut::D2ML_LEN};
 use dp2m_emu::fr80::Emulator;
 
 #[cfg(test)]
@@ -433,13 +433,14 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             e.r[15] = 0x8008_0100;
             e.w32(0x8000_1B88, cs_val);
             e.r[5] = cm;
-            let hit_stock = std::rc::Rc::new(std::cell::Cell::new(false));
+            let hit_stock = std::rc::Rc::new(std::cell::Cell::new(0u32));
             let hs = std::rc::Rc::clone(&hit_stock);
-            e.set_handler(0x0049_50E0, move |em| { hs.set(true); em.rp });
+            e.set_handler(0x0049_50E0, move |em| { hs.set(em.r[5] + 1); em.rp });
             e.run(VA_LUTSEL_HOOK, 200_000)?;
-            if cm <= 8 {
-                if !hit_stock.get() {
-                    return Err(format!("lutsel mode {cm} did not hit stock"));
+            if cm <= 8 || cm == u32::from(PACKED_BTOP) {
+                let want_r5 = if cm == u32::from(PACKED_BTOP) { 2 } else { cm };
+                if hit_stock.get() != want_r5 + 1 {
+                    return Err(format!("lutsel mode {cm} expected stock r5={want_r5}, got {}", hit_stock.get().saturating_sub(1)));
                 }
             } else {
                 let packed_va = if cm >= u32::from(PACKED_FP0) {
@@ -1373,7 +1374,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         (u32::from(PACKED_FP0) + 3, false, VA_FP_CMCM_TABLE, 3),
         (u32::from(PACKED_FP0) + 4, false, VA_FP_CMCM_TABLE, 4),
         (u32::from(PACKED_DUOTONE0), true, VA_FP_CMCM_TABLE, 5),
-        (u32::from(PACKED_MAX), true, VA_FP_CMCM_TABLE, 12),
+        (u32::from(PACKED_DUOTONE_END), true, VA_FP_CMCM_TABLE, 12),
     ] {
         let off = va_off(base_va + idx * 32);
         let src: [i16; 9] = core::array::from_fn(|k| i16::from_be_bytes([s2[off + k * 2], s2[off + k * 2 + 1]]));
@@ -1717,6 +1718,68 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
                 return Err(format!("DuoTone pal={pal} str={s} must hit 0.00 s spatial fast_stock bypass"));
             }
             verify_hw_toner(d_cm, s, VA_FP_TONER + pal * 512, 0)?;
+        }
+    }
+    // BTOP (233): pure top-layer Foveon photodiode B&W: direct Q7 [0, 0, 128] bypassing CCMatrix,
+    // shared monochrome bank-0 LUT (not DuoTone toner), and 0.00 s spatial fast_stock bypass
+    {
+        let btop_cm = u32::from(PACKED_BTOP);
+        let bfast = run_driver_with_scratch(s2, btop_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
+        if bfast.call.is_some() || bfast.out.as_ref() != Some(img) {
+            return Err("BTOP (233) with fx=0/fill=0 must hit 0.00 s spatial fast_stock bypass".into());
+        }
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let job = 0x8008_1000u32;
+        let non_ident: [i16; 9] = [192, -32, -32, -16, 160, -16, -24, -24, 176];
+        for (k, &v) in non_ident.iter().enumerate() {
+            e.w16(0x8000_CC44 + (k as u32) * 2, v as u16);
+        }
+        e.w32(job + 12, btop_cm);
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
+        e.w32(SCRATCH_STRENGTH, 5);
+        e.r[14] = job;
+        e.r[15] = 0x8008_0800;
+        let got_mat = Rc::new(RefCell::new([0i16; 9]));
+        let gm_c = Rc::clone(&got_mat);
+        e.set_handler(0x004B_1F20, move |em| {
+            let p = em.r[4];
+            let mut m = [0i16; 9];
+            for (k, slot) in m.iter_mut().enumerate() {
+                *slot = em.r16(p + 2 + (k as u32) * 2) as i16;
+            }
+            *gm_c.borrow_mut() = m;
+            em.rp
+        });
+        e.run(VA_MATRIX_HOOK, 50_000)?;
+        let want = [0i16, 0, 128, 0, 0, 128, 0, 0, 128];
+        if *got_mat.borrow() != want {
+            return Err(format!("BTOP (233) matrix got {:?}, want {want:?}", *got_mat.borrow()));
+        }
+        let mut e2 = Emulator::new(s2, DELTA);
+        e2.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e2.r[14] = 0x8008_0200;
+        e2.r[15] = 0x8008_0180;
+        e2.w32(0x8008_0200 + 16, 1);
+        e2.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
+        let lut_va = 0x8008_2000u32;
+        for i in 0..4096u32 { e2.w8(lut_va + i, (i >> 4) as u8); }
+        e2.r[4] = 0; e2.r[5] = lut_va; e2.r[6] = 0x1000;
+        let gmactl = Rc::new(Cell::new(99u32));
+        let g_c = Rc::clone(&gmactl);
+        e2.set_handler(0x004B_2BC6, move |em| { g_c.set(em.r[4]); em.rp });
+        e2.set_handler(0x004B_3546, |em| em.rp);
+        e2.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = btop_cm; em.rp });
+        e2.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
+        e2.set_handler(0x004A_201C, |em| {
+            let (dst, src, n) = (em.r[4], em.r[5], em.r[6]);
+            for i in 0..n { let b = em.r8(src + i); em.w8(dst + i, b); }
+            em.rp
+        });
+        e2.set_handler(0x004B_2088, |em| em.rp);
+        e2.run(VA_MCAS_HOOK, 600_000)?;
+        if gmactl.get() != 1 {
+            return Err(format!("BTOP (233) must use shared GMACTL=1 (not DuoTone toner), got {}", gmactl.get()));
         }
     }
 

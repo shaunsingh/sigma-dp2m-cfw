@@ -69,7 +69,7 @@ SECTIONS {
 
   .qsmenu : {
     *(.qsmenu .qsmenu.*)
-    *(.data.menu.1f2)
+    *(.data.menu.1f0 .data.menu.1f2 .data.menu.123)
   } > QSMENU
 
   .lv : { *(.lv .lv.*) } > LOOKS

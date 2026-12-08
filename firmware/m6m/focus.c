@@ -504,7 +504,9 @@ HOOK_CALL(M_WID07_DRAW_HOOK, focus_wid07_draw_hook, M_WID07_DRAW_OLD);
 /* af-s release priority: gate S2 on AF_GetResult()==1 when Focus priority is selected */
 __attribute__((section(".code_text.focus_rls_ready_hook"))) uint32_t focus_rls_ready_hook(uint32_t flags) {
     if (!stock_rls_ready(flags)) return 0u;
-    if (fbrk_s2_intercept()) return 0u;
+    uint32_t fb = fbrk_s2_intercept();
+    if (fb == 1u) return 0u;
+    if (fb == 2u) return 1u;
     if (nv_get_af_priority() != 1u) return 1u;
     if (flags & 0x20u) return 1u;
     if (stock_get_focus_mode() == 4u) return 1u;

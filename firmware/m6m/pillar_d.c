@@ -74,6 +74,8 @@ static struct {
     volatile uint8_t req;
     volatile uint8_t running;
     volatile uint8_t abort;
+    volatile uint8_t triggering; /* 1 while fbrk_worker() is inside stock_cap_trigger() */
+    uint8_t _pad;
     volatile uint16_t settle_ms;
 } fbrk;
 
@@ -117,9 +119,14 @@ PD_TEXT uint32_t fbrk_start_now(void) {
     return 0u;
 }
 
-/* Called from focus_rls_ready_hook (S2): aborts active stack, or launches stack when armed. */
+/* Called from focus_rls_ready_hook (S2 & stock_cap_trigger):
+ * returns 2 for fbrk_worker's own internal shot (allow & bypass AF priority),
+ * 1 to consume external S2 (abort active stack or launch armed stack),
+ * 0 for normal stock S2 handling. */
 PD_TEXT uint32_t fbrk_s2_intercept(void) {
     fbrk_ensure();
+    if (fbrk.triggering)
+        return 2u;
     if (fbrk.running) {
         fbrk.abort = 1u;
         return 1u;
@@ -220,10 +227,13 @@ static PD_TEXT void fbrk_worker(void) {
         }
         if (fbrk.abort) break;
 
-        /* Set rls_state[2] = 1 so cap_trigger skips AF cleanly without touching NVRAM focus mode */
+        /* Set rls_state[2] = 1 so cap_trigger skips AF cleanly without touching NVRAM focus mode,
+         * and mark fbrk.triggering = 1 so focus_rls_ready_hook passes our own shot through. */
         uint32_t m5_before = stock_m5_jobs_cnt();
         REG8(M_RLS_STATE + 2u) = 1u;
+        fbrk.triggering = 1u;
         stock_cap_trigger();
+        fbrk.triggering = 0u;
 
         /* Wait for capture exposure+readout to complete before stepping or restoring the lens */
         for (uint32_t w = 0u; w < 40u && !fbrk.abort; w++) {

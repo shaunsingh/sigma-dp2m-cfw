@@ -8889,9 +8889,11 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
         let cp2 = cur_pos.clone();
         m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(cp2.get() as u32));
         let cap_log = caps.clone();
+        let fbrk_va = b.syms.get("fbrk").map(|s| s.va()).unwrap_or(0);
         m.stub_on(b.sym("stock_cap_trigger"), move |cpu| {
-            let _ = cpu;
-            cap_log.borrow_mut().push(1);
+            // fbrk.triggering (offset 8) MUST be 1 inside stock_cap_trigger() so focus_rls_ready_hook(0) passes through
+            let trig = if fbrk_va != 0 { cpu.r8(fbrk_va + 8) } else { 1 };
+            cap_log.borrow_mut().push(trig);
             Some(0)
         });
         m.stub_on(b.sym("stock_get_lv_av"), |_| Some(0)); // f/2.8
@@ -8924,8 +8926,9 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let both_moves = moves.borrow().clone();
     let both_caps = caps.borrow().len();
     let pos_after_both = cur_pos.get();
+    let all_trig_ok = caps.borrow().iter().all(|&t| t == 1);
     r.eq(
-        (s2_hit, armed_after, flg_events.borrow().clone(), far_caps, far_moves, pos_after_far, both_caps, both_moves, pos_after_both),
+        (s2_hit, armed_after, flg_events.borrow().clone(), far_caps, far_moves, pos_after_far, both_caps, both_moves, pos_after_both, all_trig_ok),
         (
             1,
             0,
@@ -8936,9 +8939,30 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
             3,
             vec![(-218, 1), (-210, 1), (-200, 1), (-190, 1), (-200, 1)],
             -200,
+            true,
         ),
-        "Pillar D Focus Bracketing: S2/Menu launch -> flg 0x43 bit 3, Far (+10p) & Both (-10/0/+10 with backlash) stacks, auto-restore start_pos",
+        "Pillar D Focus Bracketing: S2/Menu launch -> flg 0x43 bit 3, Far (+10p) & Both (-10/0/+10 with backlash) stacks, auto-restore start_pos, triggering gate",
     );
+    // Regression check: focus_rls_ready_hook(0) allows internal stock_cap_trigger() when fbrk.running=1 && fbrk.triggering=1
+    // (even with AF Focus Priority enabled & AF unlocked), while external S2 (triggering=0) aborts & blocks!
+    if let Some(fbrk_s) = b.syms.get("fbrk") {
+        let fva = fbrk_s.va();
+        m.stub_on(b.sym("stock_rls_ready"), |_| Some(1));
+        m.cpu.w8(fva + 6, 1); // running = 1
+        m.cpu.w8(fva + 7, 0); // abort = 0
+        m.cpu.w8(fva + 8, 1); // triggering = 1 (internal fbrk_worker shot)
+        let allow_internal = m.call(b.sym("focus_rls_ready_hook"), &[0])?;
+        let abort_after_internal = m.cpu.r8(fva + 7);
+        m.cpu.w8(fva + 8, 0); // triggering = 0 (external user S2 press)
+        let block_external = m.call(b.sym("focus_rls_ready_hook"), &[0x20])?;
+        let abort_after_external = m.cpu.r8(fva + 7);
+        m.call(b.sym("pillar_d_boot_reset"), &[])?;
+        r.eq(
+            (allow_internal, abort_after_internal, block_external, abort_after_external),
+            (1, 0, 0, 1),
+            "Pillar D Focus Bracketing: internal shot passes focus_rls_ready_hook without self-abort; external S2 aborts",
+        );
+    }
 
     Ok(())
 }

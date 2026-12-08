@@ -8168,6 +8168,394 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     Ok(())
 }
 
+fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+    let s = b.img.stock();
+    let (
+        tv_tbl_stock, tv_tbl_lit1, tv_flt_stock, tv_flt_lit,
+        tv_scan1, tv_scan5, tv_dial_cmp30,
+        ae_state, clk_state, img_state,
+        nv_get_tv, nv_set_tv, nv_get_av, cap_av_idx,
+        mech_fn, roll_fn, us_rows_fn, row_pclk_fn, iso_dgain_fn,
+    ) = match b.img.model {
+        CameraModel::Dp1m => (
+            0xA017_7604u32, 0xA000_D7D0u32, 0xA027_B9D8u32, 0xA003_F36Cu32,
+            0xA000_D68Eu32, 0xA000_DE36u32, 0xA003_F00Eu32,
+            0xA080_0F60u32, 0xA080_7938u32, 0xA080_75B8u32,
+            0xA016_7BADu32, 0xA016_7DA5u32, 0xA016_7DC1u32, 0xA07B_1B30u32,
+            0xA003_ABE8u32, 0xA003_B43Eu32, 0xA001_6134u32, 0xA001_6078u32, 0xA001_49A2u32,
+        ),
+        CameraModel::Dp2m => (
+            0xA017_7420u32, 0xA000_D7DCu32, 0xA027_B378u32, 0xA003_F158u32,
+            0xA000_D6A2u32, 0xA000_DE4Au32, 0xA003_EDFAu32,
+            0xA080_08F8u32, 0xA080_72D0u32, 0xA080_6F50u32,
+            0xA016_7995u32, 0xA016_7B8Du32, 0xA016_7BA9u32, 0xA07B_13E0u32,
+            0xA003_A9B4u32, 0xA003_B20Au32, 0xA001_60F4u32, 0xA001_6038u32, 0xA001_4962u32,
+        ),
+        CameraModel::Dp3m => (
+            0xA017_79E0u32, 0xA000_D7C4u32, 0xA027_BDB8u32, 0xA003_F668u32,
+            0xA000_D68Au32, 0xA000_DE32u32, 0xA003_F30Au32,
+            0xA080_3580u32, 0xA080_9F58u32, 0xA080_9BD8u32,
+            0xA016_7ED7u32, 0xA016_80CFu32, 0xA016_80E9u32, 0xA07B_1F10u32,
+            0xA003_AED6u32, 0xA003_B728u32, 0xA001_612Cu32, 0xA001_6070u32, 0xA001_499Au32,
+        ),
+    };
+
+    // 1. Static table identity: tv_tbl_ext[0..49] == stock tv_tbl_49, tv_float_tbl_ext[0..52] == stock tv_float_tbl
+    let ext_tbl = b.img.u32(tv_tbl_lit1);
+    let ext_flt = b.img.u32(tv_flt_lit);
+    let tbl_prefix_eq = b.img.rd(ext_tbl, 49 * 20) == b.stock.rd(tv_tbl_stock, 49 * 20);
+    let flt_prefix_eq = b.img.rd(ext_flt, 52 * 4) == b.stock.rd(tv_flt_stock, 52 * 4);
+    let ext_last_id = b.img.u16(ext_tbl + 54 * 20 + 8);
+    let ext_last_den = b.img.u32(ext_tbl + 54 * 20 + 16);
+    let ext_flt_tail = [b.img.u32(ext_flt + 52 * 4), b.img.u32(ext_flt + 53 * 4), b.img.u32(ext_flt + 54 * 4)];
+    r.eq(
+        (tbl_prefix_eq, flt_prefix_eq, ext_last_id, ext_last_den, ext_flt_tail),
+        (true, true, 0x36, 8000, [0x394B_2FF5, 0x3921_4518, 0x3900_0000]),
+        "Pillar A tables: tv_tbl_ext[0..49] & tv_float_tbl_ext[0..52] bit-identical to stock; extended through 0x36 (1/8000s)",
+    );
+
+    // 2. Emulated tv_idx_to_code (0xA00016BA), tv_idx_to_q16 (0xA00017D2), q16_to_tv_idx, ae_tv_to_q16, exif_tv_rat_hook
+    let mut m = Machine::new(&b.img, 0);
+    let mut ms = Machine::new(&b.stock, 0);
+    m.load_nv_defaults();
+    ms.load_nv_defaults();
+
+    let mut sw_bad = Vec::new();
+    for idx in 0x00u32..=0x37 {
+        let gc = m.call(0xA000_16BB, &[idx])?;
+        let sc = ms.call(0xA000_16BB, &[idx])?;
+        let gq = m.call(0xA000_17D3, &[idx])?;
+        let sq = ms.call(0xA000_17D3, &[idx])?;
+        let exp_c = if idx == 0x36 { 0xA0 } else { sc };
+        let exp_q = if idx == 0x36 { 0x000D_0000 } else { sq };
+        if gc != exp_c || gq != exp_q {
+            sw_bad.push((idx, gc, exp_c, gq, exp_q));
+        }
+    }
+    let q16_to_idx_fn = (tv_scan1 - 0x2A) | 1;
+    let tv_to_q16_fn = (tv_scan5 - 0x24) | 1;
+    let mut scan_rt = Vec::new();
+    for idx in [0x00u32, 0x0F, 0x2E, 0x30, 0x31, 0x33, 0x35, 0x36] {
+        let q = m.call(tv_to_q16_fn, &[idx])?;
+        let back = m.call(q16_to_idx_fn, &[q])?;
+        if back != idx {
+            scan_rt.push((idx, q, back));
+        }
+    }
+    let overflow_idx = m.call(q16_to_idx_fn, &[0x0010_0000])?;
+    r.eq(
+        (sw_bad, scan_rt, overflow_idx),
+        (vec![], vec![], 0x36),
+        "Pillar A codecs: tv_idx_to_code/q16 (0x36 -> 0xA0 / 0xD0000), q16<->idx round-trip 0..0x36, fixed fallback 0x36",
+    );
+
+    let exif_buf = SCRATCH + 0x100;
+    let exif_fn = b.sym("exif_tv_rat_hook");
+    let mut exif_got = Vec::new();
+    for (code, exp_den) in [(0x90u32, 2000u32), (0x98, 4000), (0x9B, 5000), (0x9D, 6000), (0xA0, 8000)] {
+        m.cpu.w32(exif_buf, 0xFFFF_FFFF);
+        m.cpu.w32(exif_buf + 4, 0x0000_00A5);
+        m.call(exif_fn, &[code, exif_buf])?;
+        let num = m.u16(exif_buf) as u32;
+        let w4 = m.u32(exif_buf + 4);
+        exif_got.push((code, num, w4 >> 8, w4 & 0xFF, exp_den));
+    }
+    r.check(
+        exif_got.iter().all(|&(_, num, den, lo, exp_den)| num == 1 && den == exp_den && lo == 0xA5),
+        format!("exif_tv_rat_hook writes exact 1/2000..1/8000 packed rationals while preserving low byte: {exif_got:?}"),
+    );
+
+    // 3. Mechanical & Electronic+Flash strict safety vs Electronic unlocked (clamp_tv, clamp_av, ae_max_tv, p_prog, dial_inc)
+    let nv_em = addrs["shutter_type"];
+    let clamp_tv_hk = b.sym("es_clamp_tv_by_av");
+    let clamp_av_hk = b.sym("es_clamp_av_by_tv");
+    let ae_max_hk = b.sym("es_ae_get_max_tv");
+    let ae_p_hk = b.sym("es_ae_p_prog_tv");
+    let dial_inc_fn = (tv_dial_cmp30 - 0x14) | 1;
+    let tmp_va = SCRATCH + 0x200;
+
+    // Mechanical (st=0, fl=1) and Electronic+Flash (st=1, fl=3) must preserve ALL stock mechanical blade caps!
+    let mut mech_bad = Vec::new();
+    for (st, fl) in [(0u32, 1u8), (1u32, 3u8)] {
+        m.w8(nv_em, (st as u8) << 3);
+        m.w8(s.flash_state, fl);
+        m.w8(ae_state, 2); // A mode (stock clamp_tv_by_av returns 2 on upper clamp)
+        for (av_id, exp_tv) in [(0u32, 0x000A_5555u32), (3, 0x000A_AAAA), (6, 0x000B_0000)] {
+            m.cpu.w32(tmp_va, 0x000D_0000); // request 1/8000s
+            let clamped = m.call(clamp_tv_hk, &[av_id, tmp_va])?;
+            let got_tv = m.u32(tmp_va);
+            if clamped != 2 || got_tv != exp_tv {
+                mech_bad.push((st, fl, av_id, clamped, got_tv, exp_tv));
+            }
+        }
+        m.w8(ae_state, 3); // S mode (stock clamp_av_by_tv enforces aperture floor in M=1 / S=3)
+        m.cpu.w32(tmp_va, 0x0003_0000); // f/2.8
+        let av_clamped = m.call(clamp_av_hk, &[0x30, tmp_va])?;
+        if av_clamped != 1 || m.u32(tmp_va) != 0x0005_0000 {
+            mech_bad.push((st, fl, 0x30, av_clamped, m.u32(tmp_va), 0x0005_0000));
+        }
+        let max1 = m.call(ae_max_hk, &[1])?;
+        let max0 = m.call(ae_max_hk, &[0])?;
+        if max1 != 0x000B_2AAA || max0 != 0x0013_2AAA {
+            mech_bad.push((st, fl, 99, max1, max0, 0x000B_2AAA));
+        }
+        let ptv = m.call(ae_p_hk, &[7, 0, 0x0015_0000])?;
+        if ptv > 0x000B_0000 {
+            mech_bad.push((st, fl, 98, ptv, 0, 0x000B_0000));
+        }
+    }
+    r.eq(
+        mech_bad,
+        vec![],
+        "Pillar A safety: Mechanical & Electronic+Flash preserve exact stock leaf-blade limits (1/1250@f/2.8, 1/1600@f/4, 1/2000@f/5.6)",
+    );
+
+    // Electronic + flash off (st=1, fl=1): unlocks f/2.8..f/16 up to 1/8000s (0x36)
+    m.w8(nv_em, 0x08);
+    m.w8(s.flash_state, 1);
+    m.w8(ae_state, 2); // A mode
+    m.cpu.w32(tmp_va, 0x000D_0000);
+    let es_ok_c = m.call(clamp_tv_hk, &[0, tmp_va])?;
+    let es_ok_v = m.u32(tmp_va);
+    m.cpu.w32(tmp_va, 0x000D_2AAA);
+    let es_hi_c = m.call(clamp_tv_hk, &[0, tmp_va])?;
+    let es_hi_v = m.u32(tmp_va);
+    m.w8(ae_state, 3); // S mode
+    m.cpu.w32(tmp_va, 0x0003_0000);
+    let es_av_c = m.call(clamp_av_hk, &[0x36, tmp_va])?;
+    let es_av_v = m.u32(tmp_va);
+    let es_max1 = m.call(ae_max_hk, &[1])?;
+    let es_max0 = m.call(ae_max_hk, &[0])?;
+    let es_ptv20 = m.call(ae_p_hk, &[7, 0, 0x0014_0000])?;
+    let es_ptv21 = m.call(ae_p_hk, &[7, 0, 0x0015_0000])?;
+    r.eq(
+        (es_ok_c, es_ok_v, es_hi_c, es_hi_v, es_av_c, es_av_v, es_max1, es_max0, es_ptv20, es_ptv21),
+        (0, 0x000D_0000, 2, 0x000D_0000, 0, 0x0003_0000, 0x000D_2AAA, 0x0015_2AAA, 0x000C_0000, 0x000D_0000),
+        "Pillar A Electronic mode: f/2.8 unlocked to 1/8000s (0xD0000), AE max=0xD2AAA/0x152AAA, P-mode EV20->1/4000, EV21->1/8000",
+    );
+
+    // Real ROM tv_dial_inc stepping through tv_dial_inc_hook + tv_float_tbl_ext
+    let mut dm = Machine::new(&b.img, 0);
+    dm.load_nv_defaults();
+    dm.stub_on(b.sym("stock_ae_solve_ui"), |_| Some(0));
+    dm.w8(s.flash_state, 1);
+    // Mechanical: dial from 0x30 stays stuck at 0x30
+    dm.w8(nv_em, 0x00);
+    dm.call(nv_set_tv, &[0x30])?;
+    dm.call(dial_inc_fn, &[])?;
+    let dial_mech_30 = dm.call(nv_get_tv, &[])?;
+    // Electronic: dial from 0x30 steps cleanly 0x31..0x36 and stops at 0x36
+    dm.w8(nv_em, 0x08);
+    let mut dial_es_seq = Vec::new();
+    for _ in 0..8 {
+        dm.call(dial_inc_fn, &[])?;
+        dial_es_seq.push(dm.call(nv_get_tv, &[])?);
+    }
+    r.eq(
+        (dial_mech_30, dial_es_seq),
+        (0x30, vec![0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x36, 0x36]),
+        "Real ROM tv_dial_inc: stops at 0x30 (1/2000s) in Mechanical, steps 0x31..0x36 (1/8000s) and stops at 0x36 in Electronic",
+    );
+
+    // 4. Two-Layer Mechanical Leaf-Shutter Safety Clamp
+    // Layer 1a: toggling nv_set_shutter_type(0) immediately clamps 0x36 to 0x2E/0x2F/0x30 by Av (and leaves Bulb 0x37 untouched!)
+    let mut l1_got = Vec::new();
+    let cur_av = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let ca = cur_av.clone();
+        dm.stub_on(nv_get_av, move |_| Some(ca.get()));
+    }
+    for (av, start_tv, exp_tv) in [(0u32, 0x36u32, 0x2Eu32), (3, 0x36, 0x2F), (6, 0x36, 0x30), (0, 0x37, 0x37)] {
+        cur_av.set(av);
+        dm.w8(nv_em, 0x08);
+        dm.w8(s.flash_state, 1);
+        dm.call(nv_set_tv, &[start_tv])?;
+        dm.call(b.sym("nv_set_shutter_type"), &[0])?;
+        l1_got.push((av, start_tv, dm.call(nv_get_tv, &[])?, exp_tv));
+    }
+    // Layer 1b: hot-plugging flash while in Electronic 1/8000s @ f/2.8 -> ae_ui_enter_hook clamps to 0x2E immediately
+    cur_av.set(0);
+    dm.w8(nv_em, 0x08);
+    dm.w8(s.flash_state, 1);
+    dm.call(nv_set_tv, &[0x36])?;
+    dm.w8(s.flash_state, 3); // flash attached!
+    dm.call(b.sym("ae_ui_enter_hook"), &[])?;
+    let flash_clamped = dm.call(nv_get_tv, &[])?;
+    r.check(
+        l1_got.iter().all(|&(_, _, got, exp)| got == exp) && flash_clamped == 0x2E,
+        format!("Layer 1 mech safety clamp: nv_set_shutter_type(0)={l1_got:?}, flash hot-plug={flash_clamped:#x}"),
+    );
+
+    // Layer 2: mech_shutter_gate hard-clamps forged meta[0xF36] = 0xA0 before MechShutterExec
+    let mut gm = Machine::new(&b.img, 0);
+    gm.load_nv_defaults();
+    let job_va = SCRATCH + 0x1000;
+    let meta_a = SCRATCH + 0x2000;
+    let meta_b = SCRATCH + 0x4000;
+    gm.cpu.w32(job_va + 100, meta_a);
+    let seen_mech_code = Rc::new(RefCell::new(Vec::<u8>::new()));
+    {
+        let sc = seen_mech_code.clone();
+        gm.stub_on(mech_fn | 1, move |cpu| {
+            let meta = cpu.r32(cpu.r[0] + 100);
+            sc.borrow_mut().push(cpu.r8(meta + 0xF36));
+            Some(0)
+        });
+    }
+    let mut l2_got = Vec::new();
+    for (av, exp_code, exp_den, exp_us) in [(0u8, 0x8Bu8, 1250u32, 750u32), (3, 0x8D, 1600, 630), (6, 0x90, 2000, 490)] {
+        seen_mech_code.borrow_mut().clear();
+        gm.w8(cap_av_idx, av);
+        gm.w8(meta_a + 0xF36, 0xA0); // forged 1/8000s!
+        gm.cpu.w32(meta_a + 0xF74, 0x0000_005A);
+        gm.cpu.w32(meta_a + 0x48, 120);
+        gm.call(b.sym("mech_shutter_gate"), &[job_va])?;
+        let passed = seen_mech_code.borrow().first().copied().unwrap_or(0);
+        let rat_den = gm.u32(meta_a + 0xF74) >> 8;
+        let mirror_den = gm.u32(meta_a + 0xF4C) >> 8;
+        let us = gm.u32(meta_a + 0x48);
+        l2_got.push((av, passed == exp_code && rat_den == exp_den && mirror_den == exp_den && us == exp_us));
+    }
+    r.eq(
+        l2_got,
+        vec![(0, true), (3, true), (6, true)],
+        "Layer 2 mech_shutter_gate: hard-clamps forged 1/8000s (0xA0) to 0x8B/0x8D/0x90 + refreshes EXIF & exp_us before MechShutterExec",
+    );
+
+    // 5. Sub-row ceil + per-shot burst-safe roll_ring + m5_dgain_hook / qv_dgain_hook photometric accuracy (< 0.005 EV)
+    let us_rows_hk = b.sym("us_to_exp_rows_hook");
+    let roll_wrap = b.sym("roll_shutter_wrap");
+    let m5_dg_hk = b.sym("m5_dgain_hook");
+    let qv_dg_hk = b.sym("qv_dgain_hook");
+    let rows_out_va = SCRATCH + 0x500;
+    let rgb_va = SCRATCH + 0x520;
+    let stock_rgb_va = SCRATCH + 0x540;
+    let stock_us_calls = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let su = stock_us_calls.clone();
+        gm.stub_on(us_rows_fn | 1, move |cpu| {
+            su.set(su.get() + 1);
+            cpu.w32(cpu.r[0], 999);
+            Some(0)
+        });
+    }
+    gm.call(b.sym("fast_shutter_boot_reset"), &[])?;
+    // Initialize F20 64 MHz full-res still readout state so real ROM stock_row_pclk(1) returns 4521
+    gm.w8(clk_state + 8, 1);
+    gm.w8(img_state + 3, 0);
+    gm.w8(img_state + 9, 1);
+    let pclk1 = gm.call(row_pclk_fn | 1, &[1])?;
+    // Live View call (roll_active_meta == NULL) delegates to stock_us_to_exp_rows
+    gm.call(us_rows_hk, &[rows_out_va, 120, 1])?;
+    let lv_delegated = (stock_us_calls.get(), gm.u32(rows_out_va));
+    r.eq(
+        (pclk1, lv_delegated),
+        (4521, (1, 999)),
+        "stock_row_pclk(1)==4521; us_to_exp_rows_hook delegates Live View (outside RollingShutter) to stock",
+    );
+
+    // Wire stock_rolling_shutter stub to invoke us_to_exp_rows_hook inside roll_shutter_wrap
+    let stub_exp_us = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let se = stub_exp_us.clone();
+        gm.stub_on(roll_fn | 1, move |cpu| {
+            // Invoke us_to_exp_rows_hook(rows_out_va, exp_us, 1) directly from inside RollingShutter!
+            let saved_r = cpu.r;
+            let saved_flags = (cpu.n, cpu.z, cpu.c, cpu.v, cpu.q, cpu.thumb);
+            cpu.r[0] = rows_out_va;
+            cpu.r[1] = se.get();
+            cpu.r[2] = 1;
+            cpu.r[14] = END | 1;
+            cpu.branch_exchange(us_rows_hk | 1);
+            let _ = cpu.run(END, 100_000);
+            cpu.r = saved_r;
+            (cpu.n, cpu.z, cpu.c, cpu.v, cpu.q, cpu.thumb) = saved_flags;
+            Some(0)
+        });
+    }
+    let call_dgain_tramp = |mach: &mut Machine, hk: u32, meta_reg: usize, meta_va: u32, iso: u32| -> Result<[u16; 3], String> {
+        let sp = STACK.1 - 0x400;
+        mach.cpu.r[0] = rgb_va;
+        mach.cpu.r[1] = iso;
+        mach.cpu.r[meta_reg] = meta_va;
+        mach.cpu.r[13] = sp;
+        mach.cpu.r[14] = END | 1;
+        mach.cpu.branch_exchange(hk | 1);
+        mach.cpu.run(END, 100_000)?;
+        Ok([mach.u16(rgb_va), mach.u16(rgb_va + 2), mach.u16(rgb_va + 4)])
+    };
+
+    let speeds: &[(u8, u32, f64, u32)] = &[
+        (0x88, 980, 976.5625, 14),
+        (0x8B, 780, 775.09375, 11),
+        (0x8D, 620, 615.203125, 9),
+        (0x90, 490, 488.28125, 7),
+        (0x93, 380, 387.546875, 6),
+        (0x95, 320, 307.59375, 5),
+        (0x98, 240, 244.140625, 4),
+        (0x9B, 190, 193.78125, 3),
+        (0x9D, 160, 153.796875, 3),
+        (0xA0, 120, 122.078125, 2),
+    ];
+    let mut max_ev_err = 0.0f64;
+    let mut dg_bad = Vec::new();
+    for &(code, exp_us, target_us, exp_rows) in speeds {
+        gm.w8(meta_a + 0xF36, code);
+        gm.cpu.w32(job_va + 100, meta_a);
+        stub_exp_us.set(exp_us);
+        gm.call(roll_wrap, &[job_va])?;
+        let got_rows = gm.u32(rows_out_va);
+        if got_rows != exp_rows {
+            dg_bad.push((code, 0u32, got_rows, exp_rows));
+        }
+        for &iso in &[50u32, 100, 400, 1600, 6400] {
+            gm.call(iso_dgain_fn | 1, &[stock_rgb_va, iso])?;
+            let stock_r = gm.u16(stock_rgb_va) as u32;
+            let m5_rgb = call_dgain_tramp(&mut gm, m5_dg_hk, 5, meta_a, iso)?;
+            let qv_rgb = call_dgain_tramp(&mut gm, qv_dg_hk, 6, meta_a, iso)?;
+            let exp_b = (((m5_rgb[0] as u32) + 1) >> 1) - 1;
+            if m5_rgb != qv_rgb || m5_rgb[0] != m5_rgb[1] || m5_rgb[2] as u32 != exp_b {
+                dg_bad.push((code, iso, m5_rgb[0] as u32, exp_b));
+            }
+            let act_us = (got_rows as f64) * (4521.0 / 64.0);
+            let ratio = (act_us * (m5_rgb[0] as f64 + 1.0)) / (target_us * (stock_r as f64 + 1.0));
+            let ev_err = ratio.log2().abs();
+            if ev_err > max_ev_err {
+                max_ev_err = ev_err;
+            }
+        }
+    }
+    r.check(
+        dg_bad.is_empty() && max_ev_err < 0.005,
+        format!("Sub-row ceil + FPGA DGAIN across 1/1000..1/8000s x ISO 50..6400: max error {max_ev_err:.5} EV (< 0.005 EV), bad={dg_bad:?}"),
+    );
+
+    // Burst-safe per-shot isolation: interleave meta_a (1/8000s) and meta_b (1/2000s), then clear meta_a via mech_shutter_gate
+    gm.w8(meta_a + 0xF36, 0xA0);
+    gm.cpu.w32(job_va + 100, meta_a);
+    stub_exp_us.set(120);
+    gm.call(roll_wrap, &[job_va])?;
+    gm.w8(meta_b + 0xF36, 0x90);
+    gm.cpu.w32(job_va + 100, meta_b);
+    stub_exp_us.set(490);
+    gm.call(roll_wrap, &[job_va])?;
+    let burst_a = call_dgain_tramp(&mut gm, m5_dg_hk, 5, meta_a, 400)?;
+    let burst_b = call_dgain_tramp(&mut gm, m5_dg_hk, 5, meta_b, 400)?;
+    // Now reuse meta_a in Mechanical mode -> mech_shutter_gate resets meta_a to 1.0x unscaled!
+    gm.w8(cap_av_idx, 6);
+    gm.w8(meta_a + 0xF36, 0x90);
+    gm.cpu.w32(job_va + 100, meta_a);
+    gm.call(b.sym("mech_shutter_gate"), &[job_va])?;
+    let after_mech_a = call_dgain_tramp(&mut gm, m5_dg_hk, 5, meta_a, 400)?;
+    gm.call(iso_dgain_fn | 1, &[stock_rgb_va, 400])?;
+    let stock_400 = [gm.u16(stock_rgb_va), gm.u16(stock_rgb_va + 2), gm.u16(stock_rgb_va + 4)];
+    r.check(
+        burst_a[0] < burst_b[0] && burst_b[0] < stock_400[0] && after_mech_a == stock_400,
+        format!("Burst-safe roll_ring: meta_a(1/8000)={burst_a:?} < meta_b(1/2000)={burst_b:?} < stock={stock_400:?}; Mech reuse restores stock {after_mech_a:?}"),
+    );
+
+    Ok(())
+}
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -8191,6 +8579,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_af_limit(b, r)?;
     check_focusing(b, r)?;
     check_shutter_mode_and_screen25(b, r, &addrs)?;
+    check_fast_electronic_shutter(b, r, &addrs)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;

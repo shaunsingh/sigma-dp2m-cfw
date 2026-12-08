@@ -398,6 +398,7 @@ static volatile uint32_t roll_open_magic;
 
 X3F_TEXT void shutter_boot_reset(void) {
     roll_open_magic = 0u;
+    fast_shutter_boot_reset();
 }
 
 X3F_TEXT void df_nr_sync(void) {
@@ -423,6 +424,7 @@ X3F_TEXT uint32_t nv_get_shutter_type(void) {
 
 X3F_TEXT void nv_set_shutter_type(uint32_t v) {
     REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x07u) | ((v & 1u) << 3));
+    if (!es_fast_active()) tv_clamp_for_mech();
 }
 
 X3F_TEXT uint32_t shutter_mode_impl(void) {

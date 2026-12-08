@@ -788,3 +788,171 @@ fw_upd_cable_flags_hook:
     pop  {r4, pc}
     .size fw_upd_cable_flags_hook, . - fw_upd_cable_flags_hook
     hook HOOK_CALL, M_FW_UPD_CABLE_SITE, fw_upd_cable_flags_hook, M_FW_UPD_CABLE_OLD
+
+// Pillar A: Electronic-only fast shutter (>1/2000s & 1/2000s @ f/2.8..f/4) + sub-row FPGA DGAIN compensation
+    .section .code_text.ae_a_iso_dn_hook, "ax", %progbits
+    .balign 2
+    .globl ae_a_iso_dn_hook
+    .type ae_a_iso_dn_hook, %function
+    .thumb_func
+ae_a_iso_dn_hook:
+    push {r2, r3, lr}
+    bl   es_fast_active
+    cmp  r0, #0
+    beq  .La_iso_stock
+    ldr  r0, .La_iso_es_max
+    pop  {r2, r3}
+    pop  {r1}
+    adds r1, #0x20
+    bx   r1
+.La_iso_stock:
+    ldr  r1, .La_iso_f4
+    ldr  r0, [sp, #36]
+    pop  {r2, r3, pc}
+    .balign 4
+.La_iso_es_max: .word 0x000D2AAA
+.La_iso_f4:     .word 0x0003D555
+    .size ae_a_iso_dn_hook, . - ae_a_iso_dn_hook
+    hook HOOK_BL, M_AE_A_ISO_DN, ae_a_iso_dn_hook, M_AE_A_ISO_DN_EXPECT
+
+    .section .code_text.ae_s_iso_up_hook, "ax", %progbits
+    .balign 2
+    .globl ae_s_iso_up_hook
+    .type ae_s_iso_up_hook, %function
+    .thumb_func
+ae_s_iso_up_hook:
+    push {r2, r3, lr}
+    bl   es_fast_active
+    cmp  r0, #0
+    beq  .Ls_iso_stock
+    ldr  r0, .Ls_iso_state
+    ldr  r0, [r0, #8]
+    subs r2, r4, r0
+    str  r2, [sp, #36]
+    str  r0, [sp, #40]
+    ldr  r0, .Ls_iso_f28
+    pop  {r2, r3}
+    pop  {r1}
+    adds r1, #0x1C
+    bx   r1
+.Ls_iso_stock:
+    ldr  r0, .Ls_iso_state
+    ldr  r1, .Ls_iso_tv1600
+    pop  {r2, r3, pc}
+    .balign 4
+.Ls_iso_state:  .word M_AE_STATE
+.Ls_iso_tv1600: .word 0x000AD555
+.Ls_iso_f28:    .word 0x0002D556
+    .size ae_s_iso_up_hook, . - ae_s_iso_up_hook
+    hook HOOK_BL, M_AE_S_ISO_UP, ae_s_iso_up_hook, M_AE_S_ISO_UP_EXPECT
+
+    .section .code_text.ae_p_iso_dn_hook, "ax", %progbits
+    .balign 2
+    .globl ae_p_iso_dn_hook
+    .type ae_p_iso_dn_hook, %function
+    .thumb_func
+ae_p_iso_dn_hook:
+    push {r1, r2, r3, lr}
+    bl   es_fast_active
+    cmp  r0, #0
+    beq  .Lp_iso_stock
+    movs r0, #0x15
+    b    .Lp_iso_done
+.Lp_iso_stock:
+    movs r0, #0x13
+.Lp_iso_done:
+    lsls r0, r0, #16
+    pop  {r1, r2, r3, pc}
+    .size ae_p_iso_dn_hook, . - ae_p_iso_dn_hook
+    hook HOOK_BL, M_AE_P_ISO_DN1, ae_p_iso_dn_hook, 0x20130400
+    hook HOOK_BL, M_AE_P_ISO_DN2, ae_p_iso_dn_hook, 0x20130400
+
+    .section .code_text.tv_dial_inc_hook, "ax", %progbits
+    .balign 2
+    .globl tv_dial_inc_hook
+    .type tv_dial_inc_hook, %function
+    .thumb_func
+tv_dial_inc_hook:
+    push {r0, r1, r2, r3, lr}
+    bl   es_fast_active
+    cmp  r0, #0
+    beq  .Ldial_mech
+    movs r1, #0x36
+    b    .Ldial_cmp
+.Ldial_mech:
+    movs r1, #0x30
+.Ldial_cmp:
+    ldr  r0, [sp, #0]
+    cmp  r0, r1
+    bhs  .Ldial_stop
+    pop  {r0, r1, r2, r3, pc}
+.Ldial_stop:
+    pop  {r0, r1, r2, r3}
+    pop  {r1}
+    adds r1, #0x7A
+    bx   r1
+    .size tv_dial_inc_hook, . - tv_dial_inc_hook
+    hook HOOK_BL, M_TV_DIAL_CMP30, tv_dial_inc_hook, 0x2830D03C
+
+    .section .code_text.tv_idx_to_code_hook, "ax", %progbits
+    .balign 2
+    .globl tv_idx_to_code_hook
+    .type tv_idx_to_code_hook, %function
+    .thumb_func
+tv_idx_to_code_hook:
+    cmp  r3, #0x36
+    bne  .Lsw8_code_chain
+    movs r0, #0xA0
+    pop  {pc}
+.Lsw8_code_chain:
+    ldr  r1, .Lsw8_code_addr
+    bx   r1
+    .balign 4
+.Lsw8_code_addr: .word M_SWITCH8_OLD
+    .size tv_idx_to_code_hook, . - tv_idx_to_code_hook
+    hook HOOK_CALL, 0xA00016BE, tv_idx_to_code_hook, M_SWITCH8_OLD
+
+    .section .code_text.tv_idx_to_q16_hook, "ax", %progbits
+    .balign 2
+    .globl tv_idx_to_q16_hook
+    .type tv_idx_to_q16_hook, %function
+    .thumb_func
+tv_idx_to_q16_hook:
+    cmp  r3, #0x36
+    bne  .Lsw8_q16_chain
+    movs r0, #0x0D
+    lsls r0, r0, #16
+    pop  {pc}
+.Lsw8_q16_chain:
+    ldr  r1, .Lsw8_q16_addr
+    bx   r1
+    .balign 4
+.Lsw8_q16_addr: .word M_SWITCH8_OLD
+    .size tv_idx_to_q16_hook, . - tv_idx_to_q16_hook
+    hook HOOK_CALL, 0xA00017D8, tv_idx_to_q16_hook, M_SWITCH8_OLD
+
+    .section .code_text.m5_dgain_hook, "ax", %progbits
+    .balign 2
+    .globl m5_dgain_hook
+    .type m5_dgain_hook, %function
+    .thumb_func
+m5_dgain_hook:
+    push {r4, lr}
+    movs r2, r5
+    bl   dgain_comp_impl
+    pop  {r4, pc}
+    .size m5_dgain_hook, . - m5_dgain_hook
+    hook HOOK_CALL, M_M5_DGAIN_CALL, m5_dgain_hook, M_FPGA_ISO_DGAIN_OLD
+
+    .section .code_text.qv_dgain_hook, "ax", %progbits
+    .balign 2
+    .globl qv_dgain_hook
+    .type qv_dgain_hook, %function
+    .thumb_func
+qv_dgain_hook:
+    push {r4, lr}
+    movs r2, r6
+    bl   dgain_comp_impl
+    pop  {r4, pc}
+    .size qv_dgain_hook, . - qv_dgain_hook
+    hook HOOK_CALL, M_QV_DGAIN_CALL, qv_dgain_hook, M_FPGA_ISO_DGAIN_OLD

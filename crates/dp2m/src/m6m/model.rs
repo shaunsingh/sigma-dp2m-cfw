@@ -449,6 +449,13 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_WID07_DRAW_OLD", 0xA016_CDFC),
     ("M_S2_RLS_READY_HOOK", 0xA001_F6EC),
     ("M_RLS_READY_OLD", 0xA001_F340),
+    ("M_SNAP_AF_START_HOOK", 0xA001_F4D0),
+    ("M_SNAP_AF_START_OLD", 0xA000_C4B4),
+    ("M_SNAP_AFPROC_OLD", 0xA001_F5D8),
+    ("M_SNAP_S2_SITE_0", 0xA001_FA60),
+    ("M_SNAP_S2_SITE_1", 0xA001_FB7C),
+    ("M_SNAP_S2_SITE_2", 0xA001_FCCE),
+    ("M_SNAP_S2_SITE_3", 0xA001_FD3C),
     ("M_TEMP_WAKE_RING_SITE", 0xA001_9BD8),
     ("M_TEMP_WAKE_DIAL1_SITE", 0xA001_F24A),
     ("M_TEMP_WAKE_DIAL2_SITE", 0xA001_F2B4),
@@ -805,6 +812,10 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_pol_flg", 0xA007_2A84),
     ("stock_ael_get", 0xA016_8005),
     ("stock_lv_key", 0xA016_A713),
+    ("stock_af_start", 0xA000_C4B5),
+    ("stock_afproc", 0xA001_F5D9),
+    ("stock_lens_dist_to_pulse", 0xA000_5695),
+    ("stock_i2d", 0xA017_5D44),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -815,6 +826,10 @@ pub static DP1M: ModelSpec = ModelSpec {
         ("LOOKS", 0xA009_486C, 0xA009_6AA0),
         ("LOOKS2", 0xA008_5D4C, 0xA008_7114),
         ("HIF", 0xA008_8190, 0xA008_ADA4),
+        ("MBCH1", 0xA008_E704, 0xA009_0074),
+        ("MBCH2A", 0xA009_1DB0, 0xA009_221C),
+        ("MBCH2B", 0xA009_224C, 0xA009_2CD8),
+        ("REC1", 0xA00A_CA7C, 0xA00A_DA50),
         ("MENU", 0xA07E_D11C, 0xA07E_E35C),
         ("APPLET", 0xA002_AA68, 0xA002_B814),
         ("LVCODE", 0xA014_0EC8, 0xA014_17C8),
@@ -1189,6 +1204,13 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_WID07_DRAW_OLD", 0xA016_CBE4),
     ("M_S2_RLS_READY_HOOK", 0xA001_F51C),
     ("M_RLS_READY_OLD", 0xA001_F170),
+    ("M_SNAP_AF_START_HOOK", 0xA001_F300),
+    ("M_SNAP_AF_START_OLD", 0xA000_C4C8),
+    ("M_SNAP_AFPROC_OLD", 0xA001_F408),
+    ("M_SNAP_S2_SITE_0", 0xA001_F890),
+    ("M_SNAP_S2_SITE_1", 0xA001_F980),
+    ("M_SNAP_S2_SITE_2", 0xA001_FAD0),
+    ("M_SNAP_S2_SITE_3", 0xA001_FB3E),
     ("M_TEMP_WAKE_RING_SITE", 0xA001_9B98),
     ("M_TEMP_WAKE_DIAL1_SITE", 0xA001_F07A),
     ("M_TEMP_WAKE_DIAL2_SITE", 0xA001_F0E4),
@@ -1545,6 +1567,10 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_pol_flg", 0xA007_2870),
     ("stock_ael_get", 0xA016_7DED),
     ("stock_lv_key", 0xA016_A4FB),
+    ("stock_af_start", 0xA000_C4C9),
+    ("stock_afproc", 0xA001_F409),
+    ("stock_lens_dist_to_pulse", 0xA000_5695),
+    ("stock_i2d", 0xA017_5B14),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1555,6 +1581,10 @@ pub static DP2M: ModelSpec = ModelSpec {
         ("LOOKS", 0xA009_4658, 0xA009_688C),
         ("LOOKS2", 0xA008_5B38, 0xA008_6F00),
         ("HIF", 0xA008_7F7C, 0xA008_AB90),
+        ("MBCH1", 0xA008_E4F0, 0xA008_FE60),
+        ("MBCH2A", 0xA009_1B9C, 0xA009_2008),
+        ("MBCH2B", 0xA009_2038, 0xA009_2AC4),
+        ("REC1", 0xA00A_C868, 0xA00A_D83C),
         ("MENU", 0xA07E_C9CC, 0xA07E_DC0C),
         ("APPLET", 0xA002_A834, 0xA002_B5E0),
         ("LVCODE", 0xA014_0CB0, 0xA014_15B0),
@@ -1929,6 +1959,13 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_WID07_DRAW_OLD", 0xA016_D148),
     ("M_S2_RLS_READY_HOOK", 0xA001_F9D0),
     ("M_RLS_READY_OLD", 0xA001_F624),
+    ("M_SNAP_AF_START_HOOK", 0xA001_F7B4),
+    ("M_SNAP_AF_START_OLD", 0xA000_C42A),
+    ("M_SNAP_AFPROC_OLD", 0xA001_F8BC),
+    ("M_SNAP_S2_SITE_0", 0xA001_FD44),
+    ("M_SNAP_S2_SITE_1", 0xA001_FE60),
+    ("M_SNAP_S2_SITE_2", 0xA001_FFB2),
+    ("M_SNAP_S2_SITE_3", 0xA002_0020),
     ("M_TEMP_WAKE_RING_SITE", 0xA001_9CE0),
     ("M_TEMP_WAKE_DIAL1_SITE", 0xA001_F52E),
     ("M_TEMP_WAKE_DIAL2_SITE", 0xA001_F598),
@@ -2283,6 +2320,10 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_pol_flg", 0xA007_2D8C),
     ("stock_ael_get", 0xA016_8303),
     ("stock_lv_key", 0xA016_AA5F),
+    ("stock_af_start", 0xA000_C42B),
+    ("stock_afproc", 0xA001_F8BD),
+    ("stock_lens_dist_to_pulse", 0xA000_5693),
+    ("stock_i2d", 0xA017_60D4),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -2293,6 +2334,10 @@ pub static DP3M: ModelSpec = ModelSpec {
         ("LOOKS", 0xA009_4B74, 0xA009_6DA8),
         ("LOOKS2", 0xA008_6054, 0xA008_741C),
         ("HIF", 0xA008_8498, 0xA008_B0AC),
+        ("MBCH1", 0xA008_EA0C, 0xA009_037C),
+        ("MBCH2A", 0xA009_20B8, 0xA009_2524),
+        ("MBCH2B", 0xA009_2554, 0xA009_2FE0),
+        ("REC1", 0xA00A_CD84, 0xA00A_DD58),
         ("MENU", 0xA07E_D4FC, 0xA07E_E73C),
         ("APPLET", 0xA002_AD4C, 0xA002_BAF8),
         ("LVCODE", 0xA014_11D0, 0xA014_1AD0),
@@ -2386,9 +2431,9 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // all 13 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all 17 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
-            assert_eq!(sorted.len(), 13);
+            assert_eq!(sorted.len(), 17);
             assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
             assert!(spec.focus.k_fast > spec.focus.k_med && spec.focus.k_med > spec.focus.k_fine && spec.focus.k_fine > 0);
             sorted.sort_by_key(|r| r.1);

@@ -142,6 +142,9 @@ void stock_afif_move_mf(int32_t delta);
 uint32_t stock_afif_move_relative(uint32_t dir, uint32_t pulses, uint32_t wait);
 int32_t stock_focus_get_pos(void);
 int32_t focus_dist_mm(void);
+int32_t focus_mm_to_pulse(int32_t mm);
+void stock_af_start(void (*cb)(void));
+uint32_t stock_afproc(void);
 uint32_t stock_get_lv_av(void);
 uint32_t stock_mf_unit_get(void);
 uint32_t stock_wid07_key(void);
@@ -306,8 +309,8 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* bit 0: Extended EXIF (0=On,1=Off), bit 1: Long Exposure NR (0=Auto,1=Off), bit 2: Distortion Correction (0=On,1=Off), bit 3: Shutter Mode (0=Mechanical,1=Electronic) */
-#define NV_EXIF_META_MAX   0x0Fu
+#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* bit 0: Extended EXIF (0=On,1=Off), bit 1: Long Exposure NR (0=Auto,1=Off), bit 2: Distortion Correction (0=On,1=Off), bit 3: Shutter Mode (0=Mechanical,1=Electronic), bits[7:4]: Snap Focus (0..8) */
+#define NV_EXIF_META_MAX   0x8Fu
 #define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=Vignette(0..6) */
 #define NV_EXTRA_FX_MAX    0xD3u
 #define NV_DF_NR_STOCK     (M_NV_BLOCK + 0x40Bu) /* factory Dark-Frame NR override (0=Auto, 3=Off; identical DP1M/DP2M/DP3M) */
@@ -487,6 +490,8 @@ uint32_t nv_get_lens_dist(void);
 void nv_set_lens_dist(uint32_t v);
 uint32_t nv_get_shutter_type(void);
 void nv_set_shutter_type(uint32_t v);
+uint32_t nv_get_snap_focus(void);
+void nv_set_snap_focus(uint32_t v);
 uint32_t shutter_mode_impl(void);
 uint32_t roll_close_impl(uint32_t wait_flag);
 void dark_pre_close_impl(uint32_t busy);

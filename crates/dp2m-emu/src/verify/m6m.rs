@@ -2484,7 +2484,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<String, u32>, St
     }
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = 2 * usize::from(addrs.contains_key("diffusion") && addrs.contains_key("quartz_date") && addrs.contains_key("vignette"))
-        + 3 * usize::from(addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr") && addrs.contains_key("lens_dist") && addrs.contains_key("shutter_type"))
+        + 4 * usize::from(addrs.contains_key("exif_meta") && addrs.contains_key("long_exp_nr") && addrs.contains_key("lens_dist") && addrs.contains_key("shutter_type") && addrs.contains_key("snap_focus"))
         + 4 * usize::from(addrs.contains_key("peakcol") && addrs.contains_key("focus_ring") && addrs.contains_key("peak_mf_only") && addrs.contains_key("mf_dof") && addrs.contains_key("center_mark"))
         + 3 * usize::from(addrs.contains_key("peaksens") && addrs.contains_key("mf_enlarge") && addrs.contains_key("af_priority") && addrs.contains_key("lcd_wake"))
         + 3 * usize::from(addrs.contains_key("zebralvl") && addrs.contains_key("zebra_col") && addrs.contains_key("outer_frame") && addrs.contains_key("usb_mode"));
@@ -2506,6 +2506,7 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<String, u32>, St
                 "long_exp_nr" => (raw >> 1) & 1,
                 "lens_dist" => (raw >> 2) & 1,
                 "shutter_type" => (raw >> 3) & 1,
+                "snap_focus" => raw >> 4,
                 "diffusion" | "peakcol" | "peaksens" => raw & 3,
                 "quartz_date" | "mf_enlarge" => (raw >> 2) & 7,
                 "vignette" => (raw >> 5) & 7,
@@ -3043,8 +3044,8 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
                 }
             }
         }
-        // Corrupt NV_EXIF_META (> 0x0F) sanitizes to default 0 (Distortion Correction On -> bit 6 == 0x40, bit 7 == 0)
-        for bad_em in [0x14u8, 0xFFu8] {
+        // Corrupt NV_EXIF_META (> 0x8F) sanitizes to default 0 (Distortion Correction On -> bit 6 == 0x40, bit 7 == 0)
+        for bad_em in [0x94u8, 0xFFu8] {
             m.w8(nv_em, bad_em);
             m.w8(nv_efx, 5u8 << 5);
             m.w32(STACK.1 + 0x04, 0);
@@ -7893,20 +7894,22 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             fm_sids[4].as_deref(),
             fm_sids[5].as_deref(),
             fm_sids[6].as_deref(),
+            fm_sids[7].as_deref(),
             fm_lens,
         ),
         (
-            7,
+            8,
             354,
             Some("Focus Ring Control"),
             Some("Auto Magnification"),
             Some("Focus Peaking Mode"),
             Some("MF Distance / DoF"),
             Some("AF-S Priority"),
+            Some("Snap Focus"),
             Some("Focus Bracketing"),
-            vec![2, 4, 5, 2, 2, 2, 1],
+            vec![2, 4, 5, 2, 2, 2, 9, 1],
         ),
-        "MENU_FOCUSING (0x12F) has 7 rows with option counts [2, 4, 5, 2, 2, 2, 1]",
+        "MENU_FOCUSING (0x12F) has 8 rows with option counts [2, 4, 5, 2, 2, 2, 9, 1]",
     );
 
     // 1b. LV Overlays submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
@@ -8581,10 +8584,10 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &BTreeMap<S
             }
         }
     }
-    // Corrupt NV_EXIF_META (> 0x0F) fails closed to untouched stock NV+0x411
+    // Corrupt NV_EXIF_META (> 0x8F) fails closed to untouched stock NV+0x411
     m.w8(s.flash_state, 1);
     m.w8(nv_411, 0);
-    for bad_em in [0x18u8, 0xFFu8] {
+    for bad_em in [0x98u8, 0xFFu8] {
         m.w8(nv_em, bad_em);
         let got = m.call(hook_va, &[])?;
         if got != 0 || m.u8(nv_411) != 0 {
@@ -8819,16 +8822,16 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &BTreeMap<S
         "Screen 0x25 toggles all 4 settings (vig=-2, dist=On, shutter=Electronic, NR=Off -> NV+0x40B=3, NV+0x411=0) and MENU pops",
     );
 
-    // Persistence check: qs_sanitize_nv preserves all 4 NV_EXIF_META bits (0x0E) & clears reserved bits (0x1E -> 0)
+    // Persistence check: qs_sanitize_nv preserves valid NV_EXIF_META (0x00..=0x8F) & clears >0x8F (0x9E -> 0)
     sm.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
     let after_valid_san = sm.u8(nv_em);
-    sm.w8(nv_em, 0x1E);
+    sm.w8(nv_em, 0x9E);
     sm.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
     let after_bad_san = sm.u8(nv_em);
     r.eq(
         (after_valid_san, after_bad_san),
         (0x0E, 0x00),
-        "qs_sanitize_nv preserves valid NV_EXIF_META (0x00..=0x0F) and clears corrupt >0x0F",
+        "qs_sanitize_nv preserves valid NV_EXIF_META (0x00..=0x8F) and clears corrupt >0x8F",
     );
 
     Ok(())

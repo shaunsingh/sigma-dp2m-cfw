@@ -352,6 +352,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     let sym_get_nr = va("nv_get_long_exp_nr") | 1;
     let sym_get_dist = va("nv_get_lens_dist") | 1;
     let sym_get_shut = va("nv_get_shutter_type") | 1;
+    let sym_get_snap = va("nv_get_snap_focus") | 1;
     let sym_shutter_hook = va("shutter_mode_hook") | 1;
     let flash_va = cam.model().stock().flash_state;
 
@@ -367,26 +368,33 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         let (nr, _) = cam.cpu_mut().call(sym_get_nr, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_long_exp_nr");
         let (dist, _) = cam.cpu_mut().call(sym_get_dist, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_lens_dist");
         let (shut, _) = cam.cpu_mut().call(sym_get_shut, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_shutter_type");
+        let (snap, _) = cam.cpu_mut().call(sym_get_snap, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_snap_focus");
         assert!(diff <= 3, "byte {b:#04x}: nv_get_diffusion returned bogus {diff}");
         assert!(qd <= 4, "byte {b:#04x}: nv_get_quartz_date returned bogus {qd}");
         assert!(vig <= 6, "byte {b:#04x}: nv_get_vignette returned bogus {vig}");
         assert!(
-            exif <= 1 && nr <= 1 && dist <= 1 && shut <= 1,
-            "byte {b:#04x}: exif/nr/dist/shut returned bogus ({exif},{nr},{dist},{shut})"
+            exif <= 1 && nr <= 1 && dist <= 1 && shut <= 1 && snap <= 8,
+            "byte {b:#04x}: exif/nr/dist/shut/snap returned bogus ({exif},{nr},{dist},{shut},{snap})"
         );
         if b > 0xD3 || ((b >> 2) & 7) > 4 || ((b >> 5) & 7) > 6 {
             assert_eq!((diff, qd, vig), (0, 0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize all 3 fields to 0");
         }
-        if b > 0x0F {
+        if b > 0x8F {
             assert_eq!(
-                (exif, nr, dist, shut),
-                (0, 0, 0, 0),
-                "corrupt NV_EXIF_META {b:#04x} must sanitize all 4 bits to 0"
+                (exif, nr, dist, shut, snap),
+                (0, 0, 0, 0, 0),
+                "corrupt NV_EXIF_META {b:#04x} must sanitize all 5 fields to 0"
             );
         } else {
             assert_eq!(
-                (exif, nr, dist, shut),
-                (u32::from(b & 1), u32::from((b >> 1) & 1), u32::from((b >> 2) & 1), u32::from((b >> 3) & 1)),
+                (exif, nr, dist, shut, snap),
+                (
+                    u32::from(b & 1),
+                    u32::from((b >> 1) & 1),
+                    u32::from((b >> 2) & 1),
+                    u32::from((b >> 3) & 1),
+                    u32::from(b >> 4),
+                ),
                 "valid NV_EXIF_META {b:#04x} bit unpack mismatch"
             );
         }
@@ -394,7 +402,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         cam.cpu_mut().w8(nv + 0x411, 0);
         cam.cpu_mut().w8(flash_va, 1);
         let (sm_off, _) = cam.cpu_mut().call(sym_shutter_hook, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_mode_hook flash off");
-        let exp_sm = if b <= 0x0F && (b & 0x08) != 0 { 3 } else { 0 };
+        let exp_sm = if b <= 0x8F && (b & 0x08) != 0 { 3 } else { 0 };
         assert_eq!(sm_off, exp_sm, "byte {b:#04x}: shutter_mode_hook flash-off mismatch");
         cam.cpu_mut().w8(flash_va, 3);
         let (sm_on, _) = cam.cpu_mut().call(sym_shutter_hook, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_mode_hook flash on");

@@ -332,10 +332,13 @@ FS_COLD uint32_t roll_ring_get_dr(const uint8_t *meta, uint32_t iso) {
     return dr_shift_for_iso(iso);
 }
 
+static void lexp_boot_reset(void);
+
 FS_TEXT void fast_shutter_boot_reset(void) {
     roll_active_magic = 0u;
     roll_active_meta = 0;
     roll_ring_magic = 0u;
+    lexp_boot_reset();
     roll_ring_ensure();
     if (!es_fast_active()) tv_clamp_nv_for_mech();
 }
@@ -449,6 +452,12 @@ struct lexp_state {
     uint8_t *exif_rat;       /* meta + 0xF70 saved by exif_tv_rat_hook */
 };
 static struct lexp_state lexp;
+
+static LEXP_TEXT void lexp_boot_reset(void) {
+    lexp.magic = 0u;
+    lexp.exif_magic = 0u;
+    lexp.exif_rat = 0;
+}
 
 static LEXP_TEXT uint32_t lexp_f32_us_to_ms(uint32_t bits) {
     if (bits & 0x80000000u) return 0u;

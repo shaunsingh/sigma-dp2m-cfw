@@ -9,7 +9,7 @@ use dp2m_emu::stock::{
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
     MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV, MENU_POCKET_LOCK,
-    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -715,6 +715,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_peak_mode = st.add("Focus Peaking Mode");
     let t_mf_dof = st.add("MF Distance / DoF");
     let t_af_priority = st.add("AF-S Priority");
+    let t_snap_focus = st.add("Snap Focus");
     let mut shoot_p4_rows: Vec<Row> = shoot_p4_stock
         .into_iter()
         .filter(|w| (w[3] >> 16) != SID_AF_LIMIT)
@@ -757,6 +758,22 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("af_priority")), Fp::Sym(nv_set("af_priority"))))
         .collect();
     menus.push((MENU_AF_PRIORITY, ".focus.menu", af_priority_rows));
+    let snap_focus_rows: Vec<Row> = [
+        SID_OFF,
+        st.add("1.0m"),
+        st.add("1.5m"),
+        st.add("2.0m"),
+        st.add("2.5m"),
+        st.add("3.0m"),
+        st.add("5.0m"),
+        st.add("Hyperfocal"),
+        st.add("INF"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("nv_get_snap_focus"), Fp::Sym("nv_set_snap_focus")))
+    .collect();
+    menus.push((MENU_SNAP_FOCUS, ".mbch1_rodata.menu", snap_focus_rows));
     let t_fbrk = st.add("Focus Bracketing");
     let t_fbrk_start = st.add("Start Stack");
     let t_fbrk_arm = st.add("Shutter Trigger");
@@ -813,6 +830,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_PEAK_MODE, t_peak_mode),
             Row::page(MENU_MF_DOF, t_mf_dof),
             Row::page(MENU_AF_PRIORITY, t_af_priority),
+            Row::page(MENU_SNAP_FOCUS, t_snap_focus),
             Row {
                 w: [0x11A, 0x0100_0000, 0, t_fbrk << 16, 0],
                 get: Fp::Null,
@@ -1110,6 +1128,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_PEAK_MODE", MENU_PEAK_MODE),
         ("MENU_MF_DOF", MENU_MF_DOF),
         ("MENU_AF_PRIORITY", MENU_AF_PRIORITY),
+        ("MENU_SNAP_FOCUS", MENU_SNAP_FOCUS),
         ("MENU_LV_OVERLAYS", MENU_LV_OVERLAYS),
         ("MENU_OUTER_FRAME", MENU_OUTER_FRAME),
         ("MENU_ZEBRA_COL", MENU_ZEBRA_COL),

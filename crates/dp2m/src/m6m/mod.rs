@@ -406,6 +406,31 @@ fn verify_m6m_invariants(c78: &[u8], stock: &[u8], spec: &ModelSpec) -> Result<(
             return Err(format!("CRITICAL: HIF boundary guard mismatch @ {hif_lo:#010x}..{hif_hi:#010x}"));
         }
     }
+    if let Some(&(_, lo, hi)) = spec.regions.iter().find(|r| r.0 == "MBCH1") {
+        let next = [0xE59F_0248u32, 0xE1D0_10B0u32];
+        if !same(lo - 4, lo) || be32(st, lo - 4) != 0x0A00_0000 || read_u32s::<2>(st, hi) != next || read_u32s::<2>(s3, hi) != next {
+            return Err(format!("CRITICAL: MBCH1 boundary guard mismatch @ {lo:#010x}..{hi:#010x}"));
+        }
+    }
+    if let Some(&(_, lo, hi)) = spec.regions.iter().find(|r| r.0 == "MBCH2A") {
+        // live 48 B function between MBCH2A and MBCH2B must remain byte-for-byte intact
+        let live_mid = [0xE350_0001u32, 0x03A0_0A01u32];
+        if !same(lo - 4, lo) || !same(hi, hi + 48) || read_u32s::<2>(st, hi) != live_mid || read_u32s::<2>(s3, hi) != live_mid {
+            return Err(format!("CRITICAL: MBCH2A boundary guard mismatch @ {lo:#010x}..{hi:#010x}"));
+        }
+    }
+    if let Some(&(_, lo, hi)) = spec.regions.iter().find(|r| r.0 == "MBCH2B") {
+        let next = [0xE92D_4010u32, 0xE1A0_4000u32];
+        if !same(lo - 4, lo) || be32(st, lo - 4) != 0xE12F_FF1E || read_u32s::<2>(st, hi) != next || read_u32s::<2>(s3, hi) != next {
+            return Err(format!("CRITICAL: MBCH2B boundary guard mismatch @ {lo:#010x}..{hi:#010x}"));
+        }
+    }
+    if let Some(&(_, lo, hi)) = spec.regions.iter().find(|r| r.0 == "REC1") {
+        let next = [0xE92D_41F0u32, 0xE59F_70FCu32];
+        if !same(lo - 4, lo) || be32(st, lo - 4) != 0x0A00_0000 || read_u32s::<2>(st, hi) != next || read_u32s::<2>(s3, hi) != next {
+            return Err(format!("CRITICAL: REC1 boundary guard mismatch @ {lo:#010x}..{hi:#010x}"));
+        }
+    }
     if c78[..S3_IN_C78] != stock[..S3_IN_C78] {
         return Err("CRITICAL: IPL modified".into());
     }

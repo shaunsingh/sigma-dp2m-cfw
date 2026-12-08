@@ -65,6 +65,12 @@
 
 // Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
 .equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200)
+.equ SCRATCH_NEG_Y00,     0x6A010000  // 1024 B (256 x i32) C-41 Y00 table (ephemeral in neg_inv, ends 0x6A010400)
+.equ SCRATCH_NEG_YM,      0x6A019D00  // 1024 B (256 x u32) C-41 packed Cb:Cr ym table (ends 0x6A01A100)
+.equ SCRATCH_NEG_CB,      0x6A01A100  // 2048 B (256 x 2 x u32) C-41 Cb table (ends 0x6A01A900)
+.equ SCRATCH_NEG_CR,      0x6A01A900  // 2048 B (256 x 2 x u32) C-41 Cr table (ends 0x6A01B100)
+.equ SCRATCH_NEG_CLAMP_CB, 0x00009340 // 256 B CPU-local SRAM C-41 Cb clamp LUT (ends 0x00009440)
+.equ SCRATCH_NEG_CLAMP_CR, 0x00009440 // 256 B CPU-local SRAM C-41 Cr clamp LUT (ends 0x00009540)
 .equ SCRATCH_SF_ROW_CACHE, 0x6A010200 // 480 B (6 x 80 B) active grid-row cache for scatter_fast / ycc (ends 0x6A0103E0)
 .equ SCRATCH_C41_WORK,    0x6A010400  // 136 B (17 x 8 B) precomputed C-41 table for ycc (ends 0x6A010488)
 // ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 372 B margin)

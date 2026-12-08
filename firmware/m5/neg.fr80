@@ -151,49 +151,151 @@ ni_clcp:
     ldi:20  #SCRATCH_CLAMP_CENTER, r11
     ld      @(r14, #-76), r0 ; cmp #0, r0 ; bne.far ni_c_srow
 
-    // 8px (4-pair) word path with in-place register rotation: 2.0 SDRAM/pair, 0.00 NOR/pair
-    // r8=Cb_w, r9=Cr_w, r10=Y_w, r11=SCRATCH_CLAMP_CENTER; r14: -80=Y_ptr, -84=Cb_ptr, -88=Cr_ptr, -92=Y_end
-ni_c_wrow:
-    ld      @(r14, #-4), r0 ; st r0, @(r14, #-80)
-    ld      @(r14, #-16), r1 ; add r0, r1 ; st r1, @(r14, #-92)
+    // check if packed non-negative 16+16 SWAR bounds fit u16 for both Cb and Cr rows
+    // Cb row: a10=-44, a11=-48, a12=-52 -> -96=mn0_b, -100=mn1_b, -104=mn2_b, -108=mnal_b, -112=rem_b
+    ld      @(r14, #-44), r0 ; ld @(r14, #-48), r1 ; ld @(r14, #-52), r2
+    call    ni_c_row_bounds
+    ldi:20  #65535, r1 ; cmp r1, r0 ; bgt.far ni_c_srow
+    st      r4, @(r14, #-96) ; st r5, @(r14, #-100) ; st r6, @(r14, #-104)
+    st      r2, @(r14, #-108) ; st r3, @(r14, #-112)
+
+    // Cr row: a20=-56, a21=-60, a22=-64 -> -116=mn0_r, -120=mn1_r, -124=mn2_r, -128=mnal_r, -132=rem_r
+    ld      @(r14, #-56), r0 ; ld @(r14, #-60), r1 ; ld @(r14, #-64), r2
+    call    ni_c_row_bounds
+    ldi:20  #65535, r1 ; cmp r1, r0 ; bgt.far ni_c_srow
+    st      r4, @(r14, #-116) ; st r5, @(r14, #-120) ; st r6, @(r14, #-124)
+    st      r2, @(r14, #-128) ; st r3, @(r14, #-132)
+
+    // build 256 B CPU-local SRAM Cb/Cr clamp LUTs
+    ld      @(r14, #-72), r0 ; extub r0 ; ld @(r14, #-108), r1 ; asr #8, r1 ; add r1, r0
+    ldi:20  #SCRATCH_NEG_CLAMP_CB, r2 ; call ni_c_build_clamp
+    ld      @(r14, #-72), r0 ; lsr #8, r0 ; ld @(r14, #-128), r1 ; asr #8, r1 ; add r1, r0
+    ldi:20  #SCRATCH_NEG_CLAMP_CR, r2 ; call ni_c_build_clamp
+
+    // build SCRATCH_NEG_Y00[y] = a00*y + (bY<<8) + 128 (running accumulator, 0 mul)
+    ldi:32  #SCRATCH_NEG_Y00, r2
+    ld      @(r14, #-68), r0 ; lsl #8, r0 ; ldi:8 #128, r1 ; add r1, r0
+    ld      @(r14, #-32), r3
+    ldi:20  #256, r4
+ni_by00:
+    st      r0, @r2 ; add #4, r2 ; add r3, r0
+    add2    #-1, r4 ; cmp #0, r4 ; bgt ni_by00
+
+    // build SCRATCH_NEG_YM[ym] = ((a10*ym - mn0_b + rem_b + 128)<<16) | (a20*ym - mn0_r + rem_r + 128)
+    ldi:32  #SCRATCH_NEG_YM, r2
+    ldi:8   #128, r6
+    ld      @(r14, #-112), r0 ; add r6, r0 ; ld @(r14, #-96), r1 ; sub r1, r0
+    ld      @(r14, #-132), r3 ; add r6, r3 ; ld @(r14, #-116), r1 ; sub r1, r3
+    ld      @(r14, #-44), r4 ; ld @(r14, #-56), r5
+    ldi:20  #256, r6
+ni_bym:
+    mov     r0, r1 ; lsl2 #16, r1 ; or r3, r1 ; st r1, @r2 ; add #4, r2
+    add     r4, r0 ; add r5, r3
+    add2    #-1, r6 ; cmp #0, r6 ; bgt ni_bym
+
+    // build SCRATCH_NEG_CB[cb] = { a01*(cb-128), ((a11*(cb-128)-mn1_b)<<16) | (a21*(cb-128)-mn1_r) }
+    ldi:32  #SCRATCH_NEG_CB, r2
+    ld      @(r14, #-36), r7 ; mov r7, r0 ; lsl #7, r0 ; ldi:8 #0, r1 ; sub r0, r1 ; mov r1, r0
+    ld      @(r14, #-48), r8 ; mov r8, r3 ; lsl #7, r3 ; ldi:8 #0, r1 ; sub r3, r1 ; ld @(r14, #-100), r3 ; sub r3, r1 ; mov r1, r3
+    ld      @(r14, #-60), r9 ; mov r9, r4 ; lsl #7, r4 ; ldi:8 #0, r1 ; sub r4, r1 ; ld @(r14, #-120), r4 ; sub r4, r1 ; mov r1, r4
+    ldi:20  #256, r6
+ni_bcb:
+    st      r0, @r2 ; add #4, r2
+    mov     r3, r1 ; lsl2 #16, r1 ; or r4, r1 ; st r1, @r2 ; add #4, r2
+    add     r7, r0 ; add r8, r3 ; add r9, r4
+    add2    #-1, r6 ; cmp #0, r6 ; bgt ni_bcb
+
+    // build SCRATCH_NEG_CR[cr] = { a02*(cr-128), ((a12*(cr-128)-mn2_b)<<16) | (a22*(cr-128)-mn2_r) }
+    ldi:32  #SCRATCH_NEG_CR, r2
+    ld      @(r14, #-40), r7 ; mov r7, r0 ; lsl #7, r0 ; ldi:8 #0, r1 ; sub r0, r1 ; mov r1, r0
+    ld      @(r14, #-52), r8 ; mov r8, r3 ; lsl #7, r3 ; ldi:8 #0, r1 ; sub r3, r1 ; ld @(r14, #-104), r3 ; sub r3, r1 ; mov r1, r3
+    ld      @(r14, #-64), r9 ; mov r9, r4 ; lsl #7, r4 ; ldi:8 #0, r1 ; sub r4, r1 ; ld @(r14, #-124), r4 ; sub r4, r1 ; mov r1, r4
+    ldi:20  #256, r6
+ni_bcr:
+    st      r0, @r2 ; add #4, r2
+    mov     r3, r1 ; lsl2 #16, r1 ; or r4, r1 ; st r1, @r2 ; add #4, r2
+    add     r7, r0 ; add r8, r3 ; add r9, r4
+    add2    #-1, r6 ; cmp #0, r6 ; bgt ni_bcr
+
+    // 0-multiply bit-exact packed-16+16 SWAR 8px (4-pair) word path: r12=Y_ptr, r11=SCRATCH_CLAMP_CENTER
+ni_sw_row:
+    ld      @(r14, #-4), r12
+    ld      @(r14, #-16), r1 ; add r12, r1 ; st r1, @(r14, #-92)
     ld      @(r14, #-8), r0 ; st r0, @(r14, #-84)
     ld      @(r14, #-12), r0 ; st r0, @(r14, #-88)
-ni_c_wcol:
-    ld      @(r14, #-80), r0 ; ld @r0, r10
+ni_sw_col:
+    ld      @r12, r10
     ld      @(r14, #-84), r0 ; ld @r0, r8
     ld      @(r14, #-88), r0 ; ld @r0, r9
     ldi:8   #4, r7
-ni_c_wpair:
+ni_sw_pair:
+    mov     r8, r0 ; lsr2 #24, r0 ; lsl #3, r0
+    ldi:32  #SCRATCH_NEG_CB, r1 ; add r1, r0
+    ld      @r0, r6 ; add #4, r0 ; ld @r0, r2
+    mov     r9, r0 ; lsr2 #24, r0 ; lsl #3, r0
+    ldi:32  #SCRATCH_NEG_CR, r1 ; add r1, r0
+    ld      @r0, r1 ; add r1, r6 ; add #4, r0 ; ld @r0, r1 ; add r1, r2
     mov     r10, r4 ; lsr2 #24, r4
     mov     r10, r5 ; lsr2 #16, r5 ; extub r5
-    mov     r8, r2  ; lsr2 #24, r2
-    mov     r9, r3  ; lsr2 #24, r3
-    ldi:8   #128, r0 ; sub r0, r2 ; sub r0, r3
-    call    ni_c_eval_pair
-
-    // rotate clamped (r4=Y0n, r5=Y1n, r2=Cbn, r3=Crn) in-place into r10/r8/r9
+    mov     r4, r0 ; add r5, r0 ; lsr #1, r0 ; lsl #2, r0
+    ldi:32  #SCRATCH_NEG_YM, r1 ; add r1, r0
+    ld      @r0, r1 ; add r1, r2
+    mov     r2, r13 ; lsr2 #24, r13 ; ldi:20 #SCRATCH_NEG_CLAMP_CB, r1 ; ldub @(r13, r1), r3
+    lsr     #8, r2 ; extub r2 ; mov r2, r13 ; ldi:20 #SCRATCH_NEG_CLAMP_CR, r1 ; ldub @(r13, r1), r2
+    ldi:32  #SCRATCH_NEG_Y00, r0
+    mov     r4, r13 ; lsl #2, r13 ; ld @(r13, r0), r13 ; add r6, r13 ; asr #8, r13 ; ldub @(r13, r11), r4
+    mov     r5, r13 ; lsl #2, r13 ; ld @(r13, r0), r13 ; add r6, r13 ; asr #8, r13 ; ldub @(r13, r11), r5
     lsl2    #16, r10 ; lsl #8, r4 ; or r5, r4 ; or r4, r10
-    lsl     #8, r8 ; or r2, r8
-    lsl     #8, r9 ; or r3, r9
-
+    lsl     #8, r8 ; or r3, r8
+    lsl     #8, r9 ; or r2, r9
     add2    #-1, r7
-    cmp     #2, r7 ; bne ni_c_wnext
-    ld      @(r14, #-80), r0 ; st r10, @r0
-    ldi:8   #4, r13 ; ld @(r13, r0), r10
-    bra     ni_c_wpair
-ni_c_wnext:
-    cmp     #0, r7 ; bgt ni_c_wpair
-
-    ld      @(r14, #-80), r0 ; ldi:8 #4, r13 ; st r10, @(r13, r0) ; add #8, r0 ; st r0, @(r14, #-80)
+    cmp     #2, r7 ; bne ni_sw_next
+    st      r10, @r12 ; add #4, r12 ; ld @r12, r10
+    bra     ni_sw_pair
+ni_sw_next:
+    cmp     #0, r7 ; bgt ni_sw_pair
+    st      r10, @r12 ; add #4, r12
     ld      @(r14, #-84), r1 ; st r8, @r1 ; add #4, r1 ; st r1, @(r14, #-84)
     ld      @(r14, #-88), r1 ; st r9, @r1 ; add #4, r1 ; st r1, @(r14, #-88)
-    ld      @(r14, #-92), r1 ; cmp r1, r0 ; blo ni_c_wcol
-
+    ld      @(r14, #-92), r1 ; cmp r1, r12 ; blo ni_sw_col
     ld      @(r14, #-4), r0 ; ld @(r14, #-24), r1 ; add r1, r0 ; st r0, @(r14, #-4)
     ld      @(r14, #-8), r0 ; ld @(r14, #-28), r1 ; add r1, r0 ; st r0, @(r14, #-8)
     ld      @(r14, #-12), r0 ; add r1, r0 ; st r0, @(r14, #-12)
-    ld      @(r14, #-20), r0 ; add2 #-1, r0 ; st r0, @(r14, #-20) ; cmp #0, r0 ; bgt ni_c_wrow
-    bra     ni_done
+    ld      @(r14, #-20), r0 ; add2 #-1, r0 ; st r0, @(r14, #-20) ; cmp #0, r0 ; bgt ni_sw_row
+    jmp.far ni_done
+
+// row bounds helper: in r0=a0, r1=a1, r2=a2 -> r0=max_acc, r2=mn_al, r3=rem, r4=mn0, r5=mn1, r6=mn2
+ni_c_row_bounds:
+    ldi:20  #255, r13 ; mulh r0, r13 ; mov MDL, r7
+    ldi:8   #0, r4 ; mov r7, r8 ; cmp #0, r0 ; bge nirb0 ; mov r7, r4 ; ldi:8 #0, r8
+nirb0:
+    ldi:8   #127, r13 ; mulh r1, r13 ; mov MDL, r7
+    mov     r1, r9 ; lsl #7, r9 ; ldi:8 #0, r13 ; sub r9, r13
+    mov     r13, r5 ; mov r7, r9 ; cmp #0, r1 ; bge nirb1 ; mov r7, r5 ; mov r13, r9
+nirb1:
+    ldi:8   #127, r13 ; mulh r2, r13 ; mov MDL, r7
+    mov     r2, r10 ; lsl #7, r10 ; ldi:8 #0, r13 ; sub r10, r13
+    mov     r13, r6 ; mov r7, r10 ; cmp #0, r2 ; bge nirb2 ; mov r7, r6 ; mov r13, r10
+nirb2:
+    mov     r4, r1 ; add r5, r1 ; add r6, r1          // mn_tot
+    mov     r8, r0 ; add r9, r0 ; add r10, r0         // mx_tot
+    sub     r1, r0                                    // span = mx_tot - mn_tot
+    ldi:32  #0xFFFFFF00, r13 ; mov r1, r2 ; and r13, r2 // mn_al = mn_tot & ~255
+    mov     r1, r3 ; sub r2, r3                       // rem = mn_tot - mn_al
+    add     r3, r0 ; ldi:8 #128, r13 ; add r13, r0    // max_acc = span + rem + 128
+    ret
+
+// build 256 B clamp LUT at r2: dst[k] = clamp(r0 + k) using r11=SCRATCH_CLAMP_CENTER
+ni_c_build_clamp:
+    ldi:20  #256, r4
+    ldi:8   #0, r3
+nibc_lp:
+    mov     r0, r13 ; add r3, r13 ; ldub @(r13, r11), r1
+    mov     r3, r13 ; stb r1, @(r13, r2)
+    add     #1, r3 ; cmp r4, r3 ; blt nibc_lp
+    ret
+
+
 
 // unaligned/narrow C-41 fallback
 ni_c_srow:

@@ -37,6 +37,22 @@ SECTIONS {
     *(.hif_rodata .hif_rodata.*)
   } > HIF
 
+  .mbch1 : {
+    *(.mbch1_rodata .mbch1_rodata.*)
+  } > MBCH1
+
+  .mbch2a : {
+    *(.mbch2a_rodata .mbch2a_rodata.*)
+  } > MBCH2A
+
+  .mbch2b : {
+    *(.mbch2b_rodata .mbch2b_rodata.*)
+  } > MBCH2B
+
+  .rec1 : {
+    *(.rec1_rodata .rec1_rodata.*)
+  } > REC1
+
   .focus : {
     */focus.o(.text .text.*)
     */focus.o(.rodata .rodata.* .data .data.*)

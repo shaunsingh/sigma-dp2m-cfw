@@ -516,6 +516,7 @@ static __attribute__((noinline)) USB_TEXT2 uint32_t eos_stream_cap_file(const st
     uint32_t pos = 0u, got = 0u;
     uint8_t *tx = *(uint8_t *const *)(M_USB_PTP_STATE + 0x18u);
     uint32_t first = total > PTP_GPO_FIRST_MAX ? PTP_GPO_FIRST_MAX : total;
+    hw_dcache_clean_inv_range(tx + 0x0Cu, first);
     if ((off != 0u && stock_mdf_lseek(fd, (int32_t)off, 0u, &pos) != 0)
         || stock_mdf_read(fd, tx + 0x0Cu, first, &got) != 0 || got == 0u) {
         stock_mdf_close(fd);
@@ -529,6 +530,7 @@ static __attribute__((noinline)) USB_TEXT2 uint32_t eos_stream_cap_file(const st
         uint32_t chunk = total - sent;
         if (chunk > 0x10000u) chunk = 0x10000u;
         got = 0u;
+        hw_dcache_clean_inv_range(tx, chunk);
         if (stock_mdf_read(fd, tx, chunk, &got) != 0 || got == 0u) break;
         hw_dcache_clean_inv_range(tx, got);
         stock_usb_bulk_send(tx, got, 5u);

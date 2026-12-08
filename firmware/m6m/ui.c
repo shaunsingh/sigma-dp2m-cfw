@@ -398,7 +398,7 @@ X3F_TEXT uint32_t nv_get_exif_meta(void) {
 }
 
 X3F_TEXT void nv_set_exif_meta(uint32_t v) {
-    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Eu) | (v & 1u));
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0xFEu) | (v & 1u));
 }
 
 X3F_TEXT uint32_t nv_get_long_exp_nr(void) {
@@ -418,7 +418,7 @@ X3F_TEXT void df_nr_sync(void) {
 }
 
 X3F_TEXT void nv_set_long_exp_nr(uint32_t v) {
-    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Du) | ((v & 1u) << 1));
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0xFDu) | ((v & 1u) << 1));
     df_nr_sync();
 }
 
@@ -427,7 +427,7 @@ X3F_TEXT uint32_t nv_get_lens_dist(void) {
 }
 
 X3F_TEXT void nv_set_lens_dist(uint32_t v) {
-    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Bu) | ((v & 1u) << 2));
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0xFBu) | ((v & 1u) << 2));
 }
 
 X3F_TEXT uint32_t nv_get_shutter_type(void) {
@@ -435,8 +435,17 @@ X3F_TEXT uint32_t nv_get_shutter_type(void) {
 }
 
 X3F_TEXT void nv_set_shutter_type(uint32_t v) {
-    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x07u) | ((v & 1u) << 3));
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0xF7u) | ((v & 1u) << 3));
     if (!es_fast_active()) tv_clamp_for_mech();
+}
+
+X3F_TEXT uint32_t nv_get_snap_focus(void) {
+    return exif_meta_byte() >> 4;
+}
+
+X3F_TEXT void nv_set_snap_focus(uint32_t v) {
+    if (v > 8u) v = 0u;
+    REG8(NV_EXIF_META) = (uint8_t)((exif_meta_byte() & 0x0Fu) | (v << 4));
 }
 
 X3F_TEXT uint32_t shutter_mode_impl(void) {

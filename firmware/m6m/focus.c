@@ -1,7 +1,7 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define FOCUS_ROWS   7u
+#define FOCUS_ROWS   8u
 #define OVERLAY_ROWS 6u
 #define MCAS_TEXT    __attribute__((section(".lv_mcas")))
 
@@ -83,12 +83,16 @@ static struct {
 
 static volatile uint8_t g_auto_enlarged;
 static volatile uint16_t g_idle_ticks;
+static volatile uint8_t g_snap_ctx;
+static volatile uint8_t g_snap_fired;
 
 void focus_boot_reset(void) {
     memset(&sub_scr, 0, sizeof sub_scr);
     memset(&cm_scr, 0, sizeof cm_scr);
     g_auto_enlarged = 0u;
     g_idle_ticks = 0u;
+    g_snap_ctx = 0u;
+    g_snap_fired = 0u;
 }
 
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
@@ -623,12 +627,60 @@ void focus_wid07_draw_hook(void) {
 }
 HOOK_CALL(M_WID07_DRAW_HOOK, focus_wid07_draw_hook, M_WID07_DRAW_OLD);
 
+/* factory-calibrated Full-Press Snap & Dynamic Hyperfocal Snap (Ricoh GR style) */
+static __attribute__((section(".focus.text.snap_target_pulse"), noinline)) int32_t snap_target_pulse(uint32_t mode) {
+    if (mode == 8u) return 0;
+    uint32_t mm;
+    if (mode == 7u) {
+        static const uint8_t f_x10[16] = { 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90, 100, 110, 130, 140, 160 };
+        uint32_t av = stock_get_lv_av() & 15u;
+        mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)f_x10[av] * 19u);
+        if (mm < 300u) mm = 300u;
+        if (mm > 99000u) mm = 99000u;
+    } else {
+        static const uint16_t dist_mm[6] = { 1000u, 1500u, 2000u, 2500u, 3000u, 5000u };
+        mm = dist_mm[mode - 1u];
+    }
+    int32_t p = focus_mm_to_pulse((int32_t)mm);
+    if (p < M_FOCUS_HARD_NEAR + 4) p = M_FOCUS_HARD_NEAR + 4;
+    if (p > M_FOCUS_HARD_FAR - 4) p = M_FOCUS_HARD_FAR - 4;
+    return p;
+}
+
+__attribute__((section(".focus.text.snap_afproc_hook"))) uint32_t snap_afproc_hook(void) {
+    g_snap_ctx = 1u;
+    g_snap_fired = 0u;
+    uint32_t r = stock_afproc();
+    g_snap_ctx = 0u;
+    return r;
+}
+HOOK_CALL(M_SNAP_S2_SITE_0, snap_afproc_hook, M_SNAP_AFPROC_OLD);
+HOOK_CALL(M_SNAP_S2_SITE_1, snap_afproc_hook, M_SNAP_AFPROC_OLD);
+HOOK_CALL(M_SNAP_S2_SITE_2, snap_afproc_hook, M_SNAP_AFPROC_OLD);
+HOOK_CALL(M_SNAP_S2_SITE_3, snap_afproc_hook, M_SNAP_AFPROC_OLD);
+
+__attribute__((section(".focus.text.snap_af_start_hook"))) void snap_af_start_hook(void (*cb)(void)) {
+    uint32_t mode = nv_get_snap_focus();
+    if (g_snap_ctx && mode != 0u && stock_get_focus_mode() != 4u) {
+        stock_afif_move_abs(snap_target_pulse(mode), 1u);
+        g_snap_fired = 1u;
+        if (cb) cb();
+        return;
+    }
+    stock_af_start(cb);
+}
+HOOK_CALL(M_SNAP_AF_START_HOOK, snap_af_start_hook, M_SNAP_AF_START_OLD);
+
 /* af-s release priority: gate S2 on AF_GetResult()==1 when Focus priority is selected */
 __attribute__((section(".code_text.focus_rls_ready_hook"))) uint32_t focus_rls_ready_hook(uint32_t flags) {
     if (!stock_rls_ready(flags)) return 0u;
     uint32_t fb = fbrk_s2_intercept();
     if (fb == 1u) return 0u;
     if (fb == 2u) return 1u;
+    if (g_snap_fired) {
+        g_snap_fired = 0u;
+        return 1u;
+    }
     if (nv_get_af_priority() != 1u) return 1u;
     if (flags & 0x20u) return 1u;
     if (stock_get_focus_mode() == 4u) return 1u;

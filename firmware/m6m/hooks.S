@@ -482,6 +482,20 @@ focus_dist_mm:
     pop  {r4, pc}
     .ltorg
 
+// Thumb -> ARM wrapper: stock_i2d (int32 r0 -> double r0:r1) -> stock_lens_dist_to_pulse (int16 r0), zero libgcc
+    .section .focus.text.focus_mm_to_pulse, "ax", %progbits
+    .balign 4
+    .globl focus_mm_to_pulse
+    .type focus_mm_to_pulse, %function
+    .thumb_func
+focus_mm_to_pulse:
+    push {r4, lr}
+    ldr  r3, =stock_i2d
+    blx  r3
+    bl   stock_lens_dist_to_pulse
+    pop  {r4, pc}
+    .ltorg
+
 #ifdef M_AF_LIMIT_UNLOCK
 // stock get_af_near_limit / get_af_far_limit enter with push {lr} (SP % 8 == 4): realign to 8 B before C
     .section .applet.text.af_near_limit_hook, "ax", %progbits

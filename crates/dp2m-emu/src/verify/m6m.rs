@@ -1711,6 +1711,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let display_scr = b.syms.get("display_screen").map(|s| s.va() | 1);
     let lens_shutter_scr = b.syms.get("lens_shutter_screen").map(|s| s.va() | 1);
     let iq_scr = b.syms.get("iq_screen").map(|s| s.va() | 1);
+    let fbrk_scr = b.syms.get("fbrk_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
@@ -1725,12 +1726,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             lens_shutter_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 20 {
             iq_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 24 {
+            fbrk_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / fbrk / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
@@ -1988,11 +1991,18 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && setup_p2_ids[5] == 0x117
             && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1)
             && iq_ids == vec![stock::MENU_CHROMA_NR, stock::MENU_LUMA_NR, stock::MENU_SHARP_MODE, stock::MENU_TONE_CURVE, stock::MENU_RGB_LUT]
-            && ls_ids == vec![stock::MENU_VIGNETTE, MENU_LENS_DIST, MENU_SHUTTER_TYPE, stock::MENU_LONG_EXP_NR]
-            && dp_rows.len() == 3
+            && ls_ids == vec![
+                stock::MENU_VIGNETTE,
+                MENU_LENS_DIST,
+                MENU_SHUTTER_TYPE,
+                stock::MENU_LONG_EXP_NR,
+                stock::MENU_TCA,
+                stock::MENU_AUTO_HORIZON,
+            ]
+            && dp_rows.len() == 4
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 5 rows), Lens & Shutter (0x140: 4 rows), Display & Power (0x13D: 3 rows)]",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 5 rows), Lens & Shutter (0x140: 6 rows), Display & Power (0x13D: 4 rows)]",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
@@ -7301,19 +7311,21 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             fm_sids[3].as_deref(),
             fm_sids[4].as_deref(),
             fm_sids[5].as_deref(),
+            fm_sids[6].as_deref(),
             fm_lens,
         ),
         (
-            6,
+            7,
             354,
             Some("Focus Ring Control"),
             Some("Auto Magnification"),
             Some("Focus Peaking Mode"),
             Some("MF Distance / DoF"),
             Some("AF-S Priority"),
-            vec![2, 4, 5, 2, 2, 2],
+            Some("Focus Bracketing"),
+            vec![2, 4, 5, 2, 2, 2, 1],
         ),
-        "MENU_FOCUSING (0x12F) has 6 rows with option counts [2, 4, 5, 2, 2, 2]",
+        "MENU_FOCUSING (0x12F) has 7 rows with option counts [2, 4, 5, 2, 2, 2, 1]",
     );
 
     // 1b. LV Overlays submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
@@ -8064,7 +8076,14 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
             ld_labels.iter().map(|o| o.as_deref()).collect::<Vec<_>>(),
         ),
         (
-            vec![Some("Vignetting"), Some("Distortion Correction"), Some("Shutter Mode"), Some("Long Exposure NR")],
+            vec![
+                Some("Vignetting"),
+                Some("Distortion Correction"),
+                Some("Shutter Mode"),
+                Some("Long Exposure NR"),
+                Some("Lateral CA"),
+                Some("Auto Horizon"),
+            ],
             vec![Some("Mechanical"), Some("Electronic")],
             vec![Some("Off"), Some("On")],
         ),
@@ -8139,7 +8158,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     r.eq(posts.borrow().clone(), vec![(1, 0x25)], "lens_shutter_screen_open posts SCREEN_LENS_SHUTTER (0x25)");
     posts.borrow_mut().clear();
 
-    // Open Screen 0x25 (msg=4, arg=0) -> renders title "Lens & Shutter" and 4 rows
+    // Open Screen 0x25 (msg=4, arg=0) -> renders title "Lens & Shutter" and all 6 rows
     sm.call(ls_scr, &[4, 0])?;
     let init_rows: Vec<(u32, u32, String, String)> = drawn_rows
         .borrow()
@@ -8155,9 +8174,11 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
                 (1, 0, "Distortion Correction".to_owned(), "Off".to_owned()),
                 (2, 0, "Shutter Mode".to_owned(), "Mechanical".to_owned()),
                 (3, 0, "Long Exposure NR".to_owned(), "Auto".to_owned()),
+                (4, 0, "Lateral CA".to_owned(), "Off".to_owned()),
+                (5, 0, "Auto Horizon".to_owned(), "Off".to_owned()),
             ],
         ),
-        "Screen 0x25 open draws title 'Lens & Shutter' and all 4 default rows",
+        "Screen 0x25 open draws title 'Lens & Shutter' and all 6 default rows",
     );
 
     // Refresh (msg=4, arg=2) redraws cleanly
@@ -8165,14 +8186,14 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     sm.call(ls_scr, &[4, 2])?;
     r.check(commits.get() > c_before, "Screen 0x25 refresh (4, 2) commits OSD");
 
-    // Wrap test: Up from row 0 wraps to row 3; Down from row 3 wraps back to row 0
+    // Wrap test: Up from row 0 wraps to row 5; Down from row 5 wraps back to row 0
     drawn_rows.borrow_mut().clear();
-    sm.call(ls_scr, &[5, 2])?; // Up: 0 -> 3
+    sm.call(ls_scr, &[5, 2])?; // Up: 0 -> 5
     let sel_after_up = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| r.0);
     drawn_rows.borrow_mut().clear();
-    sm.call(ls_scr, &[5, 3])?; // Down: 3 -> 0
+    sm.call(ls_scr, &[5, 3])?; // Down: 5 -> 0
     let sel_after_down = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| r.0);
-    r.eq((sel_after_up, sel_after_down), (Some(3), Some(0)), "Screen 0x25 Up/Down wraps cleanly between rows 0 and 3");
+    r.eq((sel_after_up, sel_after_down), (Some(5), Some(0)), "Screen 0x25 Up/Down wraps cleanly between rows 0 and 5");
 
     // Toggle all 4 rows via picker keys (plus cancel check on Row 2)
     // Row 0 (Lens Vignette): OK -> Up x2 (-2 = val 5) -> OK
@@ -8615,6 +8636,299 @@ fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<Stri
 
     Ok(())
 }
+fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    m.call(b.sym("pillar_d_boot_reset"), &[])?;
+
+    // 1. NVRAM bitfield persistence in cs.iq_pipe upper bits without affecting Pillar B iq_pipe_word()
+    m.call(b.sym("iq_set_chroma_nr"), &[2])?;
+    m.call(b.sym("iq_set_tca"), &[1])?;
+    m.call(b.sym("iq_set_auto_horizon"), &[1])?;
+    m.call(b.sym("iq_set_night_lv"), &[3])?;
+    m.call(b.sym("iq_set_fbrk_step"), &[2])?;
+    m.call(b.sym("iq_set_fbrk_count"), &[4])?;
+    m.call(b.sym("iq_set_fbrk_dir"), &[2])?;
+    let pd_rt = (
+        m.call(b.sym("iq_pipe_word"), &[])?,
+        m.call(b.sym("iq_get_tca"), &[])?,
+        m.call(b.sym("iq_get_auto_horizon"), &[])?,
+        m.call(b.sym("iq_get_night_lv"), &[])?,
+        m.call(b.sym("iq_get_fbrk_step"), &[])?,
+        m.call(b.sym("iq_get_fbrk_count"), &[])?,
+        m.call(b.sym("iq_get_fbrk_dir"), &[])?,
+    );
+    r.eq(
+        pd_rt,
+        (2, 1, 1, 3, 2, 4, 2),
+        "Pillar D NVRAM fields round-trip in cs.iq_pipe upper bits without perturbing iq_pipe_word() (0x3FF)",
+    );
+
+    // 2. Interval Timer Pro: fast floor, trampoline, busy deferral, and INF OSD formatter
+    m.call(b.sym("nv_set_shutter_type"), &[0])?;
+    m.call(b.sym("nv_set_long_exp_nr"), &[0])?;
+    let fl_mech = m.call(b.sym("intv_fast_floor"), &[4])?;
+    m.call(b.sym("nv_set_shutter_type"), &[1])?; // Electronic shutter
+    let fl_es_1 = m.call(b.sym("intv_fast_floor"), &[1])?;
+    let fl_es_4 = m.call(b.sym("intv_fast_floor"), &[4])?;
+    m.call(b.sym("nv_set_shutter_type"), &[0])?;
+    m.call(b.sym("nv_set_long_exp_nr"), &[1])?; // Mechanical + DF-NR Off
+    let fl_nr = m.call(b.sym("intv_fast_floor"), &[1])?;
+    // Exercise intv_min_sec_hook trampoline directly
+    m.stub_on(b.sym("stock_intv_extra"), |_| Some(2));
+    let call_min_tramp = |mach: &mut Machine, ceil_tv: u32| -> Result<(u32, u32), String> {
+        mach.cpu.r[0] = ceil_tv;
+        mach.cpu.r[1] = ceil_tv * 2;
+        mach.cpu.r[13] = STACK.1 - 0x400;
+        mach.cpu.r[14] = END | 1;
+        mach.cpu.branch_exchange(b.sym("intv_min_sec_hook") | 1);
+        mach.cpu.run(END, 100_000)?;
+        let res = mach.cpu.r[0].wrapping_add(mach.cpu.r[1]).wrapping_add(5);
+        Ok((res, mach.cpu.r[1]))
+    };
+    m.call(b.sym("nv_set_shutter_type"), &[0])?;
+    m.call(b.sym("nv_set_long_exp_nr"), &[0])?;
+    let (tr_mech, tr_mech_r1) = call_min_tramp(&mut m, 4)?; // 2 + 8 + 5 = 15s stock
+    m.call(b.sym("nv_set_shutter_type"), &[1])?;
+    let (tr_es1, _) = call_min_tramp(&mut m, 1)?; // 1s
+    let (tr_es4, _) = call_min_tramp(&mut m, 4)?; // 5s
+    // Busy deferral in intv_next_shot_hook
+    let next_cnt = Rc::new(std::cell::Cell::new(0u32));
+    let busy_flag = Rc::new(std::cell::Cell::new(1u32));
+    {
+        let nc = next_cnt.clone();
+        m.stub_on(b.sym("stock_intv_next"), move |_| {
+            nc.set(nc.get() + 1);
+            Some(0)
+        });
+        let bf = busy_flag.clone();
+        m.stub_on(b.sym("stock_busy_check"), move |_| Some(bf.get()));
+        m.stub_on(b.sym("stock_cap_pending_any"), |_| Some(0));
+    }
+    m.call(b.sym("intv_next_shot_hook"), &[])?;
+    let calls_when_busy = next_cnt.get();
+    busy_flag.set(0);
+    m.call(b.sym("intv_next_shot_hook"), &[])?;
+    let calls_when_idle = next_cnt.get();
+    // Unlimited OSD counter + sprintf ("00/INF", "07/INF", "123/INF")
+    let cnt_val = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let cv = cnt_val.clone();
+        m.stub_on(b.sym("stock_intv_cnt_get"), move |_| Some(cv.get()));
+    }
+    let osd_inf = m.call(b.sym("intv_osd_cnt_hook"), &[])?;
+    cnt_val.set(9);
+    let osd_fin = m.call(b.sym("intv_osd_cnt_hook"), &[])?;
+    let sbuf = SCRATCH + 0x600;
+    let fmt_inf = |mach: &mut Machine, rem: u32| -> Result<String, String> {
+        mach.call(b.sym("intv_osd_sprintf_hook"), &[sbuf, 0, rem, 0])?;
+        let mut out = String::new();
+        for i in 0..16u32 {
+            let ch = mach.u8(sbuf + i);
+            if ch == 0 { break; }
+            out.push(ch as char);
+        }
+        Ok(out)
+    };
+    let s0 = fmt_inf(&mut m, 0xFFFF)?;
+    let s7 = fmt_inf(&mut m, 0xFFFF - 7)?;
+    let s123 = fmt_inf(&mut m, 0xFFFF - 123)?;
+    r.eq(
+        ([fl_mech, fl_es_1, fl_es_4, fl_nr, tr_mech, tr_mech_r1, tr_es1, tr_es4, calls_when_busy, calls_when_idle, osd_inf, osd_fin], [s0, s7, s123]),
+        ([0, 1, 5, 1, 15, 8, 1, 5, 0, 1, 0xFFFF, 9], ["00/INF".into(), "07/INF".into(), "123/INF".into()]),
+        "Pillar D Interval Timer Pro: 1s floor, ES/NR-Off trampoline, busy deferral, and INF OSD counter/formatter",
+    );
+
+    // 3. Night-Vision / Astro Focus LV: LV-only FPGA dgain, PRO LV gain, 333ms exposure clamp, free-run FramePer
+    let dg_in = SCRATCH + 0x700;
+    let dg_seen = Rc::new(RefCell::new(Vec::<([u16; 3], u32)>::new()));
+    {
+        let ds = dg_seen.clone();
+        m.stub_on(b.sym("stock_fpga_set_dgain"), move |cpu| {
+            let p = cpu.r[0];
+            ds.borrow_mut().push(([cpu.r16(p), cpu.r16(p + 2), cpu.r16(p + 4)], cpu.r[1]));
+            Some(0)
+        });
+    }
+    for (i, v) in [0x0300u16, 0x0500, 0x0600].into_iter().enumerate() {
+        m.cpu.w16(dg_in + (i as u32) * 2, v);
+    }
+    m.call(b.sym("iq_set_night_lv"), &[0])?;
+    m.call(b.sym("nv_lv_dgain_hook"), &[dg_in, 1])?;
+    m.call(b.sym("iq_set_night_lv"), &[1])?;
+    m.call(b.sym("nv_lv_dgain_hook"), &[dg_in, 1])?;
+    m.call(b.sym("iq_set_night_lv"), &[3])?;
+    m.call(b.sym("nv_lv_dgain_hook"), &[dg_in, 1])?;
+    m.call(b.sym("nv_lv_dgain_hook"), &[dg_in, 0])?; // still capture target=0 MUST pass unmodified!
+    r.eq(
+        dg_seen.borrow().clone(),
+        vec![
+            ([0x0300, 0x0500, 0x0600], 1),
+            ([0x0600, 0x0A00, 0x0C00], 1),
+            ([0x0C00, 0x0FFF, 0x0FFF], 1),
+            ([0x0300, 0x0500, 0x0600], 0),
+        ],
+        "Pillar D Night LV FPGA dgain: 1x/2x/4x (clamped 0x0FFF) for target=1; still target=0 untouched",
+    );
+
+    // PRO LV gain hook + 333ms exposure clamp + FPGA_SetFramePer free-run trampolines
+    let pro_va = SCRATCH + 0x720;
+    for (i, v) in [0x0180u16, 0x0200, 0x0300, 0x0000].into_iter().enumerate() {
+        m.cpu.w16(pro_va + (i as u32) * 2, v);
+    }
+    m.call(b.sym("iq_set_night_lv"), &[2])?; // 4x
+    m.cpu.r[0] = 0x0280;
+    m.cpu.r[1] = 0x12345678;
+    m.cpu.r[5] = pro_va;
+    m.cpu.r[13] = STACK.1 - 0x400;
+    m.cpu.r[14] = END | 1;
+    m.cpu.branch_exchange(b.sym("nv_pro_lv_gain_hook") | 1);
+    m.cpu.run(END, 100_000)?;
+    let pro_got = (
+        m.cpu.r[0],
+        m.cpu.r[1],
+        [m.u16(pro_va), m.u16(pro_va + 2), m.u16(pro_va + 4), m.u16(pro_va + 6)],
+    );
+    let call_exp_tramp = |mach: &mut Machine, mode: u32, r4_val: u32| -> Result<(u32, bool), String> {
+        mach.call(b.sym("iq_set_night_lv"), &[mode])?;
+        mach.cpu.r[4] = r4_val;
+        mach.cpu.r[13] = STACK.1 - 0x400;
+        mach.cpu.r[14] = END | 1;
+        mach.cpu.branch_exchange(b.sym("nv_lv_exp_clamp_hook") | 1);
+        mach.cpu.run(END, 100_000)?;
+        Ok((mach.cpu.r[0], mach.cpu.c))
+    };
+    let (exp_norm, c_norm) = call_exp_tramp(&mut m, 2, 200_000)?; // 200ms > 100ms -> C=1
+    let (exp_astro, c_astro) = call_exp_tramp(&mut m, 3, 200_000)?; // 200ms < 333ms -> C=0
+    let call_fper_tramp = |mach: &mut Machine, mode: u32| -> Result<(u32, u32), String> {
+        mach.call(b.sym("iq_set_night_lv"), &[mode])?;
+        mach.cpu.r[5] = 0x04;
+        mach.cpu.r[13] = STACK.1 - 0x400;
+        mach.cpu.r[14] = END | 1;
+        mach.cpu.branch_exchange(b.sym("nv_fpga_fper_hook") | 1);
+        mach.cpu.run(END, 100_000)?;
+        Ok((mach.cpu.r[5], mach.cpu.r[1]))
+    };
+    let fper_norm = call_fper_tramp(&mut m, 2)?;
+    let fper_astro = call_fper_tramp(&mut m, 3)?;
+    r.eq(
+        (pro_got, exp_norm, c_norm, exp_astro, c_astro, fper_norm, fper_astro),
+        (
+            (1, 0x12345678, [0x0600, 0x07FF, 0x07FF, 0x07FF]),
+            100_000,
+            true,
+            333_000,
+            false,
+            (0x24, 205),
+            (0x84, 0),
+        ),
+        "Pillar D Astro LV: PRO 4x gain (0x07FF clamp + r1 preserved), 333ms exposure limit, free-run FramePer",
+    );
+
+    // 4. Im_AFN Lateral CA & Auto-Horizon cmd[0x33] packing (deadband, sign, pitch guard, ±31 clamp, bit 7=0)
+    let ax_val = Rc::new(std::cell::Cell::new(0u32));
+    let ay_val = Rc::new(std::cell::Cell::new(64u32));
+    {
+        let ax = ax_val.clone();
+        let ay = ay_val.clone();
+        m.stub_on(b.sym("stock_accel_x"), move |_| Some(ax.get()));
+        m.stub_on(b.sym("stock_accel_y"), move |_| Some(ay.get()));
+    }
+    m.call(b.sym("iq_set_tca"), &[1])?;
+    m.call(b.sym("iq_set_auto_horizon"), &[0])?;
+    let p_tca_only = m.call(b.sym("afn_ext_pack_byte"), &[])?;
+    m.call(b.sym("iq_set_auto_horizon"), &[1])?;
+    ax_val.set(3); // ~2.68 deg landscape -> roll_q = round(355*3/64) = 17
+    let p_pos = m.call(b.sym("afn_ext_pack_byte"), &[])?;
+    ax_val.set((-3i8) as u8 as u32); // -17 -> 6-bit 0x2F
+    let p_neg = m.call(b.sym("afn_ext_pack_byte"), &[])?;
+    ax_val.set(20); // >5 deg -> clamped +31
+    let p_clamp = m.call(b.sym("afn_ext_pack_byte"), &[])?;
+    ax_val.set(10);
+    ay_val.set(10); // pitch guard den=10 < 24 -> roll_q=0
+    let p_pitch = m.call(b.sym("afn_ext_pack_byte"), &[])?;
+    r.eq(
+        (p_tca_only, p_pos, p_neg, p_clamp, p_pitch),
+        (0x01, 0x01 | (17 << 1), 0x01 | (((-17i32 as u32) & 0x3F) << 1), 0x01 | (31 << 1), 0x01),
+        "Pillar D afn_ext_pack_byte: tca bit 0, signed 6-bit roll_q (+/-17, +/-31 clamp, pitch guard), bit 7=0",
+    );
+
+    // 5. Focus Bracketing end-to-end: Screen 0x27, fbrk_start_now, fbrk_s2_intercept, fbrk_worker (Far & Both + restore)
+    let flg_events = Rc::new(RefCell::new(Vec::<(u32, u32)>::new()));
+    let moves = Rc::new(RefCell::new(Vec::<(i32, u32)>::new()));
+    let caps = Rc::new(RefCell::new(Vec::<u8>::new()));
+    let cur_pos = Rc::new(std::cell::Cell::new(-200i32));
+    {
+        let fe = flg_events.clone();
+        m.stub_on(b.sym("stock_set_flg"), move |cpu| {
+            fe.borrow_mut().push((cpu.r[0], cpu.r[1]));
+            Some(0)
+        });
+        let mv = moves.clone();
+        let cp = cur_pos.clone();
+        m.stub_on(b.sym("stock_afif_move_abs"), move |cpu| {
+            let target = cpu.r[0] as i32;
+            mv.borrow_mut().push((target, cpu.r[1]));
+            cp.set(target);
+            Some(0)
+        });
+        let cp2 = cur_pos.clone();
+        m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(cp2.get() as u32));
+        let cap_log = caps.clone();
+        m.stub_on(b.sym("stock_cap_trigger"), move |cpu| {
+            let _ = cpu;
+            cap_log.borrow_mut().push(1);
+            Some(0)
+        });
+        m.stub_on(b.sym("stock_get_lv_av"), |_| Some(0)); // f/2.8
+        m.stub_on(b.sym("stock_s1_half_pressed"), |_| Some(0));
+        m.stub_on(b.sym("stock_m5_jobs_cnt"), |_| Some(0));
+        m.stub_on(b.sym("stock_dly_tsk"), |_| Some(0));
+        m.stub_on(b.sym("stock_psave_inhibit"), |_| Some(0));
+        m.stub_on(b.sym("stock_psave_release"), |_| Some(0));
+        m.stub_on(b.sym("stock_screen_post"), |_| Some(0));
+        m.stub_on(b.sym("stock_lv_goto"), |_| Some(0));
+    }
+    m.call(b.sym("pillar_d_boot_reset"), &[])?;
+    m.call(b.sym("iq_set_fbrk_step"), &[3])?; // Fixed 10 pulses
+    m.call(b.sym("iq_set_fbrk_count"), &[0])?; // 3 shots
+    m.call(b.sym("iq_set_fbrk_dir"), &[0])?; // Far (+)
+    m.call(b.sym("fbrk_set_armed"), &[1])?;
+    let s2_hit = m.call(b.sym("fbrk_s2_intercept"), &[])?;
+    let armed_after = m.call(b.sym("fbrk_get_armed"), &[])?;
+    // Run Task 4 worker via intv_start_or_fbrk_hook
+    m.call(b.sym("intv_start_or_fbrk_hook"), &[])?;
+    let far_moves = moves.borrow().clone();
+    let far_caps = caps.borrow().len();
+    let pos_after_far = cur_pos.get();
+    // Both (+/-) mode with backlash pre-takeup and restore
+    moves.borrow_mut().clear();
+    caps.borrow_mut().clear();
+    m.call(b.sym("iq_set_fbrk_dir"), &[2])?;
+    m.call(b.sym("fbrk_start_now"), &[])?;
+    m.call(b.sym("intv_start_or_fbrk_hook"), &[])?;
+    let both_moves = moves.borrow().clone();
+    let both_caps = caps.borrow().len();
+    let pos_after_both = cur_pos.get();
+    r.eq(
+        (s2_hit, armed_after, flg_events.borrow().clone(), far_caps, far_moves, pos_after_far, both_caps, both_moves, pos_after_both),
+        (
+            1,
+            0,
+            vec![(0x43, 0x08), (0x43, 0x08)],
+            3,
+            vec![(-190, 1), (-180, 1), (-200, 1)],
+            -200,
+            3,
+            vec![(-218, 1), (-210, 1), (-200, 1), (-190, 1), (-200, 1)],
+            -200,
+        ),
+        "Pillar D Focus Bracketing: S2/Menu launch -> flg 0x43 bit 3, Far (+10p) & Both (-10/0/+10 with backlash) stacks, auto-restore start_pos",
+    );
+
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -8639,6 +8953,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_focusing(b, r)?;
     check_shutter_mode_and_screen25(b, r, &addrs)?;
     check_fast_electronic_shutter(b, r, &addrs)?;
+    check_pillar_d(b, r)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;

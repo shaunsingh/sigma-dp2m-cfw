@@ -218,6 +218,17 @@ uint32_t stock_rolling_shutter(uint8_t *job);
 uint32_t stock_us_to_exp_rows(uint32_t *rows_out, uint32_t exp_us, uint32_t mode);
 uint32_t stock_row_pclk(uint32_t mode);
 void stock_fpga_iso_to_dgain(uint16_t *rgb, uint32_t iso);
+uint32_t stock_intv_extra(void);
+void stock_intv_next(void);
+void stock_intv_start(void);
+uint32_t stock_intv_cnt_get(void);
+int32_t stock_sprintf4(char *buf, const char *fmt, uint32_t a, uint32_t b);
+void stock_fpga_set_dgain(const uint16_t *rgb, uint32_t target);
+int32_t stock_set_flg(uint32_t flgid, uint32_t setptn); /* ARM */
+void stock_cap_trigger(void);
+uint32_t stock_afif_move_abs(int32_t pos, uint32_t wait);
+uint32_t stock_cap_pending_any(void);
+uint32_t stock_m5_jobs_cnt(void);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -320,6 +331,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_DISPLAY      0x24u
 #define SCREEN_LENS_SHUTTER 0x25u
 #define SCREEN_IQ_PIPE      0x26u
+#define SCREEN_FBRK         0x27u
 #define FILM_MODE0      9u
 
 struct menu_row {
@@ -493,6 +505,27 @@ uint32_t iq_get_rgb_lut(void);
 void iq_set_rgb_lut(uint32_t v);
 uint32_t iq_screen_open(void);
 uint32_t iq_screen(uint32_t msg, uint32_t arg);
+uint32_t iq_get_tca(void);
+void iq_set_tca(uint32_t v);
+uint32_t iq_get_auto_horizon(void);
+void iq_set_auto_horizon(uint32_t v);
+uint32_t iq_get_night_lv(void);
+void iq_set_night_lv(uint32_t v);
+uint32_t iq_get_fbrk_step(void);
+void iq_set_fbrk_step(uint32_t v);
+uint32_t iq_get_fbrk_count(void);
+void iq_set_fbrk_count(uint32_t v);
+uint32_t iq_get_fbrk_dir(void);
+void iq_set_fbrk_dir(uint32_t v);
+uint32_t fbrk_screen_open(void);
+uint32_t fbrk_screen(uint32_t msg, uint32_t arg);
+uint32_t fbrk_start_now(void);
+uint32_t fbrk_get_armed(void);
+void fbrk_set_armed(uint32_t v);
+uint32_t fbrk_s2_intercept(void);
+void pillar_d_boot_reset(void);
+uint8_t afn_ext_pack_byte(void);
+uint32_t nv_get_long_exp_nr(void);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

@@ -518,6 +518,30 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_FPGA_ISO_DGAIN_OLD", 0xA001_49A2),
     ("M_CAP_AV_IDX", 0xA07B_1B30),
     ("M_AE_STATE", 0xA080_0F60),
+    // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+    ("M_INTV_15S_CMP_SITE", 0xA006_0520),
+    ("M_INTV_15S_MOV_SITE", 0xA006_0524),
+    ("M_INTV_MIN_CNT_SITE", 0xA07F_2F62),
+    ("M_INTV_MIN_SITE", 0xA016_7C1A),
+    ("M_INTV_EXTRA_OLD", 0xA016_7BA6),
+    ("M_INTV_NEXT_SITE", 0xA002_03B0),
+    ("M_INTV_NEXT_OLD", 0xA002_030A),
+    ("M_INTV_START_SITE", 0xA002_03B6),
+    ("M_INTV_START_OLD", 0xA002_02E0),
+    ("M_INTV_OSD_RUN_SITE", 0xA016_B2B2),
+    ("M_INTV_OSD_ARM_SITE", 0xA016_B2C6),
+    ("M_INTV_CNT_GET_OLD", 0xA016_7C3A),
+    ("M_INTV_OSD_SPR_SITE", 0xA016_B2FC),
+    ("M_SPRINTF_OLD", 0xA010_4478),
+    ("M_LV_KEY_ABORT_SITE", 0xA016_A726),
+    ("M_LV_ACTIVE_OLD", 0xA003_4726),
+    ("M_LV_DGAIN_SITE1", 0xA001_7D44),
+    ("M_LV_DGAIN_SITE2", 0xA001_7E60),
+    ("M_FPGA_SET_DGAIN_OLD", 0xA001_2CA8),
+    ("M_PRO_LV_GAIN_SITE", 0xA003_2C06),
+    ("M_AE_LV_EXP_SITE", 0xA000_DF64),
+    ("M_FPGA_FPER_SITE", 0xA001_54A2),
+    ("M_FBRK_PBASE_X10", 178),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -727,6 +751,17 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_us_to_exp_rows", 0xA001_6135),
     ("stock_row_pclk", 0xA001_6079),
     ("stock_fpga_iso_to_dgain", 0xA001_49A3),
+    ("stock_intv_extra", 0xA016_7BA7),
+    ("stock_intv_next", 0xA002_030B),
+    ("stock_intv_start", 0xA002_02E1),
+    ("stock_intv_cnt_get", 0xA016_7C3B),
+    ("stock_sprintf4", 0xA010_4479),
+    ("stock_fpga_set_dgain", 0xA001_2CA9),
+    ("stock_set_flg", 0xA007_2FE0),
+    ("stock_cap_trigger", 0xA001_FEBB),
+    ("stock_afif_move_abs", 0xA000_B935),
+    ("stock_cap_pending_any", 0xA003_658F),
+    ("stock_m5_jobs_cnt", 0xA003_65BF),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1180,6 +1215,30 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_FPGA_ISO_DGAIN_OLD", 0xA001_4962),
     ("M_CAP_AV_IDX", 0xA07B_13E0),
     ("M_AE_STATE", 0xA080_08F8),
+    // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+    ("M_INTV_15S_CMP_SITE", 0xA006_030C),
+    ("M_INTV_15S_MOV_SITE", 0xA006_0310),
+    ("M_INTV_MIN_CNT_SITE", 0xA07F_2812),
+    ("M_INTV_MIN_SITE", 0xA016_7A02),
+    ("M_INTV_EXTRA_OLD", 0xA016_798E),
+    ("M_INTV_NEXT_SITE", 0xA002_0188),
+    ("M_INTV_NEXT_OLD", 0xA002_00E2),
+    ("M_INTV_START_SITE", 0xA002_018E),
+    ("M_INTV_START_OLD", 0xA002_00B8),
+    ("M_INTV_OSD_RUN_SITE", 0xA016_B09A),
+    ("M_INTV_OSD_ARM_SITE", 0xA016_B0AE),
+    ("M_INTV_CNT_GET_OLD", 0xA016_7A22),
+    ("M_INTV_OSD_SPR_SITE", 0xA016_B0E4),
+    ("M_SPRINTF_OLD", 0xA010_4260),
+    ("M_LV_KEY_ABORT_SITE", 0xA016_A50E),
+    ("M_LV_ACTIVE_OLD", 0xA003_44F2),
+    ("M_LV_DGAIN_SITE1", 0xA001_7D04),
+    ("M_LV_DGAIN_SITE2", 0xA001_7E20),
+    ("M_FPGA_SET_DGAIN_OLD", 0xA001_2C68),
+    ("M_PRO_LV_GAIN_SITE", 0xA003_29D2),
+    ("M_AE_LV_EXP_SITE", 0xA000_DF78),
+    ("M_FPGA_FPER_SITE", 0xA001_5462),
+    ("M_FBRK_PBASE_X10", 93),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1389,6 +1448,17 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_us_to_exp_rows", 0xA001_60F5),
     ("stock_row_pclk", 0xA001_6039),
     ("stock_fpga_iso_to_dgain", 0xA001_4963),
+    ("stock_intv_extra", 0xA016_798F),
+    ("stock_intv_next", 0xA002_00E3),
+    ("stock_intv_start", 0xA002_00B9),
+    ("stock_intv_cnt_get", 0xA016_7A23),
+    ("stock_sprintf4", 0xA010_4261),
+    ("stock_fpga_set_dgain", 0xA001_2C69),
+    ("stock_set_flg", 0xA007_2DCC),
+    ("stock_cap_trigger", 0xA001_FCBD),
+    ("stock_afif_move_abs", 0xA000_B939),
+    ("stock_cap_pending_any", 0xA003_635B),
+    ("stock_m5_jobs_cnt", 0xA003_638B),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1842,6 +1912,30 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_FPGA_ISO_DGAIN_OLD", 0xA001_499A),
     ("M_CAP_AV_IDX", 0xA07B_1F10),
     ("M_AE_STATE", 0xA080_3580),
+    // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+    ("M_INTV_15S_CMP_SITE", 0xA006_0828),
+    ("M_INTV_15S_MOV_SITE", 0xA006_082C),
+    ("M_INTV_MIN_CNT_SITE", 0xA07F_3342),
+    ("M_INTV_MIN_SITE", 0xA016_7F42),
+    ("M_INTV_EXTRA_OLD", 0xA016_7ECE),
+    ("M_INTV_NEXT_SITE", 0xA002_0694),
+    ("M_INTV_NEXT_OLD", 0xA002_05EE),
+    ("M_INTV_START_SITE", 0xA002_069A),
+    ("M_INTV_START_OLD", 0xA002_05C4),
+    ("M_INTV_OSD_RUN_SITE", 0xA016_B5FE),
+    ("M_INTV_OSD_ARM_SITE", 0xA016_B612),
+    ("M_INTV_CNT_GET_OLD", 0xA016_7F62),
+    ("M_INTV_OSD_SPR_SITE", 0xA016_B648),
+    ("M_SPRINTF_OLD", 0xA010_4780),
+    ("M_LV_KEY_ABORT_SITE", 0xA016_AA72),
+    ("M_LV_ACTIVE_OLD", 0xA003_4A0A),
+    ("M_LV_DGAIN_SITE1", 0xA001_7D3C),
+    ("M_LV_DGAIN_SITE2", 0xA001_7E58),
+    ("M_FPGA_SET_DGAIN_OLD", 0xA001_2CA0),
+    ("M_PRO_LV_GAIN_SITE", 0xA003_2EEA),
+    ("M_AE_LV_EXP_SITE", 0xA000_DF60),
+    ("M_FPGA_FPER_SITE", 0xA001_549A),
+    ("M_FBRK_PBASE_X10", 82),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -2049,6 +2143,17 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_us_to_exp_rows", 0xA001_612D),
     ("stock_row_pclk", 0xA001_6071),
     ("stock_fpga_iso_to_dgain", 0xA001_499B),
+    ("stock_intv_extra", 0xA016_7ECF),
+    ("stock_intv_next", 0xA002_05EF),
+    ("stock_intv_start", 0xA002_05C5),
+    ("stock_intv_cnt_get", 0xA016_7F63),
+    ("stock_sprintf4", 0xA010_4781),
+    ("stock_fpga_set_dgain", 0xA001_2CA1),
+    ("stock_set_flg", 0xA007_32E8),
+    ("stock_cap_trigger", 0xA002_019F),
+    ("stock_afif_move_abs", 0xA000_B945),
+    ("stock_cap_pending_any", 0xA003_6873),
+    ("stock_m5_jobs_cnt", 0xA003_68A3),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -2250,6 +2355,16 @@ mod tests {
                 assert_eq!(mech_call - roll_call, 0x2E, "{m:?}: CaptureExec roll/mech spacing mismatch");
                 let sw8 = find_val(s.macros, "M_SWITCH8_OLD").expect("M_SWITCH8_OLD");
                 assert_eq!(sw8 & 3, 0, "{m:?}: M_SWITCH8_OLD must be 4B-aligned ARM entry");
+                // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+                check_thumb("M_INTV_EXTRA_OLD", "stock_intv_extra");
+                check_thumb("M_INTV_NEXT_OLD", "stock_intv_next");
+                check_thumb("M_INTV_START_OLD", "stock_intv_start");
+                check_thumb("M_INTV_CNT_GET_OLD", "stock_intv_cnt_get");
+                check_thumb("M_SPRINTF_OLD", "stock_sprintf4");
+                check_thumb("M_LV_ACTIVE_OLD", "stock_lv_active");
+                check_thumb("M_FPGA_SET_DGAIN_OLD", "stock_fpga_set_dgain");
+                let set_flg = find_val(s.stock_syms, "stock_set_flg").expect("stock_set_flg");
+                assert_eq!(set_flg & 3, 0, "{m:?}: stock_set_flg must be 4B-aligned ARM entry");
                 site
             })
             .collect();

@@ -959,3 +959,74 @@ qv_dgain_hook:
     pop  {r4, pc}
     .size qv_dgain_hook, . - qv_dgain_hook
     hook HOOK_CALL, M_QV_DGAIN_CALL, qv_dgain_hook, M_FPGA_ISO_DGAIN_OLD
+
+// Pillar D: Interval Timer Pro runtime floor + Night-Vision / Astro Focus LV trampolines
+    .section .code_text.intv_min_sec_hook, "ax", %progbits
+    .balign 2
+    .globl intv_min_sec_hook
+    .type intv_min_sec_hook, %function
+    .thumb_func
+intv_min_sec_hook:
+    push {r1, r2, r4, lr}
+    bl   intv_fast_floor
+    cmp  r0, #0
+    beq  .Lintv_stock
+    subs r0, #5
+    movs r1, #0
+    add  sp, #8
+    pop  {r4, pc}
+.Lintv_stock:
+    bl   stock_intv_extra
+    pop  {r1, r2, r4, pc}
+    .size intv_min_sec_hook, . - intv_min_sec_hook
+    hook HOOK_CALL, M_INTV_MIN_SITE, intv_min_sec_hook, M_INTV_EXTRA_OLD
+
+    .section .code_text.nv_pro_lv_gain_hook, "ax", %progbits
+    .balign 2
+    .globl nv_pro_lv_gain_hook
+    .type nv_pro_lv_gain_hook, %function
+    .thumb_func
+nv_pro_lv_gain_hook:
+    strh r0, [r5, #6]
+    push {r1, r2, r3, lr}
+    movs r0, r5
+    bl   nv_pro_lv_gain_impl
+    movs r0, #1
+    pop  {r1, r2, r3, pc}
+    .size nv_pro_lv_gain_hook, . - nv_pro_lv_gain_hook
+    hook HOOK_BL, M_PRO_LV_GAIN_SITE, nv_pro_lv_gain_hook, 0x80E82001
+
+    .section .code_text.nv_lv_exp_clamp_hook, "ax", %progbits
+    .balign 2
+    .globl nv_lv_exp_clamp_hook
+    .type nv_lv_exp_clamp_hook, %function
+    .thumb_func
+nv_lv_exp_clamp_hook:
+    push {r1, r2, r3, lr}
+    bl   nv_lv_exp_max_impl
+    pop  {r1, r2, r3}
+    cmp  r4, r0
+    pop  {pc}
+    .size nv_lv_exp_clamp_hook, . - nv_lv_exp_clamp_hook
+    hook HOOK_BL, M_AE_LV_EXP_SITE, nv_lv_exp_clamp_hook, 0x48A14284
+
+    .section .code_text.nv_fpga_fper_hook, "ax", %progbits
+    .balign 2
+    .globl nv_fpga_fper_hook
+    .type nv_fpga_fper_hook, %function
+    .thumb_func
+nv_fpga_fper_hook:
+    push {r0, r2, r3, lr}
+    bl   iq_get_night_lv
+    cmp  r0, #3
+    bne  .Lfper_stock
+    movs r1, #0x80
+    orrs r5, r1
+    movs r1, #0
+    pop  {r0, r2, r3, pc}
+.Lfper_stock:
+    adds r5, #0x20
+    movs r1, #205
+    pop  {r0, r2, r3, pc}
+    .size nv_fpga_fper_hook, . - nv_fpga_fper_hook
+    hook HOOK_BL, M_FPGA_FPER_SITE, nv_fpga_fper_hook, 0x352021CD

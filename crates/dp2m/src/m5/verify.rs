@@ -1003,11 +1003,23 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
 
 
 fn verify_afn_tables_and_disabled(s2: &[u8]) -> Result<(), String> {
-    let profile: Vec<u32> = (0..4)
+    if &s2[va_off(VA_AFN_PROFILE)..va_off(VA_AFN_PROFILE) + 4] != b"AFN2" {
+        return Err("AFN ROM profile magic mismatch (expected AFN2)".into());
+    }
+    let profile: Vec<u32> = (0..6)
         .map(|i| u32::from_be_bytes(s2[va_off(VA_AFN_PROFILE + 4 + i * 4)..][..4].try_into().unwrap()))
         .collect();
     if !CameraModel::ALL.iter().any(|&model| afn_profile(model).as_slice() == profile) {
         return Err("AFN ROM profile does not match DP1M/DP2M/DP3M".into());
+    }
+    let rot_lut = build_afn_rot_lut();
+    for (q, &(cq, sq)) in rot_lut.iter().enumerate() {
+        let off = va_off(VA_AFN_ROT_LUT + (q as u32) * 8);
+        let gc = i32::from_be_bytes(s2[off..off + 4].try_into().unwrap());
+        let gs = i32::from_be_bytes(s2[off + 4..off + 8].try_into().unwrap());
+        if gc != cq || gs != sq {
+            return Err(format!("AFN rot LUT[{q}]: ({gc},{gs}) != ({cq},{sq})"));
+        }
     }
     for (i, expected) in AFN_SIZES.iter().enumerate() {
         let record = afn_size_record(i);

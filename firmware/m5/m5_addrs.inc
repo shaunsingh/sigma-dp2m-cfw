@@ -159,7 +159,7 @@
 .equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x1 Q7/Q1 GR HDF fast path
 .equ VA_AFN_HOOK,         0x00762D00  // Im_AFN radial mesh, cache, guards, and two-pass plane rotation
 .equ VA_AFN_SIZES,        0x00764000  // 4 x 48 B fixed-point geometry and tiling constants
-.equ VA_AFN_PROFILE,      0x00764100  // magic + signed Q30 k1/k2/k3 + output zoom
+.equ VA_AFN_PROFILE,      0x00764100  // "AFN2" + signed Q30 k1/k2/k3/zoom/s_cb/s_cr (28 B)
 
 .equ AFN_MMIO,            0x40160000
 .equ AFN_CLKSTOP,         0x5000000A
@@ -186,3 +186,4 @@
 .equ VA_IQ_LUT1D_COMMIT,  0x007648C0
 .equ VA_IQ_RGB_XFORM,     0x00764B00  // 3 modes x 3 ch x 256 B = 2,304 B (ends 0x00765400)
 .equ VA_IQ_TONE_CURVES,   0x00765400  // 3 modes x 4096 x u16 BE = 24,576 B (ends 0x0076B400)
+.equ VA_AFN_ROT_LUT,      0x0076B400  // 32 x (i32 c_q30, i32 s_q30) = 256 B (ends 0x0076B500)

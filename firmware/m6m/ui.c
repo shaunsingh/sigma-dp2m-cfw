@@ -83,7 +83,7 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t iq = iq_pipe_word();
     cmd[0x31] = (uint8_t)(iq & 0xFFu);
     cmd[0x32] = (uint8_t)((iq >> 8) & 0xFFu);
-    cmd[0x33] = 0u;
+    cmd[0x33] = afn_ext_pack_byte();
     cmd[0x34] = 0u;
     exif_snap_record(meta, cm, eng | (g << 4) | (h << 8) | (fill << 12) | (efx << 16));
 }
@@ -525,7 +525,7 @@ static struct menu_row cqs_ext_rows[2][5];
 _Static_assert(DP2M_QS_COPY_COUNT <= 32u, "qs_copy_ready bitmask overflow");
 
 /* Lens & Shutter submenu (Screen 0x25) state; cleared on cold boot in qs_slots_reset() */
-#define LENS_SHUTTER_ROWS 4u
+#define LENS_SHUTTER_ROWS 6u
 static struct {
     uint16_t full_redraw;
     uint16_t in_picker;

@@ -374,6 +374,7 @@ void labels_boot(void) {
     focus_boot_reset();
     usb_boot_reset();
     shutter_boot_reset();
+    pillar_d_boot_reset();
     df_nr_sync();
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();

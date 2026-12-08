@@ -1,4 +1,7 @@
-// Im_AFN inverse radial warp at the start of stage[4].
+// Im_AFN unified inverse warp at the start of stage[4]:
+//   - Bit 24 of slot[+0x14C]: radial lens distortion correction (k1, k2, k3, zoom)
+//   - Bit 25 of slot[+0x14C]: zero-pass lateral chromatic aberration (per-plane Q30 s_cb, s_cr)
+//   - Bits [31:26] of slot[+0x14C]: signed 6-bit roll_q (-31..+31 -> +-5 deg auto-horizon leveling)
 // The cache contains plane-relative addresses except while hardware is running.
 
 .include "m5_addrs.inc"
@@ -17,6 +20,16 @@
     st      \src, @r13
 .endm
 
+// Signed Q30 multiply: (a * b) >> 30 -> r0 (clobbers r0, r1, MDH, MDL)
+.macro q30_mul a, b
+    mul     \b, \a
+    mov     MDH, r0
+    lsl     #2, r0
+    mov     MDL, r1
+    lsr2    #30, r1
+    or      r1, r0
+.endm
+
     st      RP, @-r15
     st      r8, @-r15
     st      r9, @-r15
@@ -30,13 +43,24 @@
     extsh   r4
     ldi:32  #SYM_GET_JOB_1D, r12
     call    @r12
-    ldi:32  #0x01000000, r1              // slot[+0x14C][24]: lens distortion correction
-    and     r1, r4
+    // Extract 8-bit afn_key = p1d >> 24: [0]=dist_en, [1]=tca_en, [7:2]=signed roll_q (-31..+31)
+    mov     r4, r0
+    lsr2    #24, r0
+    mov     r0, r1
+    lsr     #2, r1
+    ldi:8   #0x20, r2
+    cmp     r2, r1                      // reject reserved roll_q == -32
+    bne     afn_rq_ok
+    ldi:8   #3, r2
+    and     r2, r0
+afn_rq_ok:
+    cmp     #0, r0
     beq.far afn_out
+    st      r0, @(r14, #-44)            // afn_key
 
     ldi:32  #VA_AFN_PROFILE, r0
     ld      @r0, r1
-    ldi:32  #0x41464E31, r2              // AFN1
+    ldi:32  #0x41464E32, r2             // AFN2
     cmp     r2, r1
     bne.far afn_out
 
@@ -98,11 +122,16 @@ afn_size_sel:
     cmp     #0, r4
     bne.far afn_out
 
+    // TCA-only (afn_key == 2): single chroma-only pass leaving Y untouched in-place.
+    ld      @(r14, #-44), r0
+    cmp     #2, r0
+    beq.far afn_plan_chroma
+
     ld      @(r14, #-40), r0
     cmp     #3, r0
-    beq     afn_plan_single
+    beq.far afn_plan_single
     cmp     #5, r0
-    beq     afn_plan_single
+    beq.far afn_plan_single
 
     // HI/mode 4: Y -> set-2 F, then Cb/Cr -> dead set-1 Y storage.
     ldi:8   #1, r0
@@ -178,6 +207,48 @@ afn_size_sel:
     bne.far afn_out
     bra.far afn_plan_pairwise
 
+afn_plan_chroma:
+    // TCA-only (plan_mode = 2): leave Y in-place, warp only Cb/Cr into free partner bank.
+    ldi:8   #2, r0
+    st      r0, @(r14, #-32)
+    ld      @(r14, #-16), r0
+    st      r0, @(r14, #-28)            // dst_Y = src_Y (unused, not written)
+    ldi:32  #0x00EA6000, r1
+    ld      @(r14, #-40), r2
+    cmp     #3, r2
+    beq     afn_pc_sub
+    cmp     #5, r2
+    beq     afn_pc_sub
+    add     r1, r0
+    bra     afn_pc_set
+afn_pc_sub:
+    sub     r1, r0
+afn_pc_set:
+    st      r0, @(r14, #-24)            // dst_Cb
+    ld      @(r14, #-4), r6
+    ldi:8   #24, r13
+    ld      @(r13, r6), r1
+    add     r1, r0
+    st      r0, @(r14, #-20)            // dst_Cr
+    ld      @(r14, #-24), r4
+    ldi:8   #24, r13
+    ld      @(r13, r6), r5
+    mov     r14, r7
+    add2    #-16, r7
+    call.far afn_dst_sources
+    cmp     #0, r4
+    bne.far afn_out
+    ld      @(r14, #-4), r6
+    ld      @(r14, #-20), r4
+    ldi:8   #28, r13
+    ld      @(r13, r6), r5
+    mov     r14, r7
+    add2    #-16, r7
+    call.far afn_dst_sources
+    cmp     #0, r4
+    bne.far afn_out
+    bra.far afn_plan_cbcr_disjoint
+
 afn_plan_single:
     // MED/LOW: set 1 is dead, and the complete three-plane output fits below set 2.
     ldi:8   #0, r0
@@ -247,6 +318,7 @@ afn_plan_pairwise:
     call.far afn_overlap
     cmp     #0, r4
     bne.far afn_out
+afn_plan_cbcr_disjoint:
     ld      @(r14, #-4), r6
     ld      @(r14, #-24), r4
     ldi:8   #24, r13
@@ -289,9 +361,16 @@ afn_plan_pairwise:
 
     ld      @(r14, #-4), r4
     ld      @(r14, #-40), r5
+    ld      @(r14, #-44), r6
     call.far afn_prepare
 
+    // Rebase (+1 all 3 planes, +2 chroma-only planes 1..2)
     ldi:8   #1, r4
+    ld      @(r14, #-32), r0
+    cmp     #2, r0
+    bne     afn_rb_go
+    ldi:8   #2, r4
+afn_rb_go:
     mov     r14, r5
     add2    #-16, r5
     mov     r14, r6
@@ -306,11 +385,13 @@ afn_plan_pairwise:
     add     #1, r1
     st      r1, @r0
 
+    ld      @(r14, #-32), r1
+    cmp     #2, r1
+    beq     afn_run_chroma_only
     ldi:32  #SCRATCH_AFN_DESC, r4
     ld      @(r14, #-4), r0
     ldi:8   #32, r13
     ld      @(r13, r0), r5
-    ld      @(r14, #-32), r1
     cmp     #0, r1
     bne     afn_run_first
     mov     r5, r1
@@ -322,8 +403,9 @@ afn_run_first:
     cmp     #0, r4
     bne.far afn_unbase
     ld      @(r14, #-32), r0
-    cmp     #0, r0
-    beq.far afn_unbase
+    cmp     #1, r0
+    bne.far afn_unbase
+afn_run_chroma_only:
     ld      @(r14, #-4), r0
     ldi:8   #44, r13
     ld      @(r13, r0), r1
@@ -338,6 +420,11 @@ afn_run_first:
 afn_unbase:
     ldi:8   #0, r4
     add2    #-1, r4
+    ld      @(r14, #-32), r0
+    cmp     #2, r0
+    bne     afn_ub_go
+    add2    #-1, r4                     // -2 = unbase planes 1..2 only
+afn_ub_go:
     mov     r14, r5
     add2    #-16, r5
     mov     r14, r6
@@ -350,8 +437,12 @@ afn_unbase:
     ld      @(r14, #-36), r0
     cmp     #0, r0
     bne.far afn_clock_off
+    ld      @(r14, #-32), r1
+    cmp     #2, r1
+    beq     afn_commit_cbcr
     ld      @(r14, #-28), r0
     stage_store 168, r0
+afn_commit_cbcr:
     ld      @(r14, #-24), r0
     stage_store 164, r0
     ld      @(r14, #-20), r0
@@ -468,14 +559,16 @@ afn_ds_out:
     ld      @r15+, RP
     ret
 
-// r4=size record, r5=size_mode. Rebuild only on a geometry/profile key miss.
+// r4=size record, r5=size_mode, r6=afn_key. Rebuild only on a geometry/profile/key miss.
 afn_prepare:
     st      RP, @-r15
     st      r8, @-r15
     st      r9, @-r15
     st      r10, @-r15
+    st      r11, @-r15
     mov     r4, r8
     mov     r5, r9
+    mov     r6, r11
     ldi:32  #VA_AFN_PROFILE, r0
     ldi:8   #4, r13
     ld      @(r13, r0), r1
@@ -487,11 +580,17 @@ afn_prepare:
     eor     r2, r1
     ldi:8   #16, r13
     ld      @(r13, r0), r2
-    eor     r2, r1                    // profile fingerprint
+    eor     r2, r1
+    ldi:8   #20, r13
+    ld      @(r13, r0), r2
+    eor     r2, r1
+    ldi:8   #24, r13
+    ld      @(r13, r0), r2
+    eor     r2, r1                      // 6-word profile fingerprint
     mov     r1, r10
     ldi:32  #SCRATCH_AFN_CACHE, r0
     ld      @r0, r2
-    ldi:32  #0x41464E32, r3             // AFN2
+    ldi:32  #0x41464E33, r3             // AFN3
     cmp     r3, r2
     bne     afn_build
     ldi:8   #4, r13
@@ -513,28 +612,36 @@ afn_prepare:
     ld      @(r13, r0), r2
     cmp     r10, r2
     bne     afn_build
+    ldi:8   #32, r13
+    ld      @(r13, r0), r2
+    cmp     r11, r2
+    bne     afn_build
     bra.far afn_prep_out
 afn_build:
     ldi:32  #SCRATCH_AFN_CACHE, r0
     ldi:8   #0, r2
     st      r2, @r0                     // invalidate before the long build
+    ldi:8   #36, r13
+    st      r11, @(r13, r0)             // pass afn_key to afn_map via cache header +36
     mov     r8, r4
+    mov     r11, r5
     call.far afn_build_mesh
     ldi:32  #SCRATCH_AFN_CACHE, r0
-    ldi:32  #0x41464E32, r2
+    ldi:32  #0x41464E33, r2
     st      r2, @r0
     ldi:8   #4, r13
     st      r9, @(r13, r0)
     ldi:8   #8, r13
     ld      @r8, r2
     st      r2, @(r13, r0)
-    ldi:8   #12, r13
     ldi:8   #4, r13
     ld      @(r13, r8), r2
     ldi:8   #12, r13
     st      r2, @(r13, r0)
     ldi:8   #16, r13
     st      r10, @(r13, r0)
+    ldi:8   #32, r13
+    st      r11, @(r13, r0)             // cached afn_key
     ldi:8   #32, r13
     ld      @(r13, r8), r2
     mov     r2, r3
@@ -547,13 +654,14 @@ afn_build:
     add     #1, r2
     st      r2, @(r13, r0)
 afn_prep_out:
+    ld      @r15+, r11
     ld      @r15+, r10
     ld      @r15+, r9
     ld      @r15+, r8
     ld      @r15+, RP
     ret
 
-// r4=size record. Emits Y, Cb, Cr row-major 64-byte FREE descriptors.
+// r4=size record, r5=afn_key. Emits row-major 64-byte FREE descriptors (planes 0..2, or 1..2 if afn_key==2).
 afn_build_mesh:
     st      RP, @-r15
     st      r8, @-r15
@@ -564,6 +672,12 @@ afn_build_mesh:
     mov     r4, r9
     ldi:32  #SCRATCH_AFN_DESC, r8
     ldi:8   #0, r10
+    cmp     #2, r5                      // TCA-only: skip Y descriptors, start at Cb (plane 1)
+    bne     afn_bm_plane
+    ldi:8   #44, r13
+    ld      @(r13, r9), r0              // tpp * 64
+    add     r0, r8
+    ldi:8   #1, r10
 afn_bm_plane:
     ldi:8   #0, r11
 afn_bm_row:
@@ -676,56 +790,87 @@ afn_bm_logw:
     ldi:8   #60, r13
     st      r0, @(r13, r8)
 
-    // Stock window origin: min(TL.x, BL.x), min(TL.y, TR.y).
-    ld      @r8, r0
+    // Full 4-corner bounding box (exact under both radial warp and +-5 deg rotation).
+    // min_x = min(TL.x, TR.x, BL.x, BR.x), max_x = max(TL.x, TR.x, BL.x, BR.x)
+    ld      @r8, r0                     // min_x
+    mov     r0, r2                      // max_x
+    ldi:8   #8, r13
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bls     afn_bx1
+    mov     r1, r0
+afn_bx1:
+    cmp     r1, r2
+    bhs     afn_bx2
+    mov     r1, r2
+afn_bx2:
     ldi:8   #16, r13
     ld      @(r13, r8), r1
     cmp     r1, r0
-    bls     afn_bm_xmin_ok
+    bls     afn_bx3
     mov     r1, r0
-afn_bm_xmin_ok:
-    st      r0, @(r14, #-24)
-    lsr     #8, r0
-    st      r0, @(r14, #-16)            // x0
-    ldi:8   #4, r13
-    ld      @(r13, r8), r0
-    ldi:8   #12, r13
-    ld      @(r13, r8), r1
-    cmp     r1, r0
-    bls     afn_bm_ymin_ok
-    mov     r1, r0
-afn_bm_ymin_ok:
-    st      r0, @(r14, #-28)
-    lsr     #8, r0
-    st      r0, @(r14, #-20)            // y0
-
-    ldi:8   #8, r13
-    ld      @(r13, r8), r0
+afn_bx3:
+    cmp     r1, r2
+    bhs     afn_bx4
+    mov     r1, r2
+afn_bx4:
     ldi:8   #24, r13
     ld      @(r13, r8), r1
     cmp     r1, r0
-    bhs     afn_bm_xmax_ok
+    bls     afn_bx5
     mov     r1, r0
-afn_bm_xmax_ok:
+afn_bx5:
+    cmp     r1, r2
+    bhs     afn_bx6
+    mov     r1, r2
+afn_bx6:
     lsr     #8, r0
-    ld      @(r14, #-16), r1
-    sub     r1, r0
-    add     #2, r0                      // floor(max(TR.x, BR.x)) - x0 + 2 guarantees bilinear sx+1 < wwin
-    st      r0, @(r14, #-32)            // window width
+    st      r0, @(r14, #-16)            // x0
+    lsr     #8, r2
+    sub     r0, r2
+    add     #2, r2
+    st      r2, @(r14, #-32)            // window width
 
+    // min_y = min(TL.y, TR.y, BL.y, BR.y), max_y = max(TL.y, TR.y, BL.y, BR.y)
+    ldi:8   #4, r13
+    ld      @(r13, r8), r0              // min_y
+    mov     r0, r2                      // max_y
+    ldi:8   #12, r13
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bls     afn_by1
+    mov     r1, r0
+afn_by1:
+    cmp     r1, r2
+    bhs     afn_by2
+    mov     r1, r2
+afn_by2:
     ldi:8   #20, r13
-    ld      @(r13, r8), r0
+    ld      @(r13, r8), r1
+    cmp     r1, r0
+    bls     afn_by3
+    mov     r1, r0
+afn_by3:
+    cmp     r1, r2
+    bhs     afn_by4
+    mov     r1, r2
+afn_by4:
     ldi:8   #28, r13
     ld      @(r13, r8), r1
     cmp     r1, r0
-    bhs     afn_bm_ymax_ok
+    bls     afn_by5
     mov     r1, r0
-afn_bm_ymax_ok:
+afn_by5:
+    cmp     r1, r2
+    bhs     afn_by6
+    mov     r1, r2
+afn_by6:
     lsr     #8, r0
-    ld      @(r14, #-20), r1
-    sub     r1, r0
-    add     #2, r0                      // floor(max(BL.y, BR.y)) - y0 + 2 guarantees bilinear sy+1 < hwin
-    st      r0, @(r14, #-36)            // window height
+    st      r0, @(r14, #-20)            // y0
+    lsr     #8, r2
+    sub     r0, r2
+    add     #2, r2
+    st      r2, @(r14, #-36)            // window height
 
     // Clamp windows to the source plane, leaving both bilinear taps in bounds.
     ld      @r9, r1
@@ -825,18 +970,86 @@ afn_bm_rel_loop:
     ld      @r15+, RP
     ret
 
-// r4=x, r5=y, r6=size record, r7=chroma flag -> r4/r5 = clamped Q8 source.
+// r4=x, r5=y, r6=size record, r7=plane_idx (0=Y, 1=Cb, 2=Cr) -> r4/r5 = clamped Q8 source.
 afn_map:
     st      RP, @-r15
-    enter   #16
+    enter   #32
     ldi:8   #8, r13
     ld      @(r13, r6), r0
-    sub     r0, r4
-    st      r4, @(r14, #-4)             // dx
+    sub     r0, r4                      // dx
     ldi:8   #12, r13
     ld      @(r13, r6), r0
-    sub     r0, r5
-    st      r5, @(r14, #-8)             // dy
+    sub     r0, r5                      // dy
+
+    ldi:32  #SCRATCH_AFN_CACHE+36, r0
+    ld      @r0, r2                     // afn_key
+    st      r2, @(r14, #-24)
+    extsb   r2
+    asr     #2, r2                      // signed roll_q (-31..+31)
+    cmp     #0, r2
+    beq     afn_map_norot
+
+    // Optional Auto-Horizon rotation with inscribed zoom baked into VA_AFN_ROT_LUT[|roll_q|]
+    mov     r2, r3
+    cmp     #0, r3
+    bge     afn_rot_pos
+    ldi:8   #0, r0
+    sub     r3, r0
+    mov     r0, r3
+afn_rot_pos:
+    lsl     #3, r3                      // |roll_q| * 8
+    ldi:32  #VA_AFN_ROT_LUT, r0
+    add     r3, r0
+    ld      @r0, r1                     // c_q30
+    st      r1, @(r14, #-12)
+    ldi:8   #4, r13
+    ld      @(r13, r0), r1              // s_q30
+    cmp     #0, r2
+    bge     afn_rot_s_ok
+    ldi:8   #0, r0
+    sub     r1, r0
+    mov     r0, r1
+afn_rot_s_ok:
+    st      r1, @(r14, #-16)
+    lsl     #8, r4                      // dx_q8
+    lsl     #8, r5                      // dy_q8
+    // dx_r_q8 = q30_mul(dx_q8, c) - q30_mul(dy_q8, s)
+    ld      @(r14, #-12), r2
+    q30_mul r4, r2
+    mov     r0, r3
+    ld      @(r14, #-16), r2
+    q30_mul r5, r2
+    sub     r0, r3
+    st      r3, @(r14, #-4)             // dx_r_q8
+    // dy_r_q8 = q30_mul(dx_q8, s) + q30_mul(dy_q8, c)
+    ld      @(r14, #-16), r2
+    q30_mul r4, r2
+    mov     r0, r3
+    ld      @(r14, #-12), r2
+    q30_mul r5, r2
+    add     r0, r3
+    st      r3, @(r14, #-8)             // dy_r_q8
+    ld      @(r14, #-4), r4
+    asr     #8, r4                      // dx_r (int px for r^2)
+    mov     r3, r5
+    asr     #8, r5                      // dy_r
+    bra     afn_map_dist
+
+afn_map_norot:
+    mov     r4, r0
+    lsl     #8, r0
+    st      r0, @(r14, #-4)             // dx_r_q8 = dx << 8 (exact!)
+    mov     r5, r0
+    lsl     #8, r0
+    st      r0, @(r14, #-8)             // dy_r_q8 = dy << 8
+
+afn_map_dist:
+    ld      @(r14, #-24), r0
+    ldi:8   #1, r1
+    and     r1, r0
+    beq     afn_map_nodist
+
+    // Stock radial polynomial scale = zoom * (1 + k1*r2 + k2*r4 + k3*r6) in Q30
     mov     r4, r0
     mul     r0, r0
     mov     MDL, r1
@@ -846,61 +1059,59 @@ afn_map:
     add     r2, r1
     ldi:8   #16, r13
     ld      @(r13, r6), r2
-    mul     r2, r1                      // (dx^2 + dy^2) * round(2^38 / (cx^2 + cy^2)) -> Q38 in MDH:MDL
+    mul     r2, r1
     mov     MDH, r0
     lsl2    #24, r0
     mov     MDL, r2
     lsr     #8, r2
-    or      r0, r2                      // Q30 normalized r^2 (sub-0.005 px precision at HI)
+    or      r0, r2                      // Q30 normalized r^2
 
     ldi:32  #VA_AFN_PROFILE+12, r0
     ld      @r0, r3
-    mul     r2, r3
-    mov     MDH, r0
-    lsl     #2, r0
-    mov     MDL, r1
-    lsr2    #30, r1
-    or      r1, r0
+    q30_mul r3, r2
     ldi:32  #VA_AFN_PROFILE+8, r3
     ld      @r3, r1
     add     r1, r0
     mov     r0, r3
-    mul     r2, r3
-    mov     MDH, r0
-    lsl     #2, r0
-    mov     MDL, r1
-    lsr2    #30, r1
-    or      r1, r0
+    q30_mul r3, r2
     ldi:32  #VA_AFN_PROFILE+4, r3
     ld      @r3, r1
     add     r1, r0
     mov     r0, r3
-    mul     r2, r3
-    mov     MDH, r0
-    lsl     #2, r0
-    mov     MDL, r1
-    lsr2    #30, r1
-    or      r1, r0
+    q30_mul r3, r2
     ldi:32  #0x40000000, r1
     add     r1, r0
     mov     r0, r3
     ldi:32  #VA_AFN_PROFILE+16, r0
     ld      @r0, r1
-    mul     r1, r3
-    mov     MDH, r0
-    lsl     #2, r0
-    mov     MDL, r1
-    lsr2    #30, r1
-    or      r1, r0
-    mov     r0, r3                     // final radial scale, Q30
+    q30_mul r3, r1
+    mov     r0, r3                      // radial scale Q30
+    bra     afn_map_tca
 
+afn_map_nodist:
+    ldi:32  #0x40000000, r3             // 1.0 in Q30
+
+afn_map_tca:
+    // Optional zero-pass Lateral CA per-plane radial chroma scale (s_cb / s_cr in Q30)
+    cmp     #0, r7
+    beq     afn_map_proj
+    ld      @(r14, #-24), r0
+    ldi:8   #2, r1
+    and     r1, r0
+    beq     afn_map_proj
+    ldi:32  #VA_AFN_PROFILE+20, r0      // s_cb
+    cmp     #1, r7
+    beq     afn_map_tca_ld
+    add     #4, r0                      // s_cr
+afn_map_tca_ld:
+    ld      @r0, r2
+    q30_mul r3, r2
+    mov     r0, r3
+
+afn_map_proj:
+    // sx_q8 = (cx << 8) + q30_mul(dx_r_q8, scale)
     ld      @(r14, #-4), r4
-    mul     r3, r4
-    mov     MDH, r0
-    lsl     #10, r0
-    mov     MDL, r1
-    lsr2    #22, r1
-    or      r1, r0
+    q30_mul r4, r3
     ldi:8   #8, r13
     ld      @(r13, r6), r4
     lsl     #8, r4
@@ -921,12 +1132,7 @@ afn_map_x_clamped:
     lsr     #1, r4
 afn_map_y:
     ld      @(r14, #-8), r5
-    mul     r3, r5
-    mov     MDH, r0
-    lsl     #10, r0
-    mov     MDL, r1
-    lsr2    #22, r1
-    or      r1, r0
+    q30_mul r5, r3
     ldi:8   #12, r13
     ld      @(r13, r6), r5
     lsl     #8, r5
@@ -947,7 +1153,7 @@ afn_map_done:
     ld      @r15+, RP
     ret
 
-// r4=+1 rebase/-1 restore offsets, r5=src triple, r6=dst triple, r7=tiles/plane.
+// r4=+1/-1 all 3 planes, +2/-2 planes 1..2 only; r5=src triple, r6=dst triple, r7=tiles/plane.
 afn_rebase:
     st      RP, @-r15
     st      r8, @-r15
@@ -957,6 +1163,19 @@ afn_rebase:
     mov     r4, r11
     ldi:32  #SCRATCH_AFN_DESC, r8
     ldi:8   #3, r9
+    cmp     #2, r11
+    beq     afn_rb_skip_y
+    ldi:8   #0, r0
+    add2    #-2, r0
+    cmp     r0, r11
+    bne     afn_rb_plane
+afn_rb_skip_y:
+    mov     r7, r0
+    lsl     #6, r0                      // tpp * 64
+    add     r0, r8
+    add     #4, r5
+    add     #4, r6
+    ldi:8   #2, r9
 afn_rb_plane:
     mov     r7, r10
     ld      @r5, r0

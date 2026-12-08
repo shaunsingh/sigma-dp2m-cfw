@@ -8,7 +8,7 @@
 
 .include "m5_addrs.inc"
 
-// Tail-jumped from ipc_unpack_ext (r4 = slot_id, r5 = slot_ptr, @(r14,#8) = cmd_ptr)
+// Tail-jumped from ipc_unpack_ext (r4 = slot_id, r5 = slot_ptr, r1 = slot[+0x14C], @(r14,#8) = cmd_ptr)
 .section iq_ipc_ext
     ld      @(r14, #8), r0
     ldi:8   #0x30, r13
@@ -16,6 +16,25 @@
     ldi:8   #0x80, r3
     and     r3, r2
     bne     iie_zero
+    // Pillar D: unpack cmd[0x33] ([0]=tca_en, [6:1]=signed roll_q, [7]=0 guard) into slot[+0x14C][31:25]
+    ldi:8   #0x33, r13
+    ldub    @(r13, r0), r2
+    mov     r2, r3
+    lsr     #7, r3
+    bne     iie_iq
+    mov     r2, r3
+    lsr     #1, r3
+    ldi:8   #0x20, r12
+    cmp     r12, r3
+    bne     iie_afn_or
+    ldi:8   #1, r3
+    and     r3, r2
+iie_afn_or:
+    lsl2    #25, r2
+    or      r2, r1
+    ldi:20  #0x0014C, r13
+    st      r1, @(r13, r5)
+iie_iq:
     ldi:8   #0x31, r13
     ldub    @(r13, r0), r2
     ldi:8   #0x32, r13

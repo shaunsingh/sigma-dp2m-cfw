@@ -8,7 +8,8 @@ use dp2m_emu::stock::{
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_AUTO_HORIZON, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_NIGHT_LV,
+    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -353,14 +354,30 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
     let t_cfx_qs = st.intern("CFX");
+    let t_tca = st.add("Lateral CA");
+    let t_auto_horizon = st.add("Auto Horizon");
+    let tca_rows: Vec<Row> = [SID_OFF, SID_ON]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_tca"), Fp::Sym("iq_set_tca")))
+        .collect();
+    menus.push((MENU_TCA, ".data.menu", tca_rows));
+    let auto_horizon_rows: Vec<Row> = [SID_OFF, SID_ON]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_auto_horizon"), Fp::Sym("iq_set_auto_horizon")))
+        .collect();
+    menus.push((MENU_AUTO_HORIZON, ".data.menu", auto_horizon_rows));
     menus.push((
         MENU_LENS_SHUTTER,
-        ".x3f.menu",
+        ".data.menu",
         vec![
             Row::page(MENU_VIGNETTE, t_vignette),
             Row::page(MENU_LENS_DIST, t_lens_dist),
             Row::page(MENU_SHUTTER_TYPE, t_shutter_type),
             Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
+            Row::page(MENU_TCA, t_tca),
+            Row::page(MENU_AUTO_HORIZON, t_auto_horizon),
         ],
     ));
     let t_iq_pipe = st.add("Image Processing");
@@ -675,9 +692,55 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("af_priority")), Fp::Sym(nv_set("af_priority"))))
         .collect();
     menus.push((MENU_AF_PRIORITY, ".focus.menu", af_priority_rows));
+    let t_fbrk = st.add("Focus Bracketing");
+    let t_fbrk_start = st.add("Start Stack");
+    let t_fbrk_arm = st.add("Shutter Trigger");
+    let t_fbrk_step = st.add("Step Size");
+    let t_fbrk_count = st.add("Shots");
+    let t_fbrk_dir = st.add("Direction");
+    let fbrk_arm_rows: Vec<Row> = [SID_OFF, st.add("Armed")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("fbrk_get_armed"), Fp::Sym("fbrk_set_armed")))
+        .collect();
+    menus.push((MENU_FBRK_ARM, ".focus.menu", fbrk_arm_rows));
+    let fbrk_step_rows: Vec<Row> = ["Fine (0.5x)", "Medium (1.0x)", "Wide (1.5x)", "Fixed 10p"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym("iq_get_fbrk_step"), Fp::Sym("iq_set_fbrk_step")))
+        .collect();
+    menus.push((MENU_FBRK_STEP, ".focus.menu", fbrk_step_rows));
+    let fbrk_count_rows: Vec<Row> = ["3", "5", "7", "10", "15"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_fbrk_count"), Fp::Sym("iq_set_fbrk_count")))
+        .collect();
+    menus.push((MENU_FBRK_COUNT, ".focus.menu", fbrk_count_rows));
+    let fbrk_dir_rows: Vec<Row> = ["Far (+)", "Near (-)", "Both (+/-)"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym("iq_get_fbrk_dir"), Fp::Sym("iq_set_fbrk_dir")))
+        .collect();
+    menus.push((MENU_FBRK_DIR, ".focus.menu", fbrk_dir_rows));
+    menus.push((
+        MENU_FBRK,
+        ".focus.menu",
+        vec![
+            Row {
+                w: [0x11B, 0x0100_0000, 0, t_fbrk_start << 16, 0],
+                get: Fp::Null,
+                set: Fp::Null,
+                extra: Fp::Sym("fbrk_start_now"),
+            },
+            Row::page(MENU_FBRK_ARM, t_fbrk_arm),
+            Row::page(MENU_FBRK_STEP, t_fbrk_step),
+            Row::page(MENU_FBRK_COUNT, t_fbrk_count),
+            Row::page(MENU_FBRK_DIR, t_fbrk_dir),
+        ],
+    ));
     menus.push((
         MENU_FOCUSING,
-        ".menu",
+        ".data.menu",
         vec![
             af_limit_row,
             Row::page(MENU_FOCUS_RING, t_focus_ring),
@@ -685,6 +748,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_PEAK_MODE, t_peak_mode),
             Row::page(MENU_MF_DOF, t_mf_dof),
             Row::page(MENU_AF_PRIORITY, t_af_priority),
+            Row {
+                w: [0x11A, 0x0100_0000, 0, t_fbrk << 16, 0],
+                get: Fp::Null,
+                set: Fp::Null,
+                extra: Fp::Sym("fbrk_screen_open"),
+            },
         ],
     ));
     let t_lv_overlays = st.add("Live View Settings");
@@ -764,8 +833,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .position(|r| (r.w[3] >> 16) == SID_FILE_NUM)
         .ok_or("missing File Numbering row in Setup P2")?;
     let mut setup_p2_rows: Vec<Row> = setup_p2_stock[..=fnum_idx].to_vec();
-    let display_power_rows: Vec<Row> = setup_p2_stock[fnum_idx + 1..].to_vec();
+    let mut display_power_rows: Vec<Row> = setup_p2_stock[fnum_idx + 1..].to_vec();
     assert_eq!(display_power_rows.len(), 3, "expected 3 stock display/power rows after File Numbering in Setup P2");
+    let t_night_lv = st.add("Night Vision LV");
+    let night_lv_rows: Vec<Row> = [SID_OFF, st.add("+2 EV"), st.add("+4 EV"), st.add("Astro 3fps")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
+        .collect();
+    menus.push((MENU_NIGHT_LV, ".data.menu", night_lv_rows));
+    display_power_rows.push(Row::page(MENU_NIGHT_LV, t_night_lv));
     setup_p2_rows.push(Row::page(MENU_EXIF_META, t_exif_meta));
     setup_p2_rows.push(Row {
         w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
@@ -786,7 +863,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         extra: Fp::Sym("display_screen_open"),
     });
     menus.push((0x15, ".x3f.menu", setup_p2_rows));
-    menus.push((MENU_DISPLAY_POWER, ".x3f.menu", display_power_rows));
+    menus.push((MENU_DISPLAY_POWER, ".data.menu", display_power_rows));
     let mut setup_p3_rows: Vec<Row> = stock_rows(s3, sm.setup_p3, 1)?.into_iter().map(Row::stock).collect();
     let vid_idx = setup_p3_rows
         .iter()
@@ -897,6 +974,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_TONE_CURVE", MENU_TONE_CURVE),
         ("MENU_RGB_LUT", MENU_RGB_LUT),
         ("MENU_IQ_PIPE", MENU_IQ_PIPE),
+        ("MENU_TCA", MENU_TCA),
+        ("MENU_AUTO_HORIZON", MENU_AUTO_HORIZON),
+        ("MENU_NIGHT_LV", MENU_NIGHT_LV),
+        ("MENU_FBRK", MENU_FBRK),
+        ("MENU_FBRK_ARM", MENU_FBRK_ARM),
+        ("MENU_FBRK_STEP", MENU_FBRK_STEP),
+        ("MENU_FBRK_COUNT", MENU_FBRK_COUNT),
+        ("MENU_FBRK_DIR", MENU_FBRK_DIR),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -904,6 +989,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_DISPLAY_POWER", t_display_power),
         ("SID_LENS_SHUTTER", t_lens_shutter),
         ("SID_IQ_PIPE", t_iq_pipe),
+        ("SID_FBRK", t_fbrk),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -949,7 +1035,11 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
 uint32_t overlay_screen_open(void);
 uint32_t display_screen_open(void);
 uint32_t lens_shutter_screen_open(void);
-uint32_t iq_screen_open(void);").unwrap();
+uint32_t iq_screen_open(void);
+uint32_t fbrk_screen_open(void);
+uint32_t fbrk_start_now(void);
+uint32_t fbrk_get_armed(void);
+void fbrk_set_armed(uint32_t);").unwrap();
     for &(nv, get, set) in NV_SETTINGS {
         let _ = nv;
         writeln!(c, "uint32_t {get}(void);\nvoid {set}(uint32_t);").unwrap();

@@ -1991,7 +1991,7 @@ fn afn_enabled_low_smoke() {
     assert_eq!(e.r32(fp - 164), B + ysize as u32);
     assert_eq!(e.r32(fp - 160), B + (ysize + csize) as u32);
     assert_ne!(e.r16(0x5000_000A) & 0x8000, 0);
-    assert_eq!(e.r32(0x8012_0000), 0x4146_4E32);
+    assert_eq!(e.r32(0x8012_0000), 0x4146_4E33);
     assert_eq!(e.r32(0x8012_0018), 1);
     assert_eq!(e.r32(0x8012_001C), 1);
     assert!(e.sdram[mem].data[..ysize].iter().any(|&v| v != 0));
@@ -2350,5 +2350,155 @@ fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
         let packed = e.r32(slot + 0x14C);
         assert_eq!((packed >> 24) & 1, expected_afn, "cmd30={cmd30:#X}");
         assert_eq!((packed >> 21) & 7, expected_vig, "cmd30={cmd30:#X}");
+    }
+}
+
+#[test]
+fn afn_tca_only_auto_horizon_and_combined_golden() {
+    // 1. TCA-only (bit 25 = 1, bit 24 = 0, roll_q = 0): single chroma-only pass leaving Y untouched in-place
+    for &mode in &[1u32, 3, 4, 5] {
+        let mut shot = afn_new_shot(&FIRM, mode);
+        let src = shot.src;
+        let rec = afn_size_record(match mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() });
+        let y_before = {
+            let off = (src[0] - shot.base) as usize;
+            shot.e.sdram[shot.mem].data[off..off + rec[5] as usize].to_vec()
+        };
+        afn_invoke(&mut shot, src, 1 << 25);
+        assert_eq!(shot.e.afn_stats().1, 1, "TCA-only mode={mode} must execute exactly 1 HW pass");
+        assert_eq!(shot.e.r32(0x8008_0800 - 168), src[0], "TCA-only must keep Y plane pointer untouched");
+        let y_after = {
+            let off = (src[0] - shot.base) as usize;
+            shot.e.sdram[shot.mem].data[off..off + rec[5] as usize].to_vec()
+        };
+        assert_eq!(y_before, y_after, "TCA-only must not modify Y pixels in-place");
+        let exp_cb = if matches!(mode, 3 | 5) { src[0] - 0x00EA_6000 } else { src[0] + 0x00EA_6000 };
+        assert_eq!(shot.e.r32(0x8008_0800 - 164), exp_cb);
+        assert_eq!(shot.e.r32(0x8008_0800 - 160), exp_cb + rec[6]);
+        // Verify Cb & Cr descriptors differ according to s_cb vs s_cr
+        let p = afn_profile(CameraModel::Dp2m);
+        let (w, h, tpp) = (rec[0], rec[1], rec[8]);
+        let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        for (plane, s_q30) in [(1usize, p[4]), (2usize, p[5])] {
+            let s = f64::from(s_q30) / 1_073_741_824.0;
+            let stride = w / 2;
+            let desc = 0x8012_0040 + (plane as u32 * tpp) * 64; // tile (0,0) top-left corner = (0,0)
+            let src_off = shot.e.r32(desc + 0x28);
+            let (x0, y0) = (src_off % stride, src_off / stride);
+            let ax = f64::from(x0 * 256 + shot.e.r32(desc)) / 256.0;
+            let ay = f64::from(y0 * 256 + shot.e.r32(desc + 4)) / 256.0;
+            let ex = ((cx - cx * s).clamp(0.0, f64::from(w - 2))) / 2.0;
+            let ey = (cy - cy * s).clamp(0.0, f64::from(h - 2));
+            assert!((ax - ex).abs() < 0.02 && (ay - ey).abs() < 0.02, "TCA mode={mode} p={plane}: ({ax},{ay}) vs ({ex},{ey})");
+        }
+    }
+
+    // 2. Auto-Horizon +-5 deg (roll_q = +31 and -31) + combined (dist + tca + roll_q = +18)
+    let rot_lut = build_afn_rot_lut();
+    let prof = afn_profile(CameraModel::Dp2m);
+    for (dist, tca, roll_q) in [(0u32, 0u32, 31i32), (0, 0, -31), (1, 1, 18), (1, 1, -24)] {
+        let mut shot = afn_new_shot(&FIRM, 5);
+        let src = shot.src;
+        let p1d = (dist << 24) | (tca << 25) | (((roll_q as u32) & 0x3F) << 26);
+        afn_invoke(&mut shot, src, p1d);
+        assert_eq!(shot.e.afn_stats().1, 1);
+        let rec = afn_size_record(3);
+        let (w, h, tpp) = (rec[0], rec[1], rec[8]);
+        let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        let (cq, sq0) = rot_lut[roll_q.unsigned_abs() as usize];
+        let sq = if roll_q < 0 { -sq0 } else { sq0 };
+        let (c, s) = (f64::from(cq) / 1_073_741_824.0, f64::from(sq) / 1_073_741_824.0);
+        let k = [prof[0] as i32 as f64 / 1_073_741_824.0, prof[1] as i32 as f64 / 1_073_741_824.0, prof[2] as i32 as f64 / 1_073_741_824.0];
+        let z = f64::from(prof[3]) / 1_073_741_824.0;
+        let mut max_err = 0.0f64;
+        for plane in 0..3usize {
+            let stride = if plane == 0 { w } else { w / 2 };
+            let tile_w = if plane == 0 { 64 } else { 32 };
+            for i in 0..tpp {
+                let desc = 0x8012_0040 + (plane as u32 * tpp + i) * 64;
+                let src_off = shot.e.r32(desc + 0x28);
+                let (x0, y0) = (src_off % stride, src_off / stride);
+                let dst_off = shot.e.r32(desc + 0x20);
+                let (dx0, dy0) = (dst_off % stride, dst_off / stride);
+                let win_w = u32::from(shot.e.r16(desc + 0x2E));
+                let win_h = u32::from(shot.e.r16(desc + 0x30));
+                assert!(x0 + win_w <= stride && y0 + win_h <= h, "window out of bounds");
+                for corner in 0..4u32 {
+                    let rx = shot.e.r32(desc + corner * 8);
+                    let ry = shot.e.r32(desc + corner * 8 + 4);
+                    // Must stay strictly inside window [0, win-1) for bilinear sampling
+                    assert!((rx >> 8) + 1 < win_w || rx == (win_w - 1) * 256, "rx={rx} >= win_w={win_w}");
+                    assert!((ry >> 8) + 1 < win_h || ry == (win_h - 1) * 256, "ry={ry} >= win_h={win_h}");
+                    let ax = f64::from(x0 * 256 + rx) / 256.0;
+                    let ay = f64::from(y0 * 256 + ry) / 256.0;
+                    let dlx = f64::from((dx0 + if corner & 1 != 0 { tile_w } else { 0 }) * if plane == 0 { 1 } else { 2 });
+                    let dy = f64::from(dy0 + if corner >= 2 { 128 } else { 0 });
+                    let (dxr, dyr) = ((dlx - cx) * c - (dy - cy) * s, (dlx - cx) * s + (dy - cy) * c);
+                    let mut sc = if dist != 0 {
+                        let r2 = (dxr * dxr + dyr * dyr) / (cx * cx + cy * cy);
+                        z * (1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2)
+                    } else {
+                        1.0
+                    };
+                    if tca != 0 && plane != 0 {
+                        sc *= f64::from(prof[3 + plane]) / 1_073_741_824.0;
+                    }
+                    let mut ex = (cx + dxr * sc).clamp(0.0, f64::from(w - 2));
+                    let ey = (cy + dyr * sc).clamp(0.0, f64::from(h - 2));
+                    if plane != 0 { ex /= 2.0; }
+                    max_err = max_err.max((ax - ex).abs().max((ay - ey).abs()));
+                }
+            }
+        }
+        assert!(max_err < 0.05, "dist={dist} tca={tca} roll_q={roll_q}: max_err={max_err}");
+    }
+
+    // 3. Cache miss when afn_key changes, cache hit when identical
+    let mut shot = afn_new_shot(&FIRM, 5);
+    let src = shot.src;
+    afn_invoke(&mut shot, src, 1 << 24);
+    assert_eq!(shot.e.r32(0x8012_0018), 1);
+    afn_invoke(&mut shot, src, (1 << 24) | (1 << 25)); // +TCA -> must rebuild!
+    assert_eq!(shot.e.r32(0x8012_0018), 2);
+    afn_invoke(&mut shot, src, (1 << 24) | (1 << 25)); // same key -> cache hit!
+    assert_eq!(shot.e.r32(0x8012_0018), 2);
+    // Reserved roll_q == -32 (0x20 << 26) must be stripped cleanly -> no-op when dist=0,tca=0
+    let mut noop = afn_new_shot(&FIRM, 5);
+    let nsrc = noop.src;
+    afn_invoke(&mut noop, nsrc, 0x20u32 << 26);
+    assert_eq!(noop.e.afn_stats(), (0, 0));
+}
+
+#[test]
+fn afn_ipc_cmd33_unpacks_tca_and_roll_q_with_guard() {
+    for (cmd30, cmd33, exp_tca, exp_roll) in [
+        (0x40u8, 0x01u8, 1u32, 0i32),
+        (0x00, ((15u8 & 0x3F) << 1) | 1, 1, 15),
+        (0x40, ((-19i8 as u8 & 0x3F) << 1), 0, -19),
+        (0x40, 0x41, 1, 0),    // reserved roll_q == -32 (0x20<<1) cleared, tca kept
+        (0x40, 0x81, 0, 0),    // guard bit 7 set -> reject entire cmd[0x33]
+        (0x80, 0x1F, 0, 0),    // cmd30 guard bit 7 set -> reject entire extension
+    ] {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let cmd = SCRATCH_BASE + 0x1000;
+        let slot = SCRATCH_BASE + 0x1200;
+        let fp = SCRATCH_BASE + 0x800;
+        e.r[14] = fp;
+        e.r[15] = SCRATCH_BASE + 0x400;
+        e.r[4] = 3;
+        e.r[5] = slot;
+        e.w32(fp + 8, cmd);
+        e.w32(fp - 16, 0);
+        e.w8(cmd + 5, 23);
+        e.w8(cmd + 6, 1);
+        e.w8(cmd + 0x30, cmd30);
+        e.w8(cmd + 0x33, cmd33);
+        e.set_handler(0x004D_CC48, |em| em.rp);
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        let packed = e.r32(slot + 0x14C);
+        let got_tca = (packed >> 25) & 1;
+        let got_roll = (packed as i32) >> 26;
+        assert_eq!((got_tca, got_roll), (exp_tca, exp_roll), "cmd30={cmd30:#X} cmd33={cmd33:#X} packed={packed:#010X}");
     }
 }

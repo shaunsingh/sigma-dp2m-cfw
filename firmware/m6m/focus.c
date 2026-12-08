@@ -1,7 +1,7 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define FOCUS_ROWS   6u
+#define FOCUS_ROWS   7u
 #define OVERLAY_ROWS 6u
 #define MCAS_TEXT    __attribute__((section(".lv_mcas")))
 
@@ -64,6 +64,7 @@ static struct {
     uint16_t in_picker;
     uint16_t sel_row;
     uint16_t prev_sel;
+    uint16_t top;
     uint16_t picker_cnt;
     uint16_t picker_sel;
     uint16_t menu_id;
@@ -105,17 +106,20 @@ static void sub_draw_picker(void) {
     const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
     uint32_t lang = stock_get_lang();
     uint32_t row = sub_scr.sel_row;
+    uint32_t slot = row >= sub_scr.top ? (row - sub_scr.top) : 0u;
     const char *lbl = stock_ui_string(tbl[row].sid >> 16, lang);
     const char *val = stock_menu_val_str(tbl, row);
     uint32_t icon = stock_menu_pk_icon(tbl, row);
-    stock_draw_menu_row(row, 1u, 1u, 1u, lbl, val, icon, 4u, 1u);
-    stock_draw_picker(sub_scr.picker_tbl, row, sub_scr.picker_sel, 4u);
+    stock_draw_menu_row(slot, 1u, 1u, 1u, lbl, val, icon, 4u, 1u);
+    stock_draw_picker(sub_scr.picker_tbl, slot, sub_scr.picker_sel, 4u);
     stock_osd_commit();
 }
 
 static void sub_draw_list(void) {
     uint32_t lang = stock_get_lang();
-    uint32_t full = sub_scr.full_redraw == 1u;
+    uint32_t top = sub_scr.sel_row >= 6u ? (uint32_t)(sub_scr.sel_row - 5u) : 0u;
+    uint32_t full = (sub_scr.full_redraw == 1u) || (top != sub_scr.top);
+    sub_scr.top = (uint16_t)top;
     if (full) {
         stock_osd_clear_bg(0x98u);
         stock_draw_title_bar(stock_ui_string(sub_scr.title_sid, lang), 0x24u, 0x25u);
@@ -123,12 +127,15 @@ static void sub_draw_list(void) {
         sub_scr.full_redraw = 0u;
     }
     const struct menu_row *tbl = stock_get_menu_table(sub_scr.menu_id);
-    for (uint32_t i = 0u; i < sub_scr.n_rows; i++) {
+    uint32_t vis = sub_scr.n_rows - top;
+    if (vis > 6u) vis = 6u;
+    for (uint32_t slot = 0u; slot < vis; slot++) {
+        uint32_t i = top + slot;
         if (!full && i != sub_scr.sel_row && i != sub_scr.prev_sel) continue;
         const char *lbl = stock_ui_string(tbl[i].sid >> 16, lang);
         const char *val = stock_menu_val_str(tbl, i);
         uint32_t icon = stock_menu_row_icon(tbl, i);
-        stock_draw_menu_row(i, i == sub_scr.sel_row ? 1u : 0u, 1u, 1u, lbl, val, icon, 4u, 0u);
+        stock_draw_menu_row(slot, i == sub_scr.sel_row ? 1u : 0u, 1u, 1u, lbl, val, icon, 4u, 0u);
     }
     sub_scr.prev_sel = sub_scr.sel_row;
     stock_osd_commit();
@@ -220,6 +227,7 @@ static uint32_t sub_screen(uint32_t msg, uint32_t arg, uint32_t menu_id, uint32_
             sub_scr.full_redraw = 1u;
             sub_scr.in_picker = 0u;
             sub_scr.sel_row = 0u;
+            sub_scr.top = 0u;
             sub_draw_list();
         } else if (arg == 2u) {
             sub_scr.full_redraw = 1u;
@@ -248,7 +256,7 @@ uint32_t display_screen_open(void) {
 
 __attribute__((section(".x3f_text"), minsize))
 uint32_t display_screen(uint32_t msg, uint32_t arg) {
-    return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 3u);
+    return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 4u);
 }
 
 __attribute__((section(".x3f_text"), minsize))
@@ -262,6 +270,19 @@ uint32_t iq_screen_open(void) {
 __attribute__((section(".x3f_text"), minsize))
 uint32_t iq_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 5u);
+}
+
+__attribute__((section(".code_text"), minsize))
+uint32_t fbrk_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)fbrk_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_FBRK);
+    return 0u;
+}
+
+__attribute__((section(".code_text"), minsize))
+uint32_t fbrk_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_FBRK, SID_FBRK, 5u);
 }
 
 /* auto magnification: trigger stock MF loupe only in manual focus (focus_mode == 4), decoupled from 1.35s coil sleep */
@@ -483,6 +504,7 @@ HOOK_CALL(M_WID07_DRAW_HOOK, focus_wid07_draw_hook, M_WID07_DRAW_OLD);
 /* af-s release priority: gate S2 on AF_GetResult()==1 when Focus priority is selected */
 __attribute__((section(".code_text.focus_rls_ready_hook"))) uint32_t focus_rls_ready_hook(uint32_t flags) {
     if (!stock_rls_ready(flags)) return 0u;
+    if (fbrk_s2_intercept()) return 0u;
     if (nv_get_af_priority() != 1u) return 1u;
     if (flags & 0x20u) return 1u;
     if (stock_get_focus_mode() == 4u) return 1u;

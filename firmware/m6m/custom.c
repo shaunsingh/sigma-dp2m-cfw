@@ -18,8 +18,8 @@
 #define FX05_MAGIC   0x46583035u       /* "FX05" legacy 13-byte FX record */
 #define FX_MAGIC     0x46583036u       /* "FX06" 13 FX bytes + 1 packed Focus byte */
 #define QS_MAGIC     0x51533034u       /* "QS04" */
-#define IQ_MAGIC     0x49513031u       /* "IQ01" M5 HW IQ pipeline settings */
-#define IQ_PIPE_MASK 0x000003FFu       /* [1:0]=chroma, [3:2]=luma, [5:4]=sharp, [7:6]=tone, [9:8]=rgb_lut */
+#define IQ_MAGIC     0x49513031u       /* "IQ01" M5 HW IQ + Pillar D settings */
+#define IQ_PIPE_MASK 0x001FFFFFu       /* [9:0]=Pillar B IQ, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir */
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
 #define FX_N         14u
@@ -115,6 +115,8 @@ static APPLET_TEXT void iq_sanitize(void) {
         return;
     }
     cs.iq_pipe &= IQ_PIPE_MASK;
+    if (((cs.iq_pipe >> 16) & 7u) > 4u) cs.iq_pipe &= ~(7u << 16);
+    if (((cs.iq_pipe >> 19) & 3u) > 2u) cs.iq_pipe &= ~(3u << 19);
 }
 
 static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
@@ -140,28 +142,41 @@ static void cs_ready(void) {
 
 APPLET_TEXT uint32_t iq_pipe_word(void) {
     cs_ready();
-    return cs.iq_pipe & IQ_PIPE_MASK;
+    return cs.iq_pipe & 0x000003FFu;
 }
 
-static APPLET_TEXT __attribute__((noinline)) uint32_t iq_get_bits(uint32_t shift) {
-    return (iq_pipe_word() >> shift) & 3u;
-}
-
-static APPLET_TEXT __attribute__((noinline)) void iq_set_bits(uint32_t shift, uint32_t v) {
+static APPLET_TEXT __attribute__((noinline)) uint32_t iq_get_field(uint32_t shift, uint32_t mask) {
     cs_ready();
-    cs.iq_pipe = ((cs.iq_pipe & ~(3u << shift)) | ((v & 3u) << shift)) & IQ_PIPE_MASK;
+    return (cs.iq_pipe >> shift) & mask;
 }
 
-APPLET_TEXT uint32_t iq_get_chroma_nr(void) { return iq_get_bits(0u); }
-APPLET_TEXT void iq_set_chroma_nr(uint32_t v) { iq_set_bits(0u, v); }
-APPLET_TEXT uint32_t iq_get_luma_nr(void) { return iq_get_bits(2u); }
-APPLET_TEXT void iq_set_luma_nr(uint32_t v) { iq_set_bits(2u, v); }
-APPLET_TEXT uint32_t iq_get_sharp_mode(void) { return iq_get_bits(4u); }
-APPLET_TEXT void iq_set_sharp_mode(uint32_t v) { iq_set_bits(4u, v); }
-APPLET_TEXT uint32_t iq_get_tone_curve(void) { return iq_get_bits(6u); }
-APPLET_TEXT void iq_set_tone_curve(uint32_t v) { iq_set_bits(6u, v); }
-APPLET_TEXT uint32_t iq_get_rgb_lut(void) { return iq_get_bits(8u); }
-APPLET_TEXT void iq_set_rgb_lut(uint32_t v) { iq_set_bits(8u, v); }
+static APPLET_TEXT __attribute__((noinline)) void iq_set_field(uint32_t shift, uint32_t mask, uint32_t v) {
+    cs_ready();
+    cs.iq_pipe = ((cs.iq_pipe & ~(mask << shift)) | ((v & mask) << shift)) & IQ_PIPE_MASK;
+}
+
+APPLET_TEXT uint32_t iq_get_chroma_nr(void) { return iq_get_field(0u, 3u); }
+APPLET_TEXT void iq_set_chroma_nr(uint32_t v) { iq_set_field(0u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_luma_nr(void) { return iq_get_field(2u, 3u); }
+APPLET_TEXT void iq_set_luma_nr(uint32_t v) { iq_set_field(2u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_sharp_mode(void) { return iq_get_field(4u, 3u); }
+APPLET_TEXT void iq_set_sharp_mode(uint32_t v) { iq_set_field(4u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_tone_curve(void) { return iq_get_field(6u, 3u); }
+APPLET_TEXT void iq_set_tone_curve(uint32_t v) { iq_set_field(6u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_rgb_lut(void) { return iq_get_field(8u, 3u); }
+APPLET_TEXT void iq_set_rgb_lut(uint32_t v) { iq_set_field(8u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_tca(void) { return iq_get_field(10u, 1u); }
+APPLET_TEXT void iq_set_tca(uint32_t v) { iq_set_field(10u, 1u, v); }
+APPLET_TEXT uint32_t iq_get_auto_horizon(void) { return iq_get_field(11u, 1u); }
+APPLET_TEXT void iq_set_auto_horizon(uint32_t v) { iq_set_field(11u, 1u, v); }
+APPLET_TEXT uint32_t iq_get_night_lv(void) { return iq_get_field(12u, 3u); }
+APPLET_TEXT void iq_set_night_lv(uint32_t v) { iq_set_field(12u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_fbrk_step(void) { return iq_get_field(14u, 3u); }
+APPLET_TEXT void iq_set_fbrk_step(uint32_t v) { iq_set_field(14u, 3u, v); }
+APPLET_TEXT uint32_t iq_get_fbrk_count(void) { uint32_t v = iq_get_field(16u, 7u); return v <= 4u ? v : 0u; }
+APPLET_TEXT void iq_set_fbrk_count(uint32_t v) { iq_set_field(16u, 7u, v <= 4u ? v : 0u); }
+APPLET_TEXT uint32_t iq_get_fbrk_dir(void) { uint32_t v = iq_get_field(19u, 3u); return v <= 2u ? v : 0u; }
+APPLET_TEXT void iq_set_fbrk_dir(uint32_t v) { iq_set_field(19u, 3u, v <= 2u ? v : 0u); }
 
 APPLET_TEXT uint32_t qs_ext_get(uint32_t i) {
     cs_ready();

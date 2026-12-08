@@ -58,6 +58,14 @@ pub const MENU_SHARP_MODE: u32 = 0x172;
 pub const MENU_TONE_CURVE: u32 = 0x173;
 pub const MENU_RGB_LUT: u32 = 0x174;
 pub const MENU_IQ_PIPE: u32 = 0x175;
+pub const MENU_TCA: u32 = 0x176;
+pub const MENU_AUTO_HORIZON: u32 = 0x177;
+pub const MENU_NIGHT_LV: u32 = 0x178;
+pub const MENU_FBRK: u32 = 0x179;
+pub const MENU_FBRK_STEP: u32 = 0x17A;
+pub const MENU_FBRK_COUNT: u32 = 0x17B;
+pub const MENU_FBRK_DIR: u32 = 0x17C;
+pub const MENU_FBRK_ARM: u32 = 0x17D;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

@@ -219,20 +219,46 @@ pub(super) const VA_IQ_TONE_LUT_HOOK: u32 = 0x0076_47A0;
 pub(super) const VA_IQ_LUT1D_COMMIT: u32 = 0x0076_48C0;
 pub(super) const VA_IQ_RGB_XFORM: u32 = 0x0076_4B00;
 pub(super) const VA_IQ_TONE_CURVES: u32 = 0x0076_5400;
+pub(super) const VA_AFN_ROT_LUT: u32 = 0x0076_B400;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = 0x0076_B400;
+const VA_BANK_A_USED_END: u32 = 0x0076_B500;
 
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
-/// Official lens profiles, normalized to the active-format half diagonal and stored in signed Q30.
-pub(super) fn afn_profile(model: CameraModel) -> [u32; 4] {
+/// Official lens profiles ("AFN2"): [k1, k2, k3, zoom, s_cb, s_cr] in signed Q30.
+/// k1..k3 & zoom are normalized to the active-format half diagonal; s_cb/s_cr correct optical lateral CA.
+pub(super) fn afn_profile(model: CameraModel) -> [u32; 6] {
     match model {
-        CameraModel::Dp1m => [(-47_115_620i32) as u32, 45_217_277, (-18_785_337i32) as u32, 0x4000_0000],
-        CameraModel::Dp2m => [(-7_662_921i32) as u32, (-20_131_855i32) as u32, 10_359_623, 0x4000_0000],
-        CameraModel::Dp3m => [12_112_139, (-15_754_459i32) as u32, 16_509_207, 0x3F3D_FDE3],
+        CameraModel::Dp1m => [
+            (-47_115_620i32) as u32, 45_217_277, (-18_785_337i32) as u32, 0x4000_0000,
+            0x4000_0000u32.wrapping_sub(322_123), 0x4000_0000u32.wrapping_add(429_497),
+        ],
+        CameraModel::Dp2m => [
+            (-7_662_921i32) as u32, (-20_131_855i32) as u32, 10_359_623, 0x4000_0000,
+            0x4000_0000u32.wrapping_sub(214_748), 0x4000_0000u32.wrapping_add(268_435),
+        ],
+        CameraModel::Dp3m => [
+            12_112_139, (-15_754_459i32) as u32, 16_509_207, 0x3F3D_FDE3,
+            0x4000_0000u32.wrapping_sub(161_061), 0x4000_0000u32.wrapping_add(161_061),
+        ],
     }
+}
+
+/// 32-entry Q30 rotation LUT for |roll_q| in 0..=31 (0..=5.0 deg), pre-multiplied by the 3:2
+/// inscribed-rectangle zoom 1 / (cos(theta) + 1.5 * sin(theta)) so rotated corners stay strictly in-frame.
+pub(super) fn build_afn_rot_lut() -> [(i32, i32); 32] {
+    let mut out = [(0i32, 0i32); 32];
+    for (q, slot) in out.iter_mut().enumerate() {
+        let theta = (q as f64) * (5.0_f64 / 31.0).to_radians();
+        let (s, c) = theta.sin_cos();
+        let z = 1.0 / (c + 1.5 * s);
+        let cq = (z * c * 1_073_741_824.0).round() as i32;
+        let sq = (z * s * 1_073_741_824.0).round() as i32;
+        *slot = (cq, sq);
+    }
+    out
 }
 
 pub(super) fn afn_size_record(index: usize) -> [u32; 12] {
@@ -438,10 +464,11 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, (VA_VIG_COEFFS - VA_SGAIN_MOD_HOOK) as usize),
         ("vig_coeffs", VA_VIG_COEFFS, VIG_COEFFS_Q10.len() * 2),
         ("afn_sizes", VA_AFN_SIZES, AFN_SIZES.len() * 48),
-        ("afn_profile", VA_AFN_PROFILE, 20),
+        ("afn_profile", VA_AFN_PROFILE, 28),
         ("iq_hooks", VA_IQ_IPC_EXT, (VA_IQ_RGB_XFORM - VA_IQ_IPC_EXT) as usize),
         ("iq_rgb_xform", VA_IQ_RGB_XFORM, 3 * 3 * 256),
         ("iq_tone_curves", VA_IQ_TONE_CURVES, 3 * 4096 * 2),
+        ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -751,10 +778,15 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
             s2[off..off + 4].copy_from_slice(&value.to_be_bytes());
         }
     }
-    s2[va_off(VA_AFN_PROFILE)..va_off(VA_AFN_PROFILE) + 4].copy_from_slice(b"AFN1");
+    s2[va_off(VA_AFN_PROFILE)..va_off(VA_AFN_PROFILE) + 4].copy_from_slice(b"AFN2");
     for (i, value) in afn_profile(model).iter().enumerate() {
         let off = va_off(VA_AFN_PROFILE + 4 + (i * 4) as u32);
         s2[off..off + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    for (q, &(cq, sq)) in build_afn_rot_lut().iter().enumerate() {
+        let off = va_off(VA_AFN_ROT_LUT + (q as u32) * 8);
+        s2[off..off + 4].copy_from_slice(&cq.to_be_bytes());
+        s2[off + 4..off + 8].copy_from_slice(&sq.to_be_bytes());
     }
     let rgb_xforms = build_iq_rgb_xforms();
     for (m, chans) in rgb_xforms.iter().enumerate() {

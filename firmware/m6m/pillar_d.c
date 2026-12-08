@@ -1,0 +1,317 @@
+// Pillar D: Interval Timer Pro, In-Camera Focus Bracketing, Night-Vision/Astro LV,
+//           and Im_AFN Lateral CA + Auto-Horizon IPC packing.
+#include "dp2m.h"
+#include "catalog.h"
+
+#define PD_TEXT __attribute__((section(".code_text"), minsize))
+
+/* ---------- 1. Interval Timer Pro (Screen 0x3C + runtime floor + unlimited) ---------- */
+
+/* Relax UI 15 s floor -> 1 s (cmp r1,#15 -> #1; movs r1,#15 -> #1) */
+HOOK_HALF(M_INTV_15S_CMP_SITE, 0x2901u, 0x290Fu);
+HOOK_HALF(M_INTV_15S_MOV_SITE, 0x2101u, 0x210Fu);
+/* Allow cnt = 0 (unlimited / INF) in Screen 0x3C spinner bounds table */
+HOOK_HALF(M_INTV_MIN_CNT_SITE, 0x0000u, 0x0002u);
+
+/* Called by intv_min_sec_hook (hooks.S): returns 0 to keep stock dark-frame floor,
+ * or desired minimum interval (>= 1 s) when Electronic Shutter or DF-NR-Off is active. */
+PD_TEXT uint32_t intv_fast_floor(uint32_t ceil_tv) {
+    if (nv_get_shutter_type() == 0u && nv_get_long_exp_nr() == 0u)
+        return 0u;
+    return ceil_tv <= 1u ? 1u : (ceil_tv + 1u);
+}
+
+/* Defer interval shot if capture / DRAM pipeline is still busy (protects 1 s cadence). */
+PD_TEXT void intv_next_shot_hook(void) {
+    if (stock_busy_check() != 0u || stock_cap_pending_any() != 0u)
+        return;
+    stock_intv_next();
+}
+HOOK_CALL(M_INTV_NEXT_SITE, intv_next_shot_hook, M_INTV_NEXT_OLD);
+
+/* Keep interval OSD active when target shot count == 0 (unlimited = INF). */
+PD_TEXT uint32_t intv_osd_cnt_hook(void) {
+    uint32_t c = stock_intv_cnt_get();
+    return c ? c : 0xFFFFu;
+}
+HOOK_CALL(M_INTV_OSD_RUN_SITE, intv_osd_cnt_hook, M_INTV_CNT_GET_OLD);
+HOOK_CALL(M_INTV_OSD_ARM_SITE, intv_osd_cnt_hook, M_INTV_CNT_GET_OLD);
+
+/* Format interval shot counter as "NN/INF" when target == 0, else forward to stock sprintf. */
+PD_TEXT int32_t intv_osd_sprintf_hook(char *buf, const char *fmt, uint32_t rem, uint32_t tot) {
+    if (tot != 0u)
+        return stock_sprintf4(buf, fmt, rem, tot);
+    uint32_t done = (rem <= 0xFFFFu) ? (0xFFFFu - rem) : 0u;
+    char *p = buf;
+    if (done >= 100u) {
+        uint32_t h = done / 100u;
+        *p++ = (char)('0' + (h % 10u));
+        done %= 100u;
+    }
+    uint32_t tens = (done * 205u) >> 11;
+    *p++ = (char)('0' + tens);
+    *p++ = (char)('0' + (done - tens * 10u));
+    *p++ = '/';
+    *p++ = 'I';
+    *p++ = 'N';
+    *p++ = 'F';
+    *p = 0;
+    return (int32_t)(p - buf);
+}
+HOOK_CALL(M_INTV_OSD_SPR_SITE, intv_osd_sprintf_hook, M_SPRINTF_OLD);
+
+/* ---------- 2. In-Camera Focus Bracketing / Focus Stacking (Screen 0x27) ---------- */
+
+#define FBRK_MAGIC      0x4642524Bu /* "FBRK" */
+#define FBRK_FLG_ID     0x43u
+#define FBRK_FLG_BIT    0x08u       /* unused bit 3 of Task 4 event flag 0x43 */
+#define FBRK_SAFE_NEAR  (M_FOCUS_HARD_NEAR + 4)
+#define FBRK_SAFE_FAR   (M_FOCUS_HARD_FAR - 4)
+
+static struct {
+    volatile uint32_t magic;
+    volatile uint8_t armed;
+    volatile uint8_t req;
+    volatile uint8_t running;
+    volatile uint8_t abort;
+    volatile uint16_t settle_ms;
+} fbrk;
+
+static PD_TEXT void fbrk_ensure(void) {
+    if (fbrk.magic != FBRK_MAGIC) {
+        memset(&fbrk, 0, sizeof fbrk);
+        fbrk.magic = FBRK_MAGIC;
+    }
+}
+
+PD_TEXT void pillar_d_boot_reset(void) {
+    memset(&fbrk, 0, sizeof fbrk);
+    fbrk.magic = FBRK_MAGIC;
+}
+
+PD_TEXT uint32_t fbrk_get_armed(void) {
+    fbrk_ensure();
+    return fbrk.armed ? 1u : 0u;
+}
+
+PD_TEXT void fbrk_set_armed(uint32_t v) {
+    fbrk_ensure();
+    fbrk.armed = v ? 1u : 0u;
+}
+
+static PD_TEXT void fbrk_launch(uint16_t settle_ms) {
+    fbrk_ensure();
+    if (fbrk.running) return;
+    fbrk.abort = 0u;
+    fbrk.settle_ms = settle_ms;
+    fbrk.req = 1u;
+    stock_set_flg(FBRK_FLG_ID, FBRK_FLG_BIT);
+}
+
+/* Menu row 0 action in Screen 0x27: return to LV and kick off stack after brief hand-settle. */
+PD_TEXT uint32_t fbrk_start_now(void) {
+    fbrk_ensure();
+    fbrk.armed = 0u;
+    stock_screen_post(2u, SCREEN_LV);
+    stock_lv_goto();
+    fbrk_launch(600u);
+    return 0u;
+}
+
+/* Called from focus_rls_ready_hook (S2): aborts active stack, or launches stack when armed. */
+PD_TEXT uint32_t fbrk_s2_intercept(void) {
+    fbrk_ensure();
+    if (fbrk.running) {
+        fbrk.abort = 1u;
+        return 1u;
+    }
+    if (fbrk.armed) {
+        fbrk.armed = 0u;
+        fbrk_launch(0u);
+        return 1u;
+    }
+    return 0u;
+}
+
+/* Any Live View key press immediately aborts a running focus stack. */
+PD_TEXT uint32_t fbrk_lv_key_abort_hook(void) {
+    if (fbrk.magic == FBRK_MAGIC && fbrk.running)
+        fbrk.abort = 1u;
+    return stock_lv_active();
+}
+HOOK_CALL(M_LV_KEY_ABORT_SITE, fbrk_lv_key_abort_hook, M_LV_ACTIVE_OLD);
+
+static PD_TEXT int32_t fbrk_clamp_pos(int32_t p) {
+    if (p < FBRK_SAFE_NEAR) return FBRK_SAFE_NEAR;
+    if (p > FBRK_SAFE_FAR) return FBRK_SAFE_FAR;
+    return p;
+}
+
+static PD_TEXT int32_t fbrk_calc_step(void) {
+    static const uint8_t n_x10[16] = {
+        28u, 32u, 35u, 40u, 45u, 50u, 56u, 63u,
+        71u, 80u, 90u, 100u, 110u, 127u, 140u, 160u
+    };
+    uint32_t mode = iq_get_fbrk_step();
+    if (mode == 3u) return 10;
+    uint32_t av = stock_get_lv_av();
+    if (av >= 16u) av = 15u;
+    uint32_t mult = mode + 1u; /* 1=0.5x, 2=1.0x, 3=1.5x */
+    uint32_t step = ((uint32_t)M_FBRK_PBASE_X10 * (uint32_t)n_x10[av] * mult + 100u) / 200u;
+    if (step < 4u) step = 4u;
+    if (step > 240u) step = 240u;
+    return (int32_t)step;
+}
+
+static PD_TEXT void fbrk_sleep_abortable(uint32_t ms) {
+    while (ms > 0u && !fbrk.abort) {
+        uint32_t d = ms > 50u ? 50u : ms;
+        stock_dly_tsk(d);
+        ms -= d;
+    }
+}
+
+static PD_TEXT void fbrk_worker(void) {
+    static const uint8_t shot_tbl[5] = { 3u, 5u, 7u, 10u, 15u };
+    fbrk_ensure();
+    fbrk.running = 1u;
+    stock_psave_inhibit(0x400u);
+
+    uint32_t n_idx = iq_get_fbrk_count();
+    if (n_idx > 4u) n_idx = 0u;
+    uint32_t n_shots = shot_tbl[n_idx];
+    uint32_t dir_mode = iq_get_fbrk_dir();
+    int32_t step = fbrk_calc_step();
+    int32_t start_pos = stock_focus_get_pos();
+
+    if (fbrk.settle_ms)
+        fbrk_sleep_abortable(fbrk.settle_ms);
+
+    int32_t cur_pos = start_pos;
+    int32_t dir_sign = (dir_mode == 1u) ? -1 : 1;
+    int32_t first_pos = start_pos;
+    if (dir_mode == 2u) {
+        first_pos = fbrk_clamp_pos(start_pos - (int32_t)(n_shots >> 1) * step);
+        if (first_pos != cur_pos && !fbrk.abort) {
+            int32_t pre = fbrk_clamp_pos(first_pos - 8);
+            if (pre != first_pos) {
+                stock_afif_move_abs(pre, 1u);
+                fbrk_sleep_abortable(30u);
+            }
+            if (!fbrk.abort) {
+                stock_afif_move_abs(first_pos, 1u);
+                fbrk_sleep_abortable(40u);
+                cur_pos = first_pos;
+            }
+        }
+    }
+
+    for (uint32_t i = 0u; i < n_shots && !fbrk.abort; i++) {
+        /* Wait for pipeline headroom before triggering next capture (max ~15 s) */
+        for (uint32_t w = 0u; w < 375u && !fbrk.abort; w++) {
+            if (stock_s1_half_pressed() == 0u && stock_cap_pending_any() == 0u &&
+                stock_busy_check() == 0u && stock_m5_jobs_cnt() < 5u)
+                break;
+            stock_dly_tsk(40u);
+        }
+        if (fbrk.abort) break;
+
+        /* Set rls_state[2] = 1 so cap_trigger skips AF cleanly without touching NVRAM focus mode */
+        REG8(M_RLS_STATE + 2u) = 1u;
+        stock_cap_trigger();
+
+        if (i + 1u >= n_shots || fbrk.abort) break;
+        int32_t next_pos = fbrk_clamp_pos(first_pos + (int32_t)(i + 1u) * dir_sign * step);
+        if (next_pos == cur_pos) break; /* reached mechanical safety margin */
+        stock_afif_move_abs(next_pos, 1u);
+        cur_pos = next_pos;
+        fbrk_sleep_abortable(40u);
+    }
+
+    /* Always restore original focus position on completion or abort */
+    if (cur_pos != start_pos)
+        stock_afif_move_abs(start_pos, 1u);
+    fbrk.running = 0u;
+    fbrk.abort = 0u;
+    stock_psave_release(0x400u);
+}
+
+/* Task 4 dispatch hook: runs focus stack when fbrk.req is set, else stock interval_start. */
+PD_TEXT void intv_start_or_fbrk_hook(void) {
+    fbrk_ensure();
+    if (fbrk.req) {
+        fbrk.req = 0u;
+        fbrk_worker();
+        return;
+    }
+    stock_intv_start();
+}
+HOOK_CALL(M_INTV_START_SITE, intv_start_or_fbrk_hook, M_INTV_START_OLD);
+
+/* ---------- 3. Opt-In Night-Vision / Astro Focus LV (zero still-capture impact) ---------- */
+
+/* Hook both LV-only FPGA_SetDGain(rgb, 1) call sites in Imager_LVStartExp. */
+PD_TEXT void nv_lv_dgain_hook(uint16_t *rgb, uint32_t target) {
+    uint32_t m = iq_get_night_lv();
+    if (!m || target != 1u || !rgb) {
+        stock_fpga_set_dgain(rgb, target);
+        return;
+    }
+    uint32_t sh = (m == 1u) ? 1u : 2u; /* +1 EV (+2 EV total) or +2 EV (+4 EV / Astro) */
+    uint16_t tmp[3];
+    for (uint32_t i = 0u; i < 3u; i++) {
+        uint32_t v = (uint32_t)rgb[i] << sh;
+        if (v > 0x0FFFu) v = 0x0FFFu;
+        tmp[i] = (uint16_t)v;
+    }
+    stock_fpga_set_dgain(tmp, 1u);
+}
+HOOK_CALL(M_LV_DGAIN_SITE1, nv_lv_dgain_hook, M_FPGA_SET_DGAIN_OLD);
+HOOK_CALL(M_LV_DGAIN_SITE2, nv_lv_dgain_hook, M_FPGA_SET_DGAIN_OLD);
+
+/* Called by nv_pro_lv_gain_hook (hooks.S): boosts the 4 PRO LV gains by 2x or 4x (clamped 0x07FF). */
+PD_TEXT void nv_pro_lv_gain_impl(uint16_t *gains) {
+    uint32_t m = iq_get_night_lv();
+    if (!m) return;
+    uint32_t sh = (m == 1u) ? 1u : 2u;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        uint32_t g = (uint32_t)gains[i] << sh;
+        if (g > 0x07FFu) g = 0x07FFu;
+        gains[i] = (uint16_t)g;
+    }
+}
+
+/* Called by nv_lv_exp_clamp_hook (hooks.S): 333 ms (3 fps) in Astro mode, stock 100 ms otherwise. */
+PD_TEXT uint32_t nv_lv_exp_max_impl(void) {
+    return iq_get_night_lv() == 3u ? 333000u : 100000u;
+}
+
+/* ---------- 4. Im_AFN Lateral CA & Auto-Horizon IPC byte (cmd[0x33]) ---------- */
+
+/* Returns packed cmd[0x33]: bit 0 = tca_en, bits[6:1] = signed 6-bit roll_q (-31..+31), bit 7 = 0. */
+PD_TEXT uint8_t afn_ext_pack_byte(void) {
+    uint32_t b = iq_get_tca() & 1u;
+    if (iq_get_auto_horizon()) {
+        int32_t ax = (int8_t)stock_accel_x();
+        int32_t ay = (int8_t)stock_accel_y();
+        int32_t abs_x = ax < 0 ? -ax : ax;
+        int32_t abs_y = ay < 0 ? -ay : ay;
+        uint32_t portrait = abs_x > abs_y;
+        int32_t den = portrait ? abs_x : abs_y;
+        /* Pitch guard: skip rotation when camera is pointed steeply up/down */
+        if (den >= 24) {
+            /* Match hud.c verified gravity-axis convention for landscape (+ax) and portrait (-ay) */
+            int32_t num = portrait ? -ay : ax;
+            int32_t neg = num < 0;
+            uint32_t mag = (uint32_t)(neg ? -num : num);
+            /* roll_q = round(atan(num/den) * 180/pi * 31/5) ~= (355 * mag + den/2) / den */
+            uint32_t q = (355u * mag + ((uint32_t)den >> 1)) / (uint32_t)den;
+            if (q > 1u) { /* <= 0.16 deg deadband -> 0 */
+                if (q > 31u) q = 31u;
+                int32_t rq = neg ? -(int32_t)q : (int32_t)q;
+                b |= (((uint32_t)rq & 0x3Fu) << 1);
+            }
+        }
+    }
+    return (uint8_t)(b & 0x7Fu);
+}

@@ -345,6 +345,15 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
     }
 }
 
+// wave 3b: normalized q10 wratten b&w optical filter rows (sum == 1024 -> 0.00 ev neutral gray)
+static const int16_t bw_flt_cmcm_q10[5][9] = {
+    {  430,  563,   31,  430,  563,   31,  430,  563,   31 }, /* Yellow #8 */
+    {  666,  358,    0,  666,  358,    0,  666,  358,    0 }, /* Orange #21 */
+    {  901,  143,  -20,  901,  143,  -20,  901,  143,  -20 }, /* Red #25 */
+    {  143,  819,   62,  143,  819,   62,  143,  819,   62 }, /* Green #11 */
+    { 1147,  -61,  -62, 1147,  -61,  -62, 1147,  -61,  -62 }, /* Deep Red #29 */
+};
+
 // 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
 __attribute__((minsize))
 void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
@@ -359,11 +368,16 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t str = lv_effect_str();
     uint32_t packed = packed_cm(cm);
     const struct lv_look *l = look_of(packed);
+    const struct film_info *fm = film_of(cm);
+    uint32_t bw_flt = (cm == 1u || cm == 2u || (fm && fm->mono)) ? iq_get_bw_filter() : 0u;
     const int16_t *cmcm_src = 0;
     uint32_t is_mono_cmcm = 0u;
     uint32_t is_stock = 0u;
     uint32_t is_stock_blend = 0u;
-    if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
+    if (bw_flt != 0u) {
+        cmcm_src = bw_flt_cmcm_q10[bw_flt - 1u];
+        is_mono_cmcm = 1u;
+    } else if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
         if (str && cm >= 4u && cm <= 8u) {
             cmcm_src = stock_cmcm_q10[cm - 4u];
             is_stock_blend = 1u;
@@ -376,14 +390,13 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
         }
     } else if (l->flags & LV_CMCM) {
         cmcm_src = l->cmcm;
-        const struct film_info *f = film_of(cm);
-        is_mono_cmcm = (f && f->mono) ? 1u : 0u;
+        is_mono_cmcm = (fm && fm->mono) ? 1u : 0u;
     }
 
     uint32_t cache_ok = (gamma.boot_magic == LV_BOOT_MAGIC);
     uint32_t mkey = is_stock
         ? (0x40000000u | ((lv_mode & 0x7FFFu) << 16) | (((cm - 1u < 8u) ? cm : 3u) << 8))
-        : (0x80000000u | ((lv_mode & 0x7FFFu) << 16) | (packed << 8) | str);
+        : (0x80000000u | ((lv_mode & 0x7FFFu) << 16) | (packed << 8) | (bw_flt << 4) | str);
     uint16_t m[14];
     if (!cmcm_src && !is_stock) {
         if (cache_ok && cmcm_cache.mat_key == mkey) return;
@@ -415,7 +428,7 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
             cmcm_cache.mat_key = 0u;
             stock_lv_cmcm(lv_mode, cm);
         } else {
-            if (str) {
+            if (str && bw_flt == 0u) {
                 uint32_t bkey = 0x80000000u | (packed << 8) | str;
                 if (!cache_ok || cmcm_cache.bcm_key != bkey) {
                     blend_cmcm_q10(cmcm_src, cmcm_cache.bcm, str, is_mono_cmcm);

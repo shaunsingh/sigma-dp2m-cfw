@@ -1997,6 +1997,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_TONE_CURVE,
                 stock::MENU_RGB_LUT,
                 stock::MENU_AE_ETTR,
+                stock::MENU_BW_FILTER,
             ]
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
@@ -2010,7 +2011,22 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && dp_rows.len() == 4
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 6 rows), Lens & Shutter (0x140: 7 rows), Display & Power (0x13D: 4 rows)]",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 7 rows), Lens & Shutter (0x140: 7 rows), Display & Power (0x13D: 4 rows)]",
+    );
+    let bw_tbl = m.menu_table(stock::MENU_BW_FILTER)?;
+    let bw_rows = read_rows_mach(&m, bw_tbl, 16);
+    let bw_lbls: Vec<Option<String>> = bw_rows.iter().map(|row| m.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let bw_vals: Vec<u32> = bw_rows.iter().map(|row| row.value()).collect();
+    r.eq(
+        (bw_lbls.iter().map(|o| o.as_deref()).collect::<Vec<_>>(), bw_vals),
+        (
+            vec![
+                Some("Off"), Some("Yellow #8"), Some("Orange #21"), Some("Red #25"),
+                Some("Green #11"), Some("Deep Red #29"),
+            ],
+            (0..=5).collect::<Vec<_>>(),
+        ),
+        "MENU_BW_FILTER (0x180) has 6 rows [Off, Yellow #8, Orange #21, Red #25, Green #11, Deep Red #29]",
     );
     let tc_tbl = m.menu_table(stock::MENU_TONE_CURVE)?;
     let tc_rows = read_rows_mach(&m, tc_tbl, 16);
@@ -6956,6 +6972,347 @@ fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+
+fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let m_key0 = s.key0_word;
+
+    // 1. wave 3b: iq_get/set_bw_filter round-trip, clamp >5, stock_lv_refresh, iq_sanitize, and mono-only ipc_pack
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let lv_ref_cnt = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let c = lv_ref_cnt.clone();
+        m.stub_on(b.sym("stock_lv_refresh"), move |_| {
+            c.set(c.get() + 1);
+            Some(0)
+        });
+    }
+    let mut flt_bad = Vec::new();
+    for v in 0u32..=5 {
+        m.call(b.sym("iq_set_bw_filter"), &[v])?;
+        let got = m.call(b.sym("iq_get_bw_filter"), &[])?;
+        let w = m.call(b.sym("iq_pipe_word"), &[])?;
+        if got != v || (w & !0x3FF) != 0 {
+            flt_bad.push((v, got, w));
+        }
+    }
+    m.call(b.sym("iq_set_bw_filter"), &[6])?;
+    let flt_c6 = m.call(b.sym("iq_get_bw_filter"), &[])?;
+    m.call(b.sym("iq_set_bw_filter"), &[7])?;
+    let flt_c7 = m.call(b.sym("iq_get_bw_filter"), &[])?;
+    r.eq(
+        (flt_bad, flt_c6, flt_c7, lv_ref_cnt.get()),
+        (vec![], 0, 0, 8),
+        "wave 3b: iq_bw_filter (0..=5 + clamp >5) round-trips and refreshes LV",
+    );
+
+    let nor_buf = 0xA092_0000u32;
+    let nv_dst = 0xA092_1000u32;
+    let flushed_iq = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let fi = flushed_iq.clone();
+        m.stub_on(b.sym("stock_nor_write"), move |cpu| {
+            let (off, n, buf) = (cpu.r[0], cpu.r[1], cpu.r[2]);
+            if off <= 0x58C && off + n >= 0x590 {
+                fi.set(cpu.r32(buf + (0x58C - off)));
+            }
+            Some(0)
+        });
+    }
+    m.wr(nor_buf, &[0u8; 0x600]);
+    m.w32(nor_buf + 0x400, 0x4334_4335);
+    m.w32(nor_buf + 0x400 + 0x11C, 0x4658_3036);
+    m.w32(nor_buf + 0x400 + 0x174, 0x5153_3034);
+    m.w32(nor_buf + 0x400 + 0x188, 0x4951_3031);
+    m.w32(nor_buf + 0x400 + 0x18C, 0xD980_00C0);
+    m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
+    r.eq(
+        (m.call(b.sym("iq_get_bw_filter"), &[])?, flushed_iq.get()),
+        (5, 0x5980_00C0),
+        "wave 3b: iq_sanitize preserves valid bw_filter=5 and strips bit 31",
+    );
+
+    m.call(b.sym("iq_set_bw_filter"), &[3])?;
+    let meta_base = 0xA093_2000u32;
+    let cmd_va = 0xA093_4000u32;
+    let cs_slot_va = 0xA093_4100u32;
+    m.wr(meta_base, &[0u8; 0x1000]);
+    m.w16(meta_base + 0xF60 - 0x64, 100);
+    let mut ipc_bad = Vec::new();
+    let mut mode_cases: Vec<(u32, u32)> = (1u32..=8).map(|cm| (cm, if cm <= 2 { 3 } else { 0 })).collect();
+    for f in &b.catalog.films {
+        mode_cases.push((f.cm, if f.mono != 0 { 3 } else { 0 }));
+    }
+    for (cm, exp_flt) in mode_cases {
+        m.wr(cmd_va, &[0u8; 0x40]);
+        m.w32(cs_slot_va, 0);
+        m.w8(meta_base + 0xF60 + 0x1E, cm as u8);
+        m.call(b.sym("ipc_pack"), &[cmd_va, meta_base + 0xF60, cs_slot_va])?;
+        let iq = u32::from(m.u8(cmd_va + 0x31)) | (u32::from(m.u8(cmd_va + 0x32)) << 8);
+        let got_flt = (iq >> 12) & 7;
+        if got_flt != exp_flt {
+            ipc_bad.push((cm, got_flt, exp_flt));
+        }
+    }
+    r.eq(ipc_bad, vec![], "wave 3b: ipc_pack emits bw_flt in cmd[0x31..0x32][14:12] strictly for all mono modes (stock 1..2 + all mono films)");
+    // 1b. wave 3b: live view lv_cmcm_hook applies bit-exact bw_flt @ cc on mono modes and leaves color modes stock
+    let cc_lv: [i16; 9] = [210, -45, -18, -32, 195, -24, -14, -52, 224];
+    let got_mat = Rc::new(std::cell::RefCell::new(None::<[i16; 9]>));
+    let hit_stock_lv = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let gm = got_mat.clone();
+        m.stub_on(b.sym("stock_b2y_set_mat"), move |cpu| {
+            let p = cpu.r[0];
+            let mut row = [0i16; 9];
+            for (k, slot) in row.iter_mut().enumerate() {
+                let raw = cpu.r16(p + (k as u32) * 2);
+                *slot = ((raw << 4) as i16) >> 4;
+            }
+            *gm.borrow_mut() = Some(row);
+            Some(0)
+        });
+    }
+    {
+        let hs = hit_stock_lv.clone();
+        m.stub_on(b.sym("stock_lv_cmcm"), move |_| { hs.set(hs.get() + 1); Some(0) });
+    }
+    m.stub_on(b.sym("stock_lv_mono"), |_| Some(0));
+    m.stub_on(b.sym("stock_b2y_set_mono"), |_| Some(0));
+    m.stub_on(b.sym("stock_b2y_set_mcas"), |_| Some(0));
+    m.stub_on(b.sym("stock_b2y_set_gamma"), |_| Some(0));
+    m.stub_on(b.sym("stock_get_lv_ccn"), move |cpu| {
+        let p = cpu.r[0];
+        for (k, &v) in cc_lv.iter().enumerate() {
+            cpu.w16(p + 10 + (k as u32) * 2, (v as u16) & 0x0FFF);
+        }
+        Some(0)
+    });
+    m.call(b.sym("lv_mark_ready"), &[])?;
+    m.call(b.sym("iq_set_bw_filter"), &[3])?; // Red #25 [901, 143, -20]
+    let flt_r25 = [901i32, 143, -20];
+    let mut exp_lv = [0i16; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            let s = flt_r25[0] * i32::from(cc_lv[j])
+                + flt_r25[1] * i32::from(cc_lv[3 + j])
+                + flt_r25[2] * i32::from(cc_lv[6 + j]);
+            exp_lv[i * 3 + j] = ((s + 512) >> 10).clamp(-2047, 2047) as i16;
+        }
+    }
+    let mono_film_cm = b.catalog.films.iter().find(|f| f.mono != 0).expect("mono film").cm;
+    let mut lv_bad = Vec::new();
+    for cm in [1u32, 2, mono_film_cm] {
+        *got_mat.borrow_mut() = None;
+        hit_stock_lv.set(0);
+        m.call(b.sym("lv_cmcm_hook"), &[1, cm])?;
+        if *got_mat.borrow() != Some(exp_lv) || hit_stock_lv.get() != 0 {
+            lv_bad.push((cm, *got_mat.borrow(), hit_stock_lv.get()));
+        }
+    }
+    *got_mat.borrow_mut() = None;
+    hit_stock_lv.set(0);
+    m.call(b.sym("lv_cmcm_hook"), &[1, 3])?; // Stock Standard (color) -> must stay stock
+    r.eq(
+        (lv_bad, hit_stock_lv.get(), got_mat.borrow().is_none()),
+        (vec![], 1, true),
+        "wave 3b: live view lv_cmcm_hook applies bit-exact bw_flt @ cc on mono modes and leaves color modes stock",
+    );
+
+    // 2. wave 3a: long-exposure >60s timeout fix, lock-free countdown hud, [OK] early-close & race guard
+    let mut lm = Machine::new(&b.img, 0);
+    lm.load_nv_defaults();
+    let now_ms = Rc::new(std::cell::Cell::new(1000u64));
+    let psave_in = Rc::new(std::cell::Cell::new(0u32));
+    let psave_rel = Rc::new(std::cell::Cell::new(0u32));
+    let stock_wait_cnt = Rc::new(std::cell::Cell::new(0u32));
+    let wake_cnt = Rc::new(std::cell::Cell::new(0u32));
+    let alarm_stop_id = Rc::new(std::cell::Cell::new(0xFFFFu32));
+    let dly_ms = Rc::new(std::cell::Cell::new(0u32));
+    let tmr_stop_ch = Rc::new(std::cell::Cell::new(0xFFFFu32));
+    let close_cnt = Rc::new(std::cell::Cell::new(0u32));
+    let pol_rc = Rc::new(std::cell::Cell::new(-50i32));
+    let hud_saw_amber = Rc::new(std::cell::Cell::new(false));
+    let hud_saw_cyan = Rc::new(std::cell::Cell::new(false));
+    let alarm_fire_ms = Rc::new(std::cell::Cell::new(u64::MAX));
+    let ok_press_ms = Rc::new(std::cell::Cell::new(u64::MAX));
+
+    {
+        let t = now_ms.clone();
+        lm.stub_on(b.sym("stock_get_tim"), move |cpu| {
+            let v = t.get();
+            cpu.w32(cpu.r[0], (v >> 32) as u32);
+            cpu.w32(cpu.r[0] + 4, v as u32);
+            Some(0)
+        });
+    }
+    {
+        let p = psave_in.clone();
+        lm.stub_on(b.sym("stock_psave_inhibit"), move |cpu| { p.set(cpu.r[0]); Some(0) });
+    }
+    {
+        let p = psave_rel.clone();
+        lm.stub_on(b.sym("stock_psave_release"), move |cpu| { p.set(cpu.r[0]); Some(0) });
+    }
+    lm.stub_on(b.sym("stock_imager_pwr_start"), |_| Some(1));
+    {
+        let c = stock_wait_cnt.clone();
+        lm.stub_on(b.sym("stock_imager_pwr_wait"), move |_| { c.set(c.get() + 1); Some(0) });
+    }
+    {
+        let c = wake_cnt.clone();
+        lm.stub_on(b.sym("stock_imager_pwr_wake"), move |_| { c.set(c.get() + 1); Some(0) });
+    }
+    {
+        let a = alarm_stop_id.clone();
+        lm.stub_on(b.sym("stock_alarm_stop"), move |cpu| { a.set(cpu.r[0]); Some(0) });
+    }
+    {
+        let d = dly_ms.clone();
+        lm.stub_on(b.sym("stock_dly_tsk"), move |cpu| { d.set(cpu.r[0]); Some(0) });
+    }
+    {
+        let tc = tmr_stop_ch.clone();
+        lm.stub_on(b.sym("stock_tmr32_stop"), move |cpu| { tc.set(cpu.r[0]); Some(0) });
+    }
+    {
+        let cc = close_cnt.clone();
+        lm.stub_on(b.sym("stock_shutter_close_isr"), move |_| { cc.set(cc.get() + 1); Some(0) });
+    }
+    {
+        let pr = pol_rc.clone();
+        lm.stub_on(b.sym("stock_pol_flg"), move |cpu| {
+            let rc = pr.get();
+            if rc == 0 { cpu.w32(cpu.r[3], 0x1000); }
+            Some(rc as u32)
+        });
+    }
+    lm.stub_on(b.sym("stock_flush_rect"), |_| Some(0));
+    {
+        let sa = hud_saw_amber.clone();
+        let sc = hud_saw_cyan.clone();
+        lm.stub_on(b.sym("stock_argb_commit"), move |cpu| {
+            for y in 426u32..466 {
+                for x in (120u32..520).step_by(4) {
+                    let px = cpu.r16(stock::ARGB_FB + (y * 640 + x) * 2);
+                    if px == 0xFA3F { sa.set(true); }
+                    if px == 0x5BFF { sc.set(true); }
+                }
+            }
+            Some(0)
+        });
+    }
+    {
+        let t = now_ms.clone();
+        let af = alarm_fire_ms.clone();
+        let op = ok_press_ms.clone();
+        lm.stub_on(b.sym("stock_timer_start"), move |cpu| {
+            let next = t.get() + 500;
+            t.set(next);
+            if next >= op.get() {
+                cpu.w32(m_key0, 1u32 << 30);
+            }
+            if next >= af.get() {
+                cpu.w32(cpu.r[3], 0x02);
+                return Some(0);
+            }
+            Some((-50i32) as u32)
+        });
+    }
+
+    // 2a. Short exposure (500 ms = 0x48F42400): delegates to stock_imager_pwr_wait
+    lm.w32(m_key0, 0);
+    lm.call(b.sym("long_exp_pwr_start_light"), &[0x48F4_2400])?;
+    lm.call(b.sym("long_exp_pwr_wait"), &[])?;
+    r.eq(
+        (stock_wait_cnt.get(), psave_in.get(), hud_saw_amber.get()),
+        (1, 0, false),
+        "wave 3a: short exposure (<2s) takes zero-overhead stock_imager_pwr_wait path",
+    );
+
+    // 2b. 90s long exposure (0x4CABB980) completing past stock's 60s timeout
+    now_ms.set(10_000);
+    alarm_fire_ms.set(10_000 + 89_500);
+    ok_press_ms.set(u64::MAX);
+    psave_in.set(0);
+    psave_rel.set(0);
+    wake_cnt.set(0);
+    alarm_stop_id.set(0xFFFF);
+    lm.w32(m_key0, 0);
+    lm.call(b.sym("long_exp_pwr_start_light"), &[0x4CAB_B980])?;
+    lm.call(b.sym("long_exp_pwr_wait"), &[])?;
+    let pill_clean = (426u32..466).all(|y| (120u32..520).step_by(2).all(|x| lm.u16(stock::ARGB_FB + (y * 640 + x) * 2) == 0));
+    r.eq(
+        (now_ms.get() >= 10_000 + 89_500, psave_in.get(), psave_rel.get(), hud_saw_amber.get(), pill_clean, wake_cnt.get(), alarm_stop_id.get()),
+        (true, 0x2000_0000, 0x2000_0000, true, true, 1, 6),
+        "wave 3a: 90s light exposure survives past 60s stock timeout, draws & clears amber HUD, wakes F20",
+    );
+
+    // 2c. [OK] early-close at 12.5s during 300s (0x4D8F0D18) exposure
+    let meta = 0xA093_6000u32;
+    lm.wr(meta, &[0u8; 0x1000]);
+    lm.w8(meta + 0xF77, 0xAB);
+    lm.call(b.sym("iq_set_long_exp"), &[7])?;
+    lm.stub_on(b.sym("stock_get_expo_mode"), |_| Some(2));
+    lm.stub_on(b.sym("stock_get_expo_sub"), |_| Some(1));
+    lm.call(b.sym("exif_tv_rat_hook"), &[0x00, meta + 0xF70])?;
+    now_ms.set(200_000);
+    alarm_fire_ms.set(u64::MAX);
+    ok_press_ms.set(200_000 + 12_500);
+    wake_cnt.set(0);
+    alarm_stop_id.set(0xFFFF);
+    dly_ms.set(0);
+    tmr_stop_ch.set(0xFFFF);
+    close_cnt.set(0);
+    pol_rc.set(-50);
+    lm.w32(m_key0, 0);
+    lm.call(b.sym("long_exp_pwr_start_light"), &[0x4D8F_0D18])?;
+    lm.call(b.sym("long_exp_pwr_wait"), &[])?;
+    let f70_num = lm.u16(meta + 0xF70);
+    let f70_den = lm.u32(meta + 0xF74) >> 8;
+    let f70_lo = lm.u8(meta + 0xF77);
+    let f48_w0 = lm.u32(meta + 0xF48);
+    let f48_w4 = lm.u32(meta + 0xF4C);
+    let m48_us = lm.u32(meta + 0x48);
+    r.eq(
+        (alarm_stop_id.get(), wake_cnt.get(), dly_ms.get(), tmr_stop_ch.get(), close_cnt.get()),
+        (6, 1, 50, 1, 1),
+        "wave 3a: [OK] early-close stops alarm 6, wakes F20 (50ms), stops tmr32 ch 1, triggers shutter close",
+    );
+    r.eq(
+        (f70_num, f70_den, f70_lo, f48_w0 == lm.u32(meta + 0xF70), f48_w4 == lm.u32(meta + 0xF74), m48_us),
+        (125, 10, 0xAB, true, true, 12_500_000),
+        "wave 3a: [OK] early-close patches meta +0xF70, +0xF48, and +0x48 to exact actual exposure",
+    );
+
+    // 2d. Race guard: FLG 0x40 bit 0x1000 already set -> skip double shutter_close_isr
+    now_ms.set(400_000);
+    ok_press_ms.set(400_000 + 2_000);
+    close_cnt.set(0);
+    pol_rc.set(0);
+    lm.w32(m_key0, 0);
+    lm.call(b.sym("long_exp_pwr_start_light"), &[0x4D8F_0D18])?;
+    lm.call(b.sym("long_exp_pwr_wait"), &[])?;
+    r.eq(close_cnt.get(), 0, "wave 3a: [OK] early-close skips shutter_close_isr if FLG 0x40 bit 0x1000 already set");
+
+    // 2e. Dark-frame NR draws cool cyan HUD and ignores [OK] early-close
+    now_ms.set(600_000);
+    alarm_fire_ms.set(600_000 + 5_000);
+    ok_press_ms.set(600_000 + 1_000);
+    close_cnt.set(0);
+    pol_rc.set(-50);
+    hud_saw_cyan.set(false);
+    lm.w32(m_key0, 0);
+    lm.call(b.sym("long_exp_pwr_start_dark"), &[0x4A98_9680])?;
+    lm.call(b.sym("long_exp_pwr_wait"), &[])?;
+    r.eq(
+        (hud_saw_cyan.get(), close_cnt.get(), now_ms.get() >= 605_000),
+        (true, 0, true),
+        "wave 3a: dark-frame NR draws cyan countdown HUD and ignores [OK]",
+    );
+    Ok(())
+}
 fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     use crate::arm9::HookAction;
@@ -9649,6 +10006,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_fast_electronic_shutter(b, r, &addrs)?;
     check_pillar_d(b, r)?;
     check_wave2c_dr_and_long_exp(b, r)?;
+    check_wave3_long_exp_and_bw_filter(b, r)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;

@@ -82,7 +82,9 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     cmd[0x30] = (uint8_t)((qword >> 16) & 0xFFu);
     uint32_t iso = *(const uint16_t *)(meta - 0x64u);
     uint32_t dr = roll_ring_get_dr(meta - 0xF60u, iso);
-    uint32_t iq = iq_pipe_word() | ((dr & 3u) << 10);
+    const struct film_info *mf = film_of(cm);
+    uint32_t bw_flt = (cm == 1u || cm == 2u || (mf && mf->mono)) ? iq_get_bw_filter() : 0u;
+    uint32_t iq = iq_pipe_word() | ((dr & 3u) << 10) | ((bw_flt & 7u) << 12);
     cmd[0x31] = (uint8_t)(iq & 0xFFu);
     cmd[0x32] = (uint8_t)((iq >> 8) & 0xFFu);
     cmd[0x33] = afn_ext_pack_byte();

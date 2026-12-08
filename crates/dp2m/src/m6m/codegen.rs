@@ -8,7 +8,7 @@ use dp2m_emu::stock::{
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_AE_ETTR, MENU_AUTO_HORIZON, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV,
+    MENU_AE_ETTR, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
@@ -406,6 +406,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_tone_curve = st.add("Highlight Tone");
     let t_rgb_lut = st.add("Tone & LUT Mode");
     let t_ae_ettr = st.add("Auto-ETTR / HL");
+    let t_bw_filter = st.add("B&W Filter");
     let chroma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
         .into_iter()
         .enumerate()
@@ -442,6 +443,19 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_ae_ettr"), Fp::Sym("iq_set_ae_ettr")))
         .collect();
     menus.push((MENU_AE_ETTR, ".x3f.menu", ae_ettr_rows));
+    let bw_filter_rows: Vec<Row> = [
+        SID_OFF,
+        st.add("Yellow #8"),
+        st.add("Orange #21"),
+        st.add("Red #25"),
+        st.add("Green #11"),
+        st.add("Deep Red #29"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_bw_filter"), Fp::Sym("iq_set_bw_filter")))
+    .collect();
+    menus.push((MENU_BW_FILTER, ".x3f.menu", bw_filter_rows));
     menus.push((
         MENU_IQ_PIPE,
         ".x3f.menu",
@@ -452,6 +466,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_TONE_CURVE, t_tone_curve),
             Row::page(MENU_RGB_LUT, t_rgb_lut),
             Row::page(MENU_AE_ETTR, t_ae_ettr),
+            Row::page(MENU_BW_FILTER, t_bw_filter),
         ],
     ));
     menus.push((
@@ -1012,6 +1027,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FBRK_DIR", MENU_FBRK_DIR),
         ("MENU_AE_ETTR", MENU_AE_ETTR),
         ("MENU_LONG_EXP", MENU_LONG_EXP),
+        ("MENU_BW_FILTER", MENU_BW_FILTER),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),

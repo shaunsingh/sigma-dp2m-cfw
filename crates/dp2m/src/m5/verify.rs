@@ -1917,6 +1917,104 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             }
         }
     }
+    // wave 3b: ipc unpack preserves bw_flt [14:12] in 0..=5 and masks out-of-range 6..=7
+    const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
+    const SYM_IPC_SLOT_COMMIT: u32 = 0x004D_CC48;
+    for bw_flt in 0u32..=7 {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let cmd_ptr = 0x8008_2200u32;
+        let slot_ptr = 0x8008_2400u32;
+        let frame_ptr = 0x8008_2600u32;
+        let iq_lo = 0x0000_05A5u32;
+        let iq_word = iq_lo | (bw_flt << 12);
+        e.w8(cmd_ptr + 0x30, 0x00);
+        e.w8(cmd_ptr + 0x31, (iq_word & 0xFF) as u8);
+        e.w8(cmd_ptr + 0x32, ((iq_word >> 8) & 0xFF) as u8);
+        e.w8(cmd_ptr + 0x33, 0x00);
+        e.w32(frame_ptr + 8, cmd_ptr);
+        e.r[14] = frame_ptr;
+        e.r[15] = EMU_SP;
+        e.r[4] = 3;
+        e.r[5] = slot_ptr;
+        e.r[1] = 0;
+        let committed = Rc::new(std::cell::Cell::new(false));
+        let cc = Rc::clone(&committed);
+        e.set_handler(SYM_IPC_SLOT_COMMIT, move |em| {
+            cc.set(true);
+            em.rp
+        });
+        e.run(VA_IQ_IPC_EXT, 5_000)?;
+        let exp = 0x4951_0000 | iq_lo | (if bw_flt <= 5 { bw_flt << 12 } else { 0 });
+        let got = e.r32(SCRATCH_JOB_IQ + 3 * 4);
+        if !committed.get() || got != exp {
+            return Err(format!("iq_ipc_ext bw_flt={bw_flt}: got {got:#010x} != {exp:#010x}"));
+        }
+    }
+
+    // wave 3b: hardware b&w optical filter override in hook_matrix (bit-exact BW_FLT_CMCM_Q10 @ CCMatrix)
+    let cc_test: [i16; 9] = [210, -45, -18, -32, 195, -24, -14, -52, 224];
+    for (k, mat) in BW_FLT_CMCM_Q10.iter().enumerate() {
+        let sum = i32::from(mat[0]) + i32::from(mat[1]) + i32::from(mat[2]);
+        if sum != 1024 {
+            return Err(format!("BW_FLT_CMCM_Q10[{k}] row sum {sum} != 1024"));
+        }
+    }
+    for bw_flt in 0u32..=7 {
+        for &(cm, bad_magic) in &[(1u32, false), (2, false), (14, false), (151, false), (215, false), (duotone, false), (2, true)] {
+            let mut e = Emulator::new(s2, DELTA);
+            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e.r[14] = 0x8008_0200;
+            e.r[15] = EMU_SP;
+            e.w32(0x8008_0200 + 12, cm);
+            let iq_val = if bad_magic { bw_flt << 12 } else { 0x4951_0000 | (bw_flt << 12) };
+            e.w32(SCRATCH_IQ_ACTIVE, iq_val);
+            for (k, &v) in cc_test.iter().enumerate() {
+                e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
+            }
+            let hit_stock = Rc::new(std::cell::Cell::new(0u32));
+            let hs1 = Rc::clone(&hit_stock);
+            e.set_handler(0x0053_BEF0, move |em| { hs1.set(1); em.rp });
+            let hs2 = Rc::clone(&hit_stock);
+            e.set_handler(0x0053_C178, move |em| { hs2.set(2); em.rp });
+            let got = Rc::new(RefCell::new(None::<[i16; 9]>));
+            let gc = Rc::clone(&got);
+            e.set_handler(0x004B_1F20, move |em| {
+                let ptr = em.r[4];
+                let mut row = [0i16; 9];
+                for (k, slot) in row.iter_mut().enumerate() {
+                    let raw = em.r16(ptr + 2 + (k as u32) * 2);
+                    *slot = ((raw << 4) as i16) >> 4;
+                }
+                *gc.borrow_mut() = Some(row);
+                em.rp
+            });
+            e.run(VA_MATRIX_HOOK, 20_000)?;
+            if e.r[15] != EMU_SP {
+                return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: SP unbalanced"));
+            }
+            if !bad_magic && (1..=5).contains(&bw_flt) {
+                if hit_stock.get() != 0 {
+                    return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: unexpectedly fell through to stock"));
+                }
+                let flt = &BW_FLT_CMCM_Q10[bw_flt as usize - 1];
+                let mut exp = [0i16; 9];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let s = i32::from(flt[i * 3]) * i32::from(cc_test[j])
+                            + i32::from(flt[i * 3 + 1]) * i32::from(cc_test[3 + j])
+                            + i32::from(flt[i * 3 + 2]) * i32::from(cc_test[6 + j]);
+                        exp[i * 3 + j] = ((s + 512) >> 10).clamp(-2047, 2047) as i16;
+                    }
+                }
+                if *got.borrow() != Some(exp) {
+                    return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: got {:?} != {exp:?}", *got.borrow()));
+                }
+            } else if (cm == 1 || cm == 2) && (hit_stock.get() != 1 || got.borrow().is_some()) {
+                return Err(format!("hook_matrix inactive bw_flt={bw_flt} bad={bad_magic} cm={cm}: must hit stock"));
+            }
+        }
+    }
     Ok(())
 }
 

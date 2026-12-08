@@ -224,10 +224,22 @@ pub(super) const VA_IQ_TONER_LUT1D: u32 = 0x0076_B500;
 const VA_IQ_TONER_LUT1D_END: u32 = 0x0076_B800;
 pub(super) const VA_IQ_DR_IDX: u32 = 0x0076_B800;
 const VA_IQ_DR_IDX_END: u32 = 0x0076_F800;
+pub(super) const VA_BW_FLT_CMCM: u32 = 0x0076_F800;
+const VA_MATRIX_BODY: u32 = 0x0076_F900;
+const VA_MATRIX_BODY_END: u32 = 0x0076_FC00;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = VA_IQ_DR_IDX_END;
+const VA_BANK_A_USED_END: u32 = VA_MATRIX_BODY_END;
+
+/// wave 3b: normalized q10 wratten b&w optical filter rows (sum == 1024 -> 0.00 ev neutral gray)
+pub(super) const BW_FLT_CMCM_Q10: [[i16; 9]; 5] = [
+    [430, 563, 31, 430, 563, 31, 430, 563, 31],       // 1: Yellow #8
+    [666, 358, 0, 666, 358, 0, 666, 358, 0],          // 2: Orange #21
+    [901, 143, -20, 901, 143, -20, 901, 143, -20],    // 3: Red #25
+    [143, 819, 62, 143, 819, 62, 143, 819, 62],       // 4: Green #11
+    [1147, -61, -62, 1147, -61, -62, 1147, -61, -62], // 5: Deep Red #29
+];
 
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
@@ -491,6 +503,8 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, (VA_IQ_TONER_LUT1D_END - VA_IQ_TONER_LUT1D) as usize),
         ("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2),
+        ("bw_flt_cmcm", VA_BW_FLT_CMCM, BW_FLT_CMCM_Q10.len() * 32),
+        ("matrix_body", VA_MATRIX_BODY, (VA_MATRIX_BODY_END - VA_MATRIX_BODY) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -632,7 +646,11 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     s2[so..so + 28].copy_from_slice(&spr_patch);
 
     let empty = HashMap::new();
-    let mat_code = assemble_file(&asm_dir.join("hook_matrix.fr80"), VA_MATRIX_HOOK, &empty)
+    let mat_vas = HashMap::from([
+        ("matrix_stub".into(), VA_MATRIX_HOOK),
+        ("matrix_body".into(), VA_MATRIX_BODY),
+    ]);
+    let mat_secs = assemble_sections(&asm_dir.join("hook_matrix.fr80"), &mat_vas, &empty)
         .map_err(|e| format!("hook_matrix.fr80: {}", e))?;
     let lut_code = assemble_file(&asm_dir.join("hook_lutsel.fr80"), VA_LUTSEL_HOOK, &empty)
         .map_err(|e| format!("hook_lutsel.fr80: {}", e))?;
@@ -712,7 +730,8 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         .map_err(|e| format!("hook_iq.fr80: {}", e))?;
 
     let placements: &[(&str, u32, u32, &[u8])] = &[
-        ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, &mat_code),
+        ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, mat_secs.get("matrix_stub").ok_or("hook_matrix.fr80: missing matrix_stub section")?),
+        ("matrix_body", VA_MATRIX_BODY, VA_MATRIX_BODY_END, mat_secs.get("matrix_body").ok_or("hook_matrix.fr80: missing matrix_body section")?),
         ("hook_lutsel", VA_LUTSEL_HOOK, VA_MCAS_HOOK, &lut_code),
         ("hook_mcas", VA_MCAS_HOOK, VA_CS_SET_HOOK, &mcas_code),
         ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, misc.get("cs_set").ok_or("hook_ipc_exif.fr80: missing cs_set section")?),
@@ -768,7 +787,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     }
     println!(
         "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc={}B, spatial={}B, afn={}B, neg={}B, strength={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
-        mat_code.len(),
+        mat_secs["matrix_stub"].len() + mat_secs["matrix_body"].len(),
         lut_code.len(),
         mcas_code.len(),
         misc.values().map(|v| v.len()).sum::<usize>(),
@@ -864,6 +883,12 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     let dr_end = va_off(VA_IQ_DR_IDX_END);
     for (dst, idx) in s2[dr_start..dr_end].as_chunks_mut::<2>().0.iter_mut().zip(build_iq_dr_idx().into_iter().flatten()) {
         *dst = idx.to_be_bytes();
+    }
+    for (k, mat) in BW_FLT_CMCM_Q10.iter().enumerate() {
+        let bo = va_off(VA_BW_FLT_CMCM + (k as u32) * 32);
+        for (j, v) in mat.iter().enumerate() {
+            s2[bo + j * 2..bo + j * 2 + 2].copy_from_slice(&v.to_be_bytes());
+        }
     }
     s2[va_off(VA_HDF_OPT_LUT)..va_off(VA_HDF_OPT_LUT) + 256].copy_from_slice(&quartz::build_hdf_opt_lut());
     s2[va_off(VA_HDF_LEVELS)..va_off(VA_HDF_LEVELS) + 4].copy_from_slice(&quartz::HDF_LEVELS);

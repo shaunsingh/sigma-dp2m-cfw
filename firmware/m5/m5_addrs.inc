@@ -167,7 +167,7 @@
 .equ SCRATCH_AFN_DESC,    0x80120040  // 64-aligned, at most 5550 x 64 B (ends 0x80176BC0)
 
 // hardware IQ pipeline scratch & Bank A ROM map
-.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[11:0]) active job IQ config
+.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[14:0]) active job IQ config
 .equ SCRATCH_TONE_MAGIC,  0x80104804  // "TN01" (0x544E3031) cache guard for 12-bit Tone LUT
 .equ SCRATCH_TONE_CACHED, 0x80104808  // last effective tone mode (0..3) committed to 0x4010A000
 .equ SCRATCH_JOB_IQ,      0x80104840  // 16 x u32 per-slot IQ words (ends 0x80104880)
@@ -192,3 +192,5 @@
 .equ VA_IQ_TONER_LUT1D,   0x0076B500  // 0.00 s HW per-channel RGB 1D LUT engine for B&W Toners (151..190) & DuoTone (225..232)
 .equ VA_IQ_DR_IDX,        0x0076B800  // 2 x 4096 x u16 be linear shoulder indices
 .equ VA_IQ_DR_IDX_END,    0x0076F800
+.equ VA_BW_FLT_CMCM,      0x0076F800  // 5 x 32 B Q10 wratten b&w optical filter matrices (ends 0x0076F8A0)
+.equ VA_MATRIX_BODY,      0x0076F900  // hook_matrix body (ends <= 0x0076FC00)

@@ -510,6 +510,13 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_TV_TO_SEC_OLD", 0xA000_1164),
     ("M_MECH_TV_SITE", 0xA003_AC00),
     ("M_CAP_PREP_TV_SITE", 0xA003_BAEA),
+    // Wave 3A: Long-Exposure 60s timeout fix + live countdown HUD + [OK] early-close
+    ("M_MECH_PWR_START_SITE", 0xA003_ACD6),
+    ("M_MECH_PWR_WAIT_SITE", 0xA003_ACDE),
+    ("M_DARK_PWR_START_SITE", 0xA003_AE96),
+    ("M_DARK_PWR_WAIT_SITE", 0xA003_AE9E),
+    ("M_IMAGER_PWR_START_OLD", 0xA001_78CA),
+    ("M_IMAGER_PWR_WAIT_OLD", 0xA001_7910),
     ("M_MECH_SHUTTER_CALL", 0xA003_BEA6),
     ("M_MECH_SHUTTER_OLD", 0xA003_ABE8),
     ("M_ROLL_SHUTTER_CALL", 0xA003_BE78),
@@ -776,6 +783,13 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_m5_jobs_cnt", 0xA003_65BF),
     ("stock_hw_hist_sync", 0xA003_38DB),
     ("stock_ae_meter_ev", 0xA000_2C37),
+    ("stock_imager_pwr_wake", 0xA001_78BF),
+    ("stock_imager_pwr_start", 0xA001_78CB),
+    ("stock_imager_pwr_wait", 0xA001_7911),
+    ("stock_alarm_stop", 0xA016_68C1),
+    ("stock_shutter_close_isr", 0xA001_AA7B),
+    ("stock_tmr32_stop", 0xA007_C2D0),
+    ("stock_pol_flg", 0xA007_2A84),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1221,6 +1235,13 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_TV_TO_SEC_OLD", 0xA000_1164),
     ("M_MECH_TV_SITE", 0xA003_A9CC),
     ("M_CAP_PREP_TV_SITE", 0xA003_B970),
+    // Wave 3A: Long-Exposure 60s timeout fix + live countdown HUD + [OK] early-close
+    ("M_MECH_PWR_START_SITE", 0xA003_AAA2),
+    ("M_MECH_PWR_WAIT_SITE", 0xA003_AAAA),
+    ("M_DARK_PWR_START_SITE", 0xA003_AC62),
+    ("M_DARK_PWR_WAIT_SITE", 0xA003_AC6A),
+    ("M_IMAGER_PWR_START_OLD", 0xA001_788A),
+    ("M_IMAGER_PWR_WAIT_OLD", 0xA001_78D0),
     ("M_MECH_SHUTTER_CALL", 0xA003_BC8E),
     ("M_MECH_SHUTTER_OLD", 0xA003_A9B4),
     ("M_ROLL_SHUTTER_CALL", 0xA003_BC60),
@@ -1487,6 +1508,13 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_m5_jobs_cnt", 0xA003_638B),
     ("stock_hw_hist_sync", 0xA003_36A7),
     ("stock_ae_meter_ev", 0xA000_2C37),
+    ("stock_imager_pwr_wake", 0xA001_787F),
+    ("stock_imager_pwr_start", 0xA001_788B),
+    ("stock_imager_pwr_wait", 0xA001_78D1),
+    ("stock_alarm_stop", 0xA016_66A9),
+    ("stock_shutter_close_isr", 0xA001_AA3B),
+    ("stock_tmr32_stop", 0xA007_C0BC),
+    ("stock_pol_flg", 0xA007_2870),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1932,6 +1960,13 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_TV_TO_SEC_OLD", 0xA000_1164),
     ("M_MECH_TV_SITE", 0xA003_AEEE),
     ("M_CAP_PREP_TV_SITE", 0xA003_BDD6),
+    // Wave 3A: Long-Exposure 60s timeout fix + live countdown HUD + [OK] early-close
+    ("M_MECH_PWR_START_SITE", 0xA003_AFC0),
+    ("M_MECH_PWR_WAIT_SITE", 0xA003_AFC8),
+    ("M_DARK_PWR_START_SITE", 0xA003_B180),
+    ("M_DARK_PWR_WAIT_SITE", 0xA003_B188),
+    ("M_IMAGER_PWR_START_OLD", 0xA001_78C2),
+    ("M_IMAGER_PWR_WAIT_OLD", 0xA001_7908),
     ("M_MECH_SHUTTER_CALL", 0xA003_C1A0),
     ("M_MECH_SHUTTER_OLD", 0xA003_AED6),
     ("M_ROLL_SHUTTER_CALL", 0xA003_C172),
@@ -2196,6 +2231,13 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_m5_jobs_cnt", 0xA003_68A3),
     ("stock_hw_hist_sync", 0xA003_3BBF),
     ("stock_ae_meter_ev", 0xA000_2C37),
+    ("stock_imager_pwr_wake", 0xA001_78B7),
+    ("stock_imager_pwr_start", 0xA001_78C3),
+    ("stock_imager_pwr_wait", 0xA001_7909),
+    ("stock_alarm_stop", 0xA016_6BC9),
+    ("stock_shutter_close_isr", 0xA001_AB83),
+    ("stock_tmr32_stop", 0xA007_C5D8),
+    ("stock_pol_flg", 0xA007_2D8C),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -2398,6 +2440,17 @@ mod tests {
                 assert_eq!(mech_call - roll_call, 0x2E, "{m:?}: CaptureExec roll/mech spacing mismatch");
                 let sw8 = find_val(s.macros, "M_SWITCH8_OLD").expect("M_SWITCH8_OLD");
                 assert_eq!(sw8 & 3, 0, "{m:?}: M_SWITCH8_OLD must be 4B-aligned ARM entry");
+                // Wave 3A: Long-Exposure imager power-manage + early-close symbols
+                check_thumb("M_IMAGER_PWR_START_OLD", "stock_imager_pwr_start");
+                check_thumb("M_IMAGER_PWR_WAIT_OLD", "stock_imager_pwr_wait");
+                let m_ps = find_val(s.macros, "M_MECH_PWR_START_SITE").expect("M_MECH_PWR_START_SITE");
+                let m_pw = find_val(s.macros, "M_MECH_PWR_WAIT_SITE").expect("M_MECH_PWR_WAIT_SITE");
+                let d_ps = find_val(s.macros, "M_DARK_PWR_START_SITE").expect("M_DARK_PWR_START_SITE");
+                let d_pw = find_val(s.macros, "M_DARK_PWR_WAIT_SITE").expect("M_DARK_PWR_WAIT_SITE");
+                assert_eq!(m_pw - m_ps, 8, "{m:?}: MechShutterExec pwr start/wait spacing mismatch");
+                assert_eq!(d_pw - d_ps, 8, "{m:?}: DarkShutterExec pwr start/wait spacing mismatch");
+                assert_eq!(find_val(s.stock_syms, "stock_tmr32_stop").expect("stock_tmr32_stop") & 3, 0);
+                assert_eq!(find_val(s.stock_syms, "stock_pol_flg").expect("stock_pol_flg") & 3, 0);
                 // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
                 check_thumb("M_INTV_EXTRA_OLD", "stock_intv_extra");
                 check_thumb("M_INTV_NEXT_OLD", "stock_intv_next");

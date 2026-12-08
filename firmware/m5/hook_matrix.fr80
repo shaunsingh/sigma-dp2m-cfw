@@ -3,6 +3,41 @@
 
 .include "m5_addrs.inc"
 
+.section matrix_stub
+    ldi:32  #VA_MATRIX_BODY, r12
+    jmp     @r12
+
+.section matrix_body
+    // wave 3b: hardware b&w optical filter override (SCRATCH_IQ_ACTIVE[14:12] = 1..5, set by m6m on mono modes)
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r1
+    mov     r1, r2
+    lsr2    #16, r2
+    ldi:20  #0x04951, r3
+    cmp     r3, r2
+    bne     no_bw_flt
+    lsr     #12, r1
+    ldi:8   #7, r2
+    and     r2, r1
+    cmp     #0, r1
+    beq     no_bw_flt
+    cmp     #5, r1
+    bhi     no_bw_flt
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    st      RP, @-r15
+    add2    #-1, r1
+    lsl     #5, r1
+    ldi:32  #VA_BW_FLT_CMCM, r8
+    add     r1, r8
+    ldi:8   #9, r6                      // force left-multiply (bw_flt @ CCMatrix) for all mono modes including stock cm=1,2
+    bra     bw_flt_mul
+
+no_bw_flt:
     ld      @(r14, #12), r0
     cmp     #9, r0
     blt     chk_stock_cm
@@ -98,6 +133,7 @@ leftmul_r8:
     mov     r6, r5
     ldi:32  #VA_STR_BLEND_CMCM, r12
     call    @r12
+bw_flt_mul:
     ldi:32  #SYM_CC_MATRIX_Q7, r9
 
     addsp   #-40

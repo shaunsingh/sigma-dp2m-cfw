@@ -753,6 +753,26 @@ shutter_mode_hook:
     .size shutter_mode_hook, . - shutter_mode_hook
     hook HOOK_CALL, M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD
 
+// wave 3a: stop Timer32 ch 1 with IRQ masked (race-free [OK] early shutter close)
+    .section .lv_mcas.lexp_stop_tmr1_atomic, "ax", %progbits
+    .balign 4
+    .arm
+    .globl lexp_stop_tmr1_atomic
+    .type lexp_stop_tmr1_atomic, %function
+lexp_stop_tmr1_atomic:
+    push {r4, lr}
+    mrs  r4, cpsr
+    orr  r0, r4, #0x80
+    msr  cpsr_c, r0
+    mov  r0, #1
+    ldr  r3, =stock_tmr32_stop
+    blx  r3
+    msr  cpsr_c, r4
+    pop  {r4, pc}
+    .ltorg
+    .size lexp_stop_tmr1_atomic, . - lexp_stop_tmr1_atomic
+    .thumb
+
 // skip RollingShutter post-readout leaf-shutter close in Electronic mode (truly silent, +0 count)
     .section .x3f_text.roll_close_hook, "ax", %progbits
     .balign 2

@@ -19,7 +19,7 @@
 #define FX_MAGIC     0x46583036u       /* "FX06" 13 FX bytes + 1 packed Focus byte */
 #define QS_MAGIC     0x51533034u       /* "QS04" */
 #define IQ_MAGIC     0x49513031u       /* "IQ01" M5 HW IQ + Pillar D settings */
-#define IQ_PIPE_MASK 0x0FFFFFFFu       /* [9:0]=pillar b iq, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir, [22:21]=ae_ettr, [23]=dr400, [27:24]=long_exp */
+#define IQ_PIPE_MASK 0x7FFFFFFFu       /* [9:0]=pillar b iq, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir, [22:21]=ae_ettr, [23]=dr400, [27:24]=long_exp, [30:28]=bw_filter */
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
 #define FX_N         14u
@@ -120,6 +120,7 @@ static APPLET_TEXT void iq_sanitize(void) {
     if (((cs.iq_pipe >> 19) & 3u) > 2u) cs.iq_pipe &= ~(3u << 19);
     if (((cs.iq_pipe >> 21) & 3u) > 2u) cs.iq_pipe &= ~(3u << 21);
     if (((cs.iq_pipe >> 24) & 0xFu) > 9u) cs.iq_pipe &= ~(0xFu << 24);
+    if (((cs.iq_pipe >> 28) & 7u) > 5u) cs.iq_pipe &= ~(7u << 28);
 }
 
 static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
@@ -193,6 +194,8 @@ APPLET_TEXT uint32_t iq_get_ae_ettr(void) { uint32_t v = iq_get_field(21u, 3u); 
 APPLET_TEXT void iq_set_ae_ettr(uint32_t v) { iq_set_field(21u, 3u, v <= 2u ? v : 0u); ettr_reset(); }
 APPLET_TEXT uint32_t iq_get_long_exp(void) { uint32_t v = iq_get_field(24u, 0xFu); return v <= 9u ? v : 0u; }
 APPLET_TEXT void iq_set_long_exp(uint32_t v) { iq_set_field(24u, 0xFu, v <= 9u ? v : 0u); }
+APPLET_TEXT uint32_t iq_get_bw_filter(void) { uint32_t v = iq_get_field(28u, 7u); return v <= 5u ? v : 0u; }
+APPLET_TEXT void iq_set_bw_filter(uint32_t v) { iq_set_field(28u, 7u, v <= 5u ? v : 0u); stock_lv_refresh(); }
 
 APPLET_TEXT uint32_t qs_ext_get(uint32_t i) {
     cs_ready();

@@ -526,6 +526,17 @@ uint32_t iq_get_ae_ettr(void);
 void iq_set_ae_ettr(uint32_t v);
 uint32_t iq_get_long_exp(void);
 void iq_set_long_exp(uint32_t v);
+uint32_t iq_get_bw_filter(void);
+void iq_set_bw_filter(uint32_t v);
+void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
+void stock_imager_pwr_wake(void);
+uint32_t stock_imager_pwr_start(uint32_t f32_us);
+void stock_imager_pwr_wait(void);
+void stock_alarm_stop(uint32_t id);
+void stock_shutter_close_isr(void);
+void stock_tmr32_stop(uint32_t ch);                                  /* ARM */
+int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out); /* ARM */
+void lexp_stop_tmr1_atomic(void);                                    /* ARM */
 void ettr_reset(void);
 int32_t ettr_get_trim_q16(void);
 int32_t ettr_step_hist(const uint32_t *hist256);

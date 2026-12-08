@@ -89,6 +89,7 @@ static PD_TEXT void fbrk_ensure(void) {
 PD_TEXT void pillar_d_boot_reset(void) {
     memset(&fbrk, 0, sizeof fbrk);
     fbrk.magic = FBRK_MAGIC;
+    ettr_reset();
 }
 
 PD_TEXT uint32_t fbrk_get_armed(void) {
@@ -350,3 +351,116 @@ PD_TEXT uint8_t afn_ext_pack_byte(void) {
     }
     return (uint8_t)(b & 0x7Fu);
 }
+/* ---------- 5. hardware 256-bin Y-histogram auto-ettr / highlight-weighted ae ---------- */
+
+#define ETTR_MAGIC        0x45545452u /* "ETTR" */
+#define ETTR_TARGET       240u        /* 94.1% ire highlight target */
+#define ETTR_DB_LO        234u        /* deadband lower bound */
+#define ETTR_DB_HI        244u        /* deadband upper bound */
+#define ETTR_GAIN_Q16     200u        /* q16 ev per luma bin (loop gain ~0.23 at y=240, stable at 3-frame lag) */
+#define ETTR_STEP_MAX_Q16 0x00002800  /* 0.156 ev/frame slew cap */
+#define ETTR_MAX_DARK_Q16 0x00030000  /* +3.0 ev metered (-3.0 ev exposure pullback) */
+#define ETTR_MAX_LIFT_Q16 (-0x00018000) /* -1.5 ev metered (+1.5 ev exposure lift in auto-ettr) */
+
+static struct {
+    volatile uint32_t magic;
+    volatile int32_t trim_q16;
+    volatile uint8_t p995;
+    uint8_t _pad[3];
+} ettr;
+
+static PD_TEXT void ettr_ensure(void) {
+    if (ettr.magic != ETTR_MAGIC) {
+        ettr.trim_q16 = 0;
+        ettr.p995 = 0u;
+        ettr.magic = ETTR_MAGIC;
+    }
+}
+
+PD_TEXT void ettr_reset(void) {
+    ettr.trim_q16 = 0;
+    ettr.p995 = 0u;
+    ettr.magic = ETTR_MAGIC;
+}
+
+PD_TEXT int32_t ettr_get_trim_q16(void) {
+    ettr_ensure();
+    return iq_get_ae_ettr() != 0u ? ettr.trim_q16 : 0;
+}
+
+/* closed-loop 99.5th-percentile highlight/ettr trim update from 256-bin hw Y histogram */
+PD_TEXT int32_t ettr_step_hist(const uint32_t *hist256) {
+    ettr_ensure();
+    uint32_t mode = iq_get_ae_ettr();
+    uint32_t emode = stock_get_expo_mode();
+    if (mode == 0u || iq_get_night_lv() != 0u ||
+        stock_get_expo_sub() == 1u || emode == 4u || emode == 8u) {
+        ettr.trim_q16 = 0;
+        ettr.p995 = 0u;
+        return 0;
+    }
+    if (stock_s1_half_pressed() != 0u || REG8(M_AE_LOCK_ADDR + 1u) != 0u ||
+        REG32(M_AE_LOCK_ADDR + 8u) != 0u)
+        return ettr.trim_q16;
+    if (!hist256)
+        return ettr.trim_q16;
+
+    uint32_t total = 0u;
+    for (uint32_t i = 0u; i < 256u; i++)
+        total += hist256[i];
+    if (total < 4096u || total > 0x01000000u)
+        return ettr.trim_q16;
+
+    uint32_t cum = 0u;
+    uint32_t p995 = 0u;
+    for (int32_t i = 255; i >= 0; i--) {
+        cum += hist256[(uint32_t)i];
+        if (cum * 200u >= total) {
+            p995 = (uint32_t)i;
+            break;
+        }
+    }
+    ettr.p995 = (uint8_t)p995;
+
+    int32_t trim = ettr.trim_q16;
+    int32_t step = 0;
+    int32_t lo_lim = (mode == 2u && p995 >= 16u) ? ETTR_MAX_LIFT_Q16 : 0;
+
+    if (p995 >= 253u) {
+        step = ETTR_STEP_MAX_Q16;
+    } else if (p995 > ETTR_DB_HI) {
+        step = (int32_t)((p995 - ETTR_TARGET) * ETTR_GAIN_Q16);
+        if (step > ETTR_STEP_MAX_Q16) step = ETTR_STEP_MAX_Q16;
+    } else if (p995 < ETTR_DB_LO) {
+        if (trim > lo_lim) {
+            step = -(int32_t)((ETTR_TARGET - p995) * ETTR_GAIN_Q16);
+            if (step < -ETTR_STEP_MAX_Q16) step = -ETTR_STEP_MAX_Q16;
+        }
+    }
+
+    trim += step;
+    if (trim > ETTR_MAX_DARK_Q16) trim = ETTR_MAX_DARK_Q16;
+    if (trim < lo_lim) trim = lo_lim;
+    ettr.trim_q16 = trim;
+    return trim;
+}
+
+PD_TEXT void ettr_hw_hist_hook(const uint8_t *y, uint32_t w, uint32_t h) {
+    stock_hw_hist_sync(y, w, h);
+    ettr_step_hist((const uint32_t *)M_HW_HIST_256);
+}
+HOOK_CALL(M_HW_HIST_LV1_SITE, ettr_hw_hist_hook, M_HW_HIST_OLD);
+HOOK_CALL(M_HW_HIST_LV2_SITE, ettr_hw_hist_hook, M_HW_HIST_OLD);
+
+PD_TEXT int32_t ae_meter_ev_hook(void) {
+    int32_t ev = stock_ae_meter_ev();
+    ettr_ensure();
+    uint32_t emode = stock_get_expo_mode();
+    if (ettr.trim_q16 != 0 && iq_get_ae_ettr() != 0u && iq_get_night_lv() == 0u &&
+        stock_get_expo_sub() != 1u && emode != 4u && emode != 8u &&
+        REG32(M_AE_LOCK_ADDR + 8u) == 0u) {
+        ev += ettr.trim_q16;
+    }
+    return ev;
+}
+HOOK_CALL(M_AE_METER_EV_SITE, ae_meter_ev_hook, M_AE_METER_EV_OLD);

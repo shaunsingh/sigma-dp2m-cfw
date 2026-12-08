@@ -1990,7 +1990,14 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
             && setup_p2_ids[5] == 0x117
             && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1)
-            && iq_ids == vec![stock::MENU_CHROMA_NR, stock::MENU_LUMA_NR, stock::MENU_SHARP_MODE, stock::MENU_TONE_CURVE, stock::MENU_RGB_LUT]
+            && iq_ids == vec![
+                stock::MENU_CHROMA_NR,
+                stock::MENU_LUMA_NR,
+                stock::MENU_SHARP_MODE,
+                stock::MENU_TONE_CURVE,
+                stock::MENU_RGB_LUT,
+                stock::MENU_AE_ETTR,
+            ]
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
                 MENU_LENS_DIST,
@@ -2002,7 +2009,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && dp_rows.len() == 4
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 5 rows), Lens & Shutter (0x140: 6 rows), Display & Power (0x13D: 4 rows)]",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 6 rows), Lens & Shutter (0x140: 6 rows), Display & Power (0x13D: 4 rows)]",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
@@ -4966,8 +4973,8 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
 
     let mut fkeys = Vec::new();
     let mut fexp = Vec::new();
-    for mode in [11u32, 12, 13, 14, 17] {
-        let sh = if mode == 13 || mode == 14 { 2u32 } else { 1u32 };
+    for mode in [11u32, 12, 13, 14, 17, 20] {
+        let sh = if mode == 13 || mode == 14 || mode == 20 { 2u32 } else { 1u32 };
         m.w8(s.nv_grid, mode as u8);
         for fc in [4u32, 5, 6, 8] {
             m.w32(lp + 12, fc);
@@ -4975,7 +4982,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             fexp.push((mode << 16) | (fc >> sh));
         }
     }
-    r.eq(fkeys, fexp, "grid_widget_get: 11/12/17 key on fcnt >> 1 (15 Hz), 13/14 key on fcnt >> 2 (7.5 Hz)");
+    r.eq(fkeys, fexp, "grid_widget_get: 11/12/17 key on fcnt >> 1 (15 Hz), 13/14/20 key on fcnt >> 2 (7.5 Hz)");
 
     // DISP == 3 (LCD Off): widget returns raw mode m and grid_draw_hook writes zero ARGB
     let nv_disp = s.nv_display_mode;
@@ -6285,10 +6292,126 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         );
     }
 
+    // Grid 20 (Luma Waveform + Level): independent pixel-exact scalar oracle for hud_wave_draw_arm,
+    // density tiers (1 / 2..4 / >=5), shoulder (88..96% IRE) & clip (97..100% IRE) coloring,
+    // graticule ticks (0/25/50/75/100% IRE), clip count, and dynamic border tint (gray / amber ETTR / red clip).
+    {
+        let wave_expected = |y: &[u8]| -> (Vec<u16>, u32) {
+            let mut bins = vec![0u8; 64 * 128];
+            for row in 0..52usize {
+                let sy = 4 + row * 8;
+                for col in 0..128usize {
+                    let sx = 2 + col * 5;
+                    let ire = ((255 - y[sy * 640 + sx]) >> 2) as usize;
+                    let slot = &mut bins[ire * 128 + col];
+                    if *slot < 15 {
+                        *slot += 1;
+                    }
+                }
+            }
+            let mut out = vec![0u16; 64 * 256];
+            let mut clip_hits = 0u32;
+            for r in 0..64usize {
+                let hi = if r < 2 { 0xF22Fu16 } else if r < 7 { 0xFD2Fu16 } else { 0 };
+                let grat = (r & 15) == 0 || r == 63;
+                for c in 0..128usize {
+                    let cnt = bins[r * 128 + c];
+                    let px_col = if cnt == 0 {
+                        if grat && (c & 3) == 0 { 0x5559 } else { 0x000B }
+                    } else if hi != 0 {
+                        if r < 2 {
+                            clip_hits += u32::from(cnt);
+                        }
+                        hi
+                    } else if cnt >= 5 {
+                        0x9FFF
+                    } else if cnt >= 2 {
+                        0x3E8E
+                    } else {
+                        0x185C
+                    };
+                    out[r * 256 + c * 2] = px_col;
+                    out[r * 256 + c * 2 + 1] = px_col;
+                }
+            }
+            (out, clip_hits)
+        };
+        let mut w_y = vec![0u8; 640 * 424];
+        for sy in 0..424usize {
+            for sx in 0..640usize {
+                // left quarter: horizontal ramp (density 52 -> >=5, plus shoulder & red clip at right)
+                // middle: vertical bands for density 1 and density 3; right: 240 shoulder + 252 clip
+                w_y[sy * 640 + sx] = if sx < 160 {
+                    ((sx * 255) / 159) as u8
+                } else if sx < 320 {
+                    if sy < 12 { 128 } else if sy < 36 { 96 } else { 64 }
+                } else if sx < 480 {
+                    236 // shoulder ire_row = 4 (amber 0xFD2F)
+                } else if sy < 20 {
+                    252 // clip ire_row = 0 (red 0xF22F), 2 rows x 32 cols = 64 hits (> 24)
+                } else {
+                    160
+                };
+            }
+        }
+        m.wr(yv, &w_y);
+        m.call(b.sym("pillar_d_boot_reset"), &[])?;
+        m.call(b.sym("iq_set_ae_ettr"), &[0])?;
+        draw(&mut m, 20)?;
+        let (exp_scope, exp_clip) = wave_expected(&w_y);
+        let mut got_scope = vec![0u16; 64 * 256];
+        for row in 0..64usize {
+            for col in 0..256usize {
+                got_scope[row * 256 + col] = px(&m, 370 + col, 345 + row);
+            }
+        }
+        let scope_diff = got_scope.iter().zip(&exp_scope).position(|(g, e)| g != e);
+        let red_bdr = px(&m, 368, 342) == 0xF22F && px(&m, 627, 411) == 0xF22F;
+        let lvl_with_wave = px(&m, 319, 211) == 0x1F3E;
+
+        // Non-clipping scene: gray border (0xBBBC) when ETTR idle, amber border (0xFD2E) when ETTR trim active
+        let mid_y = vec![128u8; 640 * 424];
+        m.wr(yv, &mid_y);
+        draw(&mut m, 20)?;
+        let gray_bdr = px(&m, 368, 342) == 0xBBBC && px(&m, 627, 411) == 0xBBBC;
+        // Activate ETTR trim via ettr_step_hist and confirm amber border on both waveform (20) & histogram (14)
+        let h_va = SCRATCH + 0x3000;
+        m.cpu.fill_bytes(h_va, 0, 256 * 4);
+        m.w32(h_va + 254 * 4, 10_000);
+        m.w8(s.nv_expo, 2); // A
+        m.w8(s.nv_cur, 3);  // A
+        m.call(b.sym("iq_set_ae_ettr"), &[1])?;
+        m.call(b.sym("ettr_step_hist"), &[h_va])?;
+        draw(&mut m, 20)?;
+        let amber_wave = px(&m, 368, 342) == 0xFD2E && px(&m, 627, 411) == 0xFD2E;
+        draw(&mut m, 14)?;
+        let amber_hist = px(&m, 492, 354) == 0xFD2E;
+        m.call(b.sym("iq_set_ae_ettr"), &[0])?;
+        draw(&mut m, 20)?;
+        // Direct kernel clip return value check
+        let wbuf = SCRATCH + 0x1000;
+        let got_clip = m.cpu.call(b.sym("hud_wave_draw_arm"), &[wbuf, yv], &[], STACK.1, 10_000_000)?.0;
+        m.wr(yv, &w_y);
+        let got_clip_hi = m.cpu.call(b.sym("hud_wave_draw_arm"), &[wbuf, yv], &[], STACK.1, 10_000_000)?.0;
+        m.wr(yv, &y_plane);
+        r.check(
+            scope_diff.is_none()
+                && exp_clip > 24
+                && got_clip == 0
+                && got_clip_hi == exp_clip
+                && red_bdr
+                && gray_bdr
+                && amber_wave
+                && amber_hist
+                && lvl_with_wave,
+            format!("grid 20 Luma Waveform + Level: 256x64 scope exact vs scalar oracle (diff={scope_diff:?}), clip={got_clip_hi}/{exp_clip}, borders (gray/amber/red) & level"),
+        );
+    }
+
     draw(&mut m, 7)?;
     r.check(
         px(&m, 48, 48) == 0 && px(&m, 160, 120) == 0 && px(&m, 500, 360) == 0 && px(&m, 319, 211) == 0x1F3E,
-        "HUD transition 14 -> 7 clears outer overlay plane before drawing level",
+        "HUD transition 20 -> 7 clears outer overlay plane before drawing level",
     );
     draw(&mut m, 0)?;
     r.check(m.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&b| b == 0), "HUD transition 7 -> 0 clears entire 640x424 RGBA4444 plane");
@@ -8662,6 +8785,7 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     m.call(b.sym("iq_set_fbrk_step"), &[2])?;
     m.call(b.sym("iq_set_fbrk_count"), &[4])?;
     m.call(b.sym("iq_set_fbrk_dir"), &[2])?;
+    m.call(b.sym("iq_set_ae_ettr"), &[2])?;
     let pd_rt = (
         m.call(b.sym("iq_pipe_word"), &[])?,
         m.call(b.sym("iq_get_tca"), &[])?,
@@ -8670,10 +8794,11 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
         m.call(b.sym("iq_get_fbrk_step"), &[])?,
         m.call(b.sym("iq_get_fbrk_count"), &[])?,
         m.call(b.sym("iq_get_fbrk_dir"), &[])?,
+        m.call(b.sym("iq_get_ae_ettr"), &[])?,
     );
     r.eq(
         pd_rt,
-        (2, 1, 1, 3, 2, 4, 2),
+        (2, 1, 1, 3, 2, 4, 2, 2),
         "Pillar D NVRAM fields round-trip in cs.iq_pipe upper bits without perturbing iq_pipe_word() (0x3FF)",
     );
 
@@ -8963,6 +9088,140 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
             "Pillar D Focus Bracketing: internal shot passes focus_rls_ready_hook without self-abort; external S2 aborts",
         );
     }
+
+    // 6. Auto-ETTR / Highlight-Weighted AE (256-bin hardware Y histogram + ae_meter_ev_hook)
+    let (hw_hist_256, hw_hist_lv1, hw_hist_lv2, ae_lock_addr, ae_meter_site) = match b.img.model {
+        CameraModel::Dp1m => (0xA08A_91F0u32, 0xA016_5DF8u32, 0xA016_5E82u32, 0xA07A_DFF8u32, 0xA000_D70Cu32),
+        CameraModel::Dp2m => (0xA08A_8B88u32, 0xA016_5BE0u32, 0xA016_5C6Au32, 0xA07A_D8B0u32, 0xA000_D720u32),
+        CameraModel::Dp3m => (0xA08A_B810u32, 0xA016_6100u32, 0xA016_618Au32, 0xA07A_E3D8u32, 0xA000_D708u32),
+    };
+    r.eq(
+        (
+            b.img.bl_target(hw_hist_lv1),
+            b.img.bl_target(hw_hist_lv2),
+            b.img.bl_target(ae_meter_site),
+        ),
+        (
+            Some(b.sym("ettr_hw_hist_hook")),
+            Some(b.sym("ettr_hw_hist_hook")),
+            Some(b.sym("ae_meter_ev_hook")),
+        ),
+        "Auto-ETTR BL hooks: LV1/LV2 -> ettr_hw_hist_hook, AE meter -> ae_meter_ev_hook",
+    );
+
+    let mut me = Machine::new(&b.img, 0);
+    me.load_nv_defaults();
+    let s1_flag = Rc::new(std::cell::Cell::new(0u32));
+    let expo_sub = Rc::new(std::cell::Cell::new(3u32)); // Aperture Priority (A)
+    let expo_mode = Rc::new(std::cell::Cell::new(2u32)); // A
+    let base_ev = Rc::new(std::cell::Cell::new(0x000A_0000u32)); // EV 10.0 Q16
+    {
+        let s1 = s1_flag.clone();
+        me.stub_on(b.sym("stock_s1_half_pressed"), move |_| Some(s1.get()));
+        let es = expo_sub.clone();
+        me.stub_on(b.sym("stock_get_expo_sub"), move |_| Some(es.get()));
+        let em = expo_mode.clone();
+        me.stub_on(b.sym("stock_get_expo_mode"), move |_| Some(em.get()));
+        let ev = base_ev.clone();
+        me.stub_on(b.sym("stock_ae_meter_ev"), move |_| Some(ev.get()));
+        me.stub_on(b.sym("stock_hw_hist_sync"), |_| Some(0));
+    }
+    let write_hist = |mach: &mut Machine, bin: usize, count: u32| {
+        mach.cpu.fill_bytes(hw_hist_256, 0, 256 * 4);
+        mach.w32(hw_hist_256 + (bin as u32) * 4, count);
+    };
+
+    me.call(b.sym("pillar_d_boot_reset"), &[])?;
+    me.call(b.sym("iq_set_night_lv"), &[0])?;
+    me.w8(ae_lock_addr + 1, 0);
+    me.w32(ae_lock_addr + 8, 0);
+
+    // Off (mode 0): trim stays 0 and ae_meter_ev_hook passes base EV untouched
+    me.call(b.sym("iq_set_ae_ettr"), &[0])?;
+    write_hist(&mut me, 254, 10_000);
+    me.call(b.sym("ettr_hw_hist_hook"), &[0, 640, 426])?;
+    let t_off = me.call(b.sym("ettr_get_trim_q16"), &[])? as i32;
+    let ev_off = me.call(b.sym("ae_meter_ev_hook"), &[])? as i32;
+
+    // HL Protect (mode 1): clipped highlight (bin 254) steps +0x2800/frame, clamps at +3.0 EV (+0x30000);
+    // dark frame (bin 100) pulls back down to 0 and never goes negative
+    me.call(b.sym("iq_set_ae_ettr"), &[1])?;
+    write_hist(&mut me, 254, 10_000);
+    let t_hl_1 = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    let ev_hl_1 = me.call(b.sym("ae_meter_ev_hook"), &[])? as i32;
+    for _ in 0..30 {
+        me.call(b.sym("ettr_step_hist"), &[hw_hist_256])?;
+    }
+    let t_hl_max = me.call(b.sym("ettr_get_trim_q16"), &[])? as i32;
+    // Deadband (bin 240): holds steady
+    write_hist(&mut me, 240, 10_000);
+    let t_hl_db = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    // Dark scene in HL Protect returns to 0 (no negative lift)
+    write_hist(&mut me, 100, 10_000);
+    for _ in 0..30 {
+        me.call(b.sym("ettr_step_hist"), &[hw_hist_256])?;
+    }
+    let t_hl_dark = me.call(b.sym("ettr_get_trim_q16"), &[])? as i32;
+
+    // Auto-ETTR (mode 2): dark scene (bin 100) lifts negatively down to -1.5 EV (-0x18000),
+    // while lens-cap black (bin 8 < 16) clamps lo_lim=0
+    me.call(b.sym("iq_set_ae_ettr"), &[2])?;
+    write_hist(&mut me, 100, 10_000);
+    for _ in 0..20 {
+        me.call(b.sym("ettr_step_hist"), &[hw_hist_256])?;
+    }
+    let t_ettr_lift = me.call(b.sym("ettr_get_trim_q16"), &[])? as i32;
+    let ev_ettr_lift = me.call(b.sym("ae_meter_ev_hook"), &[])? as i32;
+
+    // s1 half-press and ae-lock (ae_lock_addr + 1): freeze trim while keeping frozen trim active in ae_meter_ev_hook
+    write_hist(&mut me, 255, 10_000);
+    s1_flag.set(1);
+    let t_s1_hold = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    s1_flag.set(0);
+    me.w8(ae_lock_addr + 1, 1);
+    let t_ael_hold = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    let ev_ael_kept = me.call(b.sym("ae_meter_ev_hook"), &[])? as i32;
+    me.w8(ae_lock_addr + 1, 0);
+
+    // Factory EV override (ae_lock_addr + 8 != 0): freezes step AND bypasses ae_meter_ev_hook
+    me.w32(ae_lock_addr + 8, 0x000B_0000);
+    let t_ovr_hold = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    let ev_ovr_bypass = me.call(b.sym("ae_meter_ev_hook"), &[])? as i32;
+    me.w32(ae_lock_addr + 8, 0);
+
+    // Lens cap dark (bin 8 < 16) recovers lo_lim=0 -> trim returns to 0
+    write_hist(&mut me, 8, 10_000);
+    let t_cap = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+
+    // Bypass & reset in Manual (expo_sub==1), Movie (expo_mode==4), Playback (expo_mode==8), Night-LV (!=0)
+    write_hist(&mut me, 254, 10_000);
+    me.call(b.sym("ettr_step_hist"), &[hw_hist_256])?;
+    expo_sub.set(1); // Manual
+    let t_manual = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    expo_sub.set(3); // Aperture Priority again
+    me.call(b.sym("ettr_step_hist"), &[hw_hist_256])?;
+    expo_mode.set(4); // Movie
+    let t_movie = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    expo_mode.set(2);
+    me.call(b.sym("ettr_step_hist"), &[hw_hist_256])?;
+    me.call(b.sym("iq_set_night_lv"), &[1])?;
+    let t_night = me.call(b.sym("ettr_step_hist"), &[hw_hist_256])? as i32;
+    me.call(b.sym("iq_set_night_lv"), &[0])?;
+    me.call(b.sym("iq_set_ae_ettr"), &[0])?;
+
+    r.eq(
+        [
+            t_off, ev_off, t_hl_1, ev_hl_1, t_hl_max, t_hl_db, t_hl_dark,
+            t_ettr_lift, ev_ettr_lift, t_s1_hold, t_ael_hold, ev_ael_kept,
+            t_ovr_hold, ev_ovr_bypass, t_cap, t_manual, t_movie, t_night,
+        ],
+        [
+            0, 0x000A_0000, 0x2800, 0x000A_2800, 0x0003_0000, 0x0003_0000, 0,
+            -0x0001_8000, 0x0008_8000, -0x0001_8000, -0x0001_8000, 0x0008_8000,
+            -0x0001_8000, 0x000A_0000, 0, 0, 0, 0,
+        ],
+        "Auto-ETTR / HL Protect: pullback (+3 EV), Auto-ETTR lift (-1.5 EV), deadband, S1/AEL freeze+preserve, override/M/Movie/Night bypass",
+    );
 
     Ok(())
 }

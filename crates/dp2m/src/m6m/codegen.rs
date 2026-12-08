@@ -8,7 +8,7 @@ use dp2m_emu::stock::{
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_AUTO_HORIZON, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_NIGHT_LV,
+    MENU_AE_ETTR, MENU_AUTO_HORIZON, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_NIGHT_LV,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
@@ -386,6 +386,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_sharp_mode = st.add("Sharpness Mode");
     let t_tone_curve = st.add("Highlight Tone");
     let t_rgb_lut = st.add("Tone & LUT Mode");
+    let t_ae_ettr = st.add("Auto-ETTR / HL");
     let chroma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
         .into_iter()
         .enumerate()
@@ -416,6 +417,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_rgb_lut"), Fp::Sym("iq_set_rgb_lut")))
         .collect();
     menus.push((MENU_RGB_LUT, ".x3f.menu", rgb_lut_rows));
+    let ae_ettr_rows: Vec<Row> = [SID_OFF, st.intern("HL Protect"), st.intern("Auto-ETTR")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_ae_ettr"), Fp::Sym("iq_set_ae_ettr")))
+        .collect();
+    menus.push((MENU_AE_ETTR, ".x3f.menu", ae_ettr_rows));
     menus.push((
         MENU_IQ_PIPE,
         ".x3f.menu",
@@ -425,6 +432,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_SHARP_MODE, t_sharp_mode),
             Row::page(MENU_TONE_CURVE, t_tone_curve),
             Row::page(MENU_RGB_LUT, t_rgb_lut),
+            Row::page(MENU_AE_ETTR, t_ae_ettr),
         ],
     ));
     menus.push((
@@ -568,6 +576,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 17 => ("Grid IRE", "IRE"),
                 18 => ("Grid A Size", "A Size"),
                 19 => ("Grid Diagonal", "Diag"),
+                20 => ("Waveform", "Wave"),
                 other => panic!("unexpected grid value {other}"),
             }),
             _ => None,
@@ -982,6 +991,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FBRK_STEP", MENU_FBRK_STEP),
         ("MENU_FBRK_COUNT", MENU_FBRK_COUNT),
         ("MENU_FBRK_DIR", MENU_FBRK_DIR),
+        ("MENU_AE_ETTR", MENU_AE_ETTR),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -1418,7 +1428,7 @@ mod tests {
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
         let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 42 films");
-        assert!(gen_all.stats.contains("films=42/42 grids=13/13"), "stats={}", gen_all.stats);
+        assert!(gen_all.stats.contains("films=42/42 grids=14/14"), "stats={}", gen_all.stats);
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
@@ -1436,11 +1446,11 @@ mod tests {
               :m6m {:grids {:peaking false :zebras false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=40/42 grids=11/13"), "stats={}", gen_sub.stats);
+        assert!(gen_sub.stats.contains("films=40/42 grids=12/14"), "stats={}", gen_sub.stats);
         all_values.retain(|v| !matches!(v, 23 | 49));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");
         assert!(!grids.contains(&11) && !grids.contains(&13));
-        assert!(grids.contains(&12) && grids.contains(&14));
+        assert!(grids.contains(&12) && grids.contains(&14) && grids.contains(&20));
     }
 }

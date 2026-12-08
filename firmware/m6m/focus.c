@@ -269,7 +269,7 @@ uint32_t iq_screen_open(void) {
 
 __attribute__((section(".x3f_text"), minsize))
 uint32_t iq_screen(uint32_t msg, uint32_t arg) {
-    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 5u);
+    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 6u);
 }
 
 __attribute__((section(".code_text"), minsize))

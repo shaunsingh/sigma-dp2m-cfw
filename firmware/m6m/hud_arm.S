@@ -1364,3 +1364,103 @@ itcm_fn draw_false_color_arm
     ldmfd   sp!, {r4-r11, pc}
     .ltorg
     .size draw_false_color_arm_itcm, . - draw_false_color_arm_itcm
+// uint32_t hud_wave_draw_arm(uint8_t *wave_buf, const uint8_t *Yp)
+// accumulates 52x128 luma waveform into 64x128 row-major wave_buf and renders 256x64 scope at (370, 345)
+// returns clipped highlight hit count (rows 0..1, Y >= 248)
+itcm_fn hud_wave_draw_arm
+    stmfd   sp!, {r4-r11, lr}
+    // zero 8192-byte wave_buf in 512 x 16 B bursts
+    mov     r4, #0
+    mov     r5, #0
+    mov     r6, #0
+    mov     r7, #0
+    mov     r12, r0
+    mov     lr, #512
+.Lwv_zero:
+    stmia   r12!, {r4-r7}
+    subs    lr, lr, #1
+    bne     .Lwv_zero
+    // sample 52 rows (y = 4..412, step 8) x 128 cols (x = 2..637, step 5)
+    add     r1, r1, #0xA00          // Yp + 4 * 640
+    add     r1, r1, #2              // + 2
+    mov     r4, #52
+.Lwv_srow:
+    mov     r3, #0
+.Lwv_scol:
+    ldrb    r2, [r1], #5
+    rsb     r2, r2, #255
+    mov     r2, r2, lsr #2          // ire_row in [0..63]
+    add     r2, r3, r2, lsl #7      // ire_row * 128 + col
+    ldrb    r12, [r0, r2]
+    cmp     r12, #15
+    addlt   r12, r12, #1
+    strblt  r12, [r0, r2]
+    add     r3, r3, #1
+    cmp     r3, #128
+    blo     .Lwv_scol
+    add     r1, r1, #0x1100         // 7 * 640 = 4480 (col loop advanced 128 * 5 = 640)
+    add     r1, r1, #0x80
+    subs    r4, r4, #1
+    bne     .Lwv_srow
+    // render 64x128 row-major canvas at ARGB_FB + (345 * 640 + 370) * 2 (0x6BFE4)
+    ldr     r1, =(ARGB_FB_ADDR + 0x6BFE4)
+    ldr     r5, =0x000B000B         // scope bg
+    ldr     r6, =0x55595559         // ire graticule tick
+    ldr     r7, =0x185C185C         // density 1
+    ldr     r8, =0x3E8E3E8E         // density 2..4
+    ldr     r9, =0x9FFF9FFF         // density >= 5
+    mov     r10, #0                 // clip_hits (rows 0..1)
+    mov     r3, #0                  // row = 0..63
+.Lwv_rrow:
+    cmp     r3, #2
+    ldrlo   r11, =0xF22FF22F        // 97..100% ire clip red
+    bhs     .Lwv_chk_knee
+    b       .Lwv_grat
+.Lwv_chk_knee:
+    cmp     r3, #7
+    ldrlo   r11, =0xFD2FFD2F        // 88..96% ire shoulder amber
+    movhs   r11, #0
+.Lwv_grat:
+    tst     r3, #15
+    moveq   lr, #1
+    movne   lr, #0
+    cmp     r3, #63
+    moveq   lr, #1
+    mov     r4, #0                  // col = 0..127
+.Lwv_rcol:
+    ldrb    r2, [r0], #1
+    cmp     r2, #0
+    bne     .Lwv_hit
+    mov     r12, r5
+    cmp     lr, #0
+    beq     .Lwv_put
+    tst     r4, #3
+    moveq   r12, r6
+    b       .Lwv_put
+.Lwv_hit:
+    cmp     r11, #0
+    movne   r12, r11
+    bne     .Lwv_hi_cnt
+    cmp     r2, #5
+    movhs   r12, r9
+    bhs     .Lwv_put
+    cmp     r2, #2
+    movhs   r12, r8
+    movlo   r12, r7
+    b       .Lwv_put
+.Lwv_hi_cnt:
+    cmp     r3, #2
+    addlo   r10, r10, r2
+.Lwv_put:
+    str     r12, [r1], #4
+    add     r4, r4, #1
+    cmp     r4, #128
+    blo     .Lwv_rcol
+    add     r1, r1, #0x300          // 1280 - 512 bytes to next row
+    add     r3, r3, #1
+    cmp     r3, #64
+    blo     .Lwv_rrow
+    mov     r0, r10
+    ldmfd   sp!, {r4-r11, pc}
+    .ltorg
+    .size hud_wave_draw_arm_itcm, . - hud_wave_draw_arm_itcm

@@ -177,6 +177,7 @@ pub const GRIDS: &[Grid] = &[
     Grid { slug: "false-color", label: "False Color (IRE)" },
     Grid { slug: "a-size", label: "A Size + Level" },
     Grid { slug: "diagonal", label: "Diagonal" },
+    Grid { slug: "waveform", label: "Luma Waveform + Level" },
 ];
 
 pub fn film(slug: &str) -> Option<(usize, &'static Film)> {

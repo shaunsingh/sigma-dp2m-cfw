@@ -1,4 +1,4 @@
-// LV HUD for grid modes 7..19: level, aspect masks, focus peaking, zebras, RGB histogram, false color (IRE), diagonal, & center mark
+// LV HUD for grid modes 7..20: level, aspect masks, focus peaking, zebras, RGB histogram, false color (IRE), diagonal, luma waveform, & center mark
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -11,7 +11,8 @@
 #define GRID_HIST        14u
 #define GRID_FALSE_COLOR 17u
 #define GRID_DIAGONAL    19u
-#define GRID_LAST        19u
+#define GRID_WAVEFORM    20u
+#define GRID_LAST        20u
 
 #define RGBA4(r, g, b, a) ((uint16_t)(((r) << 12) | ((g) << 8) | ((b) << 4) | (a)))
 #define MCAS_TEXT   __attribute__((section(".lv_mcas")))
@@ -30,9 +31,10 @@ uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint
 uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
 uint32_t draw_zebras_band_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
 uint32_t draw_false_color_arm(const uint8_t *Y);
+uint32_t hud_wave_draw_arm(uint8_t *wave_buf, const uint8_t *Yp);
 
 static int is_frame_grid(uint32_t m) {
-    return (m >= GRID_PEAK && m <= GRID_HIST) || m == GRID_FALSE_COLOR;
+    return (m >= GRID_PEAK && m <= GRID_HIST) || m == GRID_FALSE_COLOR || m == GRID_WAVEFORM;
 }
 
 static int is_full_frame_grid(uint32_t m) {
@@ -165,7 +167,7 @@ uint32_t grid_widget_get(void) {
         if ((m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed()) {
             if (m == GRID_PEAK) return (cm << 24) | (m << 16) | 0x8000u;
         } else {
-            uint32_t sh = (m == GRID_ZEBRA || m == GRID_HIST) ? 2u : 1u;
+            uint32_t sh = (m == GRID_ZEBRA || m == GRID_HIST || m == GRID_WAVEFORM) ? 2u : 1u;
             return (cm << 24) | (m << 16) | ((lv_planes.fcnt >> sh) & 0x7FFFu);
         }
     }
@@ -319,14 +321,15 @@ static void draw_histogram_body(const uint8_t *Yp, const uint8_t *Cb, const uint
     uint32_t inv = ((48u << 24) + peak - 1u) / peak;
 
     enum { HX = 492, HY = 354, HW = 136, HH = 58 };
+    uint16_t bdr = ettr_get_trim_q16() != 0 ? 0xFD2Eu : 0xBBBCu;
     fill_argb(HX, HY + 1, HW, HH - 2, 0x000Bu);
-    fill_argb(HX, HY, HW, 1, 0xBBBCu);
-    fill_argb(HX, HY + HH - 1, HW, 1, 0xBBBCu);
+    fill_argb(HX, HY, HW, 1, bdr);
+    fill_argb(HX, HY + HH - 1, HW, 1, bdr);
     uint16_t *fb = ARGB_FB;
     uint16_t *row = fb + (HY + 1u) * FB_W + HX;
     for (uint32_t dy = HH - 2u; dy; dy--, row += FB_W) {
-        row[0] = 0xBBBCu;
-        row[HW - 1] = 0xBBBCu;
+        row[0] = bdr;
+        row[HW - 1] = bdr;
     }
     uint16_t *gp = fb + (HY + 2u) * FB_W + HX + 34u;
 #pragma clang loop unroll(disable)
@@ -389,6 +392,41 @@ static CODE_TEXT HUD_CTRL void draw_histogram(void) {
     hist_free = 1u;
     hw_dcache_clean();
     stock_flush_rect(492, 354, 492 + 136, 354 + 58);
+}
+
+static uint8_t wave_buf[128u * 64u] __attribute__((aligned(32)));
+
+static CODE_TEXT HUD_CTRL void draw_waveform(void) {
+    uint32_t y, f;
+    do {
+        f = lv_planes.fcnt;
+        y = lv_planes.y;
+    } while (lv_planes.fcnt != f);
+    if (!plane_ok(y)) return;
+    static volatile uint8_t wave_free __attribute__((section(".data.wave_free"))) = 1u;
+    uint32_t irq = hw_irq_save();
+    uint8_t busy = !wave_free;
+    if (!busy) wave_free = 0u;
+    hw_irq_restore(irq);
+    if (busy) return;
+    hw_dcache_sync();
+    enum { WX = 368, WY = 342, WW = 260, WH = 70 };
+    fill_argb(WX + 1u, WY + 1u, WW - 2u, 2u, 0x000Bu);
+    fill_argb(WX + 1u, WY + WH - 3u, WW - 2u, 2u, 0x000Bu);
+    fill_argb(WX + 1u, WY + 3u, 1u, 64u, 0x000Bu);
+    fill_argb(WX + WW - 2u, WY + 3u, 1u, 64u, 0x000Bu);
+    uint32_t clip = hud_wave_draw_arm(wave_buf, (const uint8_t *)y);
+    wave_free = 1u;
+    uint16_t bdr = clip > 24u ? 0xF22Fu : ettr_get_trim_q16() != 0 ? 0xFD2Eu : 0xBBBCu;
+    fill_argb(WX, WY, WW, 1u, bdr);
+    fill_argb(WX, WY + WH - 1u, WW, 1u, bdr);
+    uint16_t *row = ARGB_FB + (WY + 1u) * FB_W + WX;
+    for (uint32_t dy = WH - 2u; dy; dy--, row += FB_W) {
+        row[0] = bdr;
+        row[WW - 1u] = bdr;
+    }
+    clean_argb_box(WX, WY, WW, WY + WH);
+    stock_flush_rect(WX, WY, WX + WW, WY + WH);
 }
 
 static const struct mask { uint8_t grid, vertical, alpha, size; } masks[] = {
@@ -574,6 +612,8 @@ static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t 
             flush_center_mark(cm);
         if (m == GRID_HIST)
             draw_histogram();
+        else if (m == GRID_WAVEFORM)
+            draw_waveform();
         return;
     }
     uint32_t sup = (m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed();

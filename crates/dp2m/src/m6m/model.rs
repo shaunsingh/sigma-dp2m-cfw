@@ -542,6 +542,14 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_AE_LV_EXP_SITE", 0xA000_DF64),
     ("M_FPGA_FPER_SITE", 0xA001_54A2),
     ("M_FBRK_PBASE_X10", 178),
+    // hardware 256-bin Y histogram & ae_meter_ev hook (auto-ettr / highlight-weighted ae)
+    ("M_HW_HIST_256", 0xA08A_91F0),
+    ("M_HW_HIST_LV1_SITE", 0xA016_5DF8),
+    ("M_HW_HIST_LV2_SITE", 0xA016_5E82),
+    ("M_HW_HIST_OLD", 0xA003_38DA),
+    ("M_AE_LOCK_ADDR", 0xA07A_DFF8),
+    ("M_AE_METER_EV_SITE", 0xA000_D70C),
+    ("M_AE_METER_EV_OLD", 0xA000_2C36),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -762,6 +770,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_afif_move_abs", 0xA000_B935),
     ("stock_cap_pending_any", 0xA003_658F),
     ("stock_m5_jobs_cnt", 0xA003_65BF),
+    ("stock_hw_hist_sync", 0xA003_38DB),
+    ("stock_ae_meter_ev", 0xA000_2C37),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -1239,6 +1249,14 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_AE_LV_EXP_SITE", 0xA000_DF78),
     ("M_FPGA_FPER_SITE", 0xA001_5462),
     ("M_FBRK_PBASE_X10", 93),
+    // hardware 256-bin Y histogram & ae_meter_ev hook (auto-ettr / highlight-weighted ae)
+    ("M_HW_HIST_256", 0xA08A_8B88),
+    ("M_HW_HIST_LV1_SITE", 0xA016_5BE0),
+    ("M_HW_HIST_LV2_SITE", 0xA016_5C6A),
+    ("M_HW_HIST_OLD", 0xA003_36A6),
+    ("M_AE_LOCK_ADDR", 0xA07A_D8B0),
+    ("M_AE_METER_EV_SITE", 0xA000_D720),
+    ("M_AE_METER_EV_OLD", 0xA000_2C36),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1459,6 +1477,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_afif_move_abs", 0xA000_B939),
     ("stock_cap_pending_any", 0xA003_635B),
     ("stock_m5_jobs_cnt", 0xA003_638B),
+    ("stock_hw_hist_sync", 0xA003_36A7),
+    ("stock_ae_meter_ev", 0xA000_2C37),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1936,6 +1956,14 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_AE_LV_EXP_SITE", 0xA000_DF60),
     ("M_FPGA_FPER_SITE", 0xA001_549A),
     ("M_FBRK_PBASE_X10", 82),
+    // hardware 256-bin Y histogram & ae_meter_ev hook (auto-ettr / highlight-weighted ae)
+    ("M_HW_HIST_256", 0xA08A_B810),
+    ("M_HW_HIST_LV1_SITE", 0xA016_6100),
+    ("M_HW_HIST_LV2_SITE", 0xA016_618A),
+    ("M_HW_HIST_OLD", 0xA003_3BBE),
+    ("M_AE_LOCK_ADDR", 0xA07A_E3D8),
+    ("M_AE_METER_EV_SITE", 0xA000_D708),
+    ("M_AE_METER_EV_OLD", 0xA000_2C36),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -2154,6 +2182,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_afif_move_abs", 0xA000_B945),
     ("stock_cap_pending_any", 0xA003_6873),
     ("stock_m5_jobs_cnt", 0xA003_68A3),
+    ("stock_hw_hist_sync", 0xA003_3BBF),
+    ("stock_ae_meter_ev", 0xA000_2C37),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -2363,6 +2393,8 @@ mod tests {
                 check_thumb("M_SPRINTF_OLD", "stock_sprintf4");
                 check_thumb("M_LV_ACTIVE_OLD", "stock_lv_active");
                 check_thumb("M_FPGA_SET_DGAIN_OLD", "stock_fpga_set_dgain");
+                check_thumb("M_HW_HIST_OLD", "stock_hw_hist_sync");
+                check_thumb("M_AE_METER_EV_OLD", "stock_ae_meter_ev");
                 let set_flg = find_val(s.stock_syms, "stock_set_flg").expect("stock_set_flg");
                 assert_eq!(set_flg & 3, 0, "{m:?}: stock_set_flg must be 4B-aligned ARM entry");
                 site

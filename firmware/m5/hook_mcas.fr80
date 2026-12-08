@@ -6,7 +6,7 @@
     st      r9, @-r15
     st      RP, @-r15
 
-    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    ldi:32  #VA_IQ_LUT1D_COMMIT, r12
     call    @r12
 
     ld      @(r14, #16), r4

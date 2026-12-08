@@ -52,6 +52,12 @@ pub const MENU_USB_MODE: u32 = 0x13A;
 pub const MENU_VIGNETTE: u32 = 0x13B;
 pub const MENU_LONG_EXP_NR: u32 = 0x13C;
 pub const MENU_DISPLAY_POWER: u32 = 0x13D;
+pub const MENU_CHROMA_NR: u32 = 0x170;
+pub const MENU_LUMA_NR: u32 = 0x171;
+pub const MENU_SHARP_MODE: u32 = 0x172;
+pub const MENU_TONE_CURVE: u32 = 0x173;
+pub const MENU_RGB_LUT: u32 = 0x174;
+pub const MENU_IQ_PIPE: u32 = 0x175;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

@@ -15,6 +15,7 @@ const FX_MAGIC_V4: u32 = 0x4658_3034;
 const FX_MAGIC_V5: u32 = 0x4658_3035;
 const FX_MAGIC: u32 = 0x4658_3036;
 const QS_MAGIC: u32 = 0x5153_3034;
+const IQ_MAGIC: u32 = 0x4951_3031;
 const FX_RAW_N: usize = 13;
 const FX_N: usize = 14;
 const NV_MAGIC: u32 = 0x2012_0918;
@@ -169,6 +170,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     for v in qs_ext_def {
         cs_rom.extend_from_slice(&v.to_be_bytes());
     }
+    cs_rom.extend_from_slice(&IQ_MAGIC.to_be_bytes());
+    cs_rom.extend_from_slice(&0u32.to_be_bytes());
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -192,6 +195,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     for v in qs_ext_custom {
         cs_test.extend_from_slice(&v.to_be_bytes());
     }
+    cs_test.extend_from_slice(&IQ_MAGIC.to_be_bytes());
+    cs_test.extend_from_slice(&0x02A5u32.to_be_bytes());
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {

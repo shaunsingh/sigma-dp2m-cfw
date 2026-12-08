@@ -18,6 +18,8 @@
 #define FX05_MAGIC   0x46583035u       /* "FX05" legacy 13-byte FX record */
 #define FX_MAGIC     0x46583036u       /* "FX06" 13 FX bytes + 1 packed Focus byte */
 #define QS_MAGIC     0x51533034u       /* "QS04" */
+#define IQ_MAGIC     0x49513031u       /* "IQ01" M5 HW IQ pipeline settings */
+#define IQ_PIPE_MASK 0x000003FFu       /* [1:0]=chroma, [3:2]=luma, [5:4]=sharp, [7:6]=tone, [9:8]=rgb_lut */
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
 #define FX_N         14u
@@ -60,9 +62,11 @@ static struct {
     uint8_t fx_bak[FX_N];              /* pre-custom backup */
     volatile uint32_t qs_magic;
     uint16_t qs[8];                    /* QS3 (0..3) & QS4 (4..7) menu IDs */
+    volatile uint32_t iq_magic;        /* "IQ01" */
+    uint32_t iq_pipe;                  /* M5 HW IQ pipeline packed bits (0..0x3FF) */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
-_Static_assert(sizeof cs == 0x188u, "unexpected cs record size");
+_Static_assert(sizeof cs == 0x190u, "unexpected cs record size");
 
 static uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
@@ -100,6 +104,19 @@ static APPLET_TEXT void qs_ext_sanitize(void) {
     }
 }
 
+static APPLET_TEXT void iq_reset(void) {
+    cs.iq_magic = IQ_MAGIC;
+    cs.iq_pipe = 0u;
+}
+
+static APPLET_TEXT void iq_sanitize(void) {
+    if (cs.iq_magic != IQ_MAGIC) {
+        iq_reset();
+        return;
+    }
+    cs.iq_pipe &= IQ_PIPE_MASK;
+}
+
 static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
@@ -107,6 +124,7 @@ static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
     memcpy(cs.slot[1], (const void *)ROM_CUR, SLOT_SZ);
     cs.fx_magic = FX_MAGIC;
     qs_ext_reset();
+    iq_reset();
 }
 
 // payload RAM is not cleared at boot and the boot load skips the copy if its buffer allocation fails
@@ -117,7 +135,33 @@ static void cs_ready(void) {
     }
     if (cs.fx_magic != FX_MAGIC) fx_reset();
     if (cs.qs_magic != QS_MAGIC) qs_ext_reset();
+    if (cs.iq_magic != IQ_MAGIC) iq_reset();
 }
+
+APPLET_TEXT uint32_t iq_pipe_word(void) {
+    cs_ready();
+    return cs.iq_pipe & IQ_PIPE_MASK;
+}
+
+static APPLET_TEXT __attribute__((noinline)) uint32_t iq_get_bits(uint32_t shift) {
+    return (iq_pipe_word() >> shift) & 3u;
+}
+
+static APPLET_TEXT __attribute__((noinline)) void iq_set_bits(uint32_t shift, uint32_t v) {
+    cs_ready();
+    cs.iq_pipe = ((cs.iq_pipe & ~(3u << shift)) | ((v & 3u) << shift)) & IQ_PIPE_MASK;
+}
+
+APPLET_TEXT uint32_t iq_get_chroma_nr(void) { return iq_get_bits(0u); }
+APPLET_TEXT void iq_set_chroma_nr(uint32_t v) { iq_set_bits(0u, v); }
+APPLET_TEXT uint32_t iq_get_luma_nr(void) { return iq_get_bits(2u); }
+APPLET_TEXT void iq_set_luma_nr(uint32_t v) { iq_set_bits(2u, v); }
+APPLET_TEXT uint32_t iq_get_sharp_mode(void) { return iq_get_bits(4u); }
+APPLET_TEXT void iq_set_sharp_mode(uint32_t v) { iq_set_bits(4u, v); }
+APPLET_TEXT uint32_t iq_get_tone_curve(void) { return iq_get_bits(6u); }
+APPLET_TEXT void iq_set_tone_curve(uint32_t v) { iq_set_bits(6u, v); }
+APPLET_TEXT uint32_t iq_get_rgb_lut(void) { return iq_get_bits(8u); }
+APPLET_TEXT void iq_set_rgb_lut(uint32_t v) { iq_set_bits(8u, v); }
 
 APPLET_TEXT uint32_t qs_ext_get(uint32_t i) {
     cs_ready();
@@ -332,6 +376,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     cs_ready();
     fx_sanitize();
     qs_ext_sanitize();
+    iq_sanitize();
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

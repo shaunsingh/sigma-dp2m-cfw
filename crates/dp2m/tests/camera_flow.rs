@@ -2140,17 +2140,37 @@ fn lens_vignette_and_long_exp_nr_flow() {
     // Seed HDF=2 and Quartz Date=3 so we prove Vignetting menu preserves both fields
     cam.write_u8(nv_extra, (3u8 << 2) | 2u8);
 
-    // 1. Menu -> Setup P2 (page 8) -> row 3 = Lens & Shutter -> opens Screen 0x25
+    // 0. Menu -> Setup P2 (page 8) -> row 3 = Image Processing -> opens Screen 0x26
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
     for _ in 0..8 {
         cam.press(Key::Right); // page 0 -> page 8 (Setup P2)
     }
     for _ in 0..4 {
-        cam.press(Key::Down); // tab bar -> rows 0, 1, 2 (Extended EXIF), 3 (Lens & Shutter)
+        cam.press(Key::Down); // tab bar -> rows 0, 1, 2 (Extended EXIF), 3 (Image Processing)
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x25, "Setup P2 row 3 (Lens & Shutter) must open Screen 0x25");
+    assert_eq!(cam.screen_id(), 0x26, "Setup P2 row 3 (Image Processing) must open Screen 0x26");
+    // Toggle Chroma NR (row 0 -> Off=1) and Tone & LUT Mode (row 4 -> HW Split=1), verify crisp OSD, pop back to Menu
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26, "Chroma NR picker commit must stay on Screen 0x26");
+    cam.press(Key::Up); // wrap row 0 -> row 4 (Tone & LUT Mode)
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26, "Tone & LUT Mode picker commit must stay on Screen 0x26");
+    let s26_lcd = cam.render_lcd();
+    let s26_px = s26_lcd.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180).count();
+    assert!(s26_px > 4_000, "Screen 0x26 must render title and all 5 IQ rows cleanly (s26_px={s26_px})");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x26 must pop back to Menu 0x1B");
+
+    // 1. Setup P2 row 4 = Lens & Shutter -> opens Screen 0x25
+    cam.press(Key::Down); // row 3 (Image Processing) -> row 4 (Lens & Shutter)
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x25, "Setup P2 row 4 (Lens & Shutter) must open Screen 0x25");
 
     // Verify Screen 0x25 navigation wrap: Up from row 0 wraps to row 3, Down from row 3 wraps back to row 0
     cam.press(Key::Up);
@@ -2223,8 +2243,8 @@ fn lens_vignette_and_long_exp_nr_flow() {
     // 3. Custom QS (Screen 0x44): bind Shutter Mode (0x33F) to QS1 Up and Distortion Correction (0x33E) to QS1 Left via real UI keys
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
-    for _ in 0..5 {
-        cam.press(Key::Up); // retained Setup P2 row 4 -> tab bar
+    for _ in 0..6 {
+        cam.press(Key::Up); // retained Setup P2 row 5 -> tab bar
     }
     cam.press(Key::Left); // Setup P2 (page 8) -> Setup P1 (page 7)
     cam.press(Key::Down); // row 0

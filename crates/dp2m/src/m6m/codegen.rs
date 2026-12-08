@@ -7,8 +7,8 @@ use dp2m_emu::stock::{
     MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
-    MENU_DISPLAY_POWER, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_SAVED_CROP, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL,
-    MENU_ZEBRA_COL,
+    MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
+    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -361,6 +361,53 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_LENS_DIST, t_lens_dist),
             Row::page(MENU_SHUTTER_TYPE, t_shutter_type),
             Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
+        ],
+    ));
+    let t_iq_pipe = st.add("Image Processing");
+    let t_chroma_nr = st.add("Chroma NR");
+    let t_luma_nr = st.add("Luma NR");
+    let t_sharp_mode = st.add("Sharpness Mode");
+    let t_tone_curve = st.add("Highlight Tone");
+    let t_rgb_lut = st.add("Tone & LUT Mode");
+    let chroma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_chroma_nr"), Fp::Sym("iq_set_chroma_nr")))
+        .collect();
+    menus.push((MENU_CHROMA_NR, ".x3f.menu", chroma_nr_rows));
+    let luma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_luma_nr"), Fp::Sym("iq_set_luma_nr")))
+        .collect();
+    menus.push((MENU_LUMA_NR, ".x3f.menu", luma_nr_rows));
+    let sharp_mode_rows: Vec<Row> = ["Standard", "Off", "Anti-Halo", "Clarity"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
+        .collect();
+    menus.push((MENU_SHARP_MODE, ".x3f.menu", sharp_mode_rows));
+    let tone_curve_rows: Vec<Row> = ["Standard", "Soft", "Filmic", "DR200"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_tone_curve"), Fp::Sym("iq_set_tone_curve")))
+        .collect();
+    menus.push((MENU_TONE_CURVE, ".x3f.menu", tone_curve_rows));
+    let rgb_lut_rows: Vec<Row> = ["Standard", "HW Split", "Matte", "Matte + Split"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_rgb_lut"), Fp::Sym("iq_set_rgb_lut")))
+        .collect();
+    menus.push((MENU_RGB_LUT, ".x3f.menu", rgb_lut_rows));
+    menus.push((
+        MENU_IQ_PIPE,
+        ".x3f.menu",
+        vec![
+            Row::page(MENU_CHROMA_NR, t_chroma_nr),
+            Row::page(MENU_LUMA_NR, t_luma_nr),
+            Row::page(MENU_SHARP_MODE, t_sharp_mode),
+            Row::page(MENU_TONE_CURVE, t_tone_curve),
+            Row::page(MENU_RGB_LUT, t_rgb_lut),
         ],
     ));
     menus.push((
@@ -721,6 +768,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     assert_eq!(display_power_rows.len(), 3, "expected 3 stock display/power rows after File Numbering in Setup P2");
     setup_p2_rows.push(Row::page(MENU_EXIF_META, t_exif_meta));
     setup_p2_rows.push(Row {
+        w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("iq_screen_open"),
+    });
+    setup_p2_rows.push(Row {
         w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
         get: Fp::Null,
         set: Fp::Null,
@@ -838,12 +891,19 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_LENS_DIST", MENU_LENS_DIST),
         ("MENU_SHUTTER_TYPE", MENU_SHUTTER_TYPE),
         ("MENU_LENS_SHUTTER", MENU_LENS_SHUTTER),
+        ("MENU_CHROMA_NR", MENU_CHROMA_NR),
+        ("MENU_LUMA_NR", MENU_LUMA_NR),
+        ("MENU_SHARP_MODE", MENU_SHARP_MODE),
+        ("MENU_TONE_CURVE", MENU_TONE_CURVE),
+        ("MENU_RGB_LUT", MENU_RGB_LUT),
+        ("MENU_IQ_PIPE", MENU_IQ_PIPE),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
         ("SID_LV_OVERLAYS", t_lv_overlays),
         ("SID_DISPLAY_POWER", t_display_power),
         ("SID_LENS_SHUTTER", t_lens_shutter),
+        ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -888,7 +948,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     writeln!(c, "uint32_t focus_screen_open(void);
 uint32_t overlay_screen_open(void);
 uint32_t display_screen_open(void);
-uint32_t lens_shutter_screen_open(void);").unwrap();
+uint32_t lens_shutter_screen_open(void);
+uint32_t iq_screen_open(void);").unwrap();
     for &(nv, get, set) in NV_SETTINGS {
         let _ = nv;
         writeln!(c, "uint32_t {get}(void);\nvoid {set}(uint32_t);").unwrap();

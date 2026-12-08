@@ -251,6 +251,19 @@ uint32_t display_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 3u);
 }
 
+__attribute__((section(".x3f_text"), minsize))
+uint32_t iq_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)iq_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_IQ_PIPE);
+    return 0u;
+}
+
+__attribute__((section(".x3f_text"), minsize))
+uint32_t iq_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 5u);
+}
+
 /* auto magnification: trigger stock MF loupe only in manual focus (focus_mode == 4), decoupled from 1.35s coil sleep */
 uint32_t focus_auto_enlarge_gate(void) {
     if (stock_get_focus_mode() != 4u) return 0u;

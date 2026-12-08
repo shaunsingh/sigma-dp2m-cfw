@@ -319,6 +319,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_LV_OVERLAYS  0x23u
 #define SCREEN_DISPLAY      0x24u
 #define SCREEN_LENS_SHUTTER 0x25u
+#define SCREEN_IQ_PIPE      0x26u
 #define FILM_MODE0      9u
 
 struct menu_row {
@@ -479,6 +480,19 @@ void nv_set_lcd_wake(uint32_t v);
 uint32_t nv_get_usb_mode(void);
 void nv_set_usb_mode(uint32_t v);
 void fw_upd_cable_flags_impl(uint32_t *out);
+uint32_t iq_pipe_word(void);
+uint32_t iq_get_chroma_nr(void);
+void iq_set_chroma_nr(uint32_t v);
+uint32_t iq_get_luma_nr(void);
+void iq_set_luma_nr(uint32_t v);
+uint32_t iq_get_sharp_mode(void);
+void iq_set_sharp_mode(uint32_t v);
+uint32_t iq_get_tone_curve(void);
+void iq_set_tone_curve(uint32_t v);
+uint32_t iq_get_rgb_lut(void);
+void iq_set_rgb_lut(uint32_t v);
+uint32_t iq_screen_open(void);
+uint32_t iq_screen(uint32_t msg, uint32_t arg);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
 

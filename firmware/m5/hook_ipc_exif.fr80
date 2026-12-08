@@ -90,7 +90,7 @@ qz_store:
 skip_job15:
     ldi:20  #0x0014C, r13
     st      r1, @(r13, r5)
-    ldi:32  #SYM_IPC_SLOT_COMMIT, r12
+    ldi:32  #VA_IQ_IPC_EXT, r12
     jmp     @r12
 
 // cleans exif_info+0x94 back to 1/2 (sRGB/AdobeRGB) and, when crop_mode != 0, updates +0x04/+0x06 (PixelX/YDimension)

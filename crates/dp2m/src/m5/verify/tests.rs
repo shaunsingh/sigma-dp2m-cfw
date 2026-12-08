@@ -1356,6 +1356,304 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
     assert!(g_mem[0] as f64 / pairs <= 2.2, "Grain SDRAM/pair too high: {:.2}", g_mem[0] as f64 / pairs);
 }
 
+#[test]
+fn pillar_b_hw_iq_pipeline_hooks_end_to_end() {
+    const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
+    const SCRATCH_TONE_MAGIC: u32 = 0x8010_4804;
+    const SCRATCH_TONE_CACHED: u32 = 0x8010_4808;
+    const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
+    const SCRATCH_RGB_LUT_R: u32 = 0x8010_5000;
+    const SCRATCH_RGB_LUT_G: u32 = 0x8010_6000;
+    const SCRATCH_RGB_LUT_B: u32 = 0x8010_7000;
+
+    // 1. Validate ROM tables (12-bit Tone curves & 8-bit RGB transforms) are strictly monotone
+    let curves = build_iq_tone_curves();
+    for (m, c) in curves.iter().enumerate() {
+        assert_eq!(c[0], 0, "tone curve {m} must start at 0");
+        for i in 0..4095 {
+            assert!(c[i] <= c[i + 1], "tone curve {m} non-monotone at {i}: {} > {}", c[i], c[i + 1]);
+            assert!(c[i + 1] <= 4095, "tone curve {m} exceeds 12-bit max at {}", i + 1);
+        }
+        assert!(c[4095] < 4095 && c[4095] >= 3600, "tone curve {m} expected protected ceiling, got {}", c[4095]);
+    }
+    let xforms = build_iq_rgb_xforms();
+    for (m, chs) in xforms.iter().enumerate() {
+        for (ch, tbl) in chs.iter().enumerate() {
+            for i in 0..255 {
+                assert!(tbl[i] <= tbl[i + 1], "rgb xform m={m} ch={ch} non-monotone at {i}");
+            }
+        }
+    }
+    // HW Split: cool teal shadows (B > G > R at v=48) & warm gold highlights (R > G > B at v=208)
+    assert!(xforms[0][2][48] > xforms[0][1][48] && xforms[0][1][48] > xforms[0][0][48]);
+    assert!(xforms[0][0][208] > xforms[0][1][208] && xforms[0][1][208] > xforms[0][2][208]);
+    // Matte: lifted black floor (14) & pearl white ceiling (244)
+    assert_eq!(xforms[1][0][0], 14);
+    assert_eq!(xforms[1][0][255], 244);
+
+    // 2. iq_ipc_ext: unpacks cmd[0x31..=0x32] into SCRATCH_JOB_IQ[slot & 15], zeroes when cmd[0x30][7] != 0
+    {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let (cmd_va, slot_va) = (0x8008_1000u32, 0x8008_1200u32);
+        e.r[14] = 0x8008_0800;
+        e.r[15] = 0x8008_0400;
+        e.w32(0x8008_0800 + 8, cmd_va);
+        e.set_handler(0x004D_CC48, |em| em.rp);
+        let iq_val = 1u32 | (2 << 2) | (3 << 4) | (2 << 6) | (3 << 8); // 0x03B9
+        e.w8(cmd_va + 5, 3);
+        e.w8(cmd_va + 6, 1);
+        e.w8(cmd_va + 0x30, 0x00);
+        e.w8(cmd_va + 0x31, (iq_val & 0xFF) as u8);
+        e.w8(cmd_va + 0x32, ((iq_val >> 8) & 0xFF) as u8);
+        e.r[4] = 7;
+        e.r[5] = slot_va;
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        assert_eq!(e.r32(SCRATCH_JOB_IQ + 7 * 4), 0x4951_0000 | iq_val);
+
+        // Guard bit cmd[0x30][7] == 1 forces IQ to 0
+        e.w8(cmd_va + 0x30, 0x80);
+        e.r[4] = 9;
+        e.r[5] = slot_va;
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        assert_eq!(e.r32(SCRATCH_JOB_IQ + 9 * 4), 0x4951_0000);
+    }
+
+    // 3. Im_MBch Start/End/Run: cold-boot guard, Off bypass, Low (0.5x), High (1.5x clamped 0xFF)
+    {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0400;
+        let called = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let last_r5 = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let c1 = called.clone();
+        e.set_handler(0x004D_562C, move |em| { c1.set(c1.get() + 1); em.rp });
+        let c2 = called.clone();
+        e.set_handler(0x004D_56FE, move |em| { c2.set(c2.get() + 10); em.rp });
+        let lr5 = last_r5.clone();
+        e.set_handler(0x004E_685C, move |em| { lr5.set(em.r[5]); em.rp });
+
+        // Cold boot uninitialized SDRAM -> runs stock Start & End
+        e.w32(SCRATCH_JOB_IQ + 3 * 4, 0xDEAD_BEEF);
+        e.r[5] = 3;
+        e.run(VA_IQ_MBCH_START, 200).unwrap();
+        e.run(VA_IQ_MBCH_END, 200).unwrap();
+        assert_eq!(called.get(), 11, "cold-boot uninitialized SDRAM must fall back to stock MBch");
+
+        // luma_nr == 1 (Off) -> skips both Start and End cleanly
+        called.set(0);
+        e.w32(SCRATCH_JOB_IQ + 4 * 4, 0x4951_0000 | (1 << 2));
+        e.r[5] = 4;
+        e.run(VA_IQ_MBCH_START, 200).unwrap();
+        e.run(VA_IQ_MBCH_END, 200).unwrap();
+        assert_eq!(called.get(), 0, "luma_nr=Off must skip MBch_Start and MBch_End");
+
+        // luma_nr == 2 (Low) -> r5 >>= 1
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (2 << 2));
+        e.r[5] = 0x80;
+        e.run(VA_IQ_MBCH_RUN, 200).unwrap();
+        assert_eq!(last_r5.get(), 0x40);
+
+        // luma_nr == 3 (High) -> min(r5 * 3 / 2, 0xFF)
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (3 << 2));
+        e.r[5] = 0x80;
+        e.run(VA_IQ_MBCH_RUN, 200).unwrap();
+        assert_eq!(last_r5.get(), 0xC0);
+        e.r[5] = 0xC0;
+        e.run(VA_IQ_MBCH_RUN, 200).unwrap();
+        assert_eq!(last_r5.get(), 0xFF);
+    }
+
+    // 4. Im_SPR Chroma NR: Std / Off / Low / High
+    {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0400;
+        let (src_va, dst_va) = (0x8008_1000u32, 0x8008_1040u32);
+        let stock_prof: [u8; 14] = [60, 80, 100, 90, 4, 7, 9, 11, 12, 13, 14, 15, 16, 17];
+        for (i, &b) in stock_prof.iter().enumerate() {
+            e.w8(src_va + i as u32, b);
+        }
+        e.set_handler(0x0053_1CFC, |em| {
+            let (d, s, n) = (em.r[4], em.r[5], em.r[6]);
+            for i in 0..n {
+                let v = em.r8(s + i);
+                em.w8(d + i, v);
+            }
+            em.rp
+        });
+        let run_spr = |em: &mut Emulator, mode: u32| -> [u8; 14] {
+            for i in 0..14u32 { em.w8(dst_va + i, 0xAA); }
+            em.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | mode);
+            em.r[4] = dst_va;
+            em.r[5] = src_va;
+            em.r[6] = 14;
+            em.run(VA_IQ_SPR_HOOK, 500).unwrap();
+            core::array::from_fn(|i| em.r8(dst_va + i as u32))
+        };
+        assert_eq!(run_spr(&mut e, 0), stock_prof);
+        assert_eq!(run_spr(&mut e, 1), [0u8; 14]);
+        assert_eq!(run_spr(&mut e, 2), [30, 40, 50, 45, 1, 7, 0, 11, 12, 13, 14, 15, 16, 17]);
+        assert_eq!(run_spr(&mut e, 3), [90, 120, 120, 120, 4, 7, 9, 11, 12, 13, 14, 15, 16, 17]);
+    }
+
+    // 5. Sharpness (True-Zero + Stock Gain Restore, Anti-Halo, Clarity)
+    {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.map_sdram(0x4010_0000, 0x1_0000); // B2Y MMIO + LUTs
+        e.map_sdram(0x8000_0000, 0x2_0000); // M5 globals & shadows (0x800014A0, 0x80012FF8..)
+        e.r[15] = 0x8008_0400;
+        e.w16(0x4010_0000, 0x0080); // B2Y LUT SRAM gate = 2 ((0x80 >> 6) & 3 == 2)
+        e.w32(0x8000_14A0, 5); // stock Sharpness 0.0 -> pos=3, neg=8
+        e.set_handler(0x0049_7F24, |em| em.rp);
+        e.set_handler(0x0049_7CD4, |em| {
+            // Simulate stock sharpness gain restore for idx=5 -> pos=3, neg=8 -> 0x0308
+            em.w16(0x4010_080E, 0x0308);
+            em.w16(0x8001_3006, 0x0308);
+            em.rp
+        });
+        e.set_handler(0x004B_42DE, |em| {
+            let v = (((em.r[4] & 0x1F) << 8) | (em.r[5] & 0x1F)) as u16;
+            em.w16(0x4010_080E, v);
+            em.w16(0x8001_3006, v);
+            em.rp
+        });
+
+        // True-Zero clears bit 15 of 0x40100800 + shadow & zeroes 0x4010080E
+        e.w16(0x4010_0800, 0x8005);
+        e.w16(0x8001_2FF8, 0x8005);
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (1 << 4));
+        e.run(VA_IQ_SHARP_HOOK, 50_000).unwrap();
+        assert_eq!(e.r16(0x4010_0800), 0x0005);
+        assert_eq!(e.r16(0x8001_2FF8), 0x0005);
+        assert_eq!(e.r16(0x4010_080E), 0x0000);
+
+        // Next Standard shot MUST restore 0x4010080E to stock 0x0308 (no sticky-zero!)
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
+        e.run(VA_IQ_SHARP_HOOK, 50_000).unwrap();
+        assert_eq!(e.r16(0x4010_080E), 0x0308);
+
+        // Anti-Halo: pos gain -> 1 preserving neg=8, overshoot LUT clamped <= 180 / <= 260
+        for i in 0..2048u32 { e.w16(0x4010_5000 + i * 2, 400); }
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (2 << 4));
+        e.run(VA_IQ_SHARP_HOOK, 50_000).unwrap();
+        assert_eq!(e.r16(0x4010_080E), 0x0108);
+        assert_eq!(e.r16(0x4010_5000), 180);
+        assert_eq!(e.r16(0x4010_57FE), 180);
+        assert_eq!(e.r16(0x4010_5800), 260);
+        assert_eq!(e.r16(0x4010_5FFE), 260);
+
+        // Clarity: zero-sum outer-ring kernel, halved coring, overshoot <= 220
+        for i in 0..2048u32 {
+            e.w16(0x4010_3000 + i * 2, 100);
+            e.w16(0x4010_5000 + i * 2, 350);
+        }
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (3 << 4));
+        e.run(VA_IQ_SHARP_HOOK, 100_000).unwrap();
+        let taps: [i16; 6] = core::array::from_fn(|k| e.r16(0x4010_0802 + (k as u32) * 2) as i16);
+        assert_eq!(taps, [864, -16, -16, -56, -40, -48]);
+        assert_eq!(taps[0] + 4 * taps[1] + 4 * taps[2] + 4 * taps[3] + 8 * taps[4] + 4 * taps[5], 0);
+        assert_eq!(e.r16(0x4010_3000), 50);
+        assert_eq!(e.r16(0x4010_5000), 220);
+    }
+
+    // 6. Contrast dirty-force + 12-bit Tone LUT (0x4010A000)
+    {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.map_sdram(0x4010_0000, 0x1_0000);
+        e.map_sdram(0x8000_0000, 0x1_0000);
+        e.r[14] = 0x8008_0800;
+        e.r[15] = 0x8008_0400;
+        e.w16(0x4010_0000, 0x0080); // B2Y LUT SRAM gate = 2
+        e.w16(0x8008_0800 + 10, 2); // job_id = 2
+        e.w32(SCRATCH_JOB_IQ + 2 * 4, 0x4951_0000 | (3 << 6)); // DR200
+        e.w32(0x8000_1BA8, 0);
+        e.set_handler(0x0049_79A0, |em| em.rp);
+        e.run(VA_IQ_CONTRAST_HOOK, 500).unwrap();
+        assert_eq!(e.r32(0x8000_1BA8), 1, "tone mode change must set SYM_TONE_DIRTY=1");
+
+        // Feed neutral linear stock byte table into iq_tone_lut_hook
+        let tbl_va = 0x8008_2000u32;
+        for i in 0..4096u32 { e.w8(tbl_va + i, (i >> 4) as u8); }
+        e.r[4] = tbl_va;
+        e.r[5] = 0x1000;
+        e.run(VA_IQ_TONE_LUT_HOOK, 500_000).unwrap();
+        assert_eq!(e.r[4], 0x0800_0000);
+        assert_eq!(e.r32(SCRATCH_TONE_MAGIC), 0x544E_3031);
+        assert_eq!(e.r32(SCRATCH_TONE_CACHED), 3);
+        let mut prev = 0u16;
+        for i in 0..4096u32 {
+            let v = e.r16(0x4010_A000 + i * 2);
+            assert!(v >= prev && v <= 4095, "12-bit Tone LUT monotonic fail at {i}: {v} < {prev}");
+            prev = v;
+        }
+        // DR200 must lift midtone (i=1024 -> >1400) and cap white (<4095)
+        assert!(e.r16(0x4010_A000 + 1024 * 2) > 1400);
+        assert!(e.r16(0x4010_A000 + 4095 * 2) < 4095);
+
+        // Repeat with unchanged mode -> must NOT re-dirty 0x80001BA8
+        e.w32(0x8000_1BA8, 0);
+        e.run(VA_IQ_CONTRAST_HOOK, 500).unwrap();
+        assert_eq!(e.r32(0x8000_1BA8), 0);
+    }
+
+    // 7. Per-Channel RGB 1D LUT + GMACTL toggle (iq_lut1d_commit)
+    {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0400;
+        let lut_va = 0x8008_2000u32;
+        for i in 0..4096u32 { e.w8(lut_va + i, (i >> 4) as u8); }
+        let gmactl = std::rc::Rc::new(std::cell::Cell::new(99u32));
+        let loads = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u32, u32, u32)>::new()));
+        let g = gmactl.clone();
+        e.set_handler(0x004B_2BC6, move |em| { g.set(em.r[4]); em.rp });
+        let ld = loads.clone();
+        e.set_handler(0x004B_3546, move |em| { ld.borrow_mut().push((em.r[4], em.r[5], em.r[6])); em.rp });
+
+        // Standard (0): GMACTL(1), ch=0 with unmodified lut_va
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
+        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
+        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
+        assert_eq!(gmactl.get(), 1);
+        assert_eq!(*loads.borrow(), vec![(0, lut_va, 0x0800)]);
+
+        // HW Split (1): GMACTL(0), ch=1/2/3 independent R/G/B LUTs
+        loads.borrow_mut().clear();
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (1 << 8));
+        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
+        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
+        assert_eq!(gmactl.get(), 0);
+        assert_eq!(
+            *loads.borrow(),
+            vec![(1, SCRATCH_RGB_LUT_R, 0x0800), (2, SCRATCH_RGB_LUT_G, 0x0800), (3, SCRATCH_RGB_LUT_B, 0x0800), (0, SCRATCH_RGB_LUT_G, 0x0800)]
+        );
+        // Check teal shadows (idx=48*16=768) & warm highlights (idx=208*16=3328)
+        assert!(e.r8(SCRATCH_RGB_LUT_B + 768) > e.r8(SCRATCH_RGB_LUT_R + 768));
+        assert!(e.r8(SCRATCH_RGB_LUT_R + 3328) > e.r8(SCRATCH_RGB_LUT_B + 3328));
+
+        // Matte (2): GMACTL(1), lifted black floor 14 & pearl ceiling 244
+        loads.borrow_mut().clear();
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (2 << 8));
+        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
+        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
+        assert_eq!(gmactl.get(), 1);
+        assert_eq!(*loads.borrow(), vec![(0, SCRATCH_RGB_LUT_G, 0x0800)]);
+        assert_eq!(e.r8(SCRATCH_RGB_LUT_G), 14);
+        assert_eq!(e.r8(SCRATCH_RGB_LUT_G + 4095), 244);
+
+        // Matte + Split (3): GMACTL(0), lifted black + split tone
+        loads.borrow_mut().clear();
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (3 << 8));
+        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
+        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
+        assert_eq!(gmactl.get(), 0);
+        assert!(e.r8(SCRATCH_RGB_LUT_G) >= 14 && e.r8(SCRATCH_RGB_LUT_B + 768) > e.r8(SCRATCH_RGB_LUT_R + 768));
+    }
+}
+
 /// exact integer sakamoto tetrahedral reference matching ycc.fr80:sak_eval_slot
 fn sakamoto_ref_deltas(verts: &[u8], y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
     let fx = (i32::from(y) << 1) & 31;

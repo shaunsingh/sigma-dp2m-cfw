@@ -84,7 +84,7 @@ SECTIONS {
     */ui.o(.rodata .rodata.*)
     */custom.o(.rodata .rodata.*)
     */lv.o(.rodata .rodata.*)
-    *(.rodata.dp2m_menus .rodata.dp2m_films .rodata.dp2m_qs_slot_gs .rodata.dp2m_tv_min_q16)
+    *(.rodata.dp2m_films .rodata.dp2m_qs_slot_gs .rodata.dp2m_tv_min_q16)
   } > LOOKS2
 
   .data : {

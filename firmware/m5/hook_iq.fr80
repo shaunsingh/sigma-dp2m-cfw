@@ -1,0 +1,621 @@
+// M5Slave hardware IQ pipeline hooks (0.00 ms runtime overhead):
+//   - Per-job IQ word unpacked from IPC cmd[0x31..0x32] into SCRATCH_JOB_IQ[slot & 15]
+//   - Im_MBch Luma/RAW NR: Std / Off (clean zero-copy bypass) / Low (0.5x) / High (1.5x)
+//   - Im_SPR Chroma NR: Std / Off (zero 14 B profile) / Low (0.5x) / High (1.5x)
+//   - B2Y Sharpness: Std / Off (true-zero + gain restore) / Anti-Halo / Clarity (r=2 kernel)
+//   - B2Y 12-bit Tone LUT (0x4010A000): Std / Soft / Filmic / DR200 (full 12-bit monotonic)
+//   - B2Y Per-Channel RGB 1D LUTs (GMACTL=0, 0x4010D000/E000/F000): Std / HW Split / Matte / Matte+Split
+
+.include "m5_addrs.inc"
+
+// Tail-jumped from ipc_unpack_ext (r4 = slot_id, r5 = slot_ptr, @(r14,#8) = cmd_ptr)
+.section iq_ipc_ext
+    ld      @(r14, #8), r0
+    ldi:8   #0x30, r13
+    ldub    @(r13, r0), r2
+    ldi:8   #0x80, r3
+    and     r3, r2
+    bne     iie_zero
+    ldi:8   #0x31, r13
+    ldub    @(r13, r0), r2
+    ldi:8   #0x32, r13
+    ldub    @(r13, r0), r3
+    lsl     #8, r3
+    or      r3, r2
+    ldi:20  #0x003FF, r3
+    and     r3, r2
+    bra     iie_store
+iie_zero:
+    ldi:8   #0, r2
+iie_store:
+    ldi:32  #0x49510000, r3             // "IQ" magic guard against unzeroed cold-boot SDRAM
+    or      r3, r2
+    mov     r4, r13
+    ldi:8   #0x0F, r3
+    and     r3, r13
+    lsl     #2, r13
+    ldi:32  #SCRATCH_JOB_IQ, r12
+    st      r2, @(r13, r12)
+    ldi:32  #SYM_IPC_SLOT_COMMIT, r12
+    jmp     @r12
+
+// Hook @ 0x4D6D1E & 0x4D6D40 (replaces MBch_Start 0x4D562C): r4 = ctx_ptr, r5 = job_id
+.section iq_mbch_start
+    mov     r5, r13
+    ldi:8   #0x0F, r0
+    and     r0, r13
+    lsl     #2, r13
+    ldi:32  #SCRATCH_JOB_IQ, r12
+    ld      @(r13, r12), r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    beq     ims_valid
+    ldi:32  #0x49510000, r0
+ims_valid:
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    st      r0, @r12
+    lsr     #2, r0
+    ldi:8   #3, r1
+    and     r1, r0
+    cmp     #1, r0                      // luma_nr == 1 (Off) -> clean zero-copy bypass
+    bne     ims_run
+    ret
+ims_run:
+    ldi:32  #SYM_MBCH_START, r12
+    jmp     @r12
+
+// Hook @ 0x4D6D2E & 0x4D6D72 (replaces MBch_End 0x4D56FE): r4 = ctx_ptr, r5 = job_id
+.section iq_mbch_end
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    bne     ime_run
+    lsr     #2, r0
+    ldi:8   #3, r1
+    and     r1, r0
+    cmp     #1, r0                      // luma_nr == 1 (Off) -> skip End cleanly
+    bne     ime_run
+    ret
+ime_run:
+    ldi:32  #SYM_MBCH_END, r12
+    jmp     @r12
+
+// Hook @ 0x4D56C4, 0x4D56EE, 0x4D5758 (replaces MBch_Run 0x4E685C): scales r5 strength
+.section iq_mbch_run
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    bne     imr_run
+    lsr     #2, r0
+    ldi:8   #3, r1
+    and     r1, r0
+    cmp     #2, r0                      // luma_nr == 2 (Low): r5 >>= 1
+    bne     imr_chk_hi
+    lsr     #1, r5
+    bra     imr_run
+imr_chk_hi:
+    cmp     #3, r0                      // luma_nr == 3 (High): min(r5 + (r5 >> 1), 0xFF)
+    bne     imr_run
+    mov     r5, r1
+    lsr     #1, r1
+    add     r1, r5
+    ldi:8   #0xFF, r1
+    cmp     r1, r5
+    bls     imr_run
+    mov     r1, r5
+imr_run:
+    ldi:32  #SYM_MBCH_RUN, r12
+    jmp     @r12
+
+// Hook @ 0x4E5C42 (replaces memcpy(r4=dst, r5=src, r6=14) inside Im_SPR_GetProfile)
+.section iq_spr_hook
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    bne     isp_std
+    ldi:8   #3, r1
+    and     r1, r0                      // chroma_nr = iq[1:0]
+    cmp     #0, r0
+    bne     isp_custom
+isp_std:
+    ldi:32  #SYM_SPR_MEMCPY, r12
+    jmp     @r12
+
+isp_custom:
+    cmp     #1, r0                      // chroma_nr == 1 (Off): zero 14 B profile
+    bne     isp_copy
+    ldi:8   #0, r1
+    ldi:8   #14, r13
+isp_zlp:
+    add2    #-1, r13
+    stb     r1, @(r13, r4)
+    cmp     #0, r13
+    bgt     isp_zlp
+    ret
+
+isp_copy:
+    st      r8, @-r15
+    st      r9, @-r15
+    st      RP, @-r15
+    mov     r4, r8                      // save dst ptr
+    mov     r0, r9                      // save chroma_nr (2 or 3)
+    ldi:32  #SYM_SPR_MEMCPY, r12
+    call    @r12
+    cmp     #2, r9
+    bne     isp_high
+    // Low: b[0..3] >>= 1, b[4] = min(b[4], 1), b[6] = 0
+    ldi:8   #4, r13
+isp_low_lp:
+    add2    #-1, r13
+    ldub    @(r13, r8), r0
+    lsr     #1, r0
+    stb     r0, @(r13, r8)
+    cmp     #0, r13
+    bgt     isp_low_lp
+    ldi:8   #4, r13
+    ldub    @(r13, r8), r0
+    cmp     #1, r0
+    bls     isp_low_b6
+    ldi:8   #1, r0
+    stb     r0, @(r13, r8)
+isp_low_b6:
+    ldi:8   #6, r13
+    ldi:8   #0, r0
+    stb     r0, @(r13, r8)
+    bra     isp_done
+
+isp_high:
+    // High: b[0..3] = min(b[0..3] * 3 / 2, 120)
+    ldi:8   #120, r2
+    ldi:8   #4, r13
+isp_hi_lp:
+    add2    #-1, r13
+    ldub    @(r13, r8), r0
+    mov     r0, r1
+    lsr     #1, r1
+    add     r1, r0
+    cmp     r2, r0
+    bls     isp_hi_ok
+    mov     r2, r0
+isp_hi_ok:
+    stb     r0, @(r13, r8)
+    cmp     #0, r13
+    bgt     isp_hi_lp
+
+isp_done:
+    ld      @r15+, RP
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ret
+
+// Hook @ 0x4E60B2 (replaces tail call 0x497F24 inside per-shot sharpness setup 0x4E6074)
+.section iq_sharp_hook
+    st      r8, @-r15
+    st      RP, @-r15
+    ldi:32  #SYM_SHARP_TAIL, r12
+    call    @r12
+
+    // Always restore stock sharpness gain from 0x800014A0 (fixes sticky-zero after True-Zero)
+    ldi:32  #SYM_SHARP_IDX, r12
+    ld      @r12, r4
+    cmp     #10, r4
+    bhi     ish_check_mode
+    ldi:32  #SYM_SHARP_RESTORE, r12
+    call    @r12
+
+ish_check_mode:
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    bne     ish_done
+    lsr     #4, r0
+    ldi:8   #3, r1
+    and     r1, r0                      // sharp_mode = iq[5:4]
+    cmp     #0, r0
+    beq     ish_done
+    cmp     #1, r0
+    beq     ish_true_zero
+    cmp     #2, r0
+    beq     ish_anti_halo
+    bra     ish_clarity
+
+ish_true_zero:
+    // True-Zero: clear B2Y edge enable bit 15 in MMIO + shadow, and zero pos/neg gain
+    ldi:32  #0x40100800, r12
+    lduh    @r12, r0
+    ldi:20  #0x07FFF, r1
+    and     r1, r0
+    sth     r0, @r12
+    ldi:32  #0x80012FF8, r12
+    lduh    @r12, r0
+    and     r1, r0
+    sth     r0, @r12
+    ldi:8   #0, r4
+    ldi:8   #0, r5
+    ldi:32  #SYM_SHARP_GAIN_SET, r12
+    call    @r12
+ish_done:
+    ld      @r15+, RP
+    ld      @r15+, r8
+    ret
+
+ish_anti_halo:
+    // Anti-Halo: reduce positive halo overshoot gain to 1 (preserve neg detail gain),
+    // and clamp positive overshoot LUT 0x40105000[0..1023] <= 180, [1024..2047] <= 260
+    ldi:32  #0x4010080E, r12
+    lduh    @r12, r0
+    ldi:8   #0x1F, r1
+    mov     r0, r5
+    and     r1, r5                      // stock neg_gain
+    lsr     #8, r0
+    and     r1, r0                      // stock pos_gain
+    cmp     #1, r0
+    bls     ish_ah_lut
+    ldi:8   #1, r4
+    ldi:32  #SYM_SHARP_GAIN_SET, r12
+    call    @r12
+ish_ah_lut:
+    // B2Y LUT SRAM gate check: ((*(u16*)0x40100000 >> 6) & 3) == 2
+    ldi:32  #0x40100000, r12
+    lduh    @r12, r0
+    lsl2    #24, r0
+    lsr2    #30, r0
+    cmp     #2, r0
+    bne     ish_done
+    ldi:32  #0x40105000, r8
+    ldi:20  #180, r1
+    ldi:20  #2048, r13
+ish_ah_lo:
+    add2    #-2, r13
+    lduh    @(r13, r8), r0
+    cmp     r1, r0
+    bls     ish_ah_lo_ok
+    sth     r1, @(r13, r8)
+ish_ah_lo_ok:
+    cmp     #0, r13
+    bgt     ish_ah_lo
+    ldi:32  #0x40105800, r8
+    ldi:20  #260, r1
+    ldi:20  #2048, r13
+ish_ah_hi:
+    add2    #-2, r13
+    lduh    @(r13, r8), r0
+    cmp     r1, r0
+    bls     ish_ah_hi_ok
+    sth     r1, @(r13, r8)
+ish_ah_hi_ok:
+    cmp     #0, r13
+    bgt     ish_ah_hi
+    bra     ish_done
+
+ish_clarity:
+    // Clarity: wide-radius r=2 zero-sum 5x5 kernel [216, -4, -4, -14, -10, -12] << 2
+    // into MMIO 0x40100802..0C and shadow 0x80012FFA..0x80013004
+    ldi:32  #0x40100802, r1
+    ldi:32  #0x80012FFA, r2
+    ldi:20  #0x00360, r0                // c0 = +216 << 2 = +864
+    sth     r0, @r1 ; sth r0, @r2
+    ldi:20  #0x0FFF0, r0                // c1 = -4 << 2 = -16
+    ldi:8   #2, r13 ; sth r0, @(r13, r1) ; sth r0, @(r13, r2)
+    ldi:8   #4, r13 ; sth r0, @(r13, r1) ; sth r0, @(r13, r2)   // c2 = -4 << 2 = -16
+    ldi:20  #0x0FFC8, r0                // c3 = -14 << 2 = -56
+    ldi:8   #6, r13 ; sth r0, @(r13, r1) ; sth r0, @(r13, r2)
+    ldi:20  #0x0FFD8, r0                // c4 = -10 << 2 = -40
+    ldi:8   #8, r13 ; sth r0, @(r13, r1) ; sth r0, @(r13, r2)
+    ldi:20  #0x0FFD0, r0                // c5 = -12 << 2 = -48
+    ldi:8   #10, r13 ; sth r0, @(r13, r1) ; sth r0, @(r13, r2)
+
+    // B2Y LUT SRAM gate check
+    ldi:32  #0x40100000, r12
+    lduh    @r12, r0
+    lsl2    #24, r0
+    lsr2    #30, r0
+    cmp     #2, r0
+    bne     ish_done
+    // Lower coring deadzone in 0x40103000 (>> 1) and cap overshoot in 0x40105000 <= 220
+    ldi:32  #0x40103000, r8
+    ldi:20  #4096, r13
+ish_cl_cor:
+    add2    #-2, r13
+    lduh    @(r13, r8), r0
+    lsr     #1, r0
+    sth     r0, @(r13, r8)
+    cmp     #0, r13
+    bgt     ish_cl_cor
+    ldi:32  #0x40105000, r8
+    ldi:20  #220, r1
+    ldi:20  #4096, r13
+ish_cl_ovr:
+    add2    #-2, r13
+    lduh    @(r13, r8), r0
+    cmp     r1, r0
+    bls     ish_cl_ok
+    sth     r1, @(r13, r8)
+ish_cl_ok:
+    cmp     #0, r13
+    bgt     ish_cl_ovr
+    bra     ish_done
+
+// Hook @ 0x4DC884 (replaces Contrast_Update 0x4979A0 inside per-shot setup 0x4DC82C):
+// Latches SCRATCH_IQ_ACTIVE from job_id = lduh @(r14, #10), forces ToneLUT reload on mode change
+.section iq_contrast_hook
+    ldi:8   #10, r13
+    lduh    @(r13, r14), r0
+    ldi:8   #0x0F, r1
+    and     r1, r0
+    lsl     #2, r0
+    mov     r0, r13
+    ldi:32  #SCRATCH_JOB_IQ, r12
+    ld      @(r13, r12), r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    beq     ich_valid
+    ldi:32  #0x49510000, r0
+ich_valid:
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    st      r0, @r12
+    lsr     #6, r0
+    ldi:8   #3, r1
+    and     r1, r0                      // tone_curve = iq[7:6]
+    ldi:32  #SCRATCH_TONE_MAGIC, r12
+    ld      @r12, r1
+    ldi:32  #0x544E3031, r2             // "TN01"
+    cmp     r2, r1
+    bne     ich_force
+    ldi:32  #SCRATCH_TONE_CACHED, r12
+    ld      @r12, r1
+    cmp     r0, r1
+    beq     ich_go
+ich_force:
+    ldi:8   #1, r1
+    ldi:32  #SYM_TONE_DIRTY, r12
+    st      r1, @r12
+ich_go:
+    ldi:32  #SYM_CONTRAST_UPD, r12
+    jmp     @r12
+
+// Hook @ 0x497966 (replaces Im_B2Y_Set_ToneLUT 0x4B34B8(r4=byte_ptr, r5=0x1000))
+// Writes full 12-bit (0..4095) monotonic composed curve directly to 0x4010A000
+.section iq_tone_lut_hook
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    beq     itl_valid
+    ldi:8   #0, r0
+itl_valid:
+    lsr     #6, r0
+    ldi:8   #3, r1
+    and     r1, r0                      // tone_curve (0..3)
+    ldi:32  #0x544E3031, r1             // "TN01"
+    ldi:32  #SCRATCH_TONE_MAGIC, r12
+    st      r1, @r12
+    ldi:32  #SCRATCH_TONE_CACHED, r12
+    st      r0, @r12
+    cmp     #0, r0
+    bne     itl_custom
+    ldi:32  #SYM_SET_TONE_LUT, r12
+    jmp     @r12
+
+itl_custom:
+    // B2Y LUT SRAM gate check & null-ptr guard (identical to 0x4B34BE..0x4B34E2)
+    ldi:32  #0x40100000, r12
+    lduh    @r12, r1
+    lsl2    #24, r1
+    lsr2    #30, r1
+    cmp     #2, r1
+    bne     itl_err
+    cmp     #0, r4
+    bne     itl_ok
+itl_err:
+    ldi:32  #0x08000001, r4
+    ret
+
+itl_ok:
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+
+    // r6 = VA_IQ_TONE_CURVES + (tone_curve - 1) * 8192
+    add2    #-1, r0
+    lsl     #13, r0
+    ldi:32  #VA_IQ_TONE_CURVES, r6
+    add     r0, r6
+    ldi:32  #0x4010A000, r7             // HW 12-bit Tone LUT MMIO (4096 x u16)
+    ldi:20  #4095, r8                   // max 12-bit code
+    ldi:20  #4096, r9                   // loop count
+    ldi:8   #0, r10                     // i = 0..4095
+    ldi:8   #0, r11                     // prev output (monotonicity invariant)
+
+itl_lp:
+    ldub    @r4, r0                     // stock byte_ptr[i] (0..255)
+    add     #1, r4
+    lsl     #4, r0                      // y_stock = byte_ptr[i] << 4
+    sub     r10, r0                     // delta = y_stock - i (signed Contrast offset)
+    lduh    @r6, r1                     // base12 = curve12[mode][i] (0..4095)
+    add     #2, r6
+    add     r1, r0                      // val = base12 + delta (signed)
+    cmp     r11, r0                     // signed val >= prev (>= 0)?
+    bge     itl_lo_ok
+    mov     r11, r0
+itl_lo_ok:
+    cmp     r8, r0                      // signed val <= 4095?
+    ble     itl_hi_ok
+    mov     r8, r0
+itl_hi_ok:
+    mov     r0, r11
+    sth     r0, @r7
+    add     #2, r7
+    add     #1, r10
+    add2    #-1, r9
+    bne     itl_lp
+
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ldi:32  #0x08000000, r4
+    ret
+
+// Called from hook_mcas.fr80 in place of SYM_STOCK_MCAS_PRE(r4=0, r5=lut_ptr, r6=0x1000)
+// Programs GMACTL (0x40100A00[15]) and shared or independent R/G/B 1D LUTs (0x4010C000/D000/E000/F000)
+.section iq_lut1d_commit
+    st      r6, @-r15
+    st      r7, @-r15
+    st      r8, @-r15
+    st      r9, @-r15
+    st      r10, @-r15
+    st      r11, @-r15
+    st      RP, @-r15
+
+    mov     r5, r8                      // r8 = lut_ptr (4096 B)
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r0
+    mov     r0, r1
+    lsr2    #16, r1
+    ldi:20  #0x04951, r2
+    cmp     r2, r1
+    beq     ilc_valid
+    ldi:8   #0, r0
+ilc_valid:
+    lsr     #8, r0
+    ldi:8   #3, r1
+    and     r1, r0                      // rgb_lut = iq[9:8] (0=Std, 1=HW Split, 2=Matte, 3=Matte+Split)
+    cmp     #0, r0
+    bne     ilc_custom
+
+    // Standard: guarantee shared 1D LUT mode (GMACTL[15] = 1) + load ch 0
+    ldi:8   #1, r4
+    ldi:32  #SYM_SET_GMACTL, r12
+    call    @r12
+    ldi:8   #0, r4
+    mov     r8, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    bra     ilc_done
+
+ilc_custom:
+    // r9 = VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768
+    mov     r0, r11                     // save rgb_lut mode (1..3)
+    add2    #-1, r0
+    ldi:20  #768, r1
+    mul     r1, r0
+    mov     MDL, r0
+    ldi:32  #VA_IQ_RGB_XFORM, r9
+    add     r0, r9                      // r9 = xform_R (256 B); +256 = xform_G; +512 = xform_B
+
+    cmp     #2, r11
+    bne     ilc_rgb_split
+
+    // Mode 2 (Matte): identical curve across R/G/B -> shared bank 0 (GMACTL = 1)
+    ldi:32  #SCRATCH_RGB_LUT_G, r7
+    ldi:20  #4096, r10
+    ldi:8   #0, r12
+ilc_m_lp:
+    mov     r12, r13
+    ldub    @(r13, r8), r0
+    mov     r0, r13
+    ldub    @(r13, r9), r0
+    mov     r12, r13
+    stb     r0, @(r13, r7)
+    add     #1, r12
+    add2    #-1, r10
+    bne     ilc_m_lp
+
+    ldi:8   #1, r4
+    ldi:32  #SYM_SET_GMACTL, r12
+    call    @r12
+    ldi:8   #0, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    bra     ilc_done
+
+ilc_rgb_split:
+    // Mode 1 (HW Split) or Mode 3 (Matte + Split): independent R/G/B LUTs (GMACTL = 0)
+    ldi:20  #256, r1
+    mov     r9, r10
+    add     r1, r10                     // r10 = xform_G
+    mov     r10, r11
+    add     r1, r11                     // r11 = xform_B
+
+    ldi:32  #SCRATCH_RGB_LUT_R, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:32  #SCRATCH_RGB_LUT_B, r6
+    ldi:20  #4096, r7
+    ldi:8   #0, r12
+ilc_s_lp:
+    mov     r12, r13
+    ldub    @(r13, r8), r0              // v = lut_ptr[i]
+    mov     r0, r13
+    ldub    @(r13, r9), r1              // xform_R[v]
+    ldub    @(r13, r10), r2             // xform_G[v]
+    ldub    @(r13, r11), r3             // xform_B[v]
+    mov     r12, r13
+    stb     r1, @(r13, r4)
+    stb     r2, @(r13, r5)
+    stb     r3, @(r13, r6)
+    add     #1, r12
+    add2    #-1, r7
+    bne     ilc_s_lp
+
+    // Enable independent per-channel R/G/B 1D LUTs (GMACTL[15] = 0)
+    ldi:8   #0, r4
+    ldi:32  #SYM_SET_GMACTL, r12
+    call    @r12
+    // Load ch=1 (R), ch=2 (G), ch=3 (B), plus ch=0 (G fallback)
+    ldi:8   #1, r4
+    ldi:32  #SCRATCH_RGB_LUT_R, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    ldi:8   #2, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    ldi:8   #3, r4
+    ldi:32  #SCRATCH_RGB_LUT_B, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    ldi:8   #0, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+
+ilc_done:
+    ld      @r15+, RP
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ret

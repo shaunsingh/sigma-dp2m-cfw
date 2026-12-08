@@ -190,11 +190,14 @@ fn ipc_fx23_hook
     hook HOOK_BL, M_IPC_FX23_SITE, ipc_fx23_hook, 0x2800D000
     hook HOOK_HALF, M_IPC_FX23_SITE + 4, 0x46C0, 0x2001
 
-// extend IPC cmd 0x20 UART TX payload 0x2E -> 0x31 (+3 B LE quartz date at cmd[0x2E..0x30]; checksum @ sp+0x33)
-    hook HOOK_HALF, M_IPC_CMD20_LEN,  0x2031, 0x202E
-    hook HOOK_HALF, M_IPC_CMD20_CSUM, 0x2133, 0x2130
-    hook HOOK_HALF, M_IPC_CMD20_ST,   0x74D8, 0x7418
-    hook HOOK_HALF, M_IPC_CMD20_TX,   0x2134, 0x2131
+// extend IPC cmd 0x20 UART TX payload 0x2E -> 0x35 (+3 B quartz/vig/dist at 0x2E..0x30, +4 B M5 HW IQ at 0x31..0x34; checksum @ sp+0x37)
+// shift RX reply buffer sp+0x34 -> sp+0x38 (0xAA0D -> 0xAA0E) and status byte [r3,#0x14] -> [r3,#0x18] (0x7D18 -> 0x7E18)
+    hook HOOK_HALF, M_IPC_CMD20_LEN,       0x2035, 0x202E
+    hook HOOK_HALF, M_IPC_CMD20_CSUM,      0x2137, 0x2130
+    hook HOOK_HALF, M_IPC_CMD20_ST,        0x75D8, 0x7418
+    hook HOOK_HALF, M_IPC_CMD20_TX,        0x2138, 0x2131
+    hook HOOK_HALF, M_IPC_CMD20_TX + 2,    0xAA0E, 0xAA0D
+    hook HOOK_HALF, M_IPC_CMD20_TX + 0x10, 0x7E18, 0x7D18
 
 // maker note color mode switch (`blx __ARM_common_switch8`, r3 = cm, table at lr): films skip the
 // stock switch, whose default writes "Standard", and rejoin after its common tail memcpy

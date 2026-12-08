@@ -1710,6 +1710,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let overlay_scr = b.syms.get("overlay_screen").map(|s| s.va() | 1);
     let display_scr = b.syms.get("display_screen").map(|s| s.va() | 1);
     let lens_shutter_scr = b.syms.get("lens_shutter_screen").map(|s| s.va() | 1);
+    let iq_scr = b.syms.get("iq_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
@@ -1722,12 +1723,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             display_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 16 {
             lens_shutter_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 20 {
+            iq_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
@@ -1971,19 +1974,25 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let ls_tbl = m.menu_table(MENU_LENS_SHUTTER)?;
     let ls_rows = read_rows_mach(&m, ls_tbl, 16);
     let ls_ids: Vec<u32> = ls_rows.iter().map(|r| r.id()).collect();
+    let iq_tbl = m.menu_table(stock::MENU_IQ_PIPE)?;
+    let iq_rows = read_rows_mach(&m, iq_tbl, 16);
+    let iq_ids: Vec<u32> = iq_rows.iter().map(|r| r.id()).collect();
     r.check(
-        setup_p2_ids.len() == 5
+        setup_p2_ids.len() == 6
             && setup_p2_rows[1].sid() == 392
             && setup_p2_ids[2] == stock::MENU_EXIF_META
-            && setup_p2_ids[3] == 0x118
-            && setup_p2_rows[3].extra() == (b.sym("lens_shutter_screen_open") | 1)
-            && setup_p2_ids[4] == 0x117
-            && setup_p2_rows[4].extra() == (b.sym("display_screen_open") | 1)
+            && setup_p2_ids[3] == 0x119
+            && setup_p2_rows[3].extra() == (b.sym("iq_screen_open") | 1)
+            && setup_p2_ids[4] == 0x118
+            && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
+            && setup_p2_ids[5] == 0x117
+            && setup_p2_rows[5].extra() == (b.sym("display_screen_open") | 1)
+            && iq_ids == vec![stock::MENU_CHROMA_NR, stock::MENU_LUMA_NR, stock::MENU_SHARP_MODE, stock::MENU_TONE_CURVE, stock::MENU_RGB_LUT]
             && ls_ids == vec![stock::MENU_VIGNETTE, MENU_LENS_DIST, MENU_SHUTTER_TYPE, stock::MENU_LONG_EXP_NR]
             && dp_rows.len() == 3
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Lens & Shutter (0x140: 4 rows), Display & Power (0x13D: 3 rows)]",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 5 rows), Lens & Shutter (0x140: 4 rows), Display & Power (0x13D: 3 rows)]",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
@@ -2868,12 +2877,19 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
 
     // Quartz Date 3-byte LE packing into cmd[0x2E..=0x30] from shutter meta & RTC fallback
     if let Some(&qd_addr) = addrs.get("quartz_date") {
-        // Verify all 4 cmd 0x20 TX length/checksum sites are patched from 0x2E -> 0x31 (+3 B quartz date)
+        // Verify all 6 cmd 0x20 TX/RX sites are patched from 0x2E -> 0x35 (+3 B quartz/vig/afn + 4 B HW IQ)
         let [len_va, csum_va, st_va, tx_va] = s.ipc_cmd20_len_sites;
         r.eq(
-            (b.img.u16(len_va), b.img.u16(csum_va), b.img.u16(st_va), b.img.u16(tx_va)),
-            (0x2031, 0x2133, 0x74D8, 0x2134),
-            "cmd 0x20 IPC length/checksum/store/TX sites patched from 0x2E -> 0x31",
+            (
+                b.img.u16(len_va),
+                b.img.u16(csum_va),
+                b.img.u16(st_va),
+                b.img.u16(tx_va),
+                b.img.u16(tx_va + 2),
+                b.img.u16(tx_va + 0x10),
+            ),
+            (0x2035, 0x2137, 0x75D8, 0x2138, 0xAA0E, 0x7E18),
+            "cmd 0x20 IPC length/checksum/store/TX/RX sites patched from 0x2E -> 0x35",
         );
         // Stub stock_rtc_get to return 2027-11-09 when meta date is zero/corrupt
         m.stub_on(s.rtc_get, |cpu| {
@@ -2972,6 +2988,49 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         m.w8(addrs["halation"], 0);
         m.w8(addrs["fill"], 0);
         r.eq(bad_dist, vec![], "ipc_pack sets/clears cmd[0x30] bit 6 for Lens Distortion without disturbing vignette, quartz date, or other IPC fields");
+    }
+
+    // Pillar B HW IQ settings round-trip & IPC cmd[0x31..=0x34] packing
+    if b.has_all(&["iq_get_chroma_nr", "iq_set_chroma_nr", "iq_set_luma_nr", "iq_set_sharp_mode", "iq_set_tone_curve", "iq_set_rgb_lut", "iq_pipe_word"]) {
+        let mut bad_iq = Vec::new();
+        for (c, l, sh, tn, rgb) in [
+            (0u32, 0, 0, 0, 0),
+            (1, 2, 3, 1, 2),
+            (3, 1, 2, 3, 3),
+            (2, 3, 1, 2, 1),
+        ] {
+            m.call(b.sym("iq_set_chroma_nr"), &[c])?;
+            m.call(b.sym("iq_set_luma_nr"), &[l])?;
+            m.call(b.sym("iq_set_sharp_mode"), &[sh])?;
+            m.call(b.sym("iq_set_tone_curve"), &[tn])?;
+            m.call(b.sym("iq_set_rgb_lut"), &[rgb])?;
+            let exp_w = c | (l << 2) | (sh << 4) | (tn << 6) | (rgb << 8);
+            let got_w = m.call(b.sym("iq_pipe_word"), &[])?;
+            let got_g = (
+                m.call(b.sym("iq_get_chroma_nr"), &[])?,
+                m.call(b.sym("iq_get_luma_nr"), &[])?,
+                m.call(b.sym("iq_get_sharp_mode"), &[])?,
+                m.call(b.sym("iq_get_tone_curve"), &[])?,
+                m.call(b.sym("iq_get_rgb_lut"), &[])?,
+            );
+            m.wr(meta + 0x1D, &[1u8, 3u8]);
+            m.w32(STACK.1 + 0x04, 0);
+            m.w32(STACK.1 + 0x14, meta);
+            m.wr(cmd, &[0xAAu8; 0x36]);
+            m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
+            let c31 = m.u8(cmd + 0x31) as u32;
+            let c32 = m.u8(cmd + 0x32) as u32;
+            let c33 = m.u8(cmd + 0x33) as u32;
+            let c34 = m.u8(cmd + 0x34) as u32;
+            if got_w != exp_w || got_g != (c, l, sh, tn, rgb) || (c31 | (c32 << 8)) != exp_w || c33 != 0 || c34 != 0 {
+                bad_iq.push((exp_w, got_w, c31 | (c32 << 8), c33, c34));
+            }
+        }
+        // Reset back to 0 (Standard)
+        for sym in ["iq_set_chroma_nr", "iq_set_luma_nr", "iq_set_sharp_mode", "iq_set_tone_curve", "iq_set_rgb_lut"] {
+            m.call(b.sym(sym), &[0])?;
+        }
+        r.eq(bad_iq, vec![], "Pillar B HW IQ getters/setters round-trip and pack into cmd[0x31..=0x32] with cmd[0x33..=0x34]=0");
     }
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {

@@ -39,6 +39,18 @@
 .equ SYM_SGAIN_BUILD,     0x0053DDE4
 .equ SYM_SGAIN_CACHE_AP,  0x80001614
 .equ SYM_F32_TO_U32,      0x005307D6
+.equ SYM_MBCH_START,      0x004D562C
+.equ SYM_MBCH_END,        0x004D56FE
+.equ SYM_MBCH_RUN,        0x004E685C
+.equ SYM_SPR_MEMCPY,      0x00531CFC
+.equ SYM_SHARP_TAIL,      0x00497F24
+.equ SYM_SHARP_IDX,       0x800014A0
+.equ SYM_SHARP_RESTORE,   0x00497CD4
+.equ SYM_SHARP_GAIN_SET,  0x004B42DE
+.equ SYM_CONTRAST_UPD,    0x004979A0
+.equ SYM_TONE_DIRTY,      0x80001BA8
+.equ SYM_SET_TONE_LUT,    0x004B34B8
+.equ SYM_SET_GMACTL,      0x004B2BC6
 
 // verified 1-cycle CPU-local SRAM: dead T01 boot stack 0x00008F3C..0x000096EB (1,968 B; identical DP1M/DP2M/DP3M)
 .equ SCRATCH_CLAMP_LUT,   0x00008F40  // 1024 B 1-cycle SRAM copy of VA_CLAMP_LUT (384 zero + 256 id + 384 0xFF)
@@ -153,3 +165,24 @@
 .equ AFN_CLKSTOP,         0x5000000A
 .equ SCRATCH_AFN_CACHE,   0x80120000  // 64 B header; magic, geometry key, build/rebase counters
 .equ SCRATCH_AFN_DESC,    0x80120040  // 64-aligned, at most 5550 x 64 B (ends 0x80176BC0)
+
+// Pillar B: M5Slave hardware IQ pipeline scratch & Bank A ROM map
+.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[9:0]) active job IQ config
+.equ SCRATCH_TONE_MAGIC,  0x80104804  // "TN01" (0x544E3031) cache guard for 12-bit Tone LUT
+.equ SCRATCH_TONE_CACHED, 0x80104808  // last tone_curve mode (0..3) committed to 0x4010A000
+.equ SCRATCH_JOB_IQ,      0x80104840  // 16 x u32 per-slot IQ words (ends 0x80104880)
+.equ SCRATCH_RGB_LUT_R,   0x80105000  // 4096 B R-channel 1D LUT (ends 0x80106000)
+.equ SCRATCH_RGB_LUT_G,   0x80106000  // 4096 B G-channel 1D LUT (ends 0x80107000)
+.equ SCRATCH_RGB_LUT_B,   0x80107000  // 4096 B B-channel 1D LUT (ends 0x80108000)
+
+.equ VA_IQ_IPC_EXT,       0x00764200
+.equ VA_IQ_MBCH_START,    0x00764280
+.equ VA_IQ_MBCH_END,      0x00764300
+.equ VA_IQ_MBCH_RUN,      0x00764380
+.equ VA_IQ_SPR_HOOK,      0x00764400
+.equ VA_IQ_SHARP_HOOK,    0x00764500
+.equ VA_IQ_CONTRAST_HOOK, 0x00764700
+.equ VA_IQ_TONE_LUT_HOOK, 0x007647A0
+.equ VA_IQ_LUT1D_COMMIT,  0x007648C0
+.equ VA_IQ_RGB_XFORM,     0x00764B00  // 3 modes x 3 ch x 256 B = 2,304 B (ends 0x00765400)
+.equ VA_IQ_TONE_CURVES,   0x00765400  // 3 modes x 4096 x u16 BE = 24,576 B (ends 0x0076B400)

@@ -80,6 +80,11 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     cmd[0x2E] = (uint8_t)(qword & 0xFFu);
     cmd[0x2F] = (uint8_t)((qword >> 8) & 0xFFu);
     cmd[0x30] = (uint8_t)((qword >> 16) & 0xFFu);
+    uint32_t iq = iq_pipe_word();
+    cmd[0x31] = (uint8_t)(iq & 0xFFu);
+    cmd[0x32] = (uint8_t)((iq >> 8) & 0xFFu);
+    cmd[0x33] = 0u;
+    cmd[0x34] = 0u;
     exif_snap_record(meta, cm, eng | (g << 4) | (h << 8) | (fill << 12) | (efx << 16));
 }
 

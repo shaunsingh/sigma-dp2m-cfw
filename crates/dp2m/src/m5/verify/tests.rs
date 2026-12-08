@@ -2506,3 +2506,101 @@ fn afn_ipc_cmd33_unpacks_tca_and_roll_q_with_guard() {
         assert_eq!((got_tca, got_roll), (exp_tca, exp_roll), "cmd30={cmd30:#X} cmd33={cmd33:#X} packed={packed:#010X}");
     }
 }
+
+#[test]
+fn iso50_hn_alpha_matches_iso100_at_half_scale_and_nr_tables_calibrated() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // run stock 0x00540E28(iso_idx, mode) on patched Firm.bin and capture the 4096-entry Alpha LUT (ch 2)
+    let f64_load = |hi: u32, lo: u32| f64::from_bits((u64::from(hi) << 32) | u64::from(lo));
+    let f64_store = |em: &mut Emulator, v: f64| {
+        let b = v.to_bits();
+        em.r[4] = (b >> 32) as u32;
+        em.r[5] = b as u32;
+    };
+    let run_hn = |iso_idx: u32, mode: u32| -> Vec<u8> {
+        let alpha = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let alpha_cb = Rc::clone(&alpha);
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        // 0x540E28 allocates 0x203C bytes on stack -> give it plenty of headroom inside scratch
+        e.r[15] = SCRATCH_BASE + 0x1_0000;
+        e.r[14] = e.r[15];
+        e.r[4] = iso_idx;
+        e.r[5] = mode;
+        e.set_handler(0x0053_080E, move |em| { f64_store(em, f64::from(em.r[4] as i32)); em.rp });
+        e.set_handler(0x0053_0418, move |em| { f64_store(em, f64_load(em.r[4], em.r[5]) / f64_load(em.r[6], em.r[7])); em.rp });
+        e.set_handler(0x0053_08DE, move |em| { f64_store(em, f64_load(em.r[4], em.r[5]) * f64_load(em.r[6], em.r[7])); em.rp });
+        e.set_handler(0x0053_0094, move |em| { f64_store(em, f64_load(em.r[4], em.r[5]) - f64_load(em.r[6], em.r[7])); em.rp });
+        e.set_handler(0x0053_009A, move |em| { f64_store(em, f64_load(em.r[4], em.r[5]) + f64_load(em.r[6], em.r[7])); em.rp });
+        e.set_handler(0x0053_0770, move |em| { em.r[4] = (f64_load(em.r[4], em.r[5]) as i32) as u32; em.rp });
+        e.set_handler(0x004B_3546, move |em| {
+            let ch = em.r[4];
+            let ptr = em.r[5];
+            let n_hw = em.r[6];
+            assert_eq!(n_hw, 0x800);
+            if ch == 2 {
+                let mut lut = Vec::with_capacity(4096);
+                for i in 0..0x800u32 {
+                    let hw = em.r16(ptr + i * 2);
+                    lut.push((hw >> 8) as u8);
+                    lut.push((hw & 0xFF) as u8);
+                }
+                *alpha_cb.borrow_mut() = lut;
+            }
+            em.r[4] = 0;
+            em.rp
+        });
+        e.run(0x0054_0E28, 2_000_000).unwrap();
+        let out = alpha.borrow().clone();
+        assert_eq!(out.len(), 4096);
+        out
+    };
+
+    let a50 = run_hn(0, 0);
+    let a100 = run_hn(1, 0);
+    // verify exact ramp knees: iso 50 ramps 600..1075, iso 100 ramps 1200..2150
+    assert_eq!(a50[600], 0);
+    assert_eq!(a50[1075], 255);
+    assert_eq!(a50[2047], 255);
+    assert_eq!(a100[1200], 0);
+    assert_eq!(a100[2150], 255);
+    for x in 1..=2047usize {
+        let diff = (i32::from(a50[x]) - i32::from(a100[x * 2])).abs();
+        assert!(diff <= 1, "x={x}: a50={} vs a100[2x]={}", a50[x], a100[x * 2]);
+    }
+
+    // verify all 3 modes of 0x5728B0 and 0x5C5788 slot 0 in ROM
+    let va_off = |va: u32| (va - DELTA) as usize;
+    for va in [0x0057_28B0u32, 0x0057_2950, 0x0057_29F0] {
+        let o = va_off(va);
+        assert_eq!(&FIRM[o..o + 8], &[0x02, 0x58, 0x01, 0xDB, 0x00, 0x00, 0x00, 0x01]);
+    }
+    let mo = va_off(0x005C_5788);
+    assert_eq!(&FIRM[mo..mo + 8], &[0, 1, 0, 1, 0, 1, 0, 1]);
+
+    // verify 0x4E5C12(iso_idx=0, is_long=0/1) copies calibrated SPR NR tables from .data (0x80005DC0)
+    for (is_long, exp) in [
+        (0u32, [6u8, 6, 14, 14, 1, 3]),
+        (1u32, [18u8, 9, 18, 9, 1, 3]),
+    ] {
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(0x8000_0000, 0x2_0000);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        // mirror boot .data copy (0x000C0000 -> 0x80000000, len 0xA620)
+        let src0 = va_off(0x000C_0000);
+        for i in 0..0xA620u32 {
+            e.w8(0x8000_0000 + i, FIRM[src0 + i as usize]);
+        }
+        let dst = 0x8001_0000u32;
+        e.r[15] = 0x8001_8000;
+        e.r[14] = e.r[15];
+        e.r[4] = 0;
+        e.r[5] = is_long;
+        e.r[6] = dst;
+        e.run(0x004E_5C12, 2_000).unwrap();
+        let got: [u8; 6] = core::array::from_fn(|i| e.r8(dst + i as u32));
+        assert_eq!(got, exp, "is_long={is_long}");
+    }
+}

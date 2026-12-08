@@ -1163,6 +1163,16 @@ impl<'a> Emulator<'a> {
                     let a = check_red_zone!(r[14].wrapping_add(d as u32), true);
                     wr32!(a, r[n0]);
                 }
+                0x40..=0x4F => {
+                    let d = (((op >> 4) as u8 as i8) as i32) * 2;
+                    let a = check_red_zone!(r[14].wrapping_add(d as u32), false);
+                    r[n0] = rd16!(a);
+                }
+                0x50..=0x5F => {
+                    let d = (((op >> 4) as u8 as i8) as i32) * 2;
+                    let a = check_red_zone!(r[14].wrapping_add(d as u32), true);
+                    wr16!(a, r[n0]);
+                }
                 0x60..=0x6F => {
                     let d = ((op >> 4) as u8 as i8) as i32;
                     let a = check_red_zone!(r[14].wrapping_add(d as u32), false);

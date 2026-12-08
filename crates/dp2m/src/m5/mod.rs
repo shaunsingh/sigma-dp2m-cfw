@@ -597,6 +597,40 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     }
     s2[xo..xo + 22].copy_from_slice(&x3f_patch);
 
+    // iso 50 jpeg highlight-neutralization + nr calibration (stock slot 0 was left untuned across dp1m/dp2m/dp3m):
+    // 1. hn b2y alpha ramp (0x5728b0/950/9f0[0]): scale iso 100 (1200,950) by 0.5x -> (600,475) for fpga 0x01ff gain
+    let hn_orig: [u8; 8] = [0x04, 0xB0, 0x03, 0xB6, 0x00, 0x00, 0x00, 0x01];
+    let hn_patch: [u8; 8] = [0x02, 0x58, 0x01, 0xDB, 0x00, 0x00, 0x00, 0x01];
+    for va in [0x0057_28B0u32, 0x0057_2950, 0x0057_29F0] {
+        let o = va_off(va);
+        if s2[o..o + 8] != hn_orig {
+            return Err(format!("ISO 50 HN table mismatch @ 0x{:06X}", va));
+        }
+        s2[o..o + 8].copy_from_slice(&hn_patch);
+    }
+    // 2. mbch mode-0 chroma nr table (0x5c5788[0]): fix stray (6,5) -> (1,1) matching iso 100..6400
+    let mbch_orig: [u8; 4] = [0x00, 0x06, 0x00, 0x05];
+    let mbch_patch: [u8; 4] = [0x00, 0x01, 0x00, 0x01];
+    let mo = va_off(0x005C_5788);
+    if s2[mo..mo + 4] != mbch_orig {
+        return Err("ISO 50 MBch table mismatch @ 0x5C5788".into());
+    }
+    s2[mo..mo + 4].copy_from_slice(&mbch_patch);
+    // 3. spr spatial nr .data init (0x0c5dc0 -> 0x80005dc0[0]): replace [1,1,3,3] stub with calibrated -1 ev floor
+    let spr_orig: [u8; 28] = [
+        1, 1, 3, 3, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+        1, 1, 3, 3, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let spr_patch: [u8; 28] = [
+        6, 6, 14, 14, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+        18, 9, 18, 9, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let so = va_off(0x000C_5DC0);
+    if s2[so..so + 28] != spr_orig {
+        return Err("ISO 50 SPR NR table mismatch @ 0x0C5DC0".into());
+    }
+    s2[so..so + 28].copy_from_slice(&spr_patch);
+
     let empty = HashMap::new();
     let mat_code = assemble_file(&asm_dir.join("hook_matrix.fr80"), VA_MATRIX_HOOK, &empty)
         .map_err(|e| format!("hook_matrix.fr80: {}", e))?;

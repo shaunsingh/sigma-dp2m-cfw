@@ -845,7 +845,7 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
     Ok(())
 }
 
-const FW_STAGE_CHUNK: usize = 65_536; // 64 KiB (65,536 + 12 = 65,548 -> never a multiple of 64 or 512 B)
+const FW_STAGE_CHUNK: usize = 0xFC00; // 63 KiB (64,512 + 12 = 64,524 B <= 64 KiB tx buf - 512 B USB guard, never % 64)
 const FW_UPDATER_SCREEN: u32 = 0x3B; // stock Firmware Update confirmation screen (DP1M/DP2M/DP3M)
 const FW_UPDATER_EVT_KIND: u32 = 4; // stock dialog_post event group (screen_post(4, sub))
 const FW_UPDATER_EVT_CONFIRM: u32 = 0x12; // dialog "Yes" confirm; screen 0x3B still enforces stock can_update == 1
@@ -1529,12 +1529,13 @@ mod tests {
         hdr[0x70] = 0x33;
         assert!(validate_fw_package(&hdr).is_err());
 
-        // chunking never produces (len + 12) % 64 == 0 (avoids USB HS/FS ZLP ambiguity)
-        for rem in [52usize, 116, 500, 1012, 65524, 65536, 25_968_896] {
+        // chunking stays strictly inside the 64 KiB stock tx buffer (with 512 B USB packet guard) and avoids % 64 ZLP
+        for rem in [52usize, 116, 500, 1012, 64512, 65524, 65536, 25_968_896] {
             let mut left = rem;
             while left > 0 {
                 let n = next_fw_chunk_len(left);
                 assert!(n > 0 && n <= left && n <= FW_STAGE_CHUNK);
+                assert!(n + 12 + 512 <= 0x10000, "tx overflow risk: rem={rem} left={left} n={n}");
                 assert_ne!((n + 12) % 64, 0, "rem={rem} left={left} n={n}");
                 left -= n;
             }

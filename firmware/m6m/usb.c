@@ -1187,7 +1187,7 @@ static __attribute__((noinline)) USB_X3F int32_t ptp_recv_into(uint8_t *buf, uin
         return (int32_t)total;
     }
     while (got < total) {
-        if (got + mp > max_len + 512u)
+        if (got + mp > 0x10000u)
             return -1;
         int32_t r = stock_usb_rx_packet(buf + got);
         if (r < 0) return -1;
@@ -1210,7 +1210,8 @@ static __attribute__((noinline)) USB_X3F void ptp_fw_stage_reset(void) {
 }
 
 static __attribute__((noinline)) USB_X3F void ptp_fw_stage(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
-    enum { FW_CHUNK_MAX = 0x10000u };
+    // stock tx buffer is exactly 64 KiB (live PTP table starts at tx + 0x10000); leave 1012 B USB packet guard
+    enum { FW_CHUNK_MAX = 0xFC00u };
     if (fw_stage.magic != 0x46575331u) {
         fw_stage.magic    = 0x46575331u;
         fw_stage.fd       = -1;

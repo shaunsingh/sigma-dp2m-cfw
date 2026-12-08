@@ -7188,12 +7188,19 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
             Some(rc as u32)
         });
     }
-    lm.stub_on(b.sym("stock_flush_rect"), |_| Some(0));
+    let flush_oob = Rc::new(std::cell::Cell::new(false));
+    {
+        let fo = flush_oob.clone();
+        lm.stub_on(b.sym("stock_flush_rect"), move |cpu| {
+            if cpu.r[3] > 424 { fo.set(true); }
+            Some(0)
+        });
+    }
     {
         let sa = hud_saw_amber.clone();
         let sc = hud_saw_cyan.clone();
         lm.stub_on(b.sym("stock_argb_commit"), move |cpu| {
-            for y in 426u32..466 {
+            for y in 368u32..408 {
                 for x in (120u32..520).step_by(4) {
                     let px = cpu.r16(stock::ARGB_FB + (y * 640 + x) * 2);
                     if px == 0xFA3F { sa.set(true); }
@@ -7242,10 +7249,10 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     lm.w32(m_key0, 0);
     lm.call(b.sym("long_exp_pwr_start_light"), &[0x4CAB_B980])?;
     lm.call(b.sym("long_exp_pwr_wait"), &[])?;
-    let pill_clean = (426u32..466).all(|y| (120u32..520).step_by(2).all(|x| lm.u16(stock::ARGB_FB + (y * 640 + x) * 2) == 0));
+    let pill_clean = (368u32..408).all(|y| (120u32..520).step_by(2).all(|x| lm.u16(stock::ARGB_FB + (y * 640 + x) * 2) == 0));
     r.eq(
-        (now_ms.get() >= 10_000 + 89_500, psave_in.get(), psave_rel.get(), hud_saw_amber.get(), pill_clean, wake_cnt.get(), alarm_stop_id.get()),
-        (true, 0x2000_0000, 0x2000_0000, true, true, 1, 6),
+        (now_ms.get() >= 10_000 + 89_500, psave_in.get(), psave_rel.get(), hud_saw_amber.get(), pill_clean, !flush_oob.get(), wake_cnt.get(), alarm_stop_id.get()),
+        (true, 0x2000_0000, 0x2000_0000, true, true, true, 1, 6),
         "wave 3a: 90s light exposure survives past 60s stock timeout, draws & clears amber HUD, wakes F20",
     );
 

@@ -436,7 +436,7 @@ HOOK_CALL(M_US_TO_EXP_ROWS_CALL, us_to_exp_rows_hook, M_US_TO_EXP_ROWS_OLD);
 #define PSAVE_LEXP_MASK  0x20000000u
 #define LEXP_FB_W        640u
 #define LEXP_PILL_X      120u
-#define LEXP_PILL_Y      426u
+#define LEXP_PILL_Y      368u /* visible lv/argb window y=0..423 above opaque osd0 bar 424..479 */
 #define LEXP_PILL_W      400u
 #define LEXP_PILL_H      40u
 

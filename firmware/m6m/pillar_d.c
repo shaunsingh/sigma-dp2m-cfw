@@ -108,12 +108,11 @@ static PD_TEXT void fbrk_launch(uint16_t settle_ms) {
     stock_set_flg(FBRK_FLG_ID, FBRK_FLG_BIT);
 }
 
-/* Menu row 0 action in Screen 0x27: return to LV and kick off stack after brief hand-settle. */
+/* Menu row 0 action in Screen 0x27: pop back to LV (keeping imager live) and kick off stack. */
 PD_TEXT uint32_t fbrk_start_now(void) {
     fbrk_ensure();
     fbrk.armed = 0u;
     stock_screen_post(2u, SCREEN_LV);
-    stock_lv_goto();
     fbrk_launch(600u);
     return 0u;
 }
@@ -182,10 +181,15 @@ static PD_TEXT void fbrk_worker(void) {
     uint32_t n_shots = shot_tbl[n_idx];
     uint32_t dir_mode = iq_get_fbrk_dir();
     int32_t step = fbrk_calc_step();
-    int32_t start_pos = stock_focus_get_pos();
-
+    /* Wait for menu stack to unwind back to Live View before sampling focus or shooting */
+    for (uint32_t w = 0u; w < 60u && !fbrk.abort; w++) {
+        if (stock_ui_screen_id() == SCREEN_LV) break;
+        stock_dly_tsk(25u);
+    }
     if (fbrk.settle_ms)
         fbrk_sleep_abortable(fbrk.settle_ms);
+
+    int32_t start_pos = stock_focus_get_pos();
 
     int32_t cur_pos = start_pos;
     int32_t dir_sign = (dir_mode == 1u) ? -1 : 1;
@@ -217,15 +221,29 @@ static PD_TEXT void fbrk_worker(void) {
         if (fbrk.abort) break;
 
         /* Set rls_state[2] = 1 so cap_trigger skips AF cleanly without touching NVRAM focus mode */
+        uint32_t m5_before = stock_m5_jobs_cnt();
         REG8(M_RLS_STATE + 2u) = 1u;
         stock_cap_trigger();
+
+        /* Wait for capture exposure+readout to complete before stepping or restoring the lens */
+        for (uint32_t w = 0u; w < 40u && !fbrk.abort; w++) {
+            if (stock_cap_pending_any() != 0u || stock_busy_check() != 0u || stock_m5_jobs_cnt() != m5_before)
+                break;
+            stock_dly_tsk(25u);
+        }
+        for (uint32_t w = 0u; w < 400u && !fbrk.abort; w++) {
+            if (stock_cap_pending_any() == 0u && stock_busy_check() == 0u)
+                break;
+            stock_dly_tsk(40u);
+        }
+        fbrk_sleep_abortable(120u);
 
         if (i + 1u >= n_shots || fbrk.abort) break;
         int32_t next_pos = fbrk_clamp_pos(first_pos + (int32_t)(i + 1u) * dir_sign * step);
         if (next_pos == cur_pos) break; /* reached mechanical safety margin */
         stock_afif_move_abs(next_pos, 1u);
         cur_pos = next_pos;
-        fbrk_sleep_abortable(40u);
+        fbrk_sleep_abortable(50u);
     }
 
     /* Always restore original focus position on completion or abort */
@@ -250,6 +268,21 @@ HOOK_CALL(M_INTV_START_SITE, intv_start_or_fbrk_hook, M_INTV_START_OLD);
 
 /* ---------- 3. Opt-In Night-Vision / Astro Focus LV (zero still-capture impact) ---------- */
 
+/* Ratio-preserving Q8 gain scaler: preserves exact R:G:B white balance even when max channel hits ceiling. */
+static PD_TEXT void nv_scale_gains(uint16_t *dst, const uint16_t *src, uint32_t n, uint32_t max_val, uint32_t mode) {
+    uint32_t mx = 1u;
+    for (uint32_t i = 0u; i < n; i++)
+        if (src[i] > mx) mx = src[i];
+    uint32_t mul = (mode == 1u) ? 512u : 1024u; /* Q8: 2.0x or 4.0x */
+    uint32_t cap = (max_val << 8) / mx;
+    if (mul > cap) mul = cap;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t v = ((uint32_t)src[i] * mul) >> 8;
+        if (v > max_val) v = max_val;
+        dst[i] = (uint16_t)v;
+    }
+}
+
 /* Hook both LV-only FPGA_SetDGain(rgb, 1) call sites in Imager_LVStartExp. */
 PD_TEXT void nv_lv_dgain_hook(uint16_t *rgb, uint32_t target) {
     uint32_t m = iq_get_night_lv();
@@ -257,28 +290,18 @@ PD_TEXT void nv_lv_dgain_hook(uint16_t *rgb, uint32_t target) {
         stock_fpga_set_dgain(rgb, target);
         return;
     }
-    uint32_t sh = (m == 1u) ? 1u : 2u; /* +1 EV (+2 EV total) or +2 EV (+4 EV / Astro) */
     uint16_t tmp[3];
-    for (uint32_t i = 0u; i < 3u; i++) {
-        uint32_t v = (uint32_t)rgb[i] << sh;
-        if (v > 0x0FFFu) v = 0x0FFFu;
-        tmp[i] = (uint16_t)v;
-    }
+    nv_scale_gains(tmp, rgb, 3u, 0x0FFFu, m);
     stock_fpga_set_dgain(tmp, 1u);
 }
 HOOK_CALL(M_LV_DGAIN_SITE1, nv_lv_dgain_hook, M_FPGA_SET_DGAIN_OLD);
 HOOK_CALL(M_LV_DGAIN_SITE2, nv_lv_dgain_hook, M_FPGA_SET_DGAIN_OLD);
 
-/* Called by nv_pro_lv_gain_hook (hooks.S): boosts the 4 PRO LV gains by 2x or 4x (clamped 0x07FF). */
+/* Called by nv_pro_lv_gain_hook (hooks.S): boosts the 4 PRO LV gains ratio-preserving (ceiling 0x07FF). */
 PD_TEXT void nv_pro_lv_gain_impl(uint16_t *gains) {
     uint32_t m = iq_get_night_lv();
     if (!m) return;
-    uint32_t sh = (m == 1u) ? 1u : 2u;
-    for (uint32_t i = 0u; i < 4u; i++) {
-        uint32_t g = (uint32_t)gains[i] << sh;
-        if (g > 0x07FFu) g = 0x07FFu;
-        gains[i] = (uint16_t)g;
-    }
+    nv_scale_gains(gains, gains, 4u, 0x07FFu, m);
 }
 
 /* Called by nv_lv_exp_clamp_hook (hooks.S): 333 ms (3 fps) in Astro mode, stock 100 ms otherwise. */

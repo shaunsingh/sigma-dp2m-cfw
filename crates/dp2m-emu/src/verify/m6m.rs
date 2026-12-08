@@ -8750,7 +8750,8 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
             Some(0)
         });
     }
-    for (i, v) in [0x0300u16, 0x0500, 0x0600].into_iter().enumerate() {
+    // Use real DP2M Foveon LV DGAIN ratios (R=0x07FF, G=0x07FF, B=0x03FF) to prove ratio-preserving scaling (no magenta cast)
+    for (i, v) in [0x07FFu16, 0x07FF, 0x03FF].into_iter().enumerate() {
         m.cpu.w16(dg_in + (i as u32) * 2, v);
     }
     m.call(b.sym("iq_set_night_lv"), &[0])?;
@@ -8763,21 +8764,21 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         dg_seen.borrow().clone(),
         vec![
-            ([0x0300, 0x0500, 0x0600], 1),
-            ([0x0600, 0x0A00, 0x0C00], 1),
-            ([0x0C00, 0x0FFF, 0x0FFF], 1),
-            ([0x0300, 0x0500, 0x0600], 0),
+            ([0x07FF, 0x07FF, 0x03FF], 1),
+            ([0x0FFE, 0x0FFE, 0x07FE], 1),
+            ([0x0FFE, 0x0FFE, 0x07FE], 1),
+            ([0x07FF, 0x07FF, 0x03FF], 0),
         ],
-        "Pillar D Night LV FPGA dgain: 1x/2x/4x (clamped 0x0FFF) for target=1; still target=0 untouched",
+        "Pillar D Night LV FPGA dgain: ratio-preserving 2x ceiling (no magenta cast) for target=1; still target=0 untouched",
     );
 
-    // PRO LV gain hook + 333ms exposure clamp + FPGA_SetFramePer free-run trampolines
+    // PRO LV gain hook (ratio-preserving) + 333ms exposure clamp + FPGA_SetFramePer free-run trampolines
     let pro_va = SCRATCH + 0x720;
-    for (i, v) in [0x0180u16, 0x0200, 0x0300, 0x0000].into_iter().enumerate() {
+    for (i, v) in [0x01C8u16, 0x010A, 0x010A, 0x0000].into_iter().enumerate() {
         m.cpu.w16(pro_va + (i as u32) * 2, v);
     }
-    m.call(b.sym("iq_set_night_lv"), &[2])?; // 4x
-    m.cpu.r[0] = 0x0280;
+    m.call(b.sym("iq_set_night_lv"), &[2])?; // 4x (0x01C8*4 = 0x0720 <= 0x07FF -> exact 4x on all 4 channels!)
+    m.cpu.r[0] = 0x016B;
     m.cpu.r[1] = 0x12345678;
     m.cpu.r[5] = pro_va;
     m.cpu.r[13] = STACK.1 - 0x400;
@@ -8814,7 +8815,7 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (pro_got, exp_norm, c_norm, exp_astro, c_astro, fper_norm, fper_astro),
         (
-            (1, 0x12345678, [0x0600, 0x07FF, 0x07FF, 0x07FF]),
+            (1, 0x12345678, [0x0720, 0x0428, 0x0428, 0x05AC]),
             100_000,
             true,
             333_000,
@@ -8887,7 +8888,7 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
         m.stub_on(b.sym("stock_psave_inhibit"), |_| Some(0));
         m.stub_on(b.sym("stock_psave_release"), |_| Some(0));
         m.stub_on(b.sym("stock_screen_post"), |_| Some(0));
-        m.stub_on(b.sym("stock_lv_goto"), |_| Some(0));
+        m.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
     }
     m.call(b.sym("pillar_d_boot_reset"), &[])?;
     m.call(b.sym("iq_set_fbrk_step"), &[3])?; // Fixed 10 pulses

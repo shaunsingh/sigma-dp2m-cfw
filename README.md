@@ -17,23 +17,30 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   <img width="3760" height="2816" alt="Screenshot 2026-11-29 at 8 06 53 PM" src="https://github.com/user-attachments/assets/cfed0f46-6910-4b4e-a878-1b502882f337" />
 </p>
 
-
-- Support for the full Merrill lineup (DP1M / DP2M / DP3M)
-- 43 built-in color & film modes w/ physically accurate emulation & in-camera show/hide (`Color Modes`)
-  - Custom 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
-  - Print & darkroom papers, `Flat Scan`, & `Raw Negative`
-  - Film grain, halation, highlight diffusion, & quartz date back
-  - Backported Quattro & Sigma fp/BF modes, zero-cost DuoTone, `BTOP` (top-layer B&W), & opt-in B&W filters (`:bw-filters true`)
+- Support for the full Merrill lineup
+- 40+ built-in color & film modes w/ physically accurate emulation
+  - Custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+  - Print/Darkroom Papers + `Flat Scan` & `Raw Negative`
+  - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
+  - Backported Quattro & Sigma fp/BF modes, DuoTone, etc.
+  - Quartz Date Back Sim
+- Live Preview & Focusing enhancements
+  - 20 Grid/HUD/Aspect modes (XPan, zebras, RGB histogram, false color, etc.) & "Night Vision"
+  - Focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
-  - Luma/Chroma NR, sharpness, highlight tone (`DR200`/`DR400`), & `Auto-ETTR / HL`
-  - Distortion & lateral CA corrections (on by default), vignetting, & auto-horizon
-  - Silent electronic shutter (up to `1/8000s`), timed long exposure, focus bracketing, & interval timer
-- Live View & focusing
-  - 20 grid/HUD/aspect modes (XPan, zebras, RGB histogram, false color) & Night Vision LV
-  - Focus peaking, linear focus ring, auto magnification, & MF distance / DoF HUD
-- Extra custom modes (`F1`/`F2`), ISO 50, `±5.0 EV` comp, 5-shot bracketing, `QS3`/`QS4` w/ auto-hide, custom AEL remap, & Pocket Lock (`AEL + Power`)
-- Revised USB stack: native PTP transfer, live debug/flash bridge, & emulated Canon EOS tethering
-- Service menus (imager temp, shutter count, screenshots), DOOM, & Wasm emulator
+  - Luma/Chroma NR, sharpness, highlight tone (`DR200`/`DR400`), etc.
+  - Distortion & lateral CA corrections, vignetting, & auto-horizon
+  - Electronic shutter (up to `1/8000s`), long(er) exposures, focus bracketing, interval timer
+- 2x extra Custom exposure modes (`F1`/`F2`), ISO 50
+- 2x extra Quick Set modes w/ Auto-hide for live-preview items
+- Revised USB stack
+  - Native PTP photo transfer
+  - Live debug/flash & control bridge
+  - Emulated Canon EOS tethering (live view, remote capture, etc.)
+- `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
+- Service Menus (Imager temp readout, real shutter count, & screenshot capture)
+- DOOM
+- Wasm emulator
 
 <p align="center">
   <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
@@ -55,6 +62,11 @@ See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md
 
 ## Requirements
 
+If you want prebuilt binaries you can find them at https://github.com/shaunsingh/sigma-dp2m-cfw/releases & skip to Install
+
+These are builds w/ all features enabled
+
+Else:
 - Rust 1.85 or newer
   - (optional) `wasm32-unknown-unknown` for wasm sim
 - LLVM clang & `ld.lld`
@@ -63,7 +75,7 @@ See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md
 
 or `nix develop` if you have nix installed https://docs.determinate.systems/determinate-nix/
 
-## Build
+### Build
 
 ```sh
 cp dp2m.example.fnl dp2m.fnl   # optional
@@ -76,7 +88,7 @@ w/o `dp2m.fnl`, the builder uses `dp2m.example.fnl`.
 
 The package name follows `:version` in the configuration. Set `SOURCE_DATE_EPOCH` for a reproducible package date
 
-## Configure
+### Configure
 
 Features, compiled films, etc. are configured through `dp2m.fnl`
 
@@ -111,29 +123,26 @@ As this is a full fennel program you can use it interactively if you so prefer e
 
 ## Install
 
-1. Copy the matching package (`out/DP1MV200.bin`, `out/DP2MV200.bin`, or `out/DP3MV200.bin`) to the SD card root.
-2. On the camera, open **Setup > Firmware Update**.
-3. Confirm the update. Do not remove power until both processors have flashed and the camera has restarted.
+1. Copy `DP1MV200.bin` / `DP2MV200.bin` / `DP3MV200.bin` to the SD card root
+2. **Setup > Firmware Update**, confirm, & don't pull power until both processors finish flashing & the camera reboots
 
-The updater accepts package versions from stock onward (`1.04+` DP1M, `1.05+` DP2M, `1.02+` DP3M)
+(this may take a while! don't fret!)
 
-`Firm.bin` or `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` are single-processor debug updates
+Accepts any version from stock onward (`1.04+` DP1M, `1.05+` DP2M, `1.02+` DP3M). `Firm.bin` & `C77FRM.bin`/`C78FRM.bin`/`C79FRM.bin` are single-CPU debug images
 
-To copy firmware and optional DOOM files to a mounted card and verify the copies:
+(Or stage & verify straight to a mounted SD card (controlled by `:sd` in `dp2m.fnl`):)
 
 ```sh
 cargo run --release -- stage --to /path/to/card --wad /path/to/DOOM1.WAD
 ```
 
-The `:sd` configuration controls which firmware files `stage` copies.
-
 ### Recovery
 
-If a bad setting or firmware update prevents Live View boot, hold **PLAY** while powering on to boot straight into Playback, then press **MENU** and open **Setup > Firmware Update** (or **Setup > Reset**).
+Hold **PLAY** while powering on to boot straight into Playback, then **MENU > Setup > Firmware Update** (or **Setup > Reset**).
 
 ## DOOM
 
-DOOM uses [doomgeneric](https://github.com/ozkl/doomgeneric)
+Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > DOOM**.
 
 ```sh
 git clone https://github.com/ozkl/doomgeneric vendor/doomgeneric
@@ -141,18 +150,14 @@ cargo run --release -- build-doom
 cargo run --release -- stage --to /path/to/card --wad /path/to/DOOM1.WAD
 ```
 
-You can also pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR`, Open **Setup page 4 > DOOM**
-
-Applet looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WAD`, `TNT.WAD`, `FREEDOOM1.WAD`, & `FREEDOOM2.WAD`, respectively in that order
-
-<6mb WADs are preloaded & larger WADs streamed, your mileage may vary...
+Looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WAD`, `TNT.WAD`, `FREEDOOM1.WAD`, `FREEDOOM2.WAD` in that order. <6mb WADs preload into RAM, larger ones stream (YMMV).
 
 | Control | Action |
 | --- | --- |
 | Up / Down | Move |
 | Left / Right | Turn |
-| Command dial | Turn/Cursor |
-| Half/full shutter or OK | Fire/Confirm |
+| Command dial | Turn / Cursor |
+| Half/full shutter or OK | Fire / Confirm |
 | AEL | Use |
 | MENU | DOOM menu |
 | DISP | Automap |
@@ -169,17 +174,17 @@ Applet looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WA
 
 | Command | Use |
 | --- | --- |
-| `build [pkg.bin] [--boot-trace]` | Build both firmware images and the update package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
-| `build-doom [--warp]` | Build `DOOM.BIN`; `--warp` starts in E1M1 |
-| `verify [out\|Firm.bin]` | Run M6M & M5 firmware checks (`--suite m6m\|custom\|labels\|m5`) |
-| `audit [out_dir]` | Static cave budget, top symbols, hooks, stack/ISA, & M5 SRAM audit |
-| `bench [--md <out.md>]` | Run ELF cave audit, ARM9/FR80 benchmarks, & quality metrics (`--save`/`--compare`) |
-| `cam <subcmd>` | Live USB/PTP camera transfer, inspection, & tethering |
-| `stage --to <card>` | Copy selected outputs and verify read-back |
+| `build [pkg.bin] [--boot-trace]` | Build M5 + M6M images & updater package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
+| `build-doom [--warp]` | Build `DOOM.BIN` (`--warp` starts in E1M1) |
+| `verify [out\|Firm.bin]` | Run M6M & M5 checks (`--suite m6m\|custom\|labels\|m5`) |
+| `audit [out_dir]` | Static cave budgets, top symbols, hooks, stack/ISA, & M5 SRAM audit |
+| `bench [--md <out.md>]` | Cave audit, ARM9/FR80 benchmarks, & quality metrics (`--save`/`--compare`) |
+| `cam <subcmd>` | Live USB/PTP transfer, inspection, & EOS tethering |
+| `stage --to <card>` | Copy outputs to SD card & verify read-back |
 | `sim` | Run the browser simulator |
 | `sim-trace` | Run scripted camera steps without a browser |
 | `re <subcmd>` | Reverse-engineering helpers (`dis`, `xrefs`, `callers`, `menus`, `nvram`, `liveness`, ...) |
-| `x3f <file.X3F>` | Inspect X3F sections and dump CAMF metadata |
+| `x3f <file.X3F>` | Inspect X3F sections & dump CAMF metadata |
 | `disasm-fr80 <Firm.bin> <start> <end>` | Disassemble an FR80 virtual-address range |
 | `inspect <file>` | Identify a firmware package, image, or applet |
 | `lut <in.cube> <LUTn.BIN>` | Compile (or `lut inspect`) a `.cube` LUT for the camera |

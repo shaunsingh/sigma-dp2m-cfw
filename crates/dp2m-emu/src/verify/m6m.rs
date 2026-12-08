@@ -8511,6 +8511,140 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         (1, 1, 2, 3),
         "LCD Wake (t) = 0s suppresses TEMP_MODE_WAKE_3S only when SCREEN_LV && disp==3",
     );
+
+    // Factory-calibrated Full-Press Snap Focus & Dynamic Hyperfocal Snap (real-ROM binary search + S2 hook flow)
+    let mm_to_pulse = b.sym("focus_mm_to_pulse");
+    let snap_afproc = b.sym("snap_afproc_hook");
+    let snap_af_start = b.sym("snap_af_start_hook");
+    let set_snap = b.sym("nv_set_snap_focus");
+    let get_snap = b.sym("nv_get_snap_focus");
+    {
+        let mut mu = Machine::new(&b.img, 0);
+        mu.load_nv_defaults();
+        // Exercise real unstubbed stock_i2d + stock_lens_dist_to_pulse binary search across 1.0m..5.0m
+        let dists = [1000u32, 1500, 2000, 2500, 3000, 5000];
+        let mut pulses = Vec::new();
+        for &d in &dists {
+            let p = mu.call(mm_to_pulse, &[d])? as i32;
+            pulses.push(p);
+        }
+        let strictly_increasing = pulses.windows(2).all(|w| w[0] < w[1]) && pulses[0] < 0 && *pulses.last().unwrap() < 0;
+        r.check(
+            strictly_increasing,
+            format!("unstubbed real-ROM focus_mm_to_pulse(1.0m..5.0m) strictly monotonic negative pulses: {pulses:?}"),
+        );
+
+        let moved: Rc<RefCell<Vec<(i32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+        let stock_af_calls = Rc::new(std::cell::Cell::new(0u32));
+        let cb_calls = Rc::new(std::cell::Cell::new(0u32));
+        let snap_fmode = Rc::new(std::cell::Cell::new(3u32)); // AF-S
+        let snap_av = Rc::new(std::cell::Cell::new(6u32)); // f/5.6
+        let snap_af_res = Rc::new(std::cell::Cell::new(0u32));
+        // Synthetic callback at scratch Thumb address (bx lr = 0x4770)
+        let cb_va = 0xA300_1000u32;
+        mu.w16(cb_va, 0x4770);
+        {
+            let c = Rc::clone(&cb_calls);
+            mu.stub_on(cb_va | 1, move |_| {
+                c.set(c.get() + 1);
+                Some(0)
+            });
+        }
+        {
+            let mv = Rc::clone(&moved);
+            mu.stub_on(b.sym("stock_afif_move_abs"), move |cpu| {
+                mv.borrow_mut().push((cpu.r[0] as i32, cpu.r[1]));
+                Some(0)
+            });
+        }
+        {
+            let c = Rc::clone(&stock_af_calls);
+            mu.stub_on(b.sym("stock_af_start"), move |_| {
+                c.set(c.get() + 1);
+                Some(0)
+            });
+        }
+        {
+            let fm = Rc::clone(&snap_fmode);
+            mu.stub_on(b.sym("stock_get_focus_mode"), move |_| Some(fm.get()));
+        }
+        {
+            let av = Rc::clone(&snap_av);
+            mu.stub_on(b.sym("stock_get_lv_av"), move |_| Some(av.get()));
+        }
+        mu.stub_on(b.sym("stock_rls_ready"), |_| Some(1));
+        {
+            let r_af = Rc::clone(&snap_af_res);
+            mu.stub_on(b.sym("stock_af_get_result"), move |_| Some(r_af.get()));
+        }
+        // Wire stock_afproc stub to invoke snap_af_start_hook(cb_va | 1), mirroring S2 straight-through
+        let af_start_va = snap_af_start;
+        mu.stub_on(b.sym("stock_afproc"), move |cpu| {
+            let saved_lr = cpu.r[14];
+            let saved_sp = cpu.r[13];
+            let _ = cpu.call(af_start_va | 1, &[cb_va | 1], &[], saved_sp - 0x40, 200_000);
+            cpu.r[13] = saved_sp;
+            cpu.r[14] = saved_lr;
+            Some(0)
+        });
+
+        mu.call(b.sym("focus_boot_reset"), &[])?;
+        mu.call(set_snap, &[4])?; // 2.5m
+        r.eq(mu.call(get_snap, &[])?, 4, "nv_set_snap_focus(4) round-trips through NV_EXIF_META[7:4]");
+
+        // Half-press S1 (direct snap_af_start_hook outside snap_afproc_hook) must run stock AF
+        mu.call(snap_af_start, &[cb_va | 1])?;
+        r.eq(
+            (stock_af_calls.get(), moved.borrow().len(), cb_calls.get()),
+            (1, 0, 0),
+            "Snap Focus half-press (g_snap_ctx==0) runs stock AF",
+        );
+
+        // Full-press S2 through snap_afproc_hook with Snap=2.5m moves lens directly and invokes cb
+        mu.call(snap_afproc, &[])?;
+        r.eq(
+            (stock_af_calls.get(), moved.borrow().clone(), cb_calls.get()),
+            (1, vec![(pulses[3], 1)], 1),
+            "Snap Focus full-press 2.5m moves directly to calibrated pulse without stock AF and invokes callback",
+        );
+
+        // AF-S Priority = Focus bypasses stale AF_GetResult()==0 once after Snap Focus, then re-arms
+        mu.call(set_afp, &[1])?;
+        let r_after_snap = mu.call(rls_hook, &[0])?;
+        let r_next_af = mu.call(rls_hook, &[0])?;
+        r.eq(
+            (r_after_snap, r_next_af),
+            (1, 0),
+            "Snap Focus bypasses AF-S Focus Priority once (g_snap_fired) and re-arms for next AF shot",
+        );
+
+        // Dynamic Hyperfocal Snap (mode=7): stopping down from f/2.8 to f/11 moves focus closer (more negative pulse)
+        moved.borrow_mut().clear();
+        mu.call(set_snap, &[7])?;
+        snap_av.set(0); // f/2.8
+        mu.call(snap_afproc, &[])?;
+        snap_av.set(12); // f/11
+        mu.call(snap_afproc, &[])?;
+        let hyp_f28 = moved.borrow()[0].0;
+        let hyp_f11 = moved.borrow()[1].0;
+        r.check(
+            hyp_f11 < hyp_f28 && hyp_f28 <= 0,
+            format!("Dynamic Hyperfocal Snap tracks live aperture: f/2.8={hyp_f28}, f/11={hyp_f11}"),
+        );
+
+        // INF (mode=8) drives pulse 0; MF mode (focus_mode==4) never overrides MF
+        moved.borrow_mut().clear();
+        mu.call(set_snap, &[8])?;
+        mu.call(snap_afproc, &[])?;
+        snap_fmode.set(4);
+        mu.call(snap_afproc, &[])?;
+        r.eq(
+            (moved.borrow().clone(), stock_af_calls.get()),
+            (vec![(0, 1)], 2),
+            "Snap Focus INF drives pulse 0; MF mode (4) bypasses Snap Focus",
+        );
+        mu.call(set_snap, &[0])?;
+    }
     Ok(())
 }
 

@@ -653,12 +653,7 @@ sfps_l3:
     ldi:8   #36, r13 ; st r0, @(r13, r5)
     bra     sfps_ret
 sfps_duo:
-    mov     r4, r0 ; ldi:8 #PACKED_DUOTONE0, r1 ; sub r1, r0
-    lsl     #9, r0 ; ldi:32 #VA_FP_TONER, r1 ; add r1, r0
-    mov     r0, r4
-    ldi:32  #VA_STR_BLEND_TONER, r12 ; call @r12
-    ld      @(r15, #4), r5
-    ldi:8   #40, r13 ; st r0, @(r13, r5)
+    // duotone (225..232) handled in hardware R/G/B 1D LUTs; leave ctx.toner=0
 sfps_ret:
     ld      @r15+, RP
     ld      @r15+, r5

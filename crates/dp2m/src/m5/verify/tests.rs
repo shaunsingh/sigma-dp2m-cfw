@@ -218,15 +218,19 @@ fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
 #[test]
 fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
     let sample = Ycc::synth(64, 32);
-    // exercise all four ycc dispatch paths: Path A (3D), Path T (B&W toner), Path F (fill), Path B (general)
-    let cases = [
-        ("path_a_3d", COLOR_TEST_MODE, (1 << 2) | 1),
-        ("path_t_toner", BW_TEST_MODE, 1),
-        ("path_f_fill", COLOR_TEST_MODE, (1 << 5) | 1),
-        ("path_b_gen", COLOR_TEST_MODE, (1 << 5) | (7 << 2) | 1),
+    // exercise all four ycc dispatch paths: Path A (3D), Path T (toner ctx), Path F (fill), Path B (general)
+    let cases: &[(&str, u32, u32, u32)] = &[
+        ("path_a_3d", COLOR_TEST_MODE, (1 << 2) | 1, 0),
+        ("path_t_toner", COLOR_TEST_MODE, (2 << 2) | 1, SCRATCH_TONER_BUF),
+        ("path_f_fill", COLOR_TEST_MODE, (1 << 5) | 1, 0),
+        ("path_b_gen", COLOR_TEST_MODE, (1 << 5) | (7 << 2) | 1, 0),
     ];
-    for (name, cm, p1d) in cases {
-        let call = run_driver(&FIRM, cm, p1d, &sample, None, false).unwrap().call.expect("captured ctx");
+    for &(name, cm, p1d, force_toner) in cases {
+        let mut call = run_driver(&FIRM, cm, p1d, &sample, None, false).unwrap().call.expect("captured ctx");
+        if force_toner != 0 {
+            call.ctx[7] = 0; // pure toner path
+            call.ctx[10] = force_toner;
+        }
         for (w, h) in [(0u32, 0u32), (0, 8), (8, 0), (2, 8), (8, 1)] {
             let sentinel = Ycc { w: 16, h: 8, p: [vec![0x5A; 16 * 8], vec![0x6B; 8 * 8], vec![0x7C; 8 * 8]] };
             let (mut e, planes, si) = emu_job(&FIRM, &sentinel);

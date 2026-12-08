@@ -523,6 +523,26 @@ ilc_valid:
     lsr     #8, r0
     ldi:8   #3, r1
     and     r1, r0                      // rgb_lut = iq[9:8] (0=Std, 1=HW Split, 2=Matte, 3=Matte+Split)
+
+    // route bw toners (151..=190) and duotone (225..=232) through per-channel R/G/B 1D LUTs
+    ldi:8   #151, r1
+    cmp     r1, r4
+    blt     ilc_no_toner
+    ldi:8   #190, r1
+    cmp     r1, r4
+    ble     ilc_do_toner
+    ldi:8   #PACKED_DUOTONE0, r1
+    cmp     r1, r4
+    blt     ilc_no_toner
+    ldi:8   #MAX_PACKED_MODE, r1
+    cmp     r1, r4
+    bgt     ilc_no_toner
+ilc_do_toner:
+    mov     r0, r11                     // r11 = rgb_lut (0..3), r4 = packed_cm, r8 = lut_ptr
+    ldi:32  #VA_IQ_TONER_LUT1D, r12
+    jmp     @r12
+
+ilc_no_toner:
     cmp     #0, r0
     bne     ilc_custom
 
@@ -630,6 +650,141 @@ ilc_s_lp:
     call    @r12
 
 ilc_done:
+    ld      @r15+, RP
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ret
+
+// per-channel R/G/B 1D LUT expansion for bw toners (151..190) and duotone (225..232)
+// tail-jumped from iq_lut1d_commit (r6..r11, RP on stack); in: r4=packed_cm, r8=lut_ptr, r11=rgb_lut
+.section iq_toner_lut1d
+    ldi:8   #190, r0
+    cmp     r0, r4
+    bgt     itl_fp
+    ldi:8   #151, r0
+    sub     r0, r4
+    lsl     #9, r4
+    ldi:32  #VA_BW_TONER_40, r0
+    add     r0, r4
+    bra     itl_blend
+itl_fp:
+    ldi:8   #PACKED_DUOTONE0, r0
+    sub     r0, r4
+    lsl     #9, r4
+    ldi:32  #VA_FP_TONER, r0
+    add     r0, r4
+itl_blend:
+    ldi:32  #VA_STR_BLEND_TONER, r12
+    call    @r12                        // r0 = SCRATCH_TONER_BUF (strength-scaled 256 x (i8 dCb, i8 dCr))
+    mov     r0, r6
+
+    // Optional Pillar B RGB xform pointer in r11 (0 if rgb_lut == 0, else VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768)
+    cmp     #0, r11
+    beq     itl_no_xf
+    add2    #-1, r11
+    ldi:20  #768, r1
+    mul     r1, r11
+    mov     MDL, r11
+    ldi:32  #VA_IQ_RGB_XFORM, r1
+    add     r1, r11
+itl_no_xf:
+    ldi:32  #SCRATCH_TONER_RGB, r7
+    ldi:32  #VA_CLAMP_CENTER, r9
+    ldi:8   #0, r10                     // y = 0..255
+itl_map_lp:
+    ldub    @r6, r4 ; extsb r4          // dCb (signed)
+    ldi:8   #1, r13 ; ldub @(r13, r6), r5 ; extsb r5 // dCr (signed)
+    add     #2, r6
+
+    // R = clamp(y + ((359 * dCr + 128) >> 8))
+    ldi:20  #359, r0
+    mul     r5, r0 ; mov MDL, r0
+    ldi:8   #128, r1 ; add r1, r0 ; asr #8, r0 ; add r10, r0
+    mov     r0, r13 ; ldub @(r13, r9), r0
+    cmp     #0, r11 ; beq itl_r_ok
+    mov     r0, r13 ; ldub @(r13, r11), r0
+itl_r_ok:
+    mov     r10, r13 ; stb r0, @(r13, r7)
+
+    // G = clamp(y - ((88 * dCb + 183 * dCr + 128) >> 8))
+    ldi:8   #88, r0 ; mul r4, r0 ; mov MDL, r2
+    ldi:20  #183, r0 ; mul r5, r0 ; mov MDL, r0
+    add     r2, r0 ; ldi:8 #128, r1 ; add r1, r0 ; asr #8, r0
+    mov     r10, r1 ; sub r0, r1
+    mov     r1, r13 ; ldub @(r13, r9), r0
+    cmp     #0, r11 ; beq itl_g_ok
+    ldi:20  #256, r1 ; add r11, r1 ; mov r0, r13 ; ldub @(r13, r1), r0
+itl_g_ok:
+    ldi:20  #256, r1 ; add r7, r1 ; mov r10, r13 ; stb r0, @(r13, r1)
+
+    // B = clamp(y + ((454 * dCb + 128) >> 8))
+    ldi:20  #454, r0 ; mul r4, r0 ; mov MDL, r0
+    ldi:8   #128, r1 ; add r1, r0 ; asr #8, r0 ; add r10, r0
+    mov     r0, r13 ; ldub @(r13, r9), r0
+    cmp     #0, r11 ; beq itl_b_ok
+    ldi:20  #512, r1 ; add r11, r1 ; mov r0, r13 ; ldub @(r13, r1), r0
+itl_b_ok:
+    ldi:20  #512, r1 ; add r7, r1 ; mov r10, r13 ; stb r0, @(r13, r1)
+
+    add     #1, r10
+    ldi:20  #256, r0
+    cmp     r0, r10
+    blt     itl_map_lp
+
+    // Expand 4096-entry lut_ptr (r8) through (R_map, G_map, B_map) -> SCRATCH_RGB_LUT_R/G/B
+    mov     r7, r9                      // R_map
+    ldi:20  #256, r1
+    mov     r9, r10 ; add r1, r10       // G_map
+    mov     r10, r11 ; add r1, r11      // B_map
+    ldi:32  #SCRATCH_RGB_LUT_R, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:32  #SCRATCH_RGB_LUT_B, r6
+    ldi:20  #4096, r7
+    ldi:8   #0, r12
+itl_exp_lp:
+    mov     r12, r13
+    ldub    @(r13, r8), r0
+    mov     r0, r13
+    ldub    @(r13, r9), r1
+    ldub    @(r13, r10), r2
+    ldub    @(r13, r11), r3
+    mov     r12, r13
+    stb     r1, @(r13, r4)
+    stb     r2, @(r13, r5)
+    stb     r3, @(r13, r6)
+    add     #1, r12
+    add2    #-1, r7
+    bne     itl_exp_lp
+
+    // Enable independent per-channel R/G/B 1D LUTs (GMACTL[15] = 0) and commit ch=1,2,3,0
+    ldi:8   #0, r4
+    ldi:32  #SYM_SET_GMACTL, r12
+    call    @r12
+    ldi:8   #1, r4
+    ldi:32  #SCRATCH_RGB_LUT_R, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    ldi:8   #2, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    ldi:8   #3, r4
+    ldi:32  #SCRATCH_RGB_LUT_B, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+    ldi:8   #0, r4
+    ldi:32  #SCRATCH_RGB_LUT_G, r5
+    ldi:20  #0x00800, r6
+    ldi:32  #SYM_STOCK_MCAS_PRE, r12
+    call    @r12
+
     ld      @r15+, RP
     ld      @r15+, r11
     ld      @r15+, r10

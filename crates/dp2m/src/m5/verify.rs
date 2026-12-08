@@ -454,8 +454,10 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
 
             for no_paper in [0u32, 0x80u32] {
                 let mut e = Emulator::new(s2, DELTA);
+                e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
                 e.r[14] = 0x8008_0200;
                 e.r[15] = 0x8008_0180;
+                e.r[5] = 0x0054_CC94; // stock 4096 B 1D LUT in ROM
                 e.w32(0x8008_0200 + 16, 1);
                 e.w32(0x8000_1B88, cs_val);
                 let sentinel: [u8; 18] = core::array::from_fn(|i| (0x11 + i) as u8);
@@ -466,6 +468,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 let shadow_ok = std::rc::Rc::new(std::cell::Cell::new(false));
                 let ms = mcas_src.clone();
                 let so = shadow_ok.clone();
+                e.set_handler(0x004B_2BC6, |em| em.rp);
                 e.set_handler(0x004B_3546, |em| em.rp);
                 e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
                 e.set_handler(SYM_GET_JOB_1D, move |em| { em.r[4] = cs_val | no_paper; em.rp });
@@ -485,7 +488,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     so.set(em.r[4] == 1 && got == sentinel);
                     em.rp
                 });
-                e.run(VA_MCAS_HOOK, 20_000)?;
+                e.run(VA_MCAS_HOOK, 250_000)?;
                 let exp_m = if (u32::from(PACKED_FP0)..=u32::from(PACKED_FP0) + 3).contains(&cm) {
                     (if cs_val == 2 { VA_FP_MCAS_ARGB } else { VA_FP_MCAS_SRGB })
                         + (cm - u32::from(PACKED_FP0)) * MCAS_STRIDE
@@ -826,7 +829,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             9.. => s2[va_off(VA_MODE_META + (cm - 9) * 4)..][..4].try_into().unwrap(),
             _ => [28, 0, 64, 0],
         };
-        let toner = if (151..=190).contains(&cm) { SCRATCH_TONER_BUF } else { 0 };
+        let toner = 0u32; // bw toners (151..=190) handled in hardware R/G/B 1D LUTs
         let lut = match cm {
             19..=150 => (if cs == 2 { VA_LUT3D_ARGB } else { VA_LUT3D_SRGB }) + (cm - 19) * LUT3D_STRIDE as u32,
             191..=198 => SCRATCH_SD_LUT + 0x10,
@@ -1584,32 +1587,82 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         return Err(format!("SD LUT strength not monotonic: d(-5)={sd_dm5:.3} d(0)={sd_d0:.3} d(+5)={sd_dp5:.3}"));
     }
 
-    // B&W silver toner (cm=158, Gold Sepia): scaled toner in SCRATCH_TONER_BUF bit-exact, Y untouched
+    // bw silver toners (151..=190): spatial fast_stock bypass + inverse-BT.601 per-channel R/G/B 1D LUTs
     let bw_cm = 158u32;
-    let bw0 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
-    let bw_m5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(10)))?;
-    let bw_p5 = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
-    if bw0.call.as_ref().unwrap().ctx[10] != SCRATCH_TONER_BUF {
-        return Err("B&W toner str=0 must stage toner LUT in Work SRAM SCRATCH_TONER_BUF".into());
-    }
-    for (s, shot) in [(0usize, &bw0), (10usize, &bw_m5), (5usize, &bw_p5)] {
-        let c = shot.call.as_ref().unwrap();
-        if c.ctx[10] != SCRATCH_TONER_BUF {
-            return Err(format!("B&W toner str={s} ctx[10]={:#x} != {SCRATCH_TONER_BUF:#x}", c.ctx[10]));
+    for s in [0usize, 10, 5] {
+        let shot = run_driver_with_scratch(s2, bw_cm, 1, img, None, true, Some(&scratch_with_str(s as u32)))?;
+        if shot.call.is_some() || shot.out.as_ref() != Some(img) {
+            return Err(format!("B&W toner cm={bw_cm} str={s} must hit 0.00 s spatial fast_stock bypass"));
         }
-        let rom_off = va_off(VA_BW_TONER_40 + (bw_cm - 151) * 512);
+    }
+    let verify_hw_toner = |cm: u32, s: usize, rom_va: u32, rgb_lut: u32| -> Result<(), String> {
+        const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
+        const SCRATCH_RGB_LUT_R: u32 = 0x8010_5000;
+        const SCRATCH_RGB_LUT_G: u32 = 0x8010_6000;
+        const SCRATCH_RGB_LUT_B: u32 = 0x8010_7000;
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0180;
+        e.w32(0x8008_0200 + 16, 1);
+        e.w32(SCRATCH_STRENGTH, s as u32);
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (rgb_lut << 8));
+        let lut_va = 0x8008_2000u32;
+        for i in 0..4096u32 { e.w8(lut_va + i, (i >> 4) as u8); }
+        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
+        let gmactl = Rc::new(std::cell::Cell::new(99u32));
+        let loads = Rc::new(RefCell::new(Vec::<(u32, u32, u32)>::new()));
+        let g_c = gmactl.clone();
+        e.set_handler(0x004B_2BC6, move |em| { g_c.set(em.r[4]); em.rp });
+        let ld_c = loads.clone();
+        e.set_handler(0x004B_3546, move |em| { ld_c.borrow_mut().push((em.r[4], em.r[5], em.r[6])); em.rp });
+        e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
+        e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
+        e.set_handler(0x004A_201C, |em| {
+            let (dst, src, n) = (em.r[4], em.r[5], em.r[6]);
+            for i in 0..n { let b = em.r8(src + i); em.w8(dst + i, b); }
+            em.rp
+        });
+        e.set_handler(0x004B_2088, |em| em.rp);
+        e.run(VA_MCAS_HOOK, 600_000)?;
+        if gmactl.get() != 0 {
+            return Err(format!("HW toner cm={cm} str={s} rgb={rgb_lut}: GMACTL={} != 0", gmactl.get()));
+        }
+        let exp_loads = vec![
+            (1, SCRATCH_RGB_LUT_R, 0x0800),
+            (2, SCRATCH_RGB_LUT_G, 0x0800),
+            (3, SCRATCH_RGB_LUT_B, 0x0800),
+            (0, SCRATCH_RGB_LUT_G, 0x0800),
+        ];
+        if *loads.borrow() != exp_loads {
+            return Err(format!("HW toner cm={cm} str={s} rgb={rgb_lut}: loads {:?} != {:?}", *loads.borrow(), exp_loads));
+        }
+        let rom_off = va_off(rom_va);
         let a = EFFECT_ALPHA_Q8[s] as i32;
-        for i in 0..512usize {
-            let src = s2[rom_off + i] as i8 as i32;
-            let exp = ((a * src + 128) >> 8).clamp(-127, 127) as i8 as u8;
-            let got = c.toner_sram[i];
-            if got != exp {
-                return Err(format!("B&W toner str={s} byte[{i}]: got {got} != {exp}"));
+        let xform_off = if rgb_lut > 0 { Some(va_off(VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768)) } else { None };
+        for y in 0..256usize {
+            let dcb_raw = s2[rom_off + 2 * y] as i8 as i32;
+            let dcr_raw = s2[rom_off + 2 * y + 1] as i8 as i32;
+            let dcb = if s == 0 { dcb_raw } else { ((a * dcb_raw + 128) >> 8).clamp(-127, 127) };
+            let dcr = if s == 0 { dcr_raw } else { ((a * dcr_raw + 128) >> 8).clamp(-127, 127) };
+            let mut r = (y as i32 + ((359 * dcr + 128) >> 8)).clamp(0, 255) as u8;
+            let mut g = (y as i32 - ((88 * dcb + 183 * dcr + 128) >> 8)).clamp(0, 255) as u8;
+            let mut b = (y as i32 + ((454 * dcb + 128) >> 8)).clamp(0, 255) as u8;
+            if let Some(xo) = xform_off {
+                r = s2[xo + r as usize];
+                g = s2[xo + 256 + g as usize];
+                b = s2[xo + 512 + b as usize];
+            }
+            let idx = (y as u32) * 16;
+            let (gr, gg, gb) = (e.r8(SCRATCH_RGB_LUT_R + idx), e.r8(SCRATCH_RGB_LUT_G + idx), e.r8(SCRATCH_RGB_LUT_B + idx));
+            if (gr, gg, gb) != (r, g, b) {
+                return Err(format!("HW toner cm={cm} str={s} rgb={rgb_lut} y={y}: got ({gr},{gg},{gb}) != exp ({r},{g},{b})"));
             }
         }
-        if shot.out.as_ref().unwrap().p[0] != img.p[0] {
-            return Err(format!("B&W toner str={s} modified Y plane"));
-        }
+        Ok(())
+    };
+    for &(s, rgb) in &[(0usize, 0u32), (10, 0), (5, 0), (0, 2), (5, 1), (0, 3)] {
+        verify_hw_toner(bw_cm, s, VA_BW_TONER_40 + (bw_cm - 151) * 512, rgb)?;
     }
 
     // raw negative (cm=199, p1d=0x80|4|1): neg_inv untouched by strength
@@ -1645,16 +1698,12 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
     }
     for pal in 0..8u32 {
         let d_cm = u32::from(PACKED_DUOTONE0) + pal;
-        let d0 = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
-        let dp5 = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(5)))?;
-        let rom_off = va_off(VA_FP_TONER + pal * 512);
-        let c0 = d0.call.as_ref().unwrap();
-        if c0.ctx[10] != SCRATCH_TONER_BUF || c0.toner_sram != s2[rom_off..rom_off + 512] {
-            return Err(format!("DuoTone pal={pal} str=0 must stage ROM toner in SCRATCH_TONER_BUF"));
-        }
-        let c5 = dp5.call.as_ref().unwrap();
-        if c5.ctx[10] != SCRATCH_TONER_BUF || dp5.out.as_ref().unwrap().p[0] != img.p[0] {
-            return Err(format!("DuoTone pal={pal} str=+5 must use SCRATCH_TONER_BUF and preserve Y"));
+        for s in [0usize, 5] {
+            let ds = run_driver_with_scratch(s2, d_cm, 1, img, None, true, Some(&scratch_with_str(s as u32)))?;
+            if ds.call.is_some() || ds.out.as_ref() != Some(img) {
+                return Err(format!("DuoTone pal={pal} str={s} must hit 0.00 s spatial fast_stock bypass"));
+            }
+            verify_hw_toner(d_cm, s, VA_FP_TONER + pal * 512, 0)?;
         }
     }
 

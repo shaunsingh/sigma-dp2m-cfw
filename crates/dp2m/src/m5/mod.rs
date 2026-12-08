@@ -220,15 +220,16 @@ pub(super) const VA_IQ_LUT1D_COMMIT: u32 = 0x0076_48C0;
 pub(super) const VA_IQ_RGB_XFORM: u32 = 0x0076_4B00;
 pub(super) const VA_IQ_TONE_CURVES: u32 = 0x0076_5400;
 pub(super) const VA_AFN_ROT_LUT: u32 = 0x0076_B400;
+pub(super) const VA_IQ_TONER_LUT1D: u32 = 0x0076_B500;
+const VA_IQ_TONER_LUT1D_END: u32 = 0x0076_B800;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = 0x0076_B500;
+const VA_BANK_A_USED_END: u32 = VA_IQ_TONER_LUT1D_END;
 
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
-/// Official lens profiles ("AFN2"): [k1, k2, k3, zoom, s_cb, s_cr] in signed Q30.
-/// k1..k3 & zoom are normalized to the active-format half diagonal; s_cb/s_cr correct optical lateral CA.
+/// afn2 lens profiles: [k1, k2, k3, zoom, s_cb, s_cr] in signed Q30 (normalized to active-format half diagonal)
 pub(super) fn afn_profile(model: CameraModel) -> [u32; 6] {
     match model {
         CameraModel::Dp1m => [
@@ -246,8 +247,7 @@ pub(super) fn afn_profile(model: CameraModel) -> [u32; 6] {
     }
 }
 
-/// 32-entry Q30 rotation LUT for |roll_q| in 0..=31 (0..=5.0 deg), pre-multiplied by the 3:2
-/// inscribed-rectangle zoom 1 / (cos(theta) + 1.5 * sin(theta)) so rotated corners stay strictly in-frame.
+/// 32-entry Q30 rotation LUT for |roll_q| 0..=31 (0..=5.0 deg), scaled by 3:2 inscribed zoom 1/(cos+1.5*sin)
 pub(super) fn build_afn_rot_lut() -> [(i32, i32); 32] {
     let mut out = [(0i32, 0i32); 32];
     for (q, slot) in out.iter_mut().enumerate() {
@@ -274,9 +274,7 @@ pub(super) fn afn_size_record(index: usize) -> [u32; 12] {
 /// 0=Off (stock), 1..=3=Lift +1..+3 (+10%/+20%/+30%), 4..=6=Vig -1..-3 (-15%/-30%/-45%)
 pub(super) const VIG_COEFFS_Q10: [i16; 7] = [0, 102, 205, 307, -154, -307, -461];
 
-/// Smooth monotonic 12-bit (0..=4095) hardware Tone LUT highlight roll-off curves:
-/// [0] Soft (C1 shoulder above 0.62, ceil 0.96), [1] Filmic (C1 shoulder above 0.48, ceil 0.91),
-/// [2] DR200 (rational highlight headroom curve: gentle midtone lift + 1-stop highlight protection).
+/// 12-bit (0..=4095) monotonic tone LUT curves: [0] soft (k=0.62, max=0.96), [1] filmic (k=0.48, max=0.91), [2] dr200 (a=0.85, max=0.96)
 pub(super) fn build_iq_tone_curves() -> [[u16; 4096]; 3] {
     let mut out = [[0u16; 4096]; 3];
     for (mode, curve) in out.iter_mut().enumerate() {
@@ -317,9 +315,7 @@ pub(super) fn build_iq_tone_curves() -> [[u16; 4096]; 3] {
     out
 }
 
-/// Monotonic 8-bit per-channel R/G/B 1D LUT transform tables for hardware GMACTL RGB split/matte:
-/// [0] HW Split (teal shadows / warm golden highlights), [1] Matte (lifted black floor 14, pearl ceil 244),
-/// [2] Matte + Split (composition of Matte followed by HW Split).
+/// monotonic 8-bit R/G/B 1D LUT xforms for GMACTL=0: [0] split, [1] matte (floor 14, ceil 244), [2] matte+split
 pub(super) fn build_iq_rgb_xforms() -> [[[u8; 256]; 3]; 3] {
     let mut split = [[0u8; 256]; 3];
     let params = [(-10.0f64, 9.0f64), (1.5, 2.5), (11.0, -10.0)];
@@ -469,6 +465,7 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("iq_rgb_xform", VA_IQ_RGB_XFORM, 3 * 3 * 256),
         ("iq_tone_curves", VA_IQ_TONE_CURVES, 3 * 4096 * 2),
         ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
+        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, (VA_IQ_TONER_LUT1D_END - VA_IQ_TONER_LUT1D) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -650,6 +647,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("iq_contrast_hook".into(), VA_IQ_CONTRAST_HOOK),
         ("iq_tone_lut_hook".into(), VA_IQ_TONE_LUT_HOOK),
         ("iq_lut1d_commit".into(), VA_IQ_LUT1D_COMMIT),
+        ("iq_toner_lut1d".into(), VA_IQ_TONER_LUT1D),
     ]);
     let iq_code = assemble_sections(&asm_dir.join("hook_iq.fr80"), &iq_vas, &empty)
         .map_err(|e| format!("hook_iq.fr80: {}", e))?;
@@ -697,6 +695,7 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_TONE_LUT_HOOK, iq_code.get("iq_contrast_hook").ok_or("hook_iq.fr80: missing iq_contrast_hook")?),
         ("iq_tone_lut_hook", VA_IQ_TONE_LUT_HOOK, VA_IQ_LUT1D_COMMIT, iq_code.get("iq_tone_lut_hook").ok_or("hook_iq.fr80: missing iq_tone_lut_hook")?),
         ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_RGB_XFORM, iq_code.get("iq_lut1d_commit").ok_or("hook_iq.fr80: missing iq_lut1d_commit")?),
+        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, iq_code.get("iq_toner_lut1d").ok_or("hook_iq.fr80: missing iq_toner_lut1d")?),
     ];
     for &(name, va, limit, code) in placements {
         if va < VA_BANK_A_START || limit > VA_NOR_END {

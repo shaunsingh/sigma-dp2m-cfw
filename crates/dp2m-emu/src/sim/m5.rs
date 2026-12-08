@@ -28,6 +28,7 @@ const M5_SYM_ORIG_CC: u32 = 0x0053_BEF0;
 const M5_SYM_ORIG_CC_CM: u32 = 0x0053_C178;
 const M5_SYM_ORIG_LUT: u32 = 0x0049_50E0;
 const M5_SYM_COMMIT_CC: u32 = 0x004B_1F20;
+const M5_SYM_SET_GMACTL: u32 = 0x004B_2BC6;
 const M5_SYM_ORIG_MCAS: u32 = 0x004B_3546;
 const M5_SYM_MEMCPY: u32 = 0x004A_201C;
 const M5_SYM_COMMIT_MCAS: u32 = 0x004B_2088;
@@ -141,8 +142,26 @@ impl Camera {
         };
 
         let mcas_buf_va = Rc::new(RefCell::new(0u32));
+        let gma_shared = Rc::new(Cell::new(true));
+        let b2y_lut_va = Rc::new(RefCell::new([lut_va; 4]));
         if has_m5_hooks {
-            emu.set_handler(M5_SYM_ORIG_MCAS, |e| e.rp);
+            {
+                let gs = Rc::clone(&gma_shared);
+                emu.set_handler(M5_SYM_SET_GMACTL, move |e| {
+                    gs.set(e.r[4] != 0);
+                    e.rp
+                });
+            }
+            {
+                let lv = Rc::clone(&b2y_lut_va);
+                emu.set_handler(M5_SYM_ORIG_MCAS, move |e| {
+                    let ch = e.r[4] as usize;
+                    if ch < 4 && e.r[5] != 0 {
+                        lv.borrow_mut()[ch] = e.r[5];
+                    }
+                    e.rp
+                });
+            }
             emu.set_handler(M5_SYM_GET_CM, move |e| {
                 e.r[4] = job_cm;
                 e.rp
@@ -166,17 +185,30 @@ impl Camera {
                     e.rp
                 });
             }
+            emu.r[4] = 0;
+            emu.r[5] = lut_va;
+            emu.r[6] = 0x1000;
             emu.r[14] = 0x8008_0200;
             emu.r[15] = 0x8008_0180;
             emu.w32(0x8008_0200 + 16, 1);
-            m5_insns += emu.run(M5_MCAS_HOOK, 50_000).map_err(|e| format!("M5 mcas: {e}"))?;
+            m5_insns += emu.run(M5_MCAS_HOOK, 500_000).map_err(|e| format!("M5 mcas: {e}"))?;
         }
 
         let cc = *committed_cc.borrow();
-        let mut lut4096 = [0u8; 4096];
-        for (i, b) in lut4096.iter_mut().enumerate() {
-            *b = emu.r8(lut_va + i as u32);
-        }
+        let lut_vas = *b2y_lut_va.borrow();
+        let read_lut4096 = |va: u32| -> [u8; 4096] {
+            let mut buf = [0u8; 4096];
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = emu.r8(va + i as u32);
+            }
+            buf
+        };
+        let (lut_r, lut_g, lut_b) = if !gma_shared.get() {
+            (read_lut4096(lut_vas[1]), read_lut4096(lut_vas[2]), read_lut4096(lut_vas[3]))
+        } else {
+            let shared = read_lut4096(lut_vas[0]);
+            (shared, shared, shared)
+        };
         let mcas_va = *mcas_buf_va.borrow();
         let mcas_sectors = if mcas_va != 0 {
             let mut mck = [[0i32; 9]; 12];
@@ -247,9 +279,9 @@ impl Camera {
                         b_l = bm;
                     }
 
-                    let mut r = lut4096[r_l as usize] as i32;
-                    let mut g = lut4096[g_l as usize] as i32;
-                    let mut b = lut4096[b_l as usize] as i32;
+                    let mut r = lut_r[r_l as usize] as i32;
+                    let mut g = lut_g[g_l as usize] as i32;
+                    let mut b = lut_b[b_l as usize] as i32;
                     if contrast_q8 != 256 {
                         r = apply_contrast_u8(r, contrast_q8);
                         g = apply_contrast_u8(g, contrast_q8);

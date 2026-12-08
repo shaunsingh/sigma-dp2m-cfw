@@ -6,13 +6,16 @@
     st      r9, @-r15
     st      RP, @-r15
 
-    ldi:32  #VA_IQ_LUT1D_COMMIT, r12
-    call    @r12
-
+    mov     r5, r8
     ld      @(r14, #16), r4
     extsh   r4
     ldi:32  #SYM_GET_JOB_CM, r12
     call    @r12
+    mov     r4, r9
+    mov     r8, r5
+    ldi:32  #VA_IQ_LUT1D_COMMIT, r12
+    call    @r12
+    mov     r9, r4
 
     cmp     #9, r4
     blt     use_ident

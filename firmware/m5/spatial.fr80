@@ -27,13 +27,15 @@
     ld      @(r14, #8), r4 ; extsh r4
     ldi:32  #SYM_GET_JOB_CM, r12 ; call @r12 ; mov r4, r3
 
-    // bypass when fx==0, fill==0, hdf==0, quartz==0, mode<151 (except stock sepia cm==1 with strength!=0)
+    // bypass when fx==0, fill==0, hdf==0, quartz==0 unless raw negative (199..219) or stock sepia (cm==1) with strength!=0
     mov     r2, r0 ; lsr #2, r0 ; ldi:8 #0x1F, r1 ; and r1, r0
     bne     do_work
     mov     r2, r0 ; lsr2 #19, r0 ; ldi:8 #3, r1 ; and r1, r0
     bne     do_work
     ldi:32  #SCRATCH_QUARTZ_DATE, r1 ; ld @r1, r0 ; cmp #0, r0 ; bne do_work
-    ldi:8   #151, r1 ; cmp r1, r3 ; bge do_work
+    ldi:8   #PACKED_NEG_FLAT0, r1 ; cmp r1, r3 ; blt chk_sepia_bypass
+    ldi:8   #PACKED_FP0, r1 ; cmp r1, r3 ; blt do_work
+chk_sepia_bypass:
     cmp     #1, r3 ; bne fast_stock
     ldi:32  #SCRATCH_STRENGTH, r1 ; ld @r1, r0 ; cmp #0, r0 ; bne do_work
 
@@ -109,13 +111,8 @@ l3_set:
     jmp.far meta_done
 
 chk_bw:
-    ldi:8   #190, r0 ; cmp r0, r4 ; bgt load_sd_lut
-    mov     r4, r0 ; ldi:8 #151, r1 ; sub r1, r0
-    lsl     #9, r0 ; ldi:32 #VA_BW_TONER_40, r1 ; add r1, r0
-    mov     r0, r4
-    ldi:32  #VA_STR_BLEND_TONER, r12 ; call @r12
-    st_ctx  40, r0
-    jmp.far meta_done
+    // bw toners (151..190) handled in hardware R/G/B 1D LUTs; leave ctx.toner=0
+    ldi:8   #190, r0 ; cmp r0, r4 ; ble.far meta_done
 
 // 191..198 -> D:\LUT1.BIN..D:\LUT8.BIN; 199..219 paperless neg -> meta_done; 220..232 -> str_fp_spatial
 load_sd_lut:

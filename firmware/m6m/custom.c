@@ -248,8 +248,12 @@ APPLET_TEXT uint32_t iq_get_ae_ettr(void) { uint32_t v = iq_get_field(21u, 3u); 
 APPLET_TEXT void iq_set_ae_ettr(uint32_t v) { iq_set_field(21u, 3u, v <= 2u ? v : 0u); ettr_reset(); }
 APPLET_TEXT uint32_t iq_get_long_exp(void) { uint32_t v = iq_get_field(24u, 0xFu); return v <= 9u ? v : 0u; }
 APPLET_TEXT void iq_set_long_exp(uint32_t v) { iq_set_field(24u, 0xFu, v <= 9u ? v : 0u); }
+#if DP2M_BW_FILTERS
 APPLET_TEXT uint32_t iq_get_bw_filter(void) { uint32_t v = iq_get_field(28u, 7u); return v <= 6u ? v : 0u; }
 APPLET_TEXT void iq_set_bw_filter(uint32_t v) { iq_set_field(28u, 7u, v <= 6u ? v : 0u); stock_lv_refresh(); }
+#else
+APPLET_TEXT uint32_t iq_get_bw_filter(void) { return 0u; }
+#endif
 EX_MIN uint32_t iq_get_pocket_lock(void) { return iq_get_field(31u, 1u); }
 EX_MIN void iq_set_pocket_lock(uint32_t v) { iq_set_field(31u, 1u, v ? 1u : 0u); }
 

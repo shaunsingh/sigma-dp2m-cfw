@@ -35,7 +35,7 @@
  :m6m {:iso50 true
        :bkt5  true
        :doom  true
-       :image-processing false ;; show Setup P2 > Image Processing (Screen 0x26) menu
+       :bw-filters false      ;; show Image Processing > B&W Filter (Wratten #8..#29, Blue Top) menu
        :peaking-threshold 44  ;; sobel thresh (lower = more sensitive)
        :zebra-threshold   242 ;; ~95% ire
        ;; apex q16 slowest shutter limit: Auto(1/50.8), 1/15, 1/30, 1/60, 1/125, 1/250, 1/500

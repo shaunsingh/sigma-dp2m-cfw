@@ -250,7 +250,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let overlay_scr = elf.symbol("overlay_screen").ok_or("payload lacks overlay_screen")?.value;
     let display_scr = elf.symbol("display_screen").ok_or("payload lacks display_screen")?.value;
     let lens_shutter_scr = elf.symbol("lens_shutter_screen").ok_or("payload lacks lens_shutter_screen")?.value;
-    let iq_scr = elf.symbol("iq_screen").map(|s| s.value);
+    let iq_scr = elf.symbol("iq_screen").ok_or("payload lacks iq_screen")?.value;
     let fbrk_scr = elf.symbol("fbrk_screen").ok_or("payload lacks fbrk_screen")?.value;
     let ael_scr = elf.symbol("ael_custom_screen").ok_or("payload lacks ael_custom_screen")?.value;
     let cm_filter_scr = elf.symbol("cm_filter_screen").ok_or("payload lacks cm_filter_screen")?.value;
@@ -270,7 +270,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         } else if slot == spec.dead_screen_slots.0 + 16 {
             lens_shutter_scr
         } else if slot == spec.dead_screen_slots.0 + 20 {
-            iq_scr.unwrap_or(ret0)
+            iq_scr
         } else if slot == spec.dead_screen_slots.0 + 24 {
             fbrk_scr
         } else if slot == spec.dead_screen_slots.0 + 28 {

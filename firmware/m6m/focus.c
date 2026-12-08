@@ -157,6 +157,21 @@ static void sub_commit(void) {
     if (e->extra) e->extra();
 }
 
+static __attribute__((section(".code_text"), noinline, minsize)) void sub_nav_exit(uint32_t ev) {
+    if (ev == 6u) {
+        stock_screen_post(3u, 0u);
+    } else if (ev == 9u) {
+        stock_screen_post(2u, SCREEN_LV);
+        stock_screen_post(1u, SCREEN_QS);
+    } else if (ev == 10u) {
+        stock_screen_post(2u, SCREEN_LV);
+        stock_open_play();
+    } else if (ev == 12u) {
+        if (stock_get_expo_mode() == 8u) stock_movie_exit();
+        else { stock_screen_post(2u, SCREEN_LV); stock_lv_goto(); }
+    }
+}
+
 static void sub_key(uint32_t ev) {
     if (sub_scr.sel_row >= sub_scr.n_rows) sub_scr.sel_row = 0u;
     if (ev == 1u || ev == 5u) {
@@ -210,33 +225,7 @@ static void sub_key(uint32_t ev) {
             sub_draw_list();
         }
     } else {
-        if (ev == 6u) {
-            stock_screen_post(3u, 0u);
-        } else if (ev == 9u) {
-            stock_screen_post(2u, SCREEN_LV);
-            stock_screen_post(1u, SCREEN_QS);
-        } else if (ev == 10u) {
-            stock_screen_post(2u, SCREEN_LV);
-            stock_open_play();
-        } else if (ev == 12u) {
-            if (stock_get_expo_mode() == 8u) stock_movie_exit();
-            else { stock_screen_post(2u, SCREEN_LV); stock_lv_goto(); }
-        }
-    }
-}
-
-static __attribute__((section(".code_text"), noinline, minsize)) void sub_nav_exit(uint32_t ev) {
-    if (ev == 6u) {
-        stock_screen_post(3u, 0u);
-    } else if (ev == 9u) {
-        stock_screen_post(2u, SCREEN_LV);
-        stock_screen_post(1u, SCREEN_QS);
-    } else if (ev == 10u) {
-        stock_screen_post(2u, SCREEN_LV);
-        stock_open_play();
-    } else if (ev == 12u) {
-        if (stock_get_expo_mode() == 8u) stock_movie_exit();
-        else { stock_screen_post(2u, SCREEN_LV); stock_lv_goto(); }
+        sub_nav_exit(ev);
     }
 }
 
@@ -296,7 +285,7 @@ uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_LENS_SHUTTER, SID_LENS_SHUTTER, 7u);
 }
 
-__attribute__((section(".x3f_text.iq_open"), minsize))
+__attribute__((section(".x3f_text"), minsize))
 uint32_t iq_screen_open(void) {
     volatile uint32_t keep = (uint32_t)(uintptr_t)iq_screen;
     (void)keep;
@@ -304,9 +293,9 @@ uint32_t iq_screen_open(void) {
     return 0u;
 }
 
-__attribute__((section(".x3f_text.iq_scr"), minsize))
+__attribute__((section(".x3f_text"), minsize))
 uint32_t iq_screen(uint32_t msg, uint32_t arg) {
-    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, 8u);
+    return sub_screen(msg, arg, MENU_IQ_PIPE, SID_IQ_PIPE, DP2M_IQ_ROWS);
 }
 
 __attribute__((section(".code_text"), minsize))

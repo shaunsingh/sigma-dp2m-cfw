@@ -2142,25 +2142,41 @@ fn lens_vignette_and_long_exp_nr_flow() {
     // Seed HDF=2 and Quartz Date=3 so we prove Vignetting menu preserves both fields
     cam.write_u8(nv_extra, (3u8 << 2) | 2u8);
 
-    // 0. Menu -> Setup P2 (page 8) -> row 3 = Color Modes (default build with image-processing=false) -> opens Screen 0x29
+    // Menu -> Setup P2 (page 8) -> row 3 = Image Processing -> opens Screen 0x26
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
     for _ in 0..8 {
         cam.press(Key::Right); // page 0 -> page 8 (Setup P2)
     }
     for _ in 0..4 {
-        cam.press(Key::Down); // tab bar -> rows 0, 1, 2 (Extended EXIF), 3 (Color Modes)
+        cam.press(Key::Down); // tab bar -> rows 0, 1, 2 (Extended EXIF), 3 (Image Processing)
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x29, "Setup P2 row 3 (Color Modes) must open Screen 0x29 on default build");
-    let s29_lcd = cam.render_lcd();
-    let s29_px = s29_lcd.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180).count();
-    assert!(s29_px > 4_000, "Screen 0x29 must render title and Color Mode toggle rows cleanly (s29_px={s29_px})");
+    assert_eq!(cam.screen_id(), 0x26, "Setup P2 row 3 (Image Processing) must open Screen 0x26");
+    // Toggle Chroma NR (row 0 -> Off=1) and Luma NR (row 1 -> Off=1), then verify Color Modes (row 6) opens Screen 0x29
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26);
+    cam.press(Key::Up);
+    cam.press(Key::Up); // wrap row 0 -> row 6 (Color Modes)
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x29, "Image Processing row 6 (Color Modes) must open Screen 0x29");
     cam.press(Key::Menu);
-    assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x29 must pop back to Menu 0x1B");
+    assert_eq!(cam.screen_id(), 0x26, "MENU from Screen 0x29 must pop back to Screen 0x26");
+    let s26_lcd = cam.render_lcd();
+    let s26_px = s26_lcd.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180).count();
+    assert!(s26_px > 4_000, "Screen 0x26 must render title and Image Processing rows cleanly (s26_px={s26_px})");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x26 must pop back to Menu 0x1B");
 
     // 1. Setup P2 row 4 = Lens & Shutter -> opens Screen 0x25
-    cam.press(Key::Down); // row 3 (Color Modes) -> row 4 (Lens & Shutter)
+    cam.press(Key::Down); // row 3 (Image Processing) -> row 4 (Lens & Shutter)
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x25, "Setup P2 row 4 (Lens & Shutter) must open Screen 0x25");
 
@@ -2388,12 +2404,12 @@ fn ael_custom_remap_flow() {
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x28);
-    // Row 1 (Hold + Dial): default is row 1 (ISO Sensitivity); Up -> row 0 (Off), then Up x 12 wraps to Film Grain!
+    // Row 1 (Hold + Dial): default is row 1 (ISO Sensitivity); Up -> row 0 (Off), then Up x 11 wraps to Film Grain
     cam.press(Key::Down); // row 0 -> row 1 (Hold + Dial)
     cam.press(Key::Ok);
     cam.press(Key::Up); // row 1 (ISO) -> row 0 (Off)
-    for _ in 0..12 {
-        cam.press(Key::Up); // NightLV, LongExp, BW, ETTR, Tone, Vig, QDate, Diff, Grid, Fill, Halo, Grain
+    for _ in 0..11 {
+        cam.press(Key::Up); // NightLV, LongExp, ETTR, Tone, Vig, QDate, Diff, Grid, Fill, Halo, Grain
     }
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x28);
@@ -2421,21 +2437,25 @@ fn ael_custom_remap_flow() {
     cam.press(Key::Ael);
     assert_eq!(cam.cpu().r8(nv_crop), 1, "AEL tap must now toggle Match LV Mask 0 -> 1");
 
-    // 8. Also disable Vivid in Color Modes (Screen 0x29) and verify cold-boot NOR persistence of BOTH AEL Custom & Color Mode filter!
+    // Disable Vivid via Image Processing -> Color Modes (Screen 0x29) and check NOR persistence of both AEL Custom and Color Mode filter
     cam.press(Key::Menu); // remembers Shoot P5 (idx 4) row 0 (AEL Button Settings)
     cam.press(Key::Up); // row 0 -> tab bar
     for _ in 0..4 {
         cam.press(Key::Right); // Shoot P5 (idx 4) -> Setup P2 (idx 8)
     }
     for _ in 0..4 {
-        cam.press(Key::Down); // tab bar -> row 0 -> 1 -> 2 -> row 3 (Color Modes)
+        cam.press(Key::Down); // tab bar -> row 0 -> 1 -> 2 -> row 3 (Image Processing)
     }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26);
+    cam.press(Key::Up); // wrap row 0 -> row 6 (Color Modes)
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x29);
     cam.press(Key::Down); // row 0 (Standard) -> row 1 (Vivid)
     cam.press(Key::Ok);   // hide Vivid
-    cam.press(Key::Menu);
-    cam.press(Key::Menu);
+    cam.press(Key::Menu); // -> Screen 0x26
+    cam.press(Key::Menu); // -> Menu 0x1B
+    cam.press(Key::Menu); // -> LV 0x15
     assert_eq!(cam.screen_id(), 0x15);
 
     cam.flush_nvram();
@@ -2471,7 +2491,7 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     let pkg = pkg_bytes();
     let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
 
-    // 1. Select BTOP (cm=51) via QS wrap and capture a frame through M5Slave
+    // Select BTOP (cm=51) via QS wrap and capture a frame through M5Slave
     for key in [Key::Qs, Key::Qs, Key::Right, Key::Down] {
         cam.press(key);
     }
@@ -2489,30 +2509,35 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
         (btop_rgb[0] - btop_rgb[1]).abs() <= 2.0 && (btop_rgb[1] - btop_rgb[2]).abs() <= 2.0,
         "BTOP monochrome capture must be strictly neutral grayscale, got {btop_rgb:?}"
     );
-    cam.press(Key::Play); // return to LV
+    cam.press(Key::Play);
     assert_eq!(cam.screen_id(), 0x15);
 
-    // 2. Open Menu -> Setup P2 -> Color Modes (Screen 0x29)
+    // Open Menu -> Setup P2 -> Image Processing (Screen 0x26) -> Color Modes (row 6 -> Screen 0x29)
     cam.set_color_mode(4); // Vivid active
     cam.press(Key::Menu);
     for _ in 0..8 {
         cam.press(Key::Right); // Setup P2
     }
     for _ in 0..4 {
-        cam.press(Key::Down); // row 3 = Color Modes
+        cam.press(Key::Down); // row 3 = Image Processing
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x29);
-    // Row 0 = Standard must remain locked On when OK is pressed
+    assert_eq!(cam.screen_id(), 0x26);
+    cam.press(Key::Up); // wrap row 0 -> row 6 (Color Modes)
     cam.press(Key::Ok);
-    // Row 1 = Vivid (currently active): disabling it must switch active Color Mode back to Standard (3)
+    assert_eq!(cam.screen_id(), 0x29);
+    // Row 0 = Standard stays locked On when OK is pressed
+    cam.press(Key::Ok);
+    // Row 1 = Vivid (currently active): disabling it switches active Color Mode back to Standard (3)
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 3, "disabling currently active Color Mode must switch active mode to Standard (3)");
     cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x26, "MENU from Screen 0x29 must pop back to Screen 0x26");
+    cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
 
-    // 3. Setup P2 -> row 5 = Display & Power (Screen 0x24) -> row 4 = Pocket Lock -> AEL + Power
+    // Setup P2 -> row 5 = Display & Power (Screen 0x24) -> row 4 = Pocket Lock -> AEL + Power
     cam.press(Key::Down); // row 4 = Lens & Shutter
     cam.press(Key::Down); // row 5 = Display & Power
     cam.press(Key::Ok);
@@ -2526,7 +2551,7 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
-    // Verify Vivid is hidden in QS (QS remembers page 2 from step 1; Right+Down focuses Color Mode)
+    // Verify Vivid is hidden in QS (QS remembers page 2; Right+Down focuses Color Mode)
     for key in [Key::Qs, Key::Right, Key::Down] {
         cam.press(key);
     }
@@ -2534,11 +2559,10 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     assert_eq!(cam.color_mode(), 5, "hidden Vivid must be skipped in QS Color Mode list");
     cam.press(Key::Ok);
 
-    // Flush NOR and cold boot: confirm both Pocket Lock (bit 31) and hidden Vivid persist!
+    // Flush NOR and cold boot to confirm Pocket Lock (bit 31) and hidden Vivid persist
     cam.flush_nvram();
     let nor = cam.nor_bytes();
     let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
-    // Re-open Display & Power -> Pocket Lock and toggle back to Off (confirming it started on AEL + Power = 1)
     cold.press(Key::Menu);
     for _ in 0..8 {
         cold.press(Key::Right);
@@ -2557,14 +2581,14 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
 }
 
 #[test]
-fn image_processing_opt_in_flow() {
+fn bw_filters_opt_in_flow() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = std::env::temp_dir().join(format!("dp2m-iq-optin-{}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("dp2m-bwf-optin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
-    std::fs::create_dir_all(&out).expect("create private iq build dir");
-    let cfg = out.join("iq.fnl");
-    std::fs::write(&cfg, "{:firmware \"data/DP2MV105.bin\" :m6m {:image-processing true}}")
-        .expect("write iq config");
+    std::fs::create_dir_all(&out).expect("create private bw-filters build dir");
+    let cfg = out.join("bwf.fnl");
+    std::fs::write(&cfg, "{:firmware \"data/DP2MV105.bin\" :m6m {:bw-filters true}}")
+        .expect("write bw-filters config");
     let res = std::process::Command::new(env!("CARGO_BIN_EXE_dp2m"))
         .current_dir(&root)
         .args(["build", "--config"])
@@ -2573,18 +2597,18 @@ fn image_processing_opt_in_flow() {
         .arg(&out)
         .env("SOURCE_DATE_EPOCH", "1767225600")
         .output()
-        .expect("run dp2m build for image-processing opt-in");
+        .expect("run dp2m build for bw-filters opt-in");
     assert!(
         res.status.success(),
-        "image-processing opt-in build failed:\n{}\n{}",
+        "bw-filters opt-in build failed:\n{}\n{}",
         String::from_utf8_lossy(&res.stdout),
         String::from_utf8_lossy(&res.stderr)
     );
-    let pkg = std::fs::read(out.join("DP2MV200.bin")).expect("read image-processing build");
+    let pkg = std::fs::read(out.join("DP2MV200.bin")).expect("read bw-filters build");
     let _ = std::fs::remove_dir_all(&out);
     let mut cam = Camera::from_package(&pkg).expect("boot DP2M simulator");
 
-    // Setup P2 row 3 = Image Processing -> Screen 0x26 (8 rows, row 7 = Color Modes)
+    // Setup P2 row 3 = Image Processing -> Screen 0x26 (8 rows: row 6 = B&W Filter, row 7 = Color Modes)
     cam.press(Key::Menu);
     for _ in 0..8 {
         cam.press(Key::Right);
@@ -2593,15 +2617,9 @@ fn image_processing_opt_in_flow() {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x26, "opt-in image-processing build must open Screen 0x26 on Setup P2 row 3");
-
-    // Row 0 = Chroma NR -> Off(1)
-    cam.press(Key::Ok);
-    cam.press(Key::Down);
-    cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x26);
 
-    // Row 7 = Color Modes (Up wraps 0 -> 7): opens Screen 0x29 and MENU returns cleanly to Screen 0x26
+    // Row 7 = Color Modes (Up wraps 0 -> 7): opens Screen 0x29 and MENU returns to Screen 0x26 on row 7
     cam.press(Key::Up);
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x29, "Image Processing row 7 (Color Modes) must open Screen 0x29");
@@ -2615,9 +2633,6 @@ fn image_processing_opt_in_flow() {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    let s26_lcd = cam.render_lcd();
-    let s26_px = s26_lcd.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180).count();
-    assert!(s26_px > 4_000, "Screen 0x26 must render cleanly (s26_px={s26_px})");
     cam.press(Key::Menu);
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);

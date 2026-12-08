@@ -345,6 +345,7 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
     }
 }
 
+#if DP2M_BW_FILTERS
 // normalized q10 wratten b&w optical filter rows (sum == 1024 -> 0.00 ev neutral gray)
 static const int16_t bw_flt_cmcm_q10[5][9] = {
     {  430,  563,   31,  430,  563,   31,  430,  563,   31 }, /* Yellow #8 */
@@ -353,6 +354,7 @@ static const int16_t bw_flt_cmcm_q10[5][9] = {
     {  143,  819,   62,  143,  819,   62,  143,  819,   62 }, /* Green #11 */
     { 1147,  -61,  -62, 1147,  -61,  -62, 1147,  -61,  -62 }, /* Deep Red #29 */
 };
+#endif
 
 // 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
 __attribute__((minsize))
@@ -377,9 +379,11 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t is_top_mono = (bw_flt == 6u) || (bw_flt == 0u && packed == PACKED_BTOP);
     if (is_top_mono) {
         /* direct Q7 pure Foveon top-layer luminance (bypasses CCMatrix) */
+#if DP2M_BW_FILTERS
     } else if (bw_flt != 0u) {
         cmcm_src = bw_flt_cmcm_q10[bw_flt - 1u];
         is_mono_cmcm = 1u;
+#endif
     } else if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
         if (str && cm >= 4u && cm <= 8u) {
             cmcm_src = stock_cmcm_q10[cm - 4u];

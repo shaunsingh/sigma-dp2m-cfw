@@ -14,7 +14,7 @@ use crate::verify::{menu_tables, read_rows_mach};
 
 pub struct ReCtx {
     pub img: Image,
-    pub syms: HashMap<String, Sym>,
+    pub syms: BTreeMap<String, Sym>,
     pub names: HashMap<u32, String>,
     sized: Vec<(u32, u32, String)>,
 }
@@ -27,9 +27,9 @@ impl ReCtx {
             Some(p) if p.is_file() => load_syms(p)?,
             None => match auto_syms.as_deref() {
                 Some(p) if p.is_file() => load_syms(p)?,
-                _ => HashMap::new(),
+                _ => BTreeMap::new(),
             },
-            _ => HashMap::new(),
+            _ => BTreeMap::new(),
         };
         let mut names: HashMap<u32, String> = img.stock().names.iter().map(|&(va, n)| (va, n.to_owned())).collect();
         let mut sized = Vec::new();
@@ -46,8 +46,8 @@ impl ReCtx {
     pub fn where_va(&self, va: u32) -> String {
         let idx = self.sized.partition_point(|x| x.0 <= va);
         if idx > 0 {
-            let (lo, hi, ref n) = self.sized[idx - 1];
-            if va < hi {
+            let (lo, hi, n) = &self.sized[idx - 1];
+            if va < *hi {
                 return format!("{n}+{:#x}", va - lo);
             }
         }
@@ -137,7 +137,7 @@ pub fn cmd_strings(ctx: &ReCtx, needle: Option<&str>, min_len: usize, with_refs:
                 if !(fpga.0..fpga.1).contains(&va) {
                     let text = String::from_utf8_lossy(&s3[start..i]);
                     if needle_lo.as_ref().is_none_or(|p| text.to_ascii_lowercase().contains(p)) {
-                        if let Some(ref ix) = idx {
+                        if let Some(ix) = &idx {
                             out.push(format!("{va:08x} {:3}  {text:?}", ix.count_data_refs(va)));
                         } else {
                             out.push(format!("{va:08x}  {text:?}"));

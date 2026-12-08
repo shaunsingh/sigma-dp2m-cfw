@@ -1,27 +1,26 @@
-// Pillar D: Interval Timer Pro, In-Camera Focus Bracketing, Night-Vision/Astro LV,
-//           and Im_AFN Lateral CA + Auto-Horizon IPC packing.
+// interval timer pro, in-camera focus bracketing, night-vision/astro lv,
+// im_afn lateral ca + auto-horizon ipc packing, and hw Y-histogram auto-ettr
 #include "dp2m.h"
 #include "catalog.h"
 
 #define PD_TEXT __attribute__((section(".code_text"), minsize))
 
-/* ---------- 1. Interval Timer Pro (Screen 0x3C + runtime floor + unlimited) ---------- */
+// interval timer pro (screen 0x3c, runtime floor, unlimited shots)
 
-/* Relax UI 15 s floor -> 1 s (cmp r1,#15 -> #1; movs r1,#15 -> #1) */
+// relax ui 15 s floor -> 1 s (cmp r1,#15 -> #1; movs r1,#15 -> #1)
 HOOK_HALF(M_INTV_15S_CMP_SITE, 0x2901u, 0x290Fu);
 HOOK_HALF(M_INTV_15S_MOV_SITE, 0x2101u, 0x210Fu);
-/* Allow cnt = 0 (unlimited / INF) in Screen 0x3C spinner bounds table */
+// allow cnt = 0 (unlimited / INF) in screen 0x3c spinner bounds table
 HOOK_HALF(M_INTV_MIN_CNT_SITE, 0x0000u, 0x0002u);
 
-/* Called by intv_min_sec_hook (hooks.S): returns 0 to keep stock dark-frame floor,
- * or desired minimum interval (>= 1 s) when Electronic Shutter or DF-NR-Off is active. */
+// called by intv_min_sec_hook (hooks.S): 0 keeps stock dark-frame floor, else >= 1 s when es or df-nr off
 PD_TEXT uint32_t intv_fast_floor(uint32_t ceil_tv) {
     if (nv_get_shutter_type() == 0u && nv_get_long_exp_nr() == 0u)
         return 0u;
     return ceil_tv <= 1u ? 1u : (ceil_tv + 1u);
 }
 
-/* Defer interval shot if capture / DRAM pipeline is still busy (protects 1 s cadence). */
+// defer interval shot while capture or dram pipeline is busy (protects 1 s cadence)
 PD_TEXT void intv_next_shot_hook(void) {
     if (stock_busy_check() != 0u || stock_cap_pending_any() != 0u)
         return;
@@ -29,7 +28,7 @@ PD_TEXT void intv_next_shot_hook(void) {
 }
 HOOK_CALL(M_INTV_NEXT_SITE, intv_next_shot_hook, M_INTV_NEXT_OLD);
 
-/* Keep interval OSD active when target shot count == 0 (unlimited = INF). */
+// keep interval osd active when target shot count == 0 (unlimited = INF)
 PD_TEXT uint32_t intv_osd_cnt_hook(void) {
     uint32_t c = stock_intv_cnt_get();
     return c ? c : 0xFFFFu;
@@ -37,7 +36,7 @@ PD_TEXT uint32_t intv_osd_cnt_hook(void) {
 HOOK_CALL(M_INTV_OSD_RUN_SITE, intv_osd_cnt_hook, M_INTV_CNT_GET_OLD);
 HOOK_CALL(M_INTV_OSD_ARM_SITE, intv_osd_cnt_hook, M_INTV_CNT_GET_OLD);
 
-/* Format interval shot counter as "NN/INF" when target == 0, else forward to stock sprintf. */
+// format interval shot counter as "NN/INF" when target == 0, else forward to stock sprintf
 PD_TEXT int32_t intv_osd_sprintf_hook(char *buf, const char *fmt, uint32_t rem, uint32_t tot) {
     if (tot != 0u)
         return stock_sprintf4(buf, fmt, rem, tot);
@@ -60,7 +59,7 @@ PD_TEXT int32_t intv_osd_sprintf_hook(char *buf, const char *fmt, uint32_t rem, 
 }
 HOOK_CALL(M_INTV_OSD_SPR_SITE, intv_osd_sprintf_hook, M_SPRINTF_OLD);
 
-/* ---------- 2. In-Camera Focus Bracketing / Focus Stacking (Screen 0x27) ---------- */
+// in-camera focus bracketing / focus stacking (screen 0x27)
 
 #define FBRK_MAGIC      0x4642524Bu /* "FBRK" */
 #define FBRK_FLG_ID     0x43u
@@ -111,7 +110,7 @@ static PD_TEXT void fbrk_launch(uint16_t settle_ms) {
     stock_set_flg(FBRK_FLG_ID, FBRK_FLG_BIT);
 }
 
-/* Menu row 0 action in Screen 0x27: pop back to LV (keeping imager live) and kick off stack. */
+// menu row 0 action in screen 0x27: pop back to lv (keeping imager live) and start stack
 PD_TEXT uint32_t fbrk_start_now(void) {
     fbrk_ensure();
     fbrk.armed = 0u;
@@ -120,10 +119,8 @@ PD_TEXT uint32_t fbrk_start_now(void) {
     return 0u;
 }
 
-/* Called from focus_rls_ready_hook (S2 & stock_cap_trigger):
- * returns 2 for fbrk_worker's own internal shot (allow & bypass AF priority),
- * 1 to consume external S2 (abort active stack or launch armed stack),
- * 0 for normal stock S2 handling. */
+// called from focus_rls_ready_hook (s2 & stock_cap_trigger):
+// 2 = fbrk_worker internal shot (bypass af priority), 1 = consume external s2 (abort/launch), 0 = stock
 PD_TEXT uint32_t fbrk_s2_intercept(void) {
     fbrk_ensure();
     if (fbrk.triggering)
@@ -140,7 +137,7 @@ PD_TEXT uint32_t fbrk_s2_intercept(void) {
     return 0u;
 }
 
-/* Any Live View key press immediately aborts a running focus stack. */
+// any live view key press aborts a running focus stack
 PD_TEXT uint32_t fbrk_lv_key_abort_hook(void) {
     if (fbrk.magic == FBRK_MAGIC && fbrk.running)
         fbrk.abort = 1u;
@@ -189,7 +186,7 @@ static PD_TEXT void fbrk_worker(void) {
     uint32_t n_shots = shot_tbl[n_idx];
     uint32_t dir_mode = iq_get_fbrk_dir();
     int32_t step = fbrk_calc_step();
-    /* Wait for menu stack to unwind back to Live View before sampling focus or shooting */
+    // wait for menu stack to unwind back to lv before sampling focus or shooting
     for (uint32_t w = 0u; w < 60u && !fbrk.abort; w++) {
         if (stock_ui_screen_id() == SCREEN_LV) break;
         stock_dly_tsk(25u);
@@ -219,7 +216,7 @@ static PD_TEXT void fbrk_worker(void) {
     }
 
     for (uint32_t i = 0u; i < n_shots && !fbrk.abort; i++) {
-        /* Wait for pipeline headroom before triggering next capture (max ~15 s) */
+        // wait for pipeline headroom before triggering next capture (max ~15 s)
         for (uint32_t w = 0u; w < 375u && !fbrk.abort; w++) {
             if (stock_s1_half_pressed() == 0u && stock_cap_pending_any() == 0u &&
                 stock_busy_check() == 0u && stock_m5_jobs_cnt() < 5u)
@@ -228,8 +225,7 @@ static PD_TEXT void fbrk_worker(void) {
         }
         if (fbrk.abort) break;
 
-        /* Set rls_state[2] = 1 so cap_trigger skips AF cleanly without touching NVRAM focus mode,
-         * and mark fbrk.triggering = 1 so focus_rls_ready_hook passes our own shot through. */
+        // set rls_state[2] = 1 so cap_trigger skips af without touching nvram focus mode
         uint32_t m5_before = stock_m5_jobs_cnt();
         uint8_t saved_rls2 = REG8(M_RLS_STATE + 2u);
         REG8(M_RLS_STATE + 2u) = 1u;
@@ -238,7 +234,7 @@ static PD_TEXT void fbrk_worker(void) {
         fbrk.triggering = 0u;
         REG8(M_RLS_STATE + 2u) = saved_rls2;
 
-        /* Wait for capture exposure+readout to complete before stepping or restoring the lens */
+        // wait for exposure + readout before stepping or restoring the lens
         for (uint32_t w = 0u; w < 40u && !fbrk.abort; w++) {
             if (stock_cap_pending_any() != 0u || stock_busy_check() != 0u || stock_m5_jobs_cnt() != m5_before)
                 break;
@@ -259,7 +255,7 @@ static PD_TEXT void fbrk_worker(void) {
         fbrk_sleep_abortable(50u);
     }
 
-    /* Always restore original focus position on completion or abort */
+    // restore original focus position on completion or abort
     if (cur_pos != start_pos)
         stock_afif_move_abs(start_pos, 1u);
     fbrk.running = 0u;
@@ -267,7 +263,7 @@ static PD_TEXT void fbrk_worker(void) {
     stock_psave_release(0x400u);
 }
 
-/* Task 4 dispatch hook: runs focus stack when fbrk.req is set, else stock interval_start. */
+// task 4 dispatch hook: run focus stack when fbrk.req is set, else stock interval_start
 PD_TEXT void intv_start_or_fbrk_hook(void) {
     fbrk_ensure();
     if (fbrk.req) {
@@ -279,9 +275,9 @@ PD_TEXT void intv_start_or_fbrk_hook(void) {
 }
 HOOK_CALL(M_INTV_START_SITE, intv_start_or_fbrk_hook, M_INTV_START_OLD);
 
-/* ---------- 3. Opt-In Night-Vision / Astro Focus LV (zero still-capture impact) ---------- */
+// opt-in night-vision / astro focus lv (zero still-capture impact)
 
-/* Ratio-preserving Q8 gain scaler: preserves exact R:G:B white balance even when max channel hits ceiling. */
+// ratio-preserving q8 gain scaler (preserves r:g:b white balance at ceiling)
 static PD_TEXT void nv_scale_gains(uint16_t *dst, const uint16_t *src, uint32_t n, uint32_t max_val, uint32_t mode) {
     uint32_t mx = 1u;
     for (uint32_t i = 0u; i < n; i++)
@@ -296,7 +292,7 @@ static PD_TEXT void nv_scale_gains(uint16_t *dst, const uint16_t *src, uint32_t 
     }
 }
 
-/* Hook both LV-only FPGA_SetDGain(rgb, 1) call sites in Imager_LVStartExp. */
+// hook both lv-only FPGA_SetDGain(rgb, 1) call sites in Imager_LVStartExp
 PD_TEXT void nv_lv_dgain_hook(uint16_t *rgb, uint32_t target) {
     uint32_t m = iq_get_night_lv();
     if (!m || target != 1u || !rgb) {
@@ -310,21 +306,21 @@ PD_TEXT void nv_lv_dgain_hook(uint16_t *rgb, uint32_t target) {
 HOOK_CALL(M_LV_DGAIN_SITE1, nv_lv_dgain_hook, M_FPGA_SET_DGAIN_OLD);
 HOOK_CALL(M_LV_DGAIN_SITE2, nv_lv_dgain_hook, M_FPGA_SET_DGAIN_OLD);
 
-/* Called by nv_pro_lv_gain_hook (hooks.S): boosts the 4 PRO LV gains ratio-preserving (ceiling 0x07FF). */
+// called by nv_pro_lv_gain_hook (hooks.S): boost 4 pro lv gains ratio-preserving (ceiling 0x07FF)
 PD_TEXT void nv_pro_lv_gain_impl(uint16_t *gains) {
     uint32_t m = iq_get_night_lv();
     if (!m) return;
     nv_scale_gains(gains, gains, 4u, 0x07FFu, m);
 }
 
-/* Called by nv_lv_exp_clamp_hook (hooks.S): 333 ms (3 fps) in Astro mode, stock 100 ms otherwise. */
+// called by nv_lv_exp_clamp_hook (hooks.S): 333 ms (3 fps) in astro mode, stock 100 ms otherwise
 PD_TEXT uint32_t nv_lv_exp_max_impl(void) {
     return iq_get_night_lv() == 3u ? 333000u : 100000u;
 }
 
-/* ---------- 4. Im_AFN Lateral CA & Auto-Horizon IPC byte (cmd[0x33]) ---------- */
+// im_afn lateral ca & auto-horizon ipc byte (cmd[0x33])
 
-/* Returns packed cmd[0x33]: bit 0 = tca_en, bits[6:1] = signed 6-bit roll_q (-31..+31), bit 7 = 0. */
+// packed cmd[0x33]: bit 0 = tca_en, bits[6:1] = signed 6-bit roll_q (-31..+31), bit 7 = 0
 PD_TEXT uint8_t afn_ext_pack_byte(void) {
     uint32_t b = iq_get_tca() & 1u;
     if (iq_get_auto_horizon()) {
@@ -334,13 +330,13 @@ PD_TEXT uint8_t afn_ext_pack_byte(void) {
         int32_t abs_y = ay < 0 ? -ay : ay;
         uint32_t portrait = abs_x > abs_y;
         int32_t den = portrait ? abs_x : abs_y;
-        /* Pitch guard: skip rotation when camera is pointed steeply up/down */
+        // pitch guard: skip rotation when camera is pitched steeply up/down
         if (den >= 24) {
-            /* Match hud.c verified gravity-axis convention for landscape (+ax) and portrait (-ay) */
+            // match hud.c gravity-axis convention: landscape (+ax), portrait (-ay)
             int32_t num = portrait ? -ay : ax;
             int32_t neg = num < 0;
             uint32_t mag = (uint32_t)(neg ? -num : num);
-            /* roll_q = round(atan(num/den) * 180/pi * 31/5) ~= (355 * mag + den/2) / den */
+            // roll_q = round(atan(num/den) * 180/pi * 31/5) ~= (355 * mag + den/2) / den
             uint32_t q = (355u * mag + ((uint32_t)den >> 1)) / (uint32_t)den;
             if (q > 1u) { /* <= 0.16 deg deadband -> 0 */
                 if (q > 31u) q = 31u;
@@ -351,7 +347,7 @@ PD_TEXT uint8_t afn_ext_pack_byte(void) {
     }
     return (uint8_t)(b & 0x7Fu);
 }
-/* ---------- 5. hardware 256-bin Y-histogram auto-ettr / highlight-weighted ae ---------- */
+// hardware 256-bin Y-histogram auto-ettr / highlight-weighted ae
 
 #define ETTR_MAGIC        0x45545452u /* "ETTR" */
 #define ETTR_TARGET       240u        /* 94.1% ire highlight target */
@@ -388,7 +384,7 @@ PD_TEXT int32_t ettr_get_trim_q16(void) {
     return iq_get_ae_ettr() != 0u ? ettr.trim_q16 : 0;
 }
 
-/* closed-loop 99.5th-percentile highlight/ettr trim update from 256-bin hw Y histogram */
+// closed-loop 99.5th-percentile highlight/ettr trim update from 256-bin hw Y histogram
 PD_TEXT int32_t ettr_step_hist(const uint32_t *hist256) {
     ettr_ensure();
     uint32_t mode = iq_get_ae_ettr();

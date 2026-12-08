@@ -1513,8 +1513,7 @@ ed_sp0_rdy:
     ld      @(r14, #-28), r1
     mov     r1, r13 ; lsr2 #24, r13 ; ldub @(r13, r6), r0 ; lsl #8, r0
     mov     r1, r13 ; lsr2 #16, r13 ; extub r13 ; ldub @(r13, r6), r4 ; or r4, r0 ; lsl2 #16, r0
-    st      r0, @(r14, #-36)                   // reuse -36 for Y_out hi16? wait: save r11 in bit 0!
-    // actually keep r11 in @(r14, #-144) (free in Path A & Path B outside pl_miss)
+    st      r0, @(r14, #-36)                   // Y_out hi16; keep r11 in @(r14, #-144) (free outside pl_miss)
     st      r11, @(r14, #-144)
     ld      @(r14, #-20), r1
     mov     r1, r13 ; lsr2 #24, r13 ; add r5, r13 ; ldub @(r13, r3), r5 ; lsl #8, r5

@@ -1,6 +1,6 @@
 //! firmware benchmarks & hardware-constraint report (`dp2m bench`)
 
-use std::fmt::Write as _;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -229,14 +229,14 @@ impl BenchSnap {
             if let Some(&bv) = base.arm.get(k) && v != bv {
                 let delta = v as i64 - bv as i64;
                 let pct = if bv > 0 { 100.0 * delta as f64 / bv as f64 } else { 0.0 };
-                perf_rows.push(format!("| ARM `{k}` | {bv} | {v} | {:+} ({:+.1}%) |", delta, pct));
+                perf_rows.push(format!("| ARM `{k}` | {bv} | {v} | {delta:+} ({pct:+.1}%) |"));
             }
         }
         for (k, &(ins, wcyc)) in &self.fr80 {
             if let Some(&(_, bwcyc)) = base.fr80.get(k) && (wcyc - bwcyc).abs() >= 0.05 {
                 let delta = wcyc - bwcyc;
                 let pct = if bwcyc > 0.0 { 100.0 * delta / bwcyc } else { 0.0 };
-                perf_rows.push(format!("| FR80 `{k}` (wcyc/pair, ins={ins:.1}) | {bwcyc:.1} | {wcyc:.1} | {:+.1} ({:+.1}%) |", delta, pct));
+                perf_rows.push(format!("| FR80 `{k}` (wcyc/pair, ins={ins:.1}) | {bwcyc:.1} | {wcyc:.1} | {delta:+.1} ({pct:+.1}%) |"));
             }
         }
         if !perf_rows.is_empty() {

@@ -402,7 +402,7 @@ fn qs_sel_clamp
     hook HOOK_WORD, M_MPU_ICACHE_SITE, 0xE3A0000C, 0xE3A00008
     hook HOOK_WORD, M_MPU_EXEC_SITE, 0xE3800C06, 0xE3800000
 
-// SW28 change scan: report busy while SCREEN_DOOM (0x21) is active; poll QS idle auto-restore on SCREEN_QS (0x1A)
+// SW28 change scan: report busy while SCREEN_DOOM (0x21) is active; poll AEL custom on LV (0x15) and QS idle on QS (0x1A)
 fn sw28_guard_hook
     push {r4, lr}
     bl   stock_ui_screen_id
@@ -410,10 +410,16 @@ fn sw28_guard_hook
     bne  1f
     movs r0, #1
     pop  {r4, pc}
-1:  cmp  r0, #0x1A
+1:  cmp  r0, #0x15
     bne  2f
+    bl   ael_idle_poll
+    b    3f
+2:  movs r4, r0
+    bl   ael_leave_lv
+    cmp  r4, #0x1A
+    bne  3f
     bl   qs_idle_poll
-2:  bl   stock_busy_check
+3:  bl   stock_busy_check
     pop  {r4, pc}
     hook HOOK_CALL, M_SW28_GUARD_SITE, sw28_guard_hook, M_SW28_GUARD_OLD
 
@@ -753,7 +759,7 @@ shutter_mode_hook:
     .size shutter_mode_hook, . - shutter_mode_hook
     hook HOOK_CALL, M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD
 
-// wave 3a: stop Timer32 ch 1 with IRQ masked (race-free [OK] early shutter close)
+// stop Timer32 ch 1 with IRQ masked (race-free [OK] early shutter close)
     .section .lv_mcas.lexp_stop_tmr1_atomic, "ax", %progbits
     .balign 4
     .arm
@@ -812,7 +818,7 @@ fw_upd_cable_flags_hook:
     .size fw_upd_cable_flags_hook, . - fw_upd_cable_flags_hook
     hook HOOK_CALL, M_FW_UPD_CABLE_SITE, fw_upd_cable_flags_hook, M_FW_UPD_CABLE_OLD
 
-// Pillar A: Electronic-only fast shutter (>1/2000s & 1/2000s @ f/2.8..f/4) + sub-row FPGA DGAIN compensation
+// electronic-only fast shutter (>1/2000s & 1/2000s @ f/2.8..f/4) + sub-row fpga dgain compensation
     .section .code_text.ae_a_iso_dn_hook, "ax", %progbits
     .balign 2
     .globl ae_a_iso_dn_hook
@@ -982,7 +988,7 @@ qv_dgain_hook:
     .size qv_dgain_hook, . - qv_dgain_hook
     hook HOOK_CALL, M_QV_DGAIN_CALL, qv_dgain_hook, M_FPGA_ISO_DGAIN_OLD
 
-// Pillar D: Interval Timer Pro runtime floor + Night-Vision / Astro Focus LV trampolines
+// interval timer pro runtime floor + night-vision / astro focus lv trampolines
     .section .code_text.intv_min_sec_hook, "ax", %progbits
     .balign 2
     .globl intv_min_sec_hook

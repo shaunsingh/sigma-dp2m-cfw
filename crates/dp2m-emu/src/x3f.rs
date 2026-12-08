@@ -128,14 +128,7 @@ pub fn decode_camf_type4(raw: &[u8]) -> Result<Vec<u8>, String> {
                 racc[odd_col] = value;
             }
 
-            if !odd_dst {
-                out[dst] = ((value >> 4) & 0xFF) as u8;
-                dst += 1;
-                if dst >= dec_size {
-                    return Ok(out);
-                }
-                out[dst] = ((value << 4) & 0xF0) as u8;
-            } else {
+            if odd_dst {
                 out[dst] |= ((value >> 8) & 0x0F) as u8;
                 dst += 1;
                 if dst >= dec_size {
@@ -146,6 +139,13 @@ pub fn decode_camf_type4(raw: &[u8]) -> Result<Vec<u8>, String> {
                 if dst >= dec_size {
                     return Ok(out);
                 }
+            } else {
+                out[dst] = ((value >> 4) & 0xFF) as u8;
+                dst += 1;
+                if dst >= dec_size {
+                    return Ok(out);
+                }
+                out[dst] = ((value << 4) & 0xF0) as u8;
             }
             odd_dst = !odd_dst;
         }

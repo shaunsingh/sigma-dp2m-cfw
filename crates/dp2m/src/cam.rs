@@ -125,12 +125,9 @@ impl CamSession {
         let bin = ensure_helper_bin()?;
         // Bounded read-only discovery retry (macOS ImageCaptureCore can miss a just-reconnected device on attempt 1)
         let first_timeout = (timeout_secs * 0.5).max(1.5);
-        match Self::open_once(&bin, filter, first_timeout) {
-            Ok(s) => Ok(s),
-            Err(_) => {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                Self::open_once(&bin, filter, timeout_secs)
-            }
+        if let Ok(s) = Self::open_once(&bin, filter, first_timeout) { Ok(s) } else {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            Self::open_once(&bin, filter, timeout_secs)
         }
     }
 
@@ -709,7 +706,6 @@ fn decode_nv_exif_meta(b: u8) -> String {
 
 fn decode_shutter_mode_stock(b: u8) -> &'static str {
     match b {
-        0 => "Auto (Mechanical)",
         1 => "ForceMechSM2",
         2 => "ForceMechSM5",
         3 => "Electronic",
@@ -804,7 +800,7 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
     for row in 0..480usize {
         for col in 0..640usize {
             let idx = row * 640 + col;
-            let mut px = if let Some((ref y, ref cb, ref cr)) = lv {
+            let mut px = if let Some((y, cb, cr)) = &lv {
                 let cidx = (row / 2) * 320 + (col / 2);
                 ycc_to_rgb(y[idx], cb[cidx], cr[cidx])
             } else {
@@ -1255,9 +1251,7 @@ fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -
     let dt_cap = t0.elapsed().as_secs_f64();
     let oi = cam.send(0x9103, &[handle], &[])?;
     let name = if oi.code == PTP_OK {
-        parse_object_info(&oi.data)
-            .map(|i| sanitize_ptp_filename(&i.filename, handle))
-            .unwrap_or_else(|_| format!("snap_{handle:08x}.jpg"))
+        parse_object_info(&oi.data).map_or_else(|_| format!("snap_{handle:08x}.jpg"), |i| sanitize_ptp_filename(&i.filename, handle))
     } else {
         format!("snap_{handle:08x}.jpg")
     };

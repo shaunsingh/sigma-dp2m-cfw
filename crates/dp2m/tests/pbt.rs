@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use dp2m::pbt::{shrink_actions, Rng};
@@ -14,7 +14,7 @@ const MAX_STEPS: u64 = 100_000_000;
 
 struct BuiltImage {
     pkg: Vec<u8>,
-    syms: HashMap<String, Sym>,
+    syms: BTreeMap<String, Sym>,
 }
 
 fn built_dp2m() -> &'static BuiltImage {
@@ -660,14 +660,16 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     use std::cell::Cell;
     use std::rc::Rc;
     use dp2m_emu::arm9::HookAction;
+    const SCREEN_3B_HANDLER: u32 = 0xA005_FE7B; // screen 59 (0x3B) Thumb entry
+    const UPD_STATE: u32 = 0xA07F_27EA;         // +0x0 u8 fw_kind, +0x6 u16 can_update, +0x8 u16 updating
+    const PREFLIGHT_FN: u32 = 0xA005_FD1D;
+    const CABLE_FLAGS_RAM: u32 = 0xA07F_AA28;
+    const NV_ZEBRALVL_VA: u32 = 0xA093_9692;
 
     // Verify `dp2m cam flash --confirm` contract against real DP2M stock screen 0x3B ROM handler:
     // posting event (4, 0x12) must enforce stock can_update == 1 before launching start_fw_update(3).
     let img = built_dp2m();
     let mut cam = Camera::from_package(&img.pkg).expect("boot DP2M");
-
-    const SCREEN_3B_HANDLER: u32 = 0xA005_FE7B; // screen 59 (0x3B) Thumb entry
-    const UPD_STATE: u32 = 0xA07F_27EA;         // +0x0 u8 fw_kind, +0x6 u16 can_update, +0x8 u16 updating
 
     let back_calls = Rc::new(Cell::new(0u32));
     let start_arg = Rc::new(Cell::new(0xFFFFu32));
@@ -735,9 +737,6 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     //    MSC mode (usb_mode=0) MUST refuse when USB cable bit 31 is set (err 0x08 "Connecting cable.");
     //    PTP/EOS mode (usb_mode=1/2) MUST clear only bit 31 (allowing can_update=1) while still
     //    rejecting AV (bit 26 -> err 0x10) and Remote (bit 27 -> err 0x20) cables.
-    const PREFLIGHT_FN: u32 = 0xA005_FD1D;
-    const CABLE_FLAGS_RAM: u32 = 0xA07F_AA28;
-    const NV_ZEBRALVL_VA: u32 = 0xA093_9692;
     cam.cpu_mut().add_hook(0xA016_809A, |_| HookAction::Return(Some(2))); // SD card mounted
     cam.cpu_mut().add_hook(0xA005_FB04, |_| HookAction::Return(Some(1))); // fw_kind = 1 (DP2MVxxx.bin)
     cam.cpu_mut().add_hook(0xA004_0CC0, |_| HookAction::Return(Some(1))); // battery present

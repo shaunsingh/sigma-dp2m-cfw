@@ -4,11 +4,10 @@ const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const DEFAULT_ENV_SEED: u64 = 0xD24D_FA11_2026_0416;
 
 fn env_seed() -> Option<u64> {
-    std::env::var("DP2M_PBT_SEED").ok().and_then(|s| {
-        s.strip_prefix("0x")
-            .or_else(|| s.strip_prefix("0X"))
-            .map_or_else(|| s.parse().ok(), |h| u64::from_str_radix(h, 16).ok())
-    })
+    let s = std::env::var("DP2M_PBT_SEED").ok()?;
+    s.strip_prefix("0x")
+                .or_else(|| s.strip_prefix("0X"))
+                .map_or_else(|| s.parse().ok(), |h| u64::from_str_radix(h, 16).ok())
 }
 
 /// deterministic SplitMix64 PRNG

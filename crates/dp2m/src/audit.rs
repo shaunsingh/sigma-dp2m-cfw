@@ -189,9 +189,7 @@ fn check_armv5te_thumb(hw: u16, next: Option<u16>) -> (usize, Option<&'static st
     // ARMv6+ 16-bit Thumb extensions in 0xB000..0xBFFF
     if (hw & 0xF000) == 0xB000 {
         match hw & 0xFF00 {
-            0xB000 => return (2, None), // ADD/SUB SP, #imm
-            0xB400 | 0xB500 | 0xBC00 | 0xBD00 => return (2, None), // PUSH / POP
-            0xBE00 => return (2, None), // BKPT (ARMv5T)
+            0xB000 | 0xB400 | 0xB500 | 0xBC00 | 0xBD00 | 0xBE00 => return (2, None), // ADD/SUB SP, PUSH/POP, BKPT
             0xB200 => return (2, Some("ARMv6 Thumb SXTH/SXTB/UXTH/UXTB")),
             0xBA00 => return (2, Some("ARMv6 Thumb REV/REV16/REVSH")),
             0xB600 => return (2, Some("ARMv6 Thumb SETEND/CPS")),
@@ -327,6 +325,25 @@ fn analyze_function_stack(
 }
 
 /// audit a linked `m6m.elf` against all ARM946E-S hardware constraints
+type FnCache = HashMap<u32, (u32, usize, Vec<u32>, Vec<u32>)>;
+
+fn max_call_depth(va: u32, cache: &FnCache, visiting: &mut Vec<u32>) -> u32 {
+    if visiting.contains(&va) {
+        return 0;
+    }
+    let Some((local, _, _, callees)) = cache.get(&va) else {
+        return 0;
+    };
+    visiting.push(va);
+    let child = callees
+        .iter()
+        .map(|&c| max_call_depth(c, cache, visiting))
+        .max()
+        .unwrap_or(0);
+    visiting.pop();
+    local + child
+}
+
 pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditReport, String> {
     let elf = Elf::parse(elf_bytes)?;
 
@@ -337,7 +354,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
     let mut itcm_used: u32 = 0;
     let itcm_limit: u32 = ITCM.1 - ITCM.0;
     let mut itcm_errors: Vec<String> = Vec::new();
-    let mut bss_start: u32 = u32::MAX;
+    let mut bss_start = u32::MAX;
     let mut bss_end: u32 = 0xA1C0_0000;
     for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.size > 0) {
         let vma_lo = sec.addr;
@@ -384,7 +401,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
     let mut veneers = Vec::new();
     let mut map_marks: BTreeMap<u32, MapKind> = BTreeMap::new();
     let mut data_ranges: Vec<(u32, u32)> = Vec::new();
-    let mut sym_by_va: HashMap<u32, (&str, u32, bool)> = HashMap::new();
+    let mut sym_by_va: BTreeMap<u32, (&str, u32, bool)> = BTreeMap::new();
     for s in &elf.symbols {
         let alloc_sec = elf
             .sections
@@ -455,11 +472,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
                         break;
                     }
                     let hw = u16::from_be_bytes([sec.data[off], sec.data[off + 1]]);
-                    let next = if off + 4 <= sec.data.len() {
-                        Some(u16::from_be_bytes([sec.data[off + 2], sec.data[off + 3]]))
-                    } else {
-                        None
-                    };
+                    let next = (off + 4 <= sec.data.len()).then(|| u16::from_be_bytes([sec.data[off + 2], sec.data[off + 3]]));
                     let (step, err) = check_armv5te_thumb(hw, next);
                     thumb_insns += 1;
                     if let Some(reason) = err {
@@ -493,23 +506,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         }
     }
 
-    type FnCache = HashMap<u32, (u32, usize, Vec<u32>, Vec<u32>)>;
-    fn max_call_depth(va: u32, cache: &FnCache, visiting: &mut Vec<u32>) -> u32 {
-        if visiting.contains(&va) {
-            return 0;
-        }
-        let Some((local, _, _, callees)) = cache.get(&va) else {
-            return 0;
-        };
-        visiting.push(va);
-        let child = callees
-            .iter()
-            .map(|&c| max_call_depth(c, cache, visiting))
-            .max()
-            .unwrap_or(0);
-        visiting.pop();
-        local + child
-    }
+
 
     let mut hot_hooks = Vec::new();
     for &hook_name in HOT_HOOK_SYMS {
@@ -703,9 +700,7 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
     let top_n: usize = a.get("--top", 5)?;
     let out_dir = a
         .positional
-        .first()
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| root.join("out"));
+        .first().map_or_else(|| root.join("out"), std::path::PathBuf::from);
     let elf_path = if out_dir.is_file() {
         out_dir.clone()
     } else if out_dir.join("m6m/m6m.elf").is_file() {
@@ -909,9 +904,7 @@ mod tests {
             ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
             ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
         ] {
-            let p = std::env::var_os(env_key)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join(rel));
+            let p = std::env::var_os(env_key).map_or_else(|| root.join(rel), PathBuf::from);
             if p.is_file() {
                 models.push((name, p));
             }

@@ -48,13 +48,13 @@ struct IconBand {
 }
 
 fn write_sheet(dir: &Path, img: &Image, bands: &[IconBand]) -> Result<(), String> {
-    let s = img.stock();
     // Stock references on the left; rendered samples on the right. Each band
     // is one class, ordered as in DIMS, with native pixels sampled at 2x.
     const STOCK_COLS: usize = 4;
     const LABEL_COLS: usize = 8;
     const PAD: usize = 8;
     const SCALE: usize = 2;
+    let s = img.stock();
     let width = (STOCK_COLS + LABEL_COLS) * (DIMS[0].1 * SCALE + PAD) + 3 * PAD;
     let band_height = |h: usize| 2 * (h * SCALE + PAD) + PAD;
     let height = DIMS.iter().map(|&(_, _, h, _)| band_height(h)).sum::<usize>() + PAD;
@@ -211,7 +211,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         let mut tb = tok.as_bytes().to_vec();
         tb.push(0);
         m.wr(pool + off, &tb);
-        strings[i] = tok.to_owned();
+        tok.clone_into(&mut strings[i]);
     }
     let str_idx = |s: &str| strings.iter().position(|x| x == s).unwrap() as u32;
 
@@ -232,7 +232,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     for (class, &(_, _, _, ids)) in DIMS.iter().enumerate() {
         for &id in ids {
             let x = render_icon(&mut m, id)?;
-            if !matches!(x, Some(ref ic) if ic.res == s.icon_result) {
+            if x.as_ref().is_none_or(|ic| ic.res != s.icon_result) {
                 bad_stock.push(id);
             }
             if let (Some(bands), Some(icon)) = (&mut bands, x) {
@@ -360,7 +360,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     m.cpu.start_write_log(&allowed);
     m.w32(b.sym("cache") + 4, arena.size - 100);
     let x = render_icon(&mut m, b.cat("ICON_LABEL_L") + str_idx("Velvia 100"))?;
-    r.check(matches!(x, Some(ref ic) if ic.ptr == a0), "arena full -> reset & re-render at the arena base");
+    r.check(x.as_ref().is_some_and(|ic| ic.ptr == a0), "arena full -> reset & re-render at the arena base");
     let mut bad_inv = Vec::new();
     for id in [0x1C01u32, b.cat("ICON_LABEL_L") + strings.len() as u32, 0x1FFF] {
         if m.call_ext(s.icon_get, &[id], &[], 100_000_000)? != 0 {
@@ -384,7 +384,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let fills: Rc<RefCell<Vec<[u16; 4]>>> = Rc::new(RefCell::new(Vec::new()));
     let null_calls = Rc::new(Cell::new(0u32));
     {
-        let bl = blits.clone();
+        let bl = Rc::clone(&blits);
         m.watch(s.blit, move |c| {
             bl.borrow_mut().push([
                 c.r[0], c.r[1], c.r[2], c.r[3],
@@ -393,14 +393,14 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         });
     }
     {
-        let fl = fills.clone();
+        let fl = Rc::clone(&fills);
         m.watch(s.fill_box, move |c| {
             let p = c.r[0];
             fl.borrow_mut().push(core::array::from_fn(|k| c.r16_be(p + (2 * k) as u32)));
         });
     }
     {
-        let nc = null_calls.clone();
+        let nc = Rc::clone(&null_calls);
         m.watch(s.qs_tile_watch, move |c| {
             if c.r[0] == 0 {
                 nc.set(nc.get() + 1);
@@ -638,7 +638,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     stock_m.load_nv_defaults();
     let stock_blits: Rc<RefCell<Vec<[u32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
     {
-        let sb = stock_blits.clone();
+        let sb = Rc::clone(&stock_blits);
         stock_m.watch(s.blit, move |c| {
             sb.borrow_mut().push([c.r[1], c.r[2], c.r[3], c.r32(c.r[13])]);
         });

@@ -1,5 +1,6 @@
 //! One-pass S3 xref indexer & static Thumb NVRAM register-tracking scanner.
 
+use std::fmt::Write;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::image::{BASE, END, Image, SDRAM_END};
@@ -481,7 +482,10 @@ pub fn nvram_report(img: &Image, acc: &[NvAccess], calls: &[NvCall], block: u32,
             && let Some(s) = start.take()
         {
             let d = img.rd(defaults + s as u32, (o - s).min(24));
-            let hex: String = d.iter().map(|b| format!("{b:02x}")).collect();
+            let mut hex = String::with_capacity(d.len() * 2);
+            for &b in d {
+                let _ = write!(hex, "{b:02x}");
+            }
             lines.push(format!("  +{s:#05x}..+{o:#05x} ({:4} B) @ {:#x}  defaults {hex}", o - s, block + s as u32));
         }
     }

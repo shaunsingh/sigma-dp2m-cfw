@@ -58,7 +58,7 @@ HOOK_CALL(M_TEMP_WAKE_DIAL2_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 HOOK_CALL(M_TEMP_WAKE_S1_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 HOOK_CALL(M_TEMP_WAKE_KEY_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 
-/* shared submenu engine for Focus Settings (Screen 0x22) and Live View Settings (Screen 0x23) */
+/* shared submenu engine for Focus Settings (Screen 0x22) and Live View (Screen 0x23) */
 static struct {
     uint16_t full_redraw;
     uint16_t in_picker;
@@ -298,6 +298,19 @@ uint32_t fbrk_screen_open(void) {
 __attribute__((section(".code_text"), minsize))
 uint32_t fbrk_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_FBRK, SID_FBRK, 5u);
+}
+
+__attribute__((section(".code_text"), minsize))
+uint32_t ael_custom_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)ael_custom_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_AEL_CUSTOM);
+    return 0u;
+}
+
+__attribute__((section(".code_text"), minsize))
+uint32_t ael_custom_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_AEL_CUSTOM, SID_AEL_CUSTOM, 2u);
 }
 
 /* auto magnification: trigger stock MF loupe only in manual focus (focus_mode == 4), decoupled from 1.35s coil sleep */

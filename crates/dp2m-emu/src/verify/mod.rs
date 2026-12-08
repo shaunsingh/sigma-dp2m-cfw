@@ -218,7 +218,7 @@ pub struct Build {
     pub img: Image,
     pub pkg: Package,
     pub pkg_name: String,
-    pub syms: HashMap<String, Sym>,
+    pub syms: BTreeMap<String, Sym>,
     pub cat: HashMap<String, u32>,
     pub catalog: Generated,
 }
@@ -228,9 +228,10 @@ impl Build {
         let mut pkgs = Vec::new();
         for entry in fs::read_dir(out).map_err(|e| format!("read_dir {}: {e}", out.display()))? {
             let p = entry.map_err(|e| e.to_string())?.path();
-            if p.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| (s.starts_with("DP1MV") || s.starts_with("DP2MV") || s.starts_with("DP3MV")) && s.ends_with(".bin"))
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with("DP1MV") || s.starts_with("DP2MV") || s.starts_with("DP3MV"))
             {
                 pkgs.push(p);
             }
@@ -320,6 +321,7 @@ impl Report {
         ok
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "test assertion helper takes owned or Copy values directly")]
     pub fn eq<T: PartialEq + std::fmt::Debug>(&mut self, got: T, exp: T, what: impl Into<String>) -> bool {
         let what = what.into();
         if got == exp {

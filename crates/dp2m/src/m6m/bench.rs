@@ -11,15 +11,16 @@ use dp2m_emu::sim::{Camera, Key, LCD_W, LV_H};
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 500_000_000;
 
-fn boot() -> (Camera, std::collections::HashMap<String, dp2m_emu::image::Sym>) {
+fn boot() -> (Camera, std::collections::BTreeMap<String, dp2m_emu::image::Sym>) {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out");
     let pkg = std::fs::read_dir(&out)
         .expect("out/ (run dp2m build)")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .find(|p| {
-            p.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| (s.starts_with("DP1MV") || s.starts_with("DP2MV") || s.starts_with("DP3MV")) && s.ends_with(".bin"))
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with("DP1MV") || s.starts_with("DP2MV") || s.starts_with("DP3MV"))
         })
         .expect("out/DP{1,2,3}MVxxx.bin");
     let syms = load_syms(&out.join("m6m/m6m.syms")).expect("out/m6m/m6m.syms (run dp2m build)");
@@ -49,7 +50,7 @@ fn scene(f: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "benchmark; run explicitly with --ignored --nocapture"]
 fn m6m_bench() {
     let t0 = Instant::now();
     let (mut cam, syms) = boot();
@@ -112,8 +113,8 @@ fn m6m_bench() {
     for cls in 1..=6u32 {
         for idx in [0, strings - 1] {
             cam.cpu_mut().w32(magic, 0);
-            let cold = cam.cpu_mut().call(label, &[cls << 10 | idx], &[], CALL_SP, MAX_STEPS).expect("label_icon").1;
-            let warm = cam.cpu_mut().call(label, &[cls << 10 | idx], &[], CALL_SP, MAX_STEPS).expect("label_icon").1;
+            let cold = cam.cpu_mut().call(label, &[(cls << 10) | idx], &[], CALL_SP, MAX_STEPS).expect("label_icon").1;
+            let warm = cam.cpu_mut().call(label, &[(cls << 10) | idx], &[], CALL_SP, MAX_STEPS).expect("label_icon").1;
             lb_insns += cold + warm;
             println!("class {cls} string {idx:>3}: {cold:>10} / {warm}");
         }

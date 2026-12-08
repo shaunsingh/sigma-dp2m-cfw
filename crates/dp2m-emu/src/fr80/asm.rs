@@ -20,7 +20,7 @@ impl fmt::Display for AsmError {
 impl std::error::Error for AsmError {}
 
 fn err(loc: &str, msg: impl Into<String>) -> AsmError {
-    AsmError { loc: loc.to_string(), msg: msg.into() }
+    AsmError { loc: loc.to_owned(), msg: msg.into() }
 }
 
 const BRA: u8 = 0xE0;
@@ -82,9 +82,9 @@ struct Preproc {
 }
 
 impl Preproc {
-    fn new(extra_consts: &HashMap<String, i64>) -> Self {
+    fn new<S: std::hash::BuildHasher>(extra_consts: &HashMap<String, i64, S>) -> Self {
         Self {
-            consts: extra_consts.clone(),
+            consts: extra_consts.iter().map(|(k, &v)| (k.clone(), v)).collect(),
             macros: HashMap::new(),
             lines: Vec::new(),
             macro_uid: 0,
@@ -120,12 +120,12 @@ impl Preproc {
             }
             if let Some(rest) = line.strip_prefix(".macro") {
                 let mut toks = rest.split_whitespace();
-                let mname = toks.next().ok_or_else(|| err(&loc, "missing macro name"))?.to_string();
+                let mname = toks.next().ok_or_else(|| err(&loc, "missing macro name"))?.to_owned();
                 let param_str = rest.trim()[mname.len()..].trim();
                 let params: Vec<String> = if param_str.is_empty() {
                     Vec::new()
                 } else {
-                    param_str.split(',').map(|s| s.trim().to_string()).collect()
+                    param_str.split(',').map(|s| s.trim().to_owned()).collect()
                 };
                 let mut body = Vec::new();
                 let mut closed = false;
@@ -138,11 +138,11 @@ impl Preproc {
                         break;
                     }
                     if !bline.is_empty() {
-                        body.push((bloc, bline.to_string()));
+                        body.push((bloc, bline.to_owned()));
                     }
                 }
                 if !closed {
-                    return Err(err(&loc, format!("unterminated .macro {}", mname)));
+                    return Err(err(&loc, format!("unterminated .macro {mname}")));
                 }
                 self.macros.insert(mname, MacroDef { params, body });
                 continue;
@@ -150,7 +150,7 @@ impl Preproc {
             if let Some(rest) = line.strip_prefix(".rept") {
                 let mut stream = Vec::with_capacity(raw_lines.len() - idx);
                 for (j, rl) in raw_lines[idx..].iter().enumerate() {
-                    stream.push((format!("{}:{}", name, idx + j + 1), strip_comment(rl).trim().to_string()));
+                    stream.push((format!("{}:{}", name, idx + j + 1), strip_comment(rl).trim().to_owned()));
                 }
                 let consumed = self.expand_rept(&loc, rest.trim(), &stream)?;
                 idx += consumed;
@@ -209,7 +209,7 @@ impl Preproc {
             let args: Vec<&str> = if arg_str.is_empty() {
                 Vec::new()
             } else {
-                arg_str.split(',').map(|s| s.trim()).collect()
+                arg_str.split(',').map(str::trim).collect()
             };
             if args.len() != mdef.params.len() {
                 return Err(err(
@@ -225,9 +225,9 @@ impl Preproc {
                 .map(|(bloc, bline)| {
                     let mut s = bline.replace("\\@", &uid);
                     for (p, a) in mdef.params.iter().zip(args.iter()) {
-                        s = s.replace(&format!("\\{}", p), a);
+                        s = s.replace(&format!("\\{p}"), a);
                     }
-                    (format!("{} -> {}", loc, bloc), s)
+                    (format!("{loc} -> {bloc}"), s)
                 })
                 .collect();
             let mut bi = 0;
@@ -242,7 +242,7 @@ impl Preproc {
             }
             return Ok(());
         }
-        self.lines.push((loc.to_string(), line.to_string()));
+        self.lines.push((loc.to_owned(), line.to_owned()));
         Ok(())
     }
 }
@@ -262,7 +262,7 @@ fn strip_comment(line: &str) -> &str {
 fn eval_expr(expr: &str, syms: &HashMap<String, i64>) -> Result<i64, String> {
     let s = expr.trim().trim_start_matches('#').trim();
     if s.is_empty() {
-        return Err("empty expression".to_string());
+        return Err("empty expression".to_owned());
     }
     let bytes = s.as_bytes();
     let mut terms: Vec<(i64, &str)> = Vec::new();
@@ -302,7 +302,7 @@ fn parse_atom(tok: &str, syms: &HashMap<String, i64>) -> Result<i64, String> {
         return Ok(tok.as_bytes()[1] as i64);
     }
     if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
-        return i64::from_str_radix(hex, 16).map_err(|_| format!("bad hex '{}'", tok));
+        return i64::from_str_radix(hex, 16).map_err(|_| format!("bad hex '{tok}'"));
     }
     if let Ok(v) = tok.parse::<i64>() {
         return Ok(v);
@@ -310,7 +310,7 @@ fn parse_atom(tok: &str, syms: &HashMap<String, i64>) -> Result<i64, String> {
     if let Some(&v) = syms.get(tok) {
         return Ok(v);
     }
-    Err(format!("unknown symbol or immediate '{}'", tok))
+    Err(format!("unknown symbol or immediate '{tok}'"))
 }
 
 fn parse_reg(tok: &str) -> Result<u8, String> {
@@ -321,10 +321,10 @@ fn parse_reg(tok: &str) -> Result<u8, String> {
     if t == "fp" {
         return Ok(14);
     }
-    let rest = t.strip_prefix('r').ok_or_else(|| format!("expected register, got '{}'", tok))?;
-    let n: u8 = rest.parse().map_err(|_| format!("invalid register '{}'", tok))?;
+    let rest = t.strip_prefix('r').ok_or_else(|| format!("expected register, got '{tok}'"))?;
+    let n: u8 = rest.parse().map_err(|_| format!("invalid register '{tok}'"))?;
     if n > 15 {
-        return Err(format!("register out of range '{}'", tok));
+        return Err(format!("register out of range '{tok}'"));
     }
     Ok(n)
 }
@@ -344,14 +344,14 @@ fn split_operands(s: &str) -> Vec<String> {
                 cur.push(ch);
             }
             ',' if depth == 0 => {
-                out.push(cur.trim().to_string());
+                out.push(cur.trim().to_owned());
                 cur.clear();
             }
             _ => cur.push(ch),
         }
     }
     if !cur.trim().is_empty() {
-        out.push(cur.trim().to_string());
+        out.push(cur.trim().to_owned());
     }
     out
 }
@@ -373,16 +373,16 @@ fn parse_mem(op: &str, syms: &HashMap<String, i64>) -> Result<MemAddr, String> {
     if s == "@r15+" || s == "@sp+" {
         return Ok(MemAddr::PopSp);
     }
-    let inner = s.strip_prefix('@').ok_or_else(|| format!("expected @mem, got '{}'", op))?;
+    let inner = s.strip_prefix('@').ok_or_else(|| format!("expected @mem, got '{op}'"))?;
     if let Some(paren) = inner.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
         let Some((base, offset)) = paren.split_once(',').filter(|(_, offset)| !offset.contains(',')) else {
-            return Err(format!("bad memory operand '{}'", op));
+            return Err(format!("bad memory operand '{op}'"));
         };
         return match base.trim() {
             "r13" => Ok(MemAddr::IdxR13(parse_reg(offset)?)),
             "r14" | "fp" => Ok(MemAddr::FpDisp(eval_expr(offset, syms)?)),
             "r15" | "sp" => Ok(MemAddr::SpDisp(eval_expr(offset, syms)?)),
-            _ => Err(format!("unsupported indexed memory '{}'", op)),
+            _ => Err(format!("unsupported indexed memory '{op}'")),
         };
     }
     Ok(MemAddr::AtReg(parse_reg(inner)?))
@@ -419,10 +419,10 @@ fn is_delayed_item(it: &Item) -> bool {
     }
 }
 
-pub fn assemble_file(
+pub fn assemble_file<S: std::hash::BuildHasher>(
     path: &Path,
     base_va: u32,
-    extra_consts: &HashMap<String, i64>,
+    extra_consts: &HashMap<String, i64, S>,
 ) -> Result<Vec<u8>, AsmError> {
     assemble_file_labels(path, base_va, extra_consts).map(|(b, _)| b)
 }
@@ -431,13 +431,13 @@ pub fn assemble_file(
 pub type Labelled = (Vec<u8>, Vec<(u32, String)>);
 
 /// [`assemble_file`] plus every label's VA, in address order
-pub fn assemble_file_labels(
+pub fn assemble_file_labels<S: std::hash::BuildHasher>(
     path: &Path,
     base_va: u32,
-    extra_consts: &HashMap<String, i64>,
+    extra_consts: &HashMap<String, i64, S>,
 ) -> Result<Labelled, AsmError> {
     let src = fs::read_to_string(path)
-        .map_err(|e| err(&path.display().to_string(), format!("read error: {}", e)))?;
+        .map_err(|e| err(&path.display().to_string(), format!("read error: {e}")))?;
     let mut pp = Preproc::new(extra_consts);
     pp.feed(&src, &path.display().to_string(), path.parent())?;
     let (bytes, labels) = assemble_lines(&pp.lines, base_va, &pp.consts)?;
@@ -446,13 +446,13 @@ pub fn assemble_file_labels(
     Ok((bytes, labels))
 }
 
-pub fn assemble_sections(
+pub fn assemble_sections<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
     path: &Path,
-    section_vas: &HashMap<String, u32>,
-    extra_consts: &HashMap<String, i64>,
+    section_vas: &HashMap<String, u32, S1>,
+    extra_consts: &HashMap<String, i64, S2>,
 ) -> Result<HashMap<String, Vec<u8>>, AsmError> {
     let src = fs::read_to_string(path)
-        .map_err(|e| err(&path.display().to_string(), format!("read error: {}", e)))?;
+        .map_err(|e| err(&path.display().to_string(), format!("read error: {e}")))?;
     let mut pp = Preproc::new(extra_consts);
     pp.feed(&src, &path.display().to_string(), path.parent())?;
 
@@ -462,7 +462,7 @@ pub fn assemble_sections(
         if let Some(rest) = line.strip_prefix(".section") {
             let name = rest.trim();
             let Some((key, _)) = section_vas.get_key_value(name) else {
-                return Err(err(&loc, format!("unknown section '{}'", name)));
+                return Err(err(&loc, format!("unknown section '{name}'")));
             };
             cur_sec = Some(key.as_str());
             continue;
@@ -472,8 +472,10 @@ pub fn assemble_sections(
         buckets.entry(sec).or_default().push((loc, line));
     }
 
+    let mut sec_order: Vec<(&String, u32)> = section_vas.iter().map(|(k, &v)| (k, v)).collect();
+    sec_order.sort_by(|a, b| a.0.cmp(b.0));
     let mut out = HashMap::new();
-    for (name, &va) in section_vas {
+    for (name, va) in sec_order {
         let lines = buckets.remove(name.as_str()).unwrap_or_default();
         let bytes = assemble_lines(&lines, va, &pp.consts)?.0;
         out.insert(name.clone(), bytes);
@@ -504,11 +506,11 @@ fn assemble_lines(
             let candidate = line[..colon].trim();
             let after = line[colon + 1..].trim_start();
             let is_suffix = (candidate.eq_ignore_ascii_case("ldi")
-                && (after.starts_with("8") || after.starts_with("20") || after.starts_with("32")))
+                && (after.starts_with('8') || after.starts_with("20") || after.starts_with("32")))
                 || ((after.starts_with('d') || after.starts_with('D'))
                     && after[1..].chars().next().is_none_or(|c| c.is_whitespace() || c == ';'));
             if !candidate.is_empty() && !candidate.contains(char::is_whitespace) && !is_suffix {
-                items.push(Item::Label { loc: loc.clone(), name: candidate.to_string() });
+                items.push(Item::Label { loc: loc.clone(), name: candidate.to_owned() });
                 line = line[colon + 1..].trim();
             } else {
                 break;
@@ -538,7 +540,7 @@ fn assemble_lines(
                 if super::emu::is_illegal_delay_slot_op(op) {
                     return Err(err(
                         loc,
-                        format!("illegal FR80 `:d` delay-slot instruction (0x{:04X})", op),
+                        format!("illegal FR80 `:d` delay-slot instruction (0x{op:04X})"),
                     ));
                 }
             }
@@ -561,7 +563,7 @@ fn assemble_lines(
             match it {
                 Item::Label { loc, name } => {
                     if labels.insert(name.clone(), pos).is_some() {
-                        return Err(err(loc, format!("duplicate label '{}'", name)));
+                        return Err(err(loc, format!("duplicate label '{name}'")));
                     }
                 }
                 Item::Bytes { bytes: b, .. } => pos += b.len() as u32,
@@ -636,12 +638,12 @@ fn assemble_lines(
             Item::Branch { loc, cc, target } => {
                 let tgt = *labels
                     .get(target)
-                    .ok_or_else(|| err(loc, format!("undefined label '{}'", target)))?;
+                    .ok_or_else(|| err(loc, format!("undefined label '{target}'")))?;
                 let disp = (tgt as i64) - ((cur as i64) + 2);
                 if disp % 2 != 0 || !(-256..=254).contains(&disp) {
                     return Err(err(
                         loc,
-                        format!("short branch to '{}' out of range (disp={}); use .far", target, disp),
+                        format!("short branch to '{target}' out of range (disp={disp}); use .far"),
                     ));
                 }
                 out.push(*cc);
@@ -651,7 +653,7 @@ fn assemble_lines(
             Item::BranchFar { loc, cc, target } => {
                 let tgt = *labels
                     .get(target)
-                    .ok_or_else(|| err(loc, format!("undefined label '{}'", target)))?;
+                    .ok_or_else(|| err(loc, format!("undefined label '{target}'")))?;
                 let inv = invert_cc(*cc).ok_or_else(|| err(loc, "cannot invert branch cc"))?;
                 out.push(inv);
                 out.push(4);
@@ -663,7 +665,7 @@ fn assemble_lines(
             Item::JmpFar { loc, target } => {
                 let tgt = *labels
                     .get(target)
-                    .ok_or_else(|| err(loc, format!("undefined label '{}'", target)))?;
+                    .ok_or_else(|| err(loc, format!("undefined label '{target}'")))?;
                 out.extend_from_slice(&[0x9F, 0x8C]);
                 out.extend_from_slice(&tgt.to_be_bytes());
                 out.extend_from_slice(&[0x97, 0x0C]);
@@ -672,12 +674,12 @@ fn assemble_lines(
             Item::CallRel { loc, target, delayed } => {
                 let tgt = *labels
                     .get(target)
-                    .ok_or_else(|| err(loc, format!("undefined label '{}'", target)))?;
+                    .ok_or_else(|| err(loc, format!("undefined label '{target}'")))?;
                 let disp = (tgt as i64) - ((cur as i64) + 2);
                 if disp % 2 != 0 || !(-2048..=2046).contains(&disp) {
                     return Err(err(
                         loc,
-                        format!("short call to '{}' out of range (disp={}); use call.far", target, disp),
+                        format!("short call to '{target}' out of range (disp={disp}); use call.far"),
                     ));
                 }
                 let base = if *delayed { 0xD800u16 } else { 0xD000u16 };
@@ -688,7 +690,7 @@ fn assemble_lines(
             Item::CallFar { loc, target } => {
                 let tgt = *labels
                     .get(target)
-                    .ok_or_else(|| err(loc, format!("undefined label '{}'", target)))?;
+                    .ok_or_else(|| err(loc, format!("undefined label '{target}'")))?;
                 out.extend_from_slice(&[0x9F, 0x8C]);
                 out.extend_from_slice(&tgt.to_be_bytes());
                 out.extend_from_slice(&[0x97, 0x1C]);
@@ -714,25 +716,25 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         if !(0..=0xFFFF).contains(&value) {
             return Err(e(format!("halfword {value} out of range")));
         }
-        return Ok(Item::Bytes { loc: loc.to_string(), bytes: (value as u16).to_be_bytes().to_vec() });
+        return Ok(Item::Bytes { loc: loc.to_owned(), bytes: (value as u16).to_be_bytes().to_vec() });
     }
     if mnem == "jmp.far" || mnem == "bra.far" {
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
         }
-        return Ok(Item::JmpFar { loc: loc.to_string(), target: ops[0].clone() });
+        return Ok(Item::JmpFar { loc: loc.to_owned(), target: ops[0].clone() });
     }
     if mnem == "call" && ops.len() == 1 && !ops[0].starts_with('@') {
-        return Ok(Item::CallRel { loc: loc.to_string(), target: ops[0].clone(), delayed: false });
+        return Ok(Item::CallRel { loc: loc.to_owned(), target: ops[0].clone(), delayed: false });
     }
     if mnem == "call:d" && ops.len() == 1 && !ops[0].starts_with('@') {
-        return Ok(Item::CallRel { loc: loc.to_string(), target: ops[0].clone(), delayed: true });
+        return Ok(Item::CallRel { loc: loc.to_owned(), target: ops[0].clone(), delayed: true });
     }
     if mnem == "call.far" {
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
         }
-        return Ok(Item::CallFar { loc: loc.to_string(), target: ops[0].clone() });
+        return Ok(Item::CallFar { loc: loc.to_owned(), target: ops[0].clone() });
     }
     if let Some(base) = mnem.strip_suffix(".far")
         && let Some(cc) = cc_from_name(base)
@@ -740,7 +742,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
         }
-        return Ok(Item::BranchFar { loc: loc.to_string(), cc, target: ops[0].clone() });
+        return Ok(Item::BranchFar { loc: loc.to_owned(), cc, target: ops[0].clone() });
     }
     if let Some(base) = mnem.strip_suffix(":d")
         && let Some(cc) = cc_from_name(base)
@@ -748,13 +750,13 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
         }
-        return Ok(Item::Branch { loc: loc.to_string(), cc: cc + 0x10, target: ops[0].clone() });
+        return Ok(Item::Branch { loc: loc.to_owned(), cc: cc + 0x10, target: ops[0].clone() });
     }
     if let Some(cc) = cc_from_name(&mnem) {
         if ops.len() != 1 {
             return Err(e("expected 1 target label".into()));
         }
-        return Ok(Item::Branch { loc: loc.to_string(), cc, target: ops[0].clone() });
+        return Ok(Item::Branch { loc: loc.to_owned(), cc, target: ops[0].clone() });
     }
 
     let bytes: Vec<u8> = match mnem.as_str() {
@@ -765,7 +767,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         "andccr" | "orccr" | "stilm" => {
             let imm = eval_expr(&ops[0], syms).map_err(e)?;
             if !(0..=255).contains(&imm) {
-                return Err(e(format!("{} immediate {} out of [0..255]", mnem, imm)));
+                return Err(e(format!("{mnem} immediate {imm} out of [0..255]")));
             }
             let op = match mnem.as_str() {
                 "andccr" => 0x83,
@@ -777,14 +779,14 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         "enter" => {
             let sz = eval_expr(&ops[0], syms).map_err(e)?;
             if sz % 4 != 0 || !(4..=1020).contains(&sz) {
-                return Err(e(format!("invalid enter size {}", sz)));
+                return Err(e(format!("invalid enter size {sz}")));
             }
             vec![0x0F, (sz / 4) as u8]
         }
         "addsp" => {
             let d = eval_expr(&ops[0], syms).map_err(e)?;
             if d % 4 != 0 || !(-512..=508).contains(&d) {
-                return Err(e(format!("invalid addsp {}", d)));
+                return Err(e(format!("invalid addsp {d}")));
             }
             vec![0xA3, ((d / 4) as i8) as u8]
         }
@@ -792,7 +794,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let imm = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
             if !(0..=255).contains(&imm) {
-                return Err(e(format!("ldi:8 immediate {} out of [0..255]", imm)));
+                return Err(e(format!("ldi:8 immediate {imm} out of [0..255]")));
             }
             let u = imm as u8;
             vec![0xC0 | (u >> 4), ((u & 0xF) << 4) | dst]
@@ -801,7 +803,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let imm = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
             if !(0..=0xF_FFFF).contains(&imm) {
-                return Err(e(format!("ldi:20 immediate {} out of 20-bit range", imm)));
+                return Err(e(format!("ldi:20 immediate {imm} out of 20-bit range")));
             }
             let u = imm as u32;
             vec![0x9B, (((u >> 16) as u8) << 4) | dst, ((u >> 8) & 0xFF) as u8, (u & 0xFF) as u8]
@@ -829,7 +831,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                 let u4 = eval_expr(&ops[0], syms).map_err(e)?;
                 let dst = parse_reg(&ops[1]).map_err(e)?;
                 if !(0..=15).contains(&u4) {
-                    return Err(e(format!("{} #u4 out of range: {}", mnem, u4)));
+                    return Err(e(format!("{mnem} #u4 out of range: {u4}")));
                 }
                 vec![if is_n { 0xA0 } else { 0xA4 }, ((u4 as u8) << 4) | dst]
             } else {
@@ -842,7 +844,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let neg = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
             if !(-16..=-1).contains(&neg) {
-                return Err(e(format!("{} immediate {} out of [-16..-1]", mnem, neg)));
+                return Err(e(format!("{mnem} immediate {neg} out of [-16..-1]")));
             }
             vec![if mnem == "addn2" { 0xA1 } else { 0xA5 }, (((neg + 16) as u8) << 4) | dst]
         }
@@ -865,7 +867,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                 let u4 = eval_expr(&ops[0], syms).map_err(e)?;
                 let dst = parse_reg(&ops[1]).map_err(e)?;
                 if !(0..=15).contains(&u4) {
-                    return Err(e(format!("cmp #u4 out of range: {}", u4)));
+                    return Err(e(format!("cmp #u4 out of range: {u4}")));
                 }
                 vec![0xA8, ((u4 as u8) << 4) | dst]
             } else {
@@ -879,7 +881,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let u4 = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
             if !(0..=15).contains(&u4) {
-                return Err(e(format!("{} #u4 out of range: {}", mnem, u4)));
+                return Err(e(format!("{mnem} #u4 out of range: {u4}")));
             }
             let op = match mnem.as_str() {
                 "lsr" => 0xB0,
@@ -893,7 +895,7 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let n = eval_expr(&ops[0], syms).map_err(e)?;
             let dst = parse_reg(&ops[1]).map_err(e)?;
             if !(16..=31).contains(&n) {
-                return Err(e(format!("{} #n out of [16..31]: {}", mnem, n)));
+                return Err(e(format!("{mnem} #n out of [16..31]: {n}")));
             }
             let op = match mnem.as_str() {
                 "lsr2" => 0xB1,
@@ -936,14 +938,14 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                     MemAddr::IdxR13(b) => vec![0x00, (b << 4) | dst],
                     MemAddr::FpDisp(d) => {
                         if d % 4 != 0 || !(-512..=508).contains(&d) {
-                            return Err(e(format!("fp disp {} out of range", d)));
+                            return Err(e(format!("fp disp {d} out of range")));
                         }
                         let s8 = ((d / 4) as i8) as u8;
                         vec![0x20 | (s8 >> 4), ((s8 & 0xF) << 4) | dst]
                     }
                     MemAddr::SpDisp(d) => {
                         if d % 4 != 0 || !(0..=60).contains(&d) {
-                            return Err(e(format!("sp disp {} out of range", d)));
+                            return Err(e(format!("sp disp {d} out of range")));
                         }
                         vec![0x03, (((d / 4) as u8) << 4) | dst]
                     }
@@ -987,14 +989,14 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                     MemAddr::IdxR13(b) => vec![0x10, (b << 4) | src],
                     MemAddr::FpDisp(d) => {
                         if d % 4 != 0 || !(-512..=508).contains(&d) {
-                            return Err(e(format!("fp disp {} out of range", d)));
+                            return Err(e(format!("fp disp {d} out of range")));
                         }
                         let s8 = ((d / 4) as i8) as u8;
                         vec![0x30 | (s8 >> 4), ((s8 & 0xF) << 4) | src]
                     }
                     MemAddr::SpDisp(d) => {
                         if d % 4 != 0 || !(0..=60).contains(&d) {
-                            return Err(e(format!("sp disp {} out of range", d)));
+                            return Err(e(format!("sp disp {d} out of range")));
                         }
                         vec![0x13, (((d / 4) as u8) << 4) | src]
                     }
@@ -1019,9 +1021,9 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                 _ => return Err(e("unsupported stb addressing mode".into())),
             }
         }
-        _ => return Err(e(format!("unknown mnemonic '{}'", mnem))),
+        _ => return Err(e(format!("unknown mnemonic '{mnem}'"))),
     };
-    Ok(Item::Bytes { loc: loc.to_string(), bytes })
+    Ok(Item::Bytes { loc: loc.to_owned(), bytes })
 }
 
 #[cfg(test)]

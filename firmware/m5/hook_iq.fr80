@@ -1,10 +1,10 @@
 // m5slave hardware iq pipeline hooks
-//   - Per-job IQ word unpacked from IPC cmd[0x31..0x32] into SCRATCH_JOB_IQ[slot & 15]
-//   - Im_MBch Luma/RAW NR: Std / Off (clean zero-copy bypass) / Low (0.5x) / High (1.5x)
-//   - Im_SPR Chroma NR: Std / Off (zero 14 B profile) / Low (0.5x) / High (1.5x)
-//   - B2Y Sharpness: Std / Off (true-zero + gain restore) / Anti-Halo / Clarity (r=2 kernel)
-//   - B2Y 12-bit Tone LUT (0x4010A000): Std / Soft / Filmic / DR200 (full 12-bit monotonic)
-//   - B2Y Per-Channel RGB 1D LUTs (GMACTL=0, 0x4010D000/E000/F000): Std / HW Split / Matte / Matte+Split
+//   - per-job iq word unpacked from ipc cmd[0x31..0x32] into SCRATCH_JOB_IQ[slot & 15]
+//   - b2y ynr luma nr (0x40100700): std / off (mode=0, thr=0) / low (thr>>1, mode-1) / high (thr*3/2<=127, mode+1)
+//   - im_spr chroma nr: std / off (zero 14 B profile) / low (0.5x) / high (1.5x)
+//   - b2y sharpness: std / off (true-zero + gain restore) / anti-halo / clarity (r=2 kernel)
+//   - b2y 12-bit tone lut (0x4010A000): std / soft / filmic / dr200 (full 12-bit monotonic)
+//   - b2y per-channel rgb 1d luts (GMACTL=0, 0x4010D000/E000/F000): std / hw split / matte / matte+split
 //   - b2y linear-light dr200/dr400 shoulder remap at gamma lut commit
 
 .include "m5_addrs.inc"
@@ -17,7 +17,7 @@
     ldi:8   #0x80, r3
     and     r3, r2
     bne     iie_zero
-    // Pillar D: unpack cmd[0x33] ([0]=tca_en, [6:1]=signed roll_q, [7]=0 guard) into slot[+0x14C][31:25]
+    // unpack cmd[0x33] ([0]=tca_en, [6:1]=signed roll_q, [7]=0 guard) into slot[+0x14C][31:25]
     ldi:8   #0x33, r13
     ldub    @(r13, r0), r2
     mov     r2, r3
@@ -46,7 +46,7 @@ iie_iq:
     and     r3, r2
     mov     r2, r3
     lsr     #12, r3
-    cmp     #5, r3
+    cmp     #6, r3
     bls     iie_store
     ldi:20  #0x00FFF, r3
     and     r3, r2
@@ -66,6 +66,7 @@ iie_store:
     jmp     @r12
 
 // Hook @ 0x4D6D1E & 0x4D6D40 (replaces MBch_Start 0x4D562C): r4 = ctx_ptr, r5 = job_id
+// Latches SCRATCH_IQ_ACTIVE for downstream hooks; always runs stock Im_MBch WB pre-gain untouched.
 .section iq_mbch_start
     mov     r5, r13
     ldi:8   #0x0F, r0
@@ -82,63 +83,68 @@ iie_store:
 ims_valid:
     ldi:32  #SCRATCH_IQ_ACTIVE, r12
     st      r0, @r12
-    lsr     #2, r0
-    ldi:8   #3, r1
-    and     r1, r0
-    cmp     #1, r0                      // luma_nr == 1 (Off) -> clean zero-copy bypass
-    bne     ims_run
-    ret
-ims_run:
     ldi:32  #SYM_MBCH_START, r12
     jmp     @r12
 
-// Hook @ 0x4D6D2E & 0x4D6D72 (replaces MBch_End 0x4D56FE): r4 = ctx_ptr, r5 = job_id
-.section iq_mbch_end
+// Hook @ 0x497810 (replaces call 0x4B28C4 Im_B2Y_Ctrl_Ynr(r4 = &ynr_cfg) inside B2Y_YNR_Setup 0x49776A)
+// r4[0] = u8 mode (stock 2..8), r4[1] = u8 thr (stock 8..127), r4[2..8] = 3 x u16 BE spatial weights
+.section iq_ynr_hook
     ldi:32  #SCRATCH_IQ_ACTIVE, r12
     ld      @r12, r0
     mov     r0, r1
     lsr2    #16, r1
     ldi:20  #0x04951, r2
     cmp     r2, r1
-    bne     ime_run
+    bne     iyn_run
     lsr     #2, r0
     ldi:8   #3, r1
-    and     r1, r0
-    cmp     #1, r0                      // luma_nr == 1 (Off) -> skip End cleanly
-    bne     ime_run
-    ret
-ime_run:
-    ldi:32  #SYM_MBCH_END, r12
-    jmp     @r12
-
-// Hook @ 0x4D56C4, 0x4D56EE, 0x4D5758 (replaces MBch_Run 0x4E685C): scales r5 strength
-.section iq_mbch_run
-    ldi:32  #SCRATCH_IQ_ACTIVE, r12
-    ld      @r12, r0
-    mov     r0, r1
-    lsr2    #16, r1
-    ldi:20  #0x04951, r2
-    cmp     r2, r1
-    bne     imr_run
-    lsr     #2, r0
-    ldi:8   #3, r1
-    and     r1, r0
-    cmp     #2, r0                      // luma_nr == 2 (Low): r5 >>= 1
-    bne     imr_chk_hi
-    lsr     #1, r5
-    bra     imr_run
-imr_chk_hi:
-    cmp     #3, r0                      // luma_nr == 3 (High): min(r5 + (r5 >> 1), 0xFF)
-    bne     imr_run
-    mov     r5, r1
+    and     r1, r0                      // luma_nr = iq[3:2]
+    cmp     #0, r0
+    beq     iyn_run
+    cmp     #1, r0
+    bne     iyn_chk_lo
+    // Off: mode = 0, thr = 0 -> MMIO 0x40100700 = 0x0000 (matches stock disable 0x4B4398(0, 0))
+    ldi:8   #0, r1
+    stb     r1, @r4
+    ldi:8   #1, r13
+    stb     r1, @(r13, r4)
+    bra     iyn_run
+iyn_chk_lo:
+    cmp     #2, r0
+    bne     iyn_hi
+    // Low: thr >>= 1; if mode > 1 then mode -= 1
+    ldub    @r4, r1
+    cmp     #1, r1
+    bls     iyn_lo_thr
+    add2    #-1, r1
+    stb     r1, @r4
+iyn_lo_thr:
+    ldi:8   #1, r13
+    ldub    @(r13, r4), r1
     lsr     #1, r1
-    add     r1, r5
-    ldi:8   #0xFF, r1
-    cmp     r1, r5
-    bls     imr_run
-    mov     r1, r5
-imr_run:
-    ldi:32  #SYM_MBCH_RUN, r12
+    stb     r1, @(r13, r4)
+    bra     iyn_run
+iyn_hi:
+    // High: thr = min(thr + (thr >> 1), 127); if mode < 8 then mode += 1
+    ldub    @r4, r1
+    cmp     #8, r1
+    bhs     iyn_hi_thr
+    add     #1, r1
+    stb     r1, @r4
+iyn_hi_thr:
+    ldi:8   #1, r13
+    ldub    @(r13, r4), r1
+    mov     r1, r2
+    lsr     #1, r2
+    add     r2, r1
+    ldi:8   #127, r2
+    cmp     r2, r1
+    bls     iyn_hi_st
+    mov     r2, r1
+iyn_hi_st:
+    stb     r1, @(r13, r4)
+iyn_run:
+    ldi:32  #SYM_B2Y_YNR, r12
     jmp     @r12
 
 // Hook @ 0x4E5C42 (replaces memcpy(r4=dst, r5=src, r6=14) inside Im_SPR_GetProfile)
@@ -734,7 +740,7 @@ itl_blend:
     call    @r12                        // r0 = SCRATCH_TONER_BUF (strength-scaled 256 x (i8 dCb, i8 dCr))
     mov     r0, r6
 
-    // Optional Pillar B RGB xform pointer in r11 (0 if rgb_lut == 0, else VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768)
+    // optional hw rgb xform pointer in r11 (0 if rgb_lut == 0, else VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768)
     cmp     #0, r11
     beq     itl_no_xf
     add2    #-1, r11

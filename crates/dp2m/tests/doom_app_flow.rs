@@ -482,7 +482,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     //    half-press from the release state, full press from the release lines and OK through
     //    Menu -> New Game, dial polling, QS+AEL Tilt-Strafe, HUD modes, Explorer region stepping
     //    (`QS+Down`), MBX drain, PSAVE bit release, and zero heap leak.
-    cam.mount_sd_file("DOOM.BIN", doom_std.clone());
+    cam.mount_sd_file("DOOM.BIN", doom_std);
     cam.set_tilt(28, 64);
     cam.enqueue_mbx_packet(0xA080_3000);
     cam.cpu_mut().w32(0xA07F_AA28, SW28_IDLE);
@@ -512,16 +512,13 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
                 0 => polled(K0_OK | K0_MODE, 0, RLS_PORT_FULL),
                 1 => polled(K0_MODE, 0, RLS_PORT_FULL),
                 2 => menu != 0,
-                3 => polled(0, 0, RLS_PORT_FULL),
+                3 | 6 => polled(0, 0, RLS_PORT_FULL),
                 4 => polled(0, RLS_STATE_HALF, RLS_PORT_FULL),
-                5 => polled(0, 0, RLS_PORT_IDLE),
-                6 => polled(0, 0, RLS_PORT_FULL),
-                7 => polled(0, 0, RLS_PORT_IDLE),
+                5 | 7 | 12 => polled(0, 0, RLS_PORT_IDLE),
                 8 => cpu.r32_be(std_gamestate) == 0 && menu == 0,
                 9 => polled(K0_UP, 0, RLS_PORT_IDLE) && tel(TELEMETRY_RAW_DIAL_OFF) == 2,
                 10 => tel(TELEMETRY_TILT_STRAFE_OFF) == 1,
                 11 => hud == 1,
-                12 => polled(0, 0, RLS_PORT_IDLE),
                 13 => hud == 2,
                 14 => tel(TELEMETRY_PEEK_IDX_OFF) == 1,
                 _ => false,
@@ -546,13 +543,11 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
                 AUTO_SCRIPT.get(s).copied().unwrap_or("PLAY exit")
             );
             let (key0, s1_state, rls_port, dial) = match s {
-                0 => (K0_OK | K0_MODE, 0, RLS_PORT_FULL, 1),
+                0 | 2 => (K0_OK | K0_MODE, 0, RLS_PORT_FULL, 1),
                 1 => (K0_MODE, 0, RLS_PORT_FULL, 1),
-                2 => (K0_OK | K0_MODE, 0, RLS_PORT_FULL, 1),
-                3 => (0, 0, RLS_PORT_FULL, 1),
+                3 | 6 => (0, 0, RLS_PORT_FULL, 1),
                 4 => (0, 1, RLS_PORT_FULL, 1),
                 5 | 7 => (0, 0, RLS_PORT_IDLE, 1),
-                6 => (0, 0, RLS_PORT_FULL, 1),
                 8 => (K0_OK, 0, RLS_PORT_IDLE, 1),
                 9 => (K0_UP, 0, RLS_PORT_IDLE, 2),
                 10 => (K0_QS | K0_AEL, 0, RLS_PORT_IDLE, 2),

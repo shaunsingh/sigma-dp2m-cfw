@@ -20,6 +20,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::time::Duration;
 
 use dp2m_emu::image::CameraModel;
 
@@ -303,8 +304,6 @@ fn sim(root: &Path, args: &[String]) -> Result<(), String> {
         ));
     }
 
-    use std::time::Duration;
-
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))?;
     println!("DP2M simulator listening on http://{addr}");
@@ -384,13 +383,10 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
 
     let a = Args::parse(args, &["--config", "--sd", "--keys", "--ppm"], &["--watch-text"])?;
     let cfg = load_config(a.path("--config").as_deref(), root)?;
-    let pkg_path = match a.positional.first() {
-        Some(p) => PathBuf::from(p),
-        None => {
-            let dir = output_dir(root, None, &cfg);
-            let model = detect_out_model(&dir)?;
-            dir.join(package::file_name(model, &cfg)?)
-        }
+    let pkg_path = if let Some(p) = a.positional.first() { PathBuf::from(p) } else {
+        let dir = output_dir(root, None, &cfg);
+        let model = detect_out_model(&dir)?;
+        dir.join(package::file_name(model, &cfg)?)
     };
 
     let pkg = read(&pkg_path)?;
@@ -488,7 +484,7 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
                 }
                 return Err(format!(".text write watchpoint triggered ({} hits)", cam.cpu().watch_hits.len()));
             }
-            if let Some(ref err) = cam.cpu().last_error {
+            if let Some(err) = &cam.cpu().last_error {
                 return Err(format!("CPU error after '{raw_tok}': {err}"));
             }
         }
@@ -520,7 +516,7 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     use std::time::Instant;
 
     let a = Args::parse(args, &["--fw", "--suite", "--artifacts"], &["--quiet"])?;
-    let target = a.positional.first().map(PathBuf::from).unwrap_or_else(|| root.join("out"));
+    let target = a.positional.first().map_or_else(|| root.join("out"), PathBuf::from);
     let fw = a.path("--fw").unwrap_or_else(|| root.join("data/DP2MV105.bin"));
     let verbose = !a.has("--quiet");
     let suites: Vec<&str> = a.values("--suite").collect();
@@ -555,7 +551,10 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    let m5_res = run_m5.then(|| read(&target.join("Firm.bin")).and_then(|bytes| m5::verify_m5(&bytes)));
+    let m5_res = run_m5.then(|| {
+        let bytes = read(&target.join("Firm.bin"))?;
+        m5::verify_m5(&bytes)
+    });
 
     println!("== summary ({:.2}s)", t0.elapsed().as_secs_f64());
     for s in &results {
@@ -603,7 +602,7 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
 
     match sub.as_str() {
         "package" => {
-            let p = rest.first().map(PathBuf::from).unwrap_or(img_path);
+            let p = rest.first().map_or(img_path, PathBuf::from);
             for line in re::cmd_package(&p, Some(&fw))? {
                 println!("{line}");
             }
@@ -636,7 +635,7 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             };
             let idx = XrefIndex::build(&ctx.img);
             for r in idx.refs(val, kinds.as_deref()) {
-                let slot = if r.slot != r.src { format!(" slot {:#x}", r.slot) } else { String::new() };
+                let slot = if r.slot == r.src { String::new() } else { format!(" slot {:#x}", r.slot) };
                 println!("{:08x} {:<5}{slot}  {}", r.src, r.kind.as_str(), ctx.where_va(r.src));
             }
         }
@@ -768,6 +767,11 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
 
 fn x3f_cmd(args: &[String]) -> Result<(), String> {
     use dp2m_emu::x3f;
+    const FILTER: &[&str] = &[
+        "Color", "CMCM", "CMCC", "MCAS", "CCMatrix", "WBGain", "TC", "Gamma", "Sat",
+        "CP1", "CP2", "Camsettings", "Model", "Firmware", "Sharp", "Contrast", "Noise",
+        "Mode", "Capture", "WhiteBalance",
+    ];
     let a = Args::parse(args, &["--dump"], &["--all"])?;
     let path = PathBuf::from(a.positional.first().ok_or("usage: dp2m x3f <file.X3F> [--dump out.camf] [--all]")?);
     let raw = read(&path)?;
@@ -778,11 +782,6 @@ fn x3f_cmd(args: &[String]) -> Result<(), String> {
     let entries = x3f::parse_camf(&camf);
     let show_all = a.has("--all");
     println!("Decoded {} B CAMF, {} entries from {}", camf.len(), entries.len(), path.display());
-    const FILTER: &[&str] = &[
-        "Color", "CMCM", "CMCC", "MCAS", "CCMatrix", "WBGain", "TC", "Gamma", "Sat",
-        "CP1", "CP2", "Camsettings", "Model", "Firmware", "Sharp", "Contrast", "Noise",
-        "Mode", "Capture", "WhiteBalance",
-    ];
     for e in &entries {
         if show_all || FILTER.iter().any(|w| e.name.contains(w)) {
             let line = x3f::format_entry(e);

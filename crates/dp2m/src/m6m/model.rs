@@ -28,6 +28,7 @@ pub struct StockMenus {
     pub setup_p4: u32,
     pub iso_auto: u32,
     pub bkt_order: u32,
+    pub ael_btn: u32,
     pub lv_gamma: u32,
     pub qs_slots: [u32; 8],
 }
@@ -510,7 +511,7 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_TV_TO_SEC_OLD", 0xA000_1164),
     ("M_MECH_TV_SITE", 0xA003_AC00),
     ("M_CAP_PREP_TV_SITE", 0xA003_BAEA),
-    // Wave 3A: Long-Exposure 60s timeout fix + live countdown HUD + [OK] early-close
+    // long-exposure >60s timeout fix + live countdown hud + [OK] early-close
     ("M_MECH_PWR_START_SITE", 0xA003_ACD6),
     ("M_MECH_PWR_WAIT_SITE", 0xA003_ACDE),
     ("M_DARK_PWR_START_SITE", 0xA003_AE96),
@@ -528,7 +529,7 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_FPGA_ISO_DGAIN_OLD", 0xA001_49A2),
     ("M_CAP_AV_IDX", 0xA07B_1B30),
     ("M_AE_STATE", 0xA080_0F60),
-    // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+    // interval timer pro, focus bracketing, night-vision/astro lv
     ("M_INTV_15S_CMP_SITE", 0xA006_0520),
     ("M_INTV_15S_MOV_SITE", 0xA006_0524),
     ("M_INTV_MIN_CNT_SITE", 0xA07F_2F62),
@@ -560,6 +561,12 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_AE_LOCK_ADDR", 0xA07A_DFF8),
     ("M_AE_METER_EV_SITE", 0xA000_D70C),
     ("M_AE_METER_EV_OLD", 0xA000_2C36),
+    // AEL "Custom" LV key dispatcher + OSD commit overlay hooks
+    ("M_LV_KEY_SITE", 0xA016_AB7E),
+    ("M_LV_KEY_OLD", 0xA016_A712),
+    ("M_LV_COMMIT1_SITE", 0xA016_AB14),
+    ("M_LV_COMMIT2_SITE", 0xA016_AB2E),
+    ("M_LV_COMMIT_OLD", 0xA004_1B22),
 ];
 
 const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -790,6 +797,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_shutter_close_isr", 0xA001_AA7B),
     ("stock_tmr32_stop", 0xA007_C2D0),
     ("stock_pol_flg", 0xA007_2A84),
+    ("stock_ael_get", 0xA016_8005),
+    ("stock_lv_key", 0xA016_A713),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {
@@ -838,6 +847,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         setup_p4: 0xA07E_B37C,
         iso_auto: 0xA07F_1FDC,
         bkt_order: 0xA07E_E6DC,
+        ael_btn: 0xA07E_E5FC,
         lv_gamma: 0xA026_9074,
         qs_slots: [0xA07F_0A7C, 0xA07F_06BC, 0xA07F_089C, 0xA07F_04DC, 0xA07F_11FC, 0xA07F_0E3C, 0xA07F_101C, 0xA07F_0C5C],
     },
@@ -1235,7 +1245,7 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_TV_TO_SEC_OLD", 0xA000_1164),
     ("M_MECH_TV_SITE", 0xA003_A9CC),
     ("M_CAP_PREP_TV_SITE", 0xA003_B970),
-    // Wave 3A: Long-Exposure 60s timeout fix + live countdown HUD + [OK] early-close
+    // long-exposure >60s timeout fix + live countdown hud + [OK] early-close
     ("M_MECH_PWR_START_SITE", 0xA003_AAA2),
     ("M_MECH_PWR_WAIT_SITE", 0xA003_AAAA),
     ("M_DARK_PWR_START_SITE", 0xA003_AC62),
@@ -1253,7 +1263,7 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_FPGA_ISO_DGAIN_OLD", 0xA001_4962),
     ("M_CAP_AV_IDX", 0xA07B_13E0),
     ("M_AE_STATE", 0xA080_08F8),
-    // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+    // interval timer pro, focus bracketing, night-vision/astro lv
     ("M_INTV_15S_CMP_SITE", 0xA006_030C),
     ("M_INTV_15S_MOV_SITE", 0xA006_0310),
     ("M_INTV_MIN_CNT_SITE", 0xA07F_2812),
@@ -1285,6 +1295,12 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_AE_LOCK_ADDR", 0xA07A_D8B0),
     ("M_AE_METER_EV_SITE", 0xA000_D720),
     ("M_AE_METER_EV_OLD", 0xA000_2C36),
+    // AEL "Custom" LV key dispatcher + OSD commit overlay hooks
+    ("M_LV_KEY_SITE", 0xA016_A966),
+    ("M_LV_KEY_OLD", 0xA016_A4FA),
+    ("M_LV_COMMIT1_SITE", 0xA016_A8FC),
+    ("M_LV_COMMIT2_SITE", 0xA016_A916),
+    ("M_LV_COMMIT_OLD", 0xA004_190E),
 ];
 
 const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -1515,6 +1531,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_shutter_close_isr", 0xA001_AA3B),
     ("stock_tmr32_stop", 0xA007_C0BC),
     ("stock_pol_flg", 0xA007_2870),
+    ("stock_ael_get", 0xA016_7DED),
+    ("stock_lv_key", 0xA016_A4FB),
 ];
 
 pub static DP2M: ModelSpec = ModelSpec {
@@ -1563,6 +1581,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         setup_p4: 0xA07E_AC2C,
         iso_auto: 0xA07F_188C,
         bkt_order: 0xA07E_DF8C,
+        ael_btn: 0xA07E_DEAC,
         lv_gamma: 0xA026_8A14,
         qs_slots: [0xA07F_032C, 0xA07E_FF6C, 0xA07F_014C, 0xA07E_FD8C, 0xA07F_0AAC, 0xA07F_06EC, 0xA07F_08CC, 0xA07F_050C],
     },
@@ -1960,7 +1979,7 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_TV_TO_SEC_OLD", 0xA000_1164),
     ("M_MECH_TV_SITE", 0xA003_AEEE),
     ("M_CAP_PREP_TV_SITE", 0xA003_BDD6),
-    // Wave 3A: Long-Exposure 60s timeout fix + live countdown HUD + [OK] early-close
+    // long-exposure >60s timeout fix + live countdown hud + [OK] early-close
     ("M_MECH_PWR_START_SITE", 0xA003_AFC0),
     ("M_MECH_PWR_WAIT_SITE", 0xA003_AFC8),
     ("M_DARK_PWR_START_SITE", 0xA003_B180),
@@ -1978,7 +1997,7 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_FPGA_ISO_DGAIN_OLD", 0xA001_499A),
     ("M_CAP_AV_IDX", 0xA07B_1F10),
     ("M_AE_STATE", 0xA080_3580),
-    // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+    // interval timer pro, focus bracketing, night-vision/astro lv
     ("M_INTV_15S_CMP_SITE", 0xA006_0828),
     ("M_INTV_15S_MOV_SITE", 0xA006_082C),
     ("M_INTV_MIN_CNT_SITE", 0xA07F_3342),
@@ -2010,6 +2029,12 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_AE_LOCK_ADDR", 0xA07A_E3D8),
     ("M_AE_METER_EV_SITE", 0xA000_D708),
     ("M_AE_METER_EV_OLD", 0xA000_2C36),
+    // AEL "Custom" LV key dispatcher + OSD commit overlay hooks
+    ("M_LV_KEY_SITE", 0xA016_AECA),
+    ("M_LV_KEY_OLD", 0xA016_AA5E),
+    ("M_LV_COMMIT1_SITE", 0xA016_AE60),
+    ("M_LV_COMMIT2_SITE", 0xA016_AE7A),
+    ("M_LV_COMMIT_OLD", 0xA004_1E1E),
 ];
 
 const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
@@ -2238,6 +2263,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_shutter_close_isr", 0xA001_AB83),
     ("stock_tmr32_stop", 0xA007_C5D8),
     ("stock_pol_flg", 0xA007_2D8C),
+    ("stock_ael_get", 0xA016_8303),
+    ("stock_lv_key", 0xA016_AA5F),
 ];
 
 pub static DP3M: ModelSpec = ModelSpec {
@@ -2286,6 +2313,7 @@ pub static DP3M: ModelSpec = ModelSpec {
         setup_p4: 0xA07E_B75C,
         iso_auto: 0xA07F_23BC,
         bkt_order: 0xA07E_EABC,
+        ael_btn: 0xA07E_E9DC,
         lv_gamma: 0xA026_9454,
         qs_slots: [0xA07F_0E5C, 0xA07F_0A9C, 0xA07F_0C7C, 0xA07F_08BC, 0xA07F_15DC, 0xA07F_121C, 0xA07F_13FC, 0xA07F_103C],
     },
@@ -2418,7 +2446,7 @@ mod tests {
                 assert_eq!(hif.2 - hif.1, 11_284, "{m:?}: HIF dead cave size mismatch");
                 assert!(upd_cable_site > dark_site, "{m:?}: unexpected updater cable-check site");
                 assert!(roll_site < site && dark_site > site, "{m:?}: unexpected RollingShutter/DarkTask site order");
-                // Pillar A: fast electronic shutter + two-layer mechanical safety clamp + sub-row FPGA DGAIN
+                // fast electronic shutter + two-layer mechanical safety clamp + sub-row fpga dgain
                 let check_thumb = |mac: &str, sym: &str| {
                     let old = find_val(s.macros, mac).unwrap_or_else(|| panic!("{m:?}: missing {mac}"));
                     let st = find_val(s.stock_syms, sym).unwrap_or_else(|| panic!("{m:?}: missing {sym}"));
@@ -2440,7 +2468,7 @@ mod tests {
                 assert_eq!(mech_call - roll_call, 0x2E, "{m:?}: CaptureExec roll/mech spacing mismatch");
                 let sw8 = find_val(s.macros, "M_SWITCH8_OLD").expect("M_SWITCH8_OLD");
                 assert_eq!(sw8 & 3, 0, "{m:?}: M_SWITCH8_OLD must be 4B-aligned ARM entry");
-                // Wave 3A: Long-Exposure imager power-manage + early-close symbols
+                // long-exposure imager power-manage + early-close symbols
                 check_thumb("M_IMAGER_PWR_START_OLD", "stock_imager_pwr_start");
                 check_thumb("M_IMAGER_PWR_WAIT_OLD", "stock_imager_pwr_wait");
                 let m_ps = find_val(s.macros, "M_MECH_PWR_START_SITE").expect("M_MECH_PWR_START_SITE");
@@ -2451,7 +2479,7 @@ mod tests {
                 assert_eq!(d_pw - d_ps, 8, "{m:?}: DarkShutterExec pwr start/wait spacing mismatch");
                 assert_eq!(find_val(s.stock_syms, "stock_tmr32_stop").expect("stock_tmr32_stop") & 3, 0);
                 assert_eq!(find_val(s.stock_syms, "stock_pol_flg").expect("stock_pol_flg") & 3, 0);
-                // Pillar D: Interval Timer Pro, Focus Bracketing, Night-Vision/Astro LV
+                // interval timer pro, focus bracketing, night-vision/astro lv
                 check_thumb("M_INTV_EXTRA_OLD", "stock_intv_extra");
                 check_thumb("M_INTV_NEXT_OLD", "stock_intv_next");
                 check_thumb("M_INTV_START_OLD", "stock_intv_start");
@@ -2478,15 +2506,15 @@ mod tests {
                 let enabled = (rng.next_u64() & 3) != 0;
                 if let Some(papers) = f.kind.papers() {
                     let pidx = (rng.next_u64() as usize) % papers.len();
-                    films_str.push_str(&format!(":{} {{:enabled {} :paper :{}}} ", f.slug, enabled, papers[pidx].slug));
+                    let _ = write!(films_str, ":{} {{:enabled {} :paper :{}}} ", f.slug, enabled, papers[pidx].slug);
                 } else {
-                    films_str.push_str(&format!(":{} {} ", f.slug, enabled));
+                    let _ = write!(films_str, ":{} {} ", f.slug, enabled);
                 }
             }
             films_str.push('}');
             let mut grids_str = String::from("{");
             for g in catalog::GRIDS {
-                grids_str.push_str(&format!(":{} {} ", g.slug, (rng.next_u64() & 1) == 0));
+                let _ = write!(grids_str, ":{} {} ", g.slug, (rng.next_u64() & 1) == 0);
             }
             grids_str.push('}');
             let gl = [

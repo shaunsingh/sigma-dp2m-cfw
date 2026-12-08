@@ -8,3 +8,6 @@ license.workspace = true
 dp2m-emu = { path = "../dp2m-emu" }
 mlua = { version = "0.12", features = ["luajit", "vendored", "serde"] }
 serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

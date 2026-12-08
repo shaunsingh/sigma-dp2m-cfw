@@ -8,7 +8,7 @@
     jmp     @r12
 
 .section matrix_body
-    // wave 3b: hardware b&w optical filter override (SCRATCH_IQ_ACTIVE[14:12] = 1..5, set by m6m on mono modes)
+    // hardware b&w optical filter override (SCRATCH_IQ_ACTIVE[14:12] = 1..5 wratten Q10, 6 = pure top-layer Q7)
     ldi:32  #SCRATCH_IQ_ACTIVE, r12
     ld      @r12, r1
     mov     r1, r2
@@ -21,8 +21,13 @@
     and     r2, r1
     cmp     #0, r1
     beq     no_bw_flt
-    cmp     #5, r1
+    cmp     #6, r1
     bhi     no_bw_flt
+    bne     bw_flt_q10
+    ldi:32  #VA_BW_FLT_TOP_Q7, r4       // pure Foveon top-silicon photodiode Q7 [0, 0, 128] bypassing CCMatrix
+    ldi:32  #SYM_COMMIT_CCMAT, r12
+    jmp     @r12
+bw_flt_q10:
     st      r6, @-r15
     st      r7, @-r15
     st      r8, @-r15

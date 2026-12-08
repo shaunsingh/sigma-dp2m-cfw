@@ -595,10 +595,29 @@ FOCUS_TEXT void qs_sanitize_nv(uint8_t *nv_base) {
     }
 }
 
+#define AEL_ST_MAGIC 0x41455331u /* "AES1" */
+static struct {
+    uint32_t magic;
+    uint8_t held;
+    uint8_t dialed;
+    uint8_t toast_on;
+    uint8_t toast_lang;
+    uint32_t toast_ms;
+    char toast_buf[52];
+} ael_st;
+
+static inline void ael_st_ready(void) {
+    if (ael_st.magic != AEL_ST_MAGIC) {
+        memset(&ael_st, 0, sizeof ael_st);
+        ael_st.magic = AEL_ST_MAGIC;
+    }
+}
+
 LV_TEXT void qs_slots_reset(void) {
     qs_slots_magic = 0;
     qs_copy_magic = 0;
     cqs_ext_magic = 0;
+    memset(&ael_st, 0, sizeof ael_st);
     exif_reset();
     qs_ui_reset_state();
     qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
@@ -1229,3 +1248,142 @@ MCAS_TEXT int32_t af_far_limit_impl(void) {
     return far;
 }
 #endif
+
+// AEL "Custom" button remap (menu 0x23 value 3 -> Screen 0x28):
+// - Tap AEL on Live View: toggle assigned binary shooting setting (ael_tap)
+// - Hold AEL + Rear Dial on Live View: step assigned multi-choice QS/shooting setting (ael_hold)
+// Both actions show a 1.4 s OSD0 status pill in the empty top-center band (x=128..512, y=44..76),
+// repainted before every LV OSD commit so (4,0)/(4,2)/(4,3) widget refreshes never erase it.
+static const uint16_t ael_toast_box[4] = { 128u, 44u, 384u, 32u };
+static const uint16_t ael_toast_in[4]  = { 130u, 46u, 380u, 28u };
+static const uint16_t ael_toast_txt[4] = { 136u, 46u, 368u, 28u };
+
+static CQS_TEXT void ael_draw_toast(void) {
+    stock_osd_rect(ael_toast_box, 0x27u, 0x27u, 0u);
+    stock_osd_rect(ael_toast_in, 0x16u, 0x16u, 0u);
+    stock_text(ael_st.toast_lang, ael_st.toast_buf, -1, 24u, 5u, 0u, 1u, ael_toast_txt, 0x22u, 0u);
+}
+
+static inline uint32_t ael_phys_held(void) {
+    return ((REG32(M_KEY0) >> 16) & 3u) != 0u;
+}
+
+static CQS_TEXT const char *ael_item_name(uint32_t list_menu, uint32_t id, uint32_t lang) {
+    const struct menu_row *t = menu_lookup(list_menu);
+    if (!t) return 0;
+    for (uint32_t i = 0u; t[i].id || t[i].flags || t[i].sid || t[i].get || t[i].set; i++)
+        if (t[i].value == id) return stock_ui_string(t[i].sid >> 16, lang);
+    return 0;
+}
+
+static CQS_TEXT char *ael_append(char *p, char *end, const char *s) {
+    if (!s) return p;
+    while (*s && p < end) *p++ = *s++;
+    return p;
+}
+
+static CQS_TEXT void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir) {
+    if (!menu_id) return;
+    const struct menu_row *tbl = stock_get_menu_table(menu_id);
+    if (!tbl) return;
+    uint32_t cnt = stock_menu_count(tbl);
+    if (cnt < 2u) return;
+    int32_t cur = stock_menu_cur_idx(tbl);
+    if (cur < 0 || (uint32_t)cur >= cnt) cur = 0;
+    uint32_t next = (uint32_t)cur;
+    for (uint32_t k = 0u; k < cnt; k++) {
+        next = dir > 0 ? (next + 1u < cnt ? next + 1u : 0u)
+                       : (next > 0u ? next - 1u : cnt - 1u);
+        if ((tbl[next].flags & 0x01000000u) && tbl[next].set) break;
+    }
+    if (!tbl[next].set) return;
+    tbl[next].set(tbl[next].value);
+    stock_menu_refresh_flags();
+    if (menu_id == M_MENU_GRID) stock_grid_draw(0u);
+
+    uint32_t lang = stock_get_lang();
+    const char *name = ael_item_name(list_menu, menu_id, lang);
+    uint32_t vsid = tbl[next].sid >> 16;
+    const char *val = vsid ? stock_ui_string(vsid, lang) : 0;
+    char *p = ael_st.toast_buf;
+    char *end = ael_st.toast_buf + sizeof ael_st.toast_buf - 1u;
+    p = ael_append(p, end, name);
+    if (val && *val) {
+        if (p != ael_st.toast_buf) p = ael_append(p, end, ": ");
+        p = ael_append(p, end, val);
+    }
+    *p = 0;
+    if (p != ael_st.toast_buf) {
+        ael_st.toast_lang = (uint8_t)lang;
+        ael_st.toast_on = 1u;
+        ael_st.toast_ms = app_get_ms();
+        ael_draw_toast();
+        stock_osd_commit();
+    }
+}
+
+CQS_TEXT void ael_leave_lv(void) {
+    ael_st_ready();
+    ael_st.held = 0u;
+    ael_st.dialed = 0u;
+    ael_st.toast_on = 0u;
+}
+
+CQS_TEXT void ael_idle_poll(void) {
+    ael_st_ready();
+    if (ael_st.held && !ael_phys_held()) {
+        uint32_t dialed = ael_st.dialed;
+        ael_st.held = 0u;
+        ael_st.dialed = 0u;
+        if (!dialed && stock_ael_get() == 3u)
+            ael_step_menu(MENU_AEL_TAP, ael_get_tap(), 1);
+    }
+    if (ael_st.toast_on && (app_get_ms() - ael_st.toast_ms) >= 1400u) {
+        ael_st.toast_on = 0u;
+        stock_osd_rect(ael_toast_box, 0u, 0u, 0u);
+        stock_osd_commit();
+    }
+}
+
+CQS_TEXT void lv_key_hook(uint32_t key) {
+    ael_st_ready();
+    if (stock_ael_get() == 3u) {
+        if (key == 0x08u) {
+            uint32_t hold_id = ael_get_hold();
+            if (!ael_phys_held()) {
+                ael_st.held = 0u;
+                ael_st.dialed = 0u;
+                ael_step_menu(MENU_AEL_TAP, ael_get_tap(), 1);
+            } else if (!ael_st.held) {
+                ael_st.held = 1u;
+                if (!hold_id) {
+                    ael_st.dialed = 1u;
+                    ael_step_menu(MENU_AEL_TAP, ael_get_tap(), 1);
+                } else {
+                    ael_st.dialed = 0u;
+                }
+            }
+            return;
+        }
+        if ((key == 0x20u || key == 0x40u) && ael_phys_held()) {
+            uint32_t hold_id = ael_get_hold();
+            if (hold_id) {
+                ael_st.held = 1u;
+                ael_st.dialed = 1u;
+                ael_step_menu(MENU_AEL_HOLD, hold_id, key == 0x40u ? 1 : -1);
+                return;
+            }
+        }
+    }
+    if (key == 6u || key == 7u || key == 9u || key == 0xAu || key == 0xCu)
+        ael_st.toast_on = 0u;
+    stock_lv_key(key);
+}
+HOOK_CALL(M_LV_KEY_SITE, lv_key_hook, M_LV_KEY_OLD);
+
+CQS_TEXT void ael_lv_commit_hook(void) {
+    if (ael_st.magic == AEL_ST_MAGIC && ael_st.toast_on) ael_draw_toast();
+    stock_osd_commit();
+}
+HOOK_CALL(M_LV_COMMIT1_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
+HOOK_CALL(M_LV_COMMIT2_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);

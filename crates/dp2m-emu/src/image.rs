@@ -1,6 +1,6 @@
 //! Merrill firmware containers (DP1M / DP2M / DP3M), ELF/symbol helpers, and PNG output
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -365,9 +365,9 @@ impl Sym {
 }
 
 /// parse `m6m.syms` (`"<hex_addr> <dec_size> <name> [D|T]"`), dropping ELF `$a/$t/$d` mapping symbols
-pub fn load_syms(path: &Path) -> Result<HashMap<String, Sym>, String> {
+pub fn load_syms(path: &Path) -> Result<BTreeMap<String, Sym>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let mut out = HashMap::new();
+    let mut out = BTreeMap::new();
     for line in text.lines() {
         let mut it = line.split_whitespace();
         let (Some(a), Some(n), Some(name)) = (it.next(), it.next(), it.next()) else { continue };
@@ -435,13 +435,6 @@ pub fn write_rgb_png(
     height: u32,
     pixels: &[[u8; 3]],
 ) -> io::Result<()> {
-    if !(1..=0x7fff_ffff).contains(&width)
-        || !(1..=0x7fff_ffff).contains(&height)
-        || (width as usize).checked_mul(height as usize) != Some(pixels.len())
-    {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid RGB PNG dimensions"));
-    }
-
     fn chunk(out: &mut impl Write, tag: [u8; 4], data: &[u8]) -> io::Result<()> {
         let mut crc = !0u32;
         for &byte in tag.iter().chain(data) {
@@ -518,6 +511,13 @@ pub fn write_rgb_png(
                 len -= step;
             }
         }
+    }
+
+    if !(1..=0x7fff_ffff).contains(&width)
+        || !(1..=0x7fff_ffff).contains(&height)
+        || (width as usize).checked_mul(height as usize) != Some(pixels.len())
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid RGB PNG dimensions"));
     }
 
     let row_bytes = width as usize * 3;

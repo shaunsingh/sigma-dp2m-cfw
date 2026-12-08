@@ -16,7 +16,6 @@ pub fn with_fresh_build<T>(f: impl FnOnce(&Path, &Path) -> T) -> T {
     with_fresh_build_for(None, f)
 }
 
-#[allow(dead_code)]
 pub fn with_fresh_build_for<T>(fw: Option<&Path>, f: impl FnOnce(&Path, &Path) -> T) -> T {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -26,7 +25,7 @@ pub fn with_fresh_build_for<T>(fw: Option<&Path>, f: impl FnOnce(&Path, &Path) -
         "dp2m-test-build-{}-{seq}-{nonce}",
         std::process::id()
     )));
-    std::fs::create_dir(&out.0).expect("create private test build directory");
+    std::fs::create_dir_all(&out.0).expect("create private test build directory");
     // never consume a user's out/ or local dp2m.fnl; tests target dp2m.example.fnl
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dp2m"));
     cmd.current_dir(&root).arg("build");
@@ -47,6 +46,6 @@ pub fn with_fresh_build_for<T>(fw: Option<&Path>, f: impl FnOnce(&Path, &Path) -
     );
     let val = f(&out.0, &root);
     std::fs::remove_dir_all(&out.0).expect("remove private test build artifacts");
-    std::mem::forget(out);
+    let _ = std::mem::ManuallyDrop::new(out);
     val
 }

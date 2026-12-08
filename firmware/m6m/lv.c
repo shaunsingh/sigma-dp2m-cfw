@@ -345,7 +345,7 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
     }
 }
 
-// wave 3b: normalized q10 wratten b&w optical filter rows (sum == 1024 -> 0.00 ev neutral gray)
+// normalized q10 wratten b&w optical filter rows (sum == 1024 -> 0.00 ev neutral gray)
 static const int16_t bw_flt_cmcm_q10[5][9] = {
     {  430,  563,   31,  430,  563,   31,  430,  563,   31 }, /* Yellow #8 */
     {  666,  358,    0,  666,  358,    0,  666,  358,    0 }, /* Orange #21 */
@@ -374,7 +374,9 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t is_mono_cmcm = 0u;
     uint32_t is_stock = 0u;
     uint32_t is_stock_blend = 0u;
-    if (bw_flt != 0u) {
+    if (bw_flt == 6u) {
+        /* direct Q7 pure Foveon top-layer luminance (bypasses CCMatrix) */
+    } else if (bw_flt != 0u) {
         cmcm_src = bw_flt_cmcm_q10[bw_flt - 1u];
         is_mono_cmcm = 1u;
     } else if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {
@@ -400,7 +402,13 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint16_t m[14];
     if (!cmcm_src && !is_stock) {
         if (cache_ok && cmcm_cache.mat_key == mkey) return;
-        if (str) {
+        if (bw_flt == 6u) {
+            for (uint32_t i = 0; i < 3u; i++) {
+                m[i * 3u + 0u] = 0u;
+                m[i * 3u + 1u] = 0u;
+                m[i * 3u + 2u] = 128u;
+            }
+        } else if (str) {
             int32_t alpha = (int32_t)dp2m_effect_alpha_q8[str];
             int32_t w0 = clamp_i32(38 + ((alpha * ((int32_t)l->cmcm[0] - 38) + 128) >> 8), 0, 128);
             int32_t w2 = clamp_i32(15 + ((alpha * ((int32_t)l->cmcm[2] - 15) + 128) >> 8), 0, 128 - w0);

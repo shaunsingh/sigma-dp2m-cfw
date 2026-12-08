@@ -32,7 +32,7 @@ fn paper_nv(cls: u32) -> &'static str {
     }
 }
 
-fn qs_slot_of(s: &crate::stock::StockMap, getter_va: u32) -> Option<(u32, u32)> {
+fn qs_slot_of(s: &stock::StockMap, getter_va: u32) -> Option<(u32, u32)> {
     for k in 0..8u32 {
         if getter_va == s.qs_slot_gs_base + 6 * k {
             return Some((k / 4, k % 4));
@@ -55,7 +55,7 @@ fn menu_map(b: &Build) -> BTreeMap<u32, u32> {
     out
 }
 
-fn packed_of(f: &FilmEntry, nv: &HashMap<&str, u32>) -> u32 {
+fn packed_of(f: &FilmEntry, nv: &BTreeMap<&str, u32>) -> u32 {
     if f.paper_cls == 0 {
         return f.packed;
     }
@@ -171,6 +171,7 @@ fn check_invariants(b: &Build, r: &mut Report) {
 }
 
 fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
+    type PtpQueryResult = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>);
     let s = b.img.stock();
     let elf_raw = fs::read(b.dir.join("m6m/m6m.elf")).map_err(|e| format!("read m6m.elf: {e}"))?;
     let sec = elf_section(&elf_raw, b".dp2m.hooks")?;
@@ -209,7 +210,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     // svc #5 privileged idle WFI hook: ARM BL target, 4B alignment, WB drain + WFI execution, callee-saved regs
     let wfi_fn = b.sym("m6m_idle_wfi");
     r.check(
-        (wfi_fn & 3) == 0
+        wfi_fn.is_multiple_of(4)
             && b.stock.arm_bl_target(s.idle_wfi_site) == Some(s.idle_wfi_old)
             && b.img.arm_bl_target(s.idle_wfi_site) == Some(wfi_fn),
         format!("svc #5 ARM BL @ {:#x} -> m6m_idle_wfi ({wfi_fn:#x})", s.idle_wfi_site),
@@ -264,14 +265,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let stalls: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
         let senses: Rc<RefCell<Vec<[u32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
         {
-            let st = stalls.clone();
+            let st = Rc::clone(&stalls);
             um.stub_on(b.sym("stock_usb_stall_ep"), move |c| {
                 st.borrow_mut().push(c.r[0]);
                 Some(0)
             });
         }
         {
-            let sn = senses.clone();
+            let sn = Rc::clone(&senses);
             um.stub_on(b.sym("stock_usb_set_sense"), move |c| {
                 sn.borrow_mut().push([c.r[0], c.r[1], c.r[2], c.r[3]]);
                 Some(0)
@@ -341,7 +342,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let mut dm = Machine::new(&b.img, 0);
         let dstalls: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
         {
-            let st = dstalls.clone();
+            let st = Rc::clone(&dstalls);
             dm.stub_on(b.sym("stock_usb_stall_ep"), move |c| {
                 st.borrow_mut().push(c.r[0]);
                 Some(0)
@@ -457,7 +458,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let nv_set_usb = b.sym("nv_set_usb_mode");
         let stock_mode = Rc::new(RefCell::new(0u32));
         {
-            let sm = stock_mode.clone();
+            let sm = Rc::clone(&stock_mode);
             pm.stub_on(s.usb_get_mode_fn, move |_| Some(*sm.borrow()));
         }
         pm.call(nv_set_usb, &[0])?;
@@ -472,12 +473,12 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let msc_pass = Rc::new(RefCell::new(0u32));
         let ptp_resets = Rc::new(RefCell::new(0u32));
         {
-            let mp = msc_pass.clone();
+            let mp = Rc::clone(&msc_pass);
             pm.stub_on(s.usb_ep0_cls_fn, move |_| {
                 *mp.borrow_mut() += 1;
                 Some(0)
             });
-            let pr = ptp_resets.clone();
+            let pr = Rc::clone(&ptp_resets);
             pm.stub_on(s.usb_ptp_reset_fn, move |_| {
                 *pr.borrow_mut() += 1;
                 Some(0)
@@ -556,22 +557,22 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let gno_resps: Rc<RefCell<Vec<(u32, u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
         let stock_goi_calls = Rc::new(RefCell::new(0u32));
         {
-            let sl = sent_lens.clone();
+            let sl = Rc::clone(&sent_lens);
             pm.stub_on(s.usb_ptp_send_data, move |c| {
                 sl.borrow_mut().push(c.r[0]);
                 Some(0)
             });
-            let sr = sent_resps.clone();
+            let sr = Rc::clone(&sent_resps);
             pm.stub_on(s.usb_ptp_send_resp, move |c| {
                 sr.borrow_mut().push(c.r[0]);
                 Some(0)
             });
-            let gr = gno_resps.clone();
+            let gr = Rc::clone(&gno_resps);
             pm.stub_on(s.usb_ptp_send_resp_ex, move |c| {
                 gr.borrow_mut().push((c.r[0], c.r[1], c.r[2]));
                 Some(0)
             });
-            let sgc = stock_goi_calls.clone();
+            let sgc = Rc::clone(&stock_goi_calls);
             pm.stub_on(s.usb_ptp_goi_fn, move |_| {
                 *sgc.borrow_mut() += 1;
                 Some(0)
@@ -596,7 +597,6 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             });
         }
 
-        type PtpQueryResult = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>);
         let query_goh = |pm: &mut Machine, sid: u32, fmt: u32, parent: u32| -> Result<PtpQueryResult, String> {
             sent_lens.borrow_mut().clear();
             sent_resps.borrow_mut().clear();
@@ -608,13 +608,13 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             pm.call(ptp_goh_fn, &[])?;
             let sl = sent_lens.borrow().clone();
             let sr = sent_resps.borrow().clone();
-            let handles = if !sl.is_empty() {
+            let handles = if sl.is_empty() {
+                vec![]
+            } else {
                 let cnt = u32::from_le_bytes([pm.u8(tx_va + 0x0C), pm.u8(tx_va + 0x0D), pm.u8(tx_va + 0x0E), pm.u8(tx_va + 0x0F)]);
                 (0..cnt)
                     .map(|i| u32::from_le_bytes([pm.u8(tx_va + 0x10 + i * 4), pm.u8(tx_va + 0x11 + i * 4), pm.u8(tx_va + 0x12 + i * 4), pm.u8(tx_va + 0x13 + i * 4)]))
                     .collect()
-            } else {
-                vec![]
             };
             pm.call(ptp_gno_fn, &[])?;
             Ok((handles, sl, sr, gno_resps.borrow().clone()))
@@ -703,9 +703,9 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         r.eq(
             (info_dcim, info_f1, info_f3, bad_dir_resp, *stock_goi_calls.borrow(), patched_parent),
             (
-                (0x3001, 0, 1, "DCIM".to_string()),
-                (0x3001, 0x1000_0000, 1, "100SIGMA".to_string()),
-                (0x3001, 0x1000_0000, 1, "102SIGMA".to_string()),
+                (0x3001, 0, 1, "DCIM".to_owned()),
+                (0x3001, 0x1000_0000, 1, "100SIGMA".to_owned()),
+                (0x3001, 0x1000_0000, 1, "102SIGMA".to_owned()),
                 vec![0x2009],
                 1,
                 0x0003_0000,
@@ -803,22 +803,22 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             pm.cpu.w32(lv_va + 4, 0xA245_0000);
             pm.cpu.w32(lv_va + 8, 0xA247_0000);
             pm.cpu.w32(lv_va + 12, 99);
-            let al = act_log.clone();
+            let al = Rc::clone(&act_log);
             pm.stub_on(b.sym("stock_screen_goto"), move |c| {
                 al.borrow_mut().push((1, c.r[0], 0));
                 Some(0)
             });
-            let al = act_log.clone();
+            let al = Rc::clone(&act_log);
             pm.stub_on(s.screen_post, move |c| {
                 al.borrow_mut().push((2, c.r[0], c.r[1]));
                 Some(0)
             });
-            let al = act_log.clone();
+            let al = Rc::clone(&act_log);
             pm.stub_on(b.sym("stock_afif_move_relative"), move |c| {
                 al.borrow_mut().push((3, c.r[0], c.r[1]));
                 Some(0)
             });
-            let al = act_log.clone();
+            let al = Rc::clone(&act_log);
             pm.stub_on(b.sym("stock_lv_refresh"), move |_| {
                 al.borrow_mut().push((4, 0, 0));
                 Some(0)
@@ -916,8 +916,8 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 Rc::new(RefCell::new(std::collections::VecDeque::new()));
             let rx_done_cnt = Rc::new(RefCell::new(0u32));
 
-            let sp = sd_path.clone();
-            let sd_w = sd_data.clone();
+            let sp = Rc::clone(&sd_path);
+            let sd_w = Rc::clone(&sd_data);
             pm.stub_on(b.sym("stock_mdf_create"), move |c| {
                 let mut p = String::new();
                 let mut a = c.r[0];
@@ -931,7 +931,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 sd_w.borrow_mut().clear();
                 Some(7)
             });
-            let sd_w2 = sd_data.clone();
+            let sd_w2 = Rc::clone(&sd_data);
             pm.stub_on(b.sym("stock_mdf_write"), move |c| {
                 let (buf, len, got_va) = (c.r[1], c.r[2] as usize, c.r[3]);
                 let mut v = sd_w2.borrow_mut();
@@ -941,13 +941,13 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 c.w32(got_va, len as u32);
                 Some(0)
             });
-            let sd_rp = sd_rpos.clone();
+            let sd_rp = Rc::clone(&sd_rpos);
             pm.stub_on(b.sym("stock_mdf_open"), move |_| {
                 *sd_rp.borrow_mut() = 0;
                 Some(9)
             });
-            let sd_r = sd_data.clone();
-            let sd_rp2 = sd_rpos.clone();
+            let sd_r = Rc::clone(&sd_data);
+            let sd_rp2 = Rc::clone(&sd_rpos);
             pm.stub_on(b.sym("stock_mdf_read"), move |c| {
                 let (buf, len, got_va) = (c.r[1], c.r[2] as usize, c.r[3]);
                 let v = sd_r.borrow();
@@ -967,7 +967,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             });
             pm.cpu.stub(b.sym("stock_mdf_close"), Some(0));
             pm.cpu.stub(b.sym("stock_usb_ep_maxpkt"), Some(512));
-            let rq = rx_queue.clone();
+            let rq = Rc::clone(&rx_queue);
             pm.stub_on(b.sym("stock_usb_rx_packet"), move |c| {
                 let dst = c.r[0];
                 if let Some(pkt) = rq.borrow_mut().pop_front() {
@@ -979,7 +979,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                     Some(0xFFFF_FFFF)
                 }
             });
-            let rdc = rx_done_cnt.clone();
+            let rdc = Rc::clone(&rx_done_cnt);
             pm.stub_on(b.sym("stock_usb_rx_done"), move |_| {
                 *rdc.borrow_mut() += 1;
                 Some(0)
@@ -1093,24 +1093,24 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             for i in 0..251 {
                 img_regs.borrow_mut()[i] = (i as u8).wrapping_mul(5).wrapping_add(2);
             }
-            let fr_r = fpga_regs.clone();
+            let fr_r = Rc::clone(&fpga_regs);
             pm.stub_on(b.sym("stock_fpga_read_reg"), move |c| {
                 let v = fr_r.borrow()[(c.r[0] as usize) % 244];
                 c.w8(c.r[1], v);
                 Some(0)
             });
-            let fr_w = fpga_regs.clone();
+            let fr_w = Rc::clone(&fpga_regs);
             pm.stub_on(b.sym("stock_fpga_write_reg"), move |c| {
                 fr_w.borrow_mut()[(c.r[0] as usize) % 244] = c.r[1] as u8;
                 Some(0)
             });
-            let ir_r = img_regs.clone();
+            let ir_r = Rc::clone(&img_regs);
             pm.stub_on(b.sym("stock_imager_read_reg"), move |c| {
                 let v = ir_r.borrow()[(c.r[0] as usize) % 251];
                 c.w8(c.r[1], v);
                 Some(0)
             });
-            let ir_w = img_regs.clone();
+            let ir_w = Rc::clone(&img_regs);
             pm.stub_on(b.sym("stock_imager_write_reg"), move |c| {
                 ir_w.borrow_mut()[(c.r[0] as usize) % 251] = c.r[1] as u8;
                 Some(0)
@@ -1173,7 +1173,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             // Live-tether hooks: usb_mode_get_hook returns 0/1/2; banner skipped & LV conn=0 in EOS mode
             let alert_cnt = Rc::new(RefCell::new(0u32));
             {
-                let a = alert_cnt.clone();
+                let a = Rc::clone(&alert_cnt);
                 pm.stub_on(b.sym("stock_set_alert_flag"), move |_| { *a.borrow_mut() += 1; Some(0) });
                 pm.cpu.stub(b.sym("stock_is_usb_connected"), Some(1));
             }
@@ -1221,19 +1221,19 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             pm.cpu.stub(b.sym("stock_wb_get"), Some(2));   // Daylight (2) -> EOS 1
             pm.cpu.stub(s.get_expo_mode, Some(0));         // Sigma 0 = Manual -> EOS 3
             {
-                let sl = set_log.clone();
+                let sl = Rc::clone(&set_log);
                 pm.stub_on(b.sym("stock_av_set"), move |c| { sl.borrow_mut().push(("av", c.r[0])); Some(0) });
-                let sl = set_log.clone();
+                let sl = Rc::clone(&set_log);
                 pm.stub_on(b.sym("stock_tv_set"), move |c| { sl.borrow_mut().push(("tv", c.r[0])); Some(0) });
-                let sl = set_log.clone();
+                let sl = Rc::clone(&set_log);
                 pm.stub_on(b.sym("stock_iso_set"), move |c| { sl.borrow_mut().push(("iso", c.r[0])); Some(0) });
-                let sl = set_log.clone();
+                let sl = Rc::clone(&set_log);
                 pm.stub_on(b.sym("stock_wb_set"), move |c| { sl.borrow_mut().push(("wb", c.r[0])); Some(0) });
-                let sl = set_log.clone();
+                let sl = Rc::clone(&set_log);
                 pm.stub_on(b.sym("stock_usb_snap_set"), move |c| { sl.borrow_mut().push(("snap", c.r[0])); Some(0) });
             }
-            let parse_eos_props = |buf: &[u8]| -> (std::collections::BTreeMap<u32, u32>, u32) {
-                let mut props = std::collections::BTreeMap::<u32, u32>::new();
+            let parse_eos_props = |buf: &[u8]| -> (BTreeMap<u32, u32>, u32) {
+                let mut props = BTreeMap::<u32, u32>::new();
                 let mut avail_cnt = 0u32;
                 let mut off = 0usize;
                 while off + 8 <= buf.len() {
@@ -1301,7 +1301,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 pm.cpu.write_bytes(eos_rx_va + 0x10, &prop.to_le_bytes());
                 pm.cpu.write_bytes(eos_rx_va + 0x14, &val.to_le_bytes());
                 let (_, rp) = call_dbg(&mut pm, 0x9110, &[])?;
-                assert_eq!(rp, vec![0x2001]);
+                r.eq(rp, vec![0x2001], format!("EOS 0x9110 SetDevicePropValueEx {prop:#x}={val:#x} returns OK"));
             }
             let (_, rsnap) = call_dbg(&mut pm, 0x910F, &[])?;
             r.eq(
@@ -1364,13 +1364,13 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             let jpg_closed = Rc::new(RefCell::new(0u32));
             let jpg_geom = Rc::new(RefCell::new((0u16, 0u16, 0u16, 0u16, 0u8, false)));
             {
-                let orc = jpg_open_rc.clone();
+                let orc = Rc::clone(&jpg_open_rc);
                 pm.stub_on(b.sym("stock_im_jpeg_open"), move |_| Some(*orc.borrow() as u32));
                 pm.cpu.stub(b.sym("stock_im_jpeg_init"), Some(0));
-                let q = jpg_qual.clone();
+                let q = Rc::clone(&jpg_qual);
                 pm.stub_on(b.sym("stock_im_jpeg_set_qual"), move |c| { *q.borrow_mut() = c.r[0]; Some(0) });
                 pm.cpu.stub(b.sym("stock_im_jpeg_set_enc"), Some(0));
-                let g = jpg_geom.clone();
+                let g = Rc::clone(&jpg_geom);
                 pm.stub_on(b.sym("stock_im_jpeg_start_enc"), move |c| {
                     let mng = c.r[0];
                     let ys = c.r16(mng);
@@ -1379,14 +1379,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                     let h  = c.r16(mng + 6);
                     let smpl = c.r8(mng + 0x29);
                     let dst = c.r32(mng + 0x24);
-                    *g.borrow_mut() = (ys, cs, w, h, smpl, (dst & 63) == 0);
+                    *g.borrow_mut() = (ys, cs, w, h, smpl, dst.is_multiple_of(64));
                     let mut jpg = vec![0xAAu8; 512];
                     jpg[0] = 0xFF; jpg[1] = 0xD8; jpg[510] = 0xFF; jpg[511] = 0xD9;
                     c.write_bytes(dst, &jpg);
                     c.w32(mng + 8, 512);
                     Some(0)
                 });
-                let cl = jpg_closed.clone();
+                let cl = Rc::clone(&jpg_closed);
                 pm.stub_on(b.sym("stock_im_jpeg_close"), move |_| { *cl.borrow_mut() += 1; Some(0) });
             }
             let (_, r_busy) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
@@ -1556,9 +1556,9 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let ep0_tx_fn = b.stock.bl_target(s.usb_ep0_cls_bls[1] + 0x52).expect("EP0 TX BL");
         let ep0_st_fn = b.stock.bl_target(s.usb_ep0_cls_bls[1] + 0x0A).expect("EP0 STALL BL");
         {
-            let tx = ep0_tx_cnt.clone();
+            let tx = Rc::clone(&ep0_tx_cnt);
             pm.stub_on(ep0_tx_fn, move |_| { *tx.borrow_mut() += 1; Some(0) });
-            let st = ep0_st_cnt.clone();
+            let st = Rc::clone(&ep0_st_cnt);
             pm.stub_on(ep0_st_fn, move |_| { *st.borrow_mut() += 1; Some(0) });
         }
         let run_ep0_in = |pm: &mut Machine, setup: &[u8; 8]| -> Result<(u32, u32, u8, u32, [u8; 4]), String> {
@@ -1619,11 +1619,11 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
         let raw_av = Rc::new(RefCell::new(0u32));
         let raw_vbus = Rc::new(RefCell::new(0u32));
         {
-            let u = raw_usb.clone();
+            let u = Rc::clone(&raw_usb);
             cm.stub_on(s.usb_cable_fn, move |_| Some(*u.borrow()));
-            let a = raw_av.clone();
+            let a = Rc::clone(&raw_av);
             cm.stub_on(s.av_cable_fn, move |_| Some(*a.borrow()));
-            let v = raw_vbus.clone();
+            let v = Rc::clone(&raw_vbus);
             cm.stub_on(s.usb_vbus_fn, move |_| Some(*v.borrow()));
         }
         let tick = |cm: &mut Machine, u: u32, a: u32, v: u32| -> Result<(u32, u32, u32), String> {
@@ -1712,6 +1712,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let lens_shutter_scr = b.syms.get("lens_shutter_screen").map(|s| s.va() | 1);
     let iq_scr = b.syms.get("iq_screen").map(|s| s.va() | 1);
     let fbrk_scr = b.syms.get("fbrk_screen").map(|s| s.va() | 1);
+    let ael_custom_scr = b.syms.get("ael_custom_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1).step_by(4).all(|slot| {
         let st = b.stock.u32(slot) & !1;
         let exp = if slot == s.dead_screen_slots.0 {
@@ -1728,12 +1729,14 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             iq_scr.unwrap_or(ret0)
         } else if slot == s.dead_screen_slots.0 + 24 {
             fbrk_scr.unwrap_or(ret0)
+        } else if slot == s.dead_screen_slots.0 + 28 {
+            ael_custom_scr.unwrap_or(ret0)
         } else {
             ret0
         };
         (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
     });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / fbrk / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / fbrk / ael_custom / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)
@@ -1750,7 +1753,7 @@ fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(b.img.bl_target(s.sw28_guard_site), Some(sg), "sw28_guard_site BL -> sw28_guard_hook");
     let cur_scr = Rc::new(std::cell::Cell::new(0x21u32));
     {
-        let cs = cur_scr.clone();
+        let cs = Rc::clone(&cur_scr);
         m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(cs.get()));
     }
     m.stub_on(b.sym("stock_busy_check"), |_| Some(0));
@@ -1924,7 +1927,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(over6, vec![], "all 11 top-level menu pages have <= 6 rows");
     let page_ids = |m: &mut Machine, mid: u32| -> Result<Vec<u32>, String> {
         let t = m.menu_table(mid)?;
-        Ok(read_rows_mach(m, t, 16).into_iter().map(|r| r.id()).collect())
+        Ok(read_rows_mach(m, t, 16).into_iter().map(super::MenuRow::id).collect())
     };
     let shoot_p2_ids = page_ids(&mut m, 0x0F)?;
     r.check(
@@ -2022,11 +2025,11 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         (
             vec![
                 Some("Off"), Some("Yellow #8"), Some("Orange #21"), Some("Red #25"),
-                Some("Green #11"), Some("Deep Red #29"),
+                Some("Green #11"), Some("Deep Red #29"), Some("Blue (Top)"),
             ],
-            (0..=5).collect::<Vec<_>>(),
+            (0..=6).collect::<Vec<_>>(),
         ),
-        "MENU_BW_FILTER (0x180) has 6 rows [Off, Yellow #8, Orange #21, Red #25, Green #11, Deep Red #29]",
+        "MENU_BW_FILTER (0x180) has 7 rows [Off, Yellow #8, Orange #21, Red #25, Green #11, Deep Red #29, Blue (Top)]",
     );
     let tc_tbl = m.menu_table(stock::MENU_TONE_CURVE)?;
     let tc_rows = read_rows_mach(&m, tc_tbl, 16);
@@ -2064,7 +2067,7 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Setup P3 (0x16) puts Sound Settings at row 0 (no Video Mode) and Quartz Date directly below Date / Time",
     );
     let eff_tbl = m.menu_table(stock::MENU_CM_EFFECT)?;
-    let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(|row| row.value()).collect();
+    let eff_vals: Vec<u32> = read_rows_mach(&m, eff_tbl, 16).into_iter().map(super::MenuRow::value).collect();
     r.eq(
         eff_vals,
         vec![10, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5],
@@ -2237,7 +2240,7 @@ fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, String> {
+fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<String, u32>, String> {
     let s = b.img.stock();
     let nv_reserved = (s.nv_block + 0x04, s.nv_block + 0x14);
     let mut m = Machine::new(&b.img, 0);
@@ -2255,11 +2258,11 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
         .collect();
     names.sort();
 
-    let (mut addrs, mut vals) = (HashMap::new(), BTreeMap::new());
+    let (mut addrs, mut vals) = (BTreeMap::new(), BTreeMap::new());
     for name in &names {
         let get = b.sym(&format!("nv_get_{name}"));
         let put = b.sym(&format!("nv_set_{name}"));
-        let vs: Vec<u32> = values.get(&get).map(|s| s.iter().copied().collect()).unwrap_or_default();
+        let vs: Vec<u32> = values.get(&get).map_or_default(|s| s.iter().copied().collect());
         if !r.check(vs.len() > 1, format!("nv {name}: menu values {vs:?}")) {
             continue;
         }
@@ -2486,22 +2489,16 @@ fn check_settings(b: &Build, r: &mut Report) -> Result<HashMap<String, u32>, Str
                 "long_exp_nr" => (raw >> 1) & 1,
                 "lens_dist" => (raw >> 2) & 1,
                 "shutter_type" => (raw >> 3) & 1,
-                "diffusion" => raw & 3,
-                "quartz_date" => (raw >> 2) & 7,
+                "diffusion" | "peakcol" | "peaksens" => raw & 3,
+                "quartz_date" | "mf_enlarge" => (raw >> 2) & 7,
                 "vignette" => (raw >> 5) & 7,
-                "peakcol" => raw & 3,
                 "focus_ring" => (raw >> 2) & 3,
                 "peak_mf_only" => (raw >> 4) & 1,
-                "mf_dof" => (raw >> 5) & 1,
-                "center_mark" => (raw >> 6) & 3,
-                "peaksens" => raw & 3,
-                "mf_enlarge" => (raw >> 2) & 7,
-                "af_priority" => (raw >> 5) & 1,
+                "mf_dof" | "af_priority" | "outer_frame" => (raw >> 5) & 1,
+                "center_mark" | "usb_mode" => (raw >> 6) & 3,
                 "lcd_wake" => (raw >> 6) & 1,
                 "zebralvl" => raw & 7,
                 "zebra_col" => (raw >> 3) & 3,
-                "outer_frame" => (raw >> 5) & 1,
-                "usb_mode" => (raw >> 6) & 3,
                 _ => raw,
             };
             rec.insert(name.clone(), unpacked);
@@ -2579,8 +2576,8 @@ fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<(), String> {
 }
 
 fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
-    let s = b.img.stock();
     use std::cell::Cell;
+    let s = b.img.stock();
 
     if !b.syms.contains_key("m_iso_min_1ev") {
         return Ok(());
@@ -2638,8 +2635,8 @@ fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
     // 3. Native AE solver (ae_solve_core via AE_SOLVE_UI) in A, P and S modes across bright, borderline & dim EVs
     let bv_m = Rc::new(Cell::new(0i32));
     let bv_s = Rc::new(Cell::new(0i32));
-    { let bv = bv_m.clone(); m.stub_on(s.ae_sensor_ev100, move |_| Some(bv.get() as u32)); }
-    { let bv = bv_s.clone(); ms.stub_on(s.ae_sensor_ev100, move |_| Some(bv.get() as u32)); }
+    { let bv = Rc::clone(&bv_m); m.stub_on(s.ae_sensor_ev100, move |_| Some(bv.get() as u32)); }
+    { let bv = Rc::clone(&bv_s); ms.stub_on(s.ae_sensor_ev100, move |_| Some(bv.get() as u32)); }
     m.load_nv_defaults();
     ms.load_nv_defaults();
     m.w8(s.flash_state, 1);
@@ -2754,14 +2751,14 @@ fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result<(), String> {
     let s = b.img.stock();
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let (cmd, meta) = (SCRATCH + 0x100, SCRATCH + 0x200);
     let mut regs_bad = Vec::new();
 
-    let mut pack = |cm: u32, cs: u32, nv: &HashMap<&str, u32>| -> Result<(u8, u8, u32), String> {
+    let mut pack = |cm: u32, cs: u32, nv: &BTreeMap<&str, u32>| -> Result<(u8, u8, u32), String> {
         for (&k, &v) in nv {
             if let Some(&a) = addrs.get(k) {
                 m.w8(a, v as u8);
@@ -2778,7 +2775,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<
         Ok((m.u8(cmd + 5), m.u8(cmd + 6), m.u32(STACK.1 + 0x04)))
     };
 
-    let mut zero = HashMap::new();
+    let mut zero = BTreeMap::new();
     for k in ["engine", "grain", "halation", "fill", "color_paper", "bw_paper", "lut_slot"] {
         zero.insert(k, 0u32);
     }
@@ -3187,7 +3184,7 @@ fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
     // stub both stock jpg savers so we run the patched BLs at jpg_save1_site & jpg_save2_site
     let calls: Rc<RefCell<Vec<(u32, u16, u16)>>> = Rc::new(RefCell::new(Vec::new()));
     for (tag, target) in [(1u32, s.jpg_save1_fn), (2u32, s.jpg_save2_fn)] {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(target, move |cpu| {
             let j = cpu.r[0];
             c.borrow_mut().push((tag, cpu.r16(j + 0x1C), cpu.r16(j + 0x1E)));
@@ -3260,14 +3257,7 @@ fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
-    let s = b.img.stock();
-    let app1_fn = b.sym("app1_len_hook");
-    let pad32_fn = b.sym("save1_pad32_hook");
-    r.eq(b.img.bl_target(s.app1_srgb_site), Some(app1_fn), "BL @ app1_srgb_site -> app1_len_hook");
-    r.eq(b.img.bl_target(s.app1_argb_site), Some(app1_fn), "BL @ app1_argb_site -> app1_len_hook");
-    r.eq(b.img.bl_target(s.save1_pad32_site), Some(pad32_fn), "BL @ save1_pad32_site -> save1_pad32_hook");
-
+fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result<(), String> {
     const OFF_SRGB_DESC_E: u32 = 0x0018;
     const OFF_SRGB_DESC_B: u32 = 0x00B8;
     const OFF_ARGB_DESC_E: u32 = 0x0178;
@@ -3275,6 +3265,30 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     const OFF_UC_E: u32 = 0x0430;
     const OFF_UC_B: u32 = 0x138C;
     const OFF_MN_FILL: u32 = 0x1A18;
+
+    #[derive(Default, Clone)]
+    struct SaveObs {
+        srgb_cnt: u32,
+        srgb_off: u32,
+        argb_cnt: u32,
+        argb_off: u32,
+        uc_cnt: u32,
+        uc_off: u32,
+        srgb_buf: Vec<u8>,
+        argb_buf: Vec<u8>,
+        uc_buf: Vec<u8>,
+        fill_num: i32,
+        fill_den: i32,
+        app1_len: u16,
+        tail_bytes: Vec<u8>,
+        padded_end: u32,
+    }
+    let s = b.img.stock();
+    let app1_fn = b.sym("app1_len_hook");
+    let pad32_fn = b.sym("save1_pad32_hook");
+    r.eq(b.img.bl_target(s.app1_srgb_site), Some(app1_fn), "BL @ app1_srgb_site -> app1_len_hook");
+    r.eq(b.img.bl_target(s.app1_argb_site), Some(app1_fn), "BL @ app1_argb_site -> app1_len_hook");
+    r.eq(b.img.bl_target(s.save1_pad32_site), Some(pad32_fn), "BL @ save1_pad32_site -> save1_pad32_hook");
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
@@ -3304,23 +3318,6 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         String::from_utf8_lossy(&buf[..end]).into_owned()
     };
 
-    #[derive(Default, Clone)]
-    struct SaveObs {
-        srgb_cnt: u32,
-        srgb_off: u32,
-        argb_cnt: u32,
-        argb_off: u32,
-        uc_cnt: u32,
-        uc_off: u32,
-        srgb_buf: Vec<u8>,
-        argb_buf: Vec<u8>,
-        uc_buf: Vec<u8>,
-        fill_num: i32,
-        fill_den: i32,
-        app1_len: u16,
-        tail_bytes: Vec<u8>,
-        padded_end: u32,
-    }
     let read_obs = move |rd32: &dyn Fn(u32) -> u32, rd: &dyn Fn(u32, u32) -> Vec<u8>| SaveObs {
         srgb_cnt: rd32(eb + OFF_SRGB_DESC_E + 4),
         srgb_off: rd32(eb + OFF_SRGB_DESC_E + 8),
@@ -3341,7 +3338,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     let end_rc: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
 
     // stub file_write & pad_align so save1_pad32_hook runs real ARM946E-S code
-    let tw = tail_rc.clone();
+    let tw = Rc::clone(&tail_rc);
     m.stub_on(s.file_write_fn, move |cpu| {
         let (buf, len, wptr) = (cpu.r[1], cpu.r[2], cpu.r[3]);
         tw.borrow_mut().extend((0..len).map(|i| cpu.r8(buf + i)));
@@ -3350,7 +3347,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         }
         Some(0)
     });
-    let pe = end_rc.clone();
+    let pe = Rc::clone(&end_rc);
     m.stub_on(s.pad_align_fn, move |cpu| {
         let (cur_pos, align) = (cpu.r[1], cpu.r[2]);
         let rem = cur_pos % align;
@@ -3359,7 +3356,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
     });
 
     m.stub_on(s.jpg_save1_fn, |_| Some(0));
-    let o2 = obs.clone();
+    let o2 = Rc::clone(&obs);
     m.stub_on(s.jpg_save2_fn, move |cpu| {
         *o2.borrow_mut() = read_obs(
             &|va| cpu.r32(va),
@@ -3420,7 +3417,7 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
         if rc != 0 {
             return Err(format!("save1_pad32_hook returned {rc}"));
         }
-        snap.tail_bytes = tail_rc.borrow().clone();
+        snap.tail_bytes.clone_from(&tail_rc.borrow());
         snap.padded_end = *end_rc.borrow();
         m.call(exif_rest, &[mode])?;
         Ok((mode, snap))
@@ -3653,6 +3650,8 @@ fn check_exif_metadata(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) 
 }
 
 fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result<(), String> {
+    type QvCall = (u32, u32, u32, u32, u32);
+    type ResizeCall = (u16, u16, u16, u32, u32, u32);
     let s = b.img.stock();
     let qv_fn = b.sym("qv_crop_fill");
     let qv_crop_site = s.qv_crop_sites[1];
@@ -3677,10 +3676,9 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     let sp = STACK.1 - 0x400;
 
     // quick-preview crop matte: stub stock_qv_black and exercise all 5 masks + off
-    type QvCall = (u32, u32, u32, u32, u32);
     let qv_calls: Rc<RefCell<Vec<QvCall>>> = Rc::new(RefCell::new(Vec::new()));
     {
-        let c = qv_calls.clone();
+        let c = Rc::clone(&qv_calls);
         m.stub_on(s.qv_black_fn, move |cpu| {
             let p = cpu.r[0];
             c.borrow_mut().push((cpu.r32(p), cpu.r32(p + 4), cpu.r32(p + 8), cpu.r[1], cpu.r[2]));
@@ -3697,7 +3695,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
 
     let grid_val: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
     {
-        let gv = grid_val.clone();
+        let gv = Rc::clone(&grid_val);
         m.stub_on(b.sym("stock_get_grid"), move |_| Some(*gv.borrow()));
     }
 
@@ -3961,11 +3959,10 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
     }
 
     // stage-2 sharp playback resize: stub clear_buf and HW resizer w/ 16B alignment check
-    type ResizeCall = (u16, u16, u16, u32, u32, u32);
     let clears: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
     let resizes: Rc<RefCell<Vec<ResizeCall>>> = Rc::new(RefCell::new(Vec::new()));
     {
-        let cl = clears.clone();
+        let cl = Rc::clone(&clears);
         m.stub_on(s.pb_clear_buf_fn, move |cpu| {
             let y = cpu.r[0];
             cl.borrow_mut().push(y);
@@ -3976,7 +3973,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         });
     }
     {
-        let rs = resizes.clone();
+        let rs = Rc::clone(&resizes);
         m.stub_on(s.pb_resize_fn, move |cpu| {
             let d = cpu.r[2];
             let w = cpu.r16(d);
@@ -4065,7 +4062,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         let exp_cr: Vec<u8> = (0..(exp_fw / 2) as usize).map(|x| (0xA0 + (x & 0x3F)) as u8).collect();
         let row_eq = |m: &Machine, addr: u32, exp: &[u8]| exp.iter().enumerate().all(|(i, &b)| m.u8(addr + i as u32) == b);
         let last_y = exp_oy + exp_fh as u32 - 1;
-        let last_c = (exp_oy + exp_fh as u32) / 2 - 1;
+        let last_c = u32::midpoint(exp_oy, exp_fh as u32) - 1;
         let img_ok = row_eq(&m, pb_y + exp_oy * 640 + exp_ox, &exp_y)
             && row_eq(&m, pb_y + last_y * 640 + exp_ox, &exp_y)
             && row_eq(&m, pb_cb + (exp_oy / 2) * 320 + exp_ox / 2, &exp_cb)
@@ -4075,7 +4072,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         let bars_ok = if exp_oy > 0 {
             m.u8(pb_y) == 0 && m.u8(pb_y + (exp_oy - 1) * 640 + 639) == 0
                 && m.u8(pb_y + (exp_oy + exp_fh as u32) * 640) == 0
-                && m.u8(pb_cb) == 0x80 && m.u8(pb_cr + ((exp_oy + exp_fh as u32) / 2) * 320) == 0x80
+                && m.u8(pb_cb) == 0x80 && m.u8(pb_cr + u32::midpoint(exp_oy, exp_fh as u32) * 320) == 0x80
         } else {
             let rx = exp_ox + exp_fw as u32;
             m.u8(pb_y) == 0 && m.u8(pb_y + exp_ox - 1) == 0 && m.u8(pb_y + rx) == 0
@@ -4119,8 +4116,8 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         && resizes.borrow()[0].3 == alt_y + 72 * 656
         && resizes.borrow()[0].4 == alt_cb + 36 * 328
         && resizes.borrow()[0].5 == alt_cr + 36 * 328
-        && (resizes.borrow()[0].4 & 15) == 0
-        && (resizes.borrow()[0].5 & 15) == 0;
+        && resizes.borrow()[0].4.is_multiple_of(16)
+        && resizes.borrow()[0].5.is_multiple_of(16);
     r.check(s656_ok, "pb_hires_resize stride=656 aligns oy to 4 so chroma ptrs stay 16 B aligned");
 
     // playback zoom resampler: 1280x832 zoom box w/ stride=1600
@@ -4178,7 +4175,7 @@ fn check_qv_and_pb_crop(b: &Build, r: &mut Report, nv_saved_crop: u32) -> Result
         let exp_cr: Vec<u8> = (0..(exp_fw / 2) as usize).map(|x| (0xA0 + (x & 0x3F)) as u8).collect();
         let row_eq = |m: &Machine, addr: u32, exp: &[u8]| exp.iter().enumerate().all(|(i, &b)| m.u8(addr + i as u32) == b);
         let last_y = exp_oy + exp_fh as u32 - 1;
-        let last_c = (exp_oy + exp_fh as u32) / 2 - 1;
+        let last_c = u32::midpoint(exp_oy, exp_fh as u32) - 1;
         let img_ok = row_eq(&m, zm_y + exp_oy * zm_st + exp_ox, &exp_y)
             && row_eq(&m, zm_y + last_y * zm_st + exp_ox, &exp_y)
             && row_eq(&m, zm_cb + (exp_oy / 2) * zm_cst + exp_ox / 2, &exp_cb)
@@ -4270,7 +4267,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     let calls: Rc<RefCell<Vec<LvCall>>> = Rc::new(RefCell::new(Vec::new()));
 
     {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(b.sym("stock_b2y_set_gamma"), move |cpu| {
             let (p, n) = (cpu.r[1], cpu.r[2] as usize);
             let mut buf = vec![0u8; n];
@@ -4280,7 +4277,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(b.sym("stock_b2y_set_mcas"), move |cpu| {
             let (en, p) = (cpu.r[0], cpu.r[1]);
             let mut buf = vec![0u8; 0x1A8];
@@ -4290,7 +4287,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(b.sym("stock_b2y_set_mono"), move |cpu| {
             let p = cpu.r[0];
             c.borrow_mut().push(LvCall::MonoTint(cpu.r8(p + 1), cpu.r8(p + 6) as i8, cpu.r8(p + 7) as i8));
@@ -4298,21 +4295,21 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(b.sym("stock_lv_mono"), move |cpu| {
             c.borrow_mut().push(LvCall::Mono(cpu.r[0], cpu.r[1]));
             None
         });
     }
     {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(b.sym("stock_lv_cmcm"), move |cpu| {
             c.borrow_mut().push(LvCall::Cmcm(cpu.r[0], cpu.r[1]));
             None
         });
     }
     {
-        let c = calls.clone();
+        let c = Rc::clone(&calls);
         m.stub_on(b.sym("stock_b2y_set_mat"), move |cpu| {
             let p = cpu.r[0];
             let mat = core::array::from_fn(|k| cpu.r16_be(p + (k * 2) as u32));
@@ -4334,7 +4331,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
 
-    let empty = HashMap::new();
+    let empty = BTreeMap::new();
     let look_packed = |p: u32| &b.catalog.looks[(p - FILM_MODE0) as usize];
     let look = |f: &FilmEntry| look_packed(packed_of(f, &empty));
     let call_lv = |m: &mut Machine, fn_name: &str, args: &[u32]| -> Result<Vec<LvCall>, String> {
@@ -4486,7 +4483,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
                 LvCall::Mono(1, 3),
                 LvCall::Gamma(gbuf, expand_knots(&l_flat.knots)),
                 LvCall::Mcas(1, ident_mcas.clone()),
-                LvCall::Mcas(0, ident_mcas.clone()),
+                LvCall::Mcas(0, ident_mcas),
             ],
             format!("negative cm {} Flat Scan (9): loads flat negative gamma, disables MCAS", nf.cm),
         );
@@ -4815,7 +4812,7 @@ fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     {
         let ccn_live = Rc::new(RefCell::new(ccn));
         {
-            let live = ccn_live.clone();
+            let live = Rc::clone(&ccn_live);
             m.stub_on(b.sym("stock_get_lv_ccn"), move |cpu| {
                 let cc = *live.borrow();
                 let mut raw = vec![0u8; 36];
@@ -4961,11 +4958,11 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0x15u32, 1u32, 0i8, 64i8, Vec::<u32>::new(), 0u32)));
-    { let s = st.clone(); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(s.borrow().0)); }
-    { let s = st.clone(); m.stub_on(b.sym("stock_lv_active"), move |_| Some(s.borrow().1)); }
-    { let s = st.clone(); m.stub_on(b.sym("stock_accel_x"), move |_| { let mut b = s.borrow_mut(); b.5 += 1; Some(b.2 as u8 as u32) }); }
-    { let s = st.clone(); m.stub_on(b.sym("stock_accel_y"), move |_| Some(s.borrow().3 as u8 as u32)); }
-    { let s = st.clone(); m.stub_on(b.sym("stock_grid_draw"), move |c| { s.borrow_mut().4.push(c.r[0]); None }); }
+    { let s = Rc::clone(&st); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(s.borrow().0)); }
+    { let s = Rc::clone(&st); m.stub_on(b.sym("stock_lv_active"), move |_| Some(s.borrow().1)); }
+    { let s = Rc::clone(&st); m.stub_on(b.sym("stock_accel_x"), move |_| { let mut b = s.borrow_mut(); b.5 += 1; Some(b.2 as u8 as u32) }); }
+    { let s = Rc::clone(&st); m.stub_on(b.sym("stock_accel_y"), move |_| Some(s.borrow().3 as u8 as u32)); }
+    { let s = Rc::clone(&st); m.stub_on(b.sym("stock_grid_draw"), move |c| { s.borrow_mut().4.push(c.r[0]); None }); }
 
     m.w8(s.nv_grid, 3);
     r.eq(m.call(wget, &[])?, 3, "grid_widget_get passes stock grid 3 through");
@@ -5399,7 +5396,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         let mut mp = Machine::new(&b.img, 0);
         let called: Rc<RefCell<BTreeSet<(usize, usize)>>> = Rc::new(RefCell::new(BTreeSet::new()));
         {
-            let called_c = called.clone();
+            let called_c = Rc::clone(&called);
             mp.cpu.add_hook(b.sym("peaking_pair_slow"), move |cpu| {
                 let off = cpu.r[0].wrapping_sub(yv) as usize;
                 let row = off / 640;
@@ -5862,7 +5859,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     let expected_lut: Vec<u32> = (0..64u8)
         .map(|bin| {
             let px = u32::from(fc_color(bin));
-            px << 16 | px
+            (px << 16) | px
         })
         .collect();
     let actual_lut: Vec<u32> = (0..64u32).map(|i| b.img.u32(b.sym("fc_lut32") + 4 * i)).collect();
@@ -5906,7 +5903,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         for bx in 0..40usize {
             let pattern = &patterns[(bx + sy / 2) % patterns.len()];
             for k in 0..8 {
-                patterned_y[sy * 640 + bx * 16 + 2 * k] = pattern[k] << 2 | ((bx + k + sy / 2) & 3) as u8;
+                patterned_y[sy * 640 + bx * 16 + 2 * k] = (pattern[k] << 2) | ((bx + k + sy / 2) & 3) as u8;
             }
         }
     }
@@ -5972,6 +5969,10 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
     // clamp bounds (R[-45..108], G[-34..97], B[-57..120]), Cr-neutral/gray fast paths, luma-only
     // fallback, and highlight clip-bar threshold 180 vs 181.
     let hist_expected = |y: &[u8], cb: Option<&[u8]>, cr: Option<&[u8]>| -> Vec<u8> {
+        const HX: usize = 492;
+        const HY: usize = 354;
+        const HW: usize = 136;
+        const HH: usize = 58;
         let mut hr = [0u32; 64];
         let mut hg = [0u32; 64];
         let mut hb = [0u32; 64];
@@ -6011,10 +6012,6 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             let o = (y * 640 + x) * 2;
             out[o..o + 2].copy_from_slice(&px.to_be_bytes());
         };
-        const HX: usize = 492;
-        const HY: usize = 354;
-        const HW: usize = 136;
-        const HH: usize = 58;
         for dy in 1..HH - 1 {
             for dx in 1..HW - 1 {
                 put(HX + dx, HY + dy, 0x000B);
@@ -6042,9 +6039,9 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             bars.sort_by_key(|b| b.0);
             let mut cy = HY + HH - 5;
             let segs = [
-                (bars[0].0, bars[0].1 | bars[1].1 | bars[2].1 | 14),
-                (bars[1].0 - bars[0].0, bars[1].1 | bars[2].1 | 14),
-                (bars[2].0 - bars[1].0, bars[2].1 | 14),
+                (bars[0].0, bars[0].1 | bars[1].1 | bars[2].1 | 0x0E),
+                (bars[1].0 - bars[0].0, bars[1].1 | bars[2].1 | 0x0E),
+                (bars[2].0 - bars[1].0, bars[2].1 | 0x0E),
             ];
             for (n, c) in segs {
                 for _ in 0..n {
@@ -6124,11 +6121,11 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         let clip_180 = make_clip(60);
         let clip_183 = make_clip(61);
         let cases = [
-            ("mixed", &mix_hy[..], Some(&mix_cb[..]), Some(&mix_cr[..])),
-            ("pure-gray", &mix_hy[..], Some(&gray_cb[..]), Some(&gray_cr[..])),
-            ("luma-only", &mix_hy[..], None, None),
-            ("clip-180", &clip_180[..], Some(&gray_cb[..]), Some(&gray_cr[..])),
-            ("clip-183", &clip_183[..], Some(&gray_cb[..]), Some(&gray_cr[..])),
+            ("mixed", (&*mix_hy), Some(&*mix_cb), Some(&*mix_cr)),
+            ("pure-gray", (&*mix_hy), Some(&*gray_cb), Some(&*gray_cr)),
+            ("luma-only", (&*mix_hy), None, None),
+            ("clip-180", (&*clip_180), Some(&*gray_cb), Some(&*gray_cr)),
+            ("clip-183", (&*clip_183), Some(&*gray_cb), Some(&*gray_cr)),
         ];
         for (name, fy, fcb, fcr) in cases {
             m.wr(yv, fy);
@@ -6227,7 +6224,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
                         let h = b.img.u16(pc);
                         if (h & 0xFFC0) == imm_op {
                             let rn = ((h >> 3) & 7) as usize;
-                            let f = fired.clone();
+                            let f = Rc::clone(&fired);
                             mt.watch(pc, move |cpu| {
                                 if cpu.r[rn] == lp && !f.get() {
                                     f.set(true);
@@ -6319,7 +6316,7 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         // af_box_save_hook re-stamps center mark after AF bracket clears center ARGB_FB
         let af_hook = b.sym("af_box_save_hook");
         let af_saves = Rc::new(std::cell::Cell::new(0u32));
-        { let c = af_saves.clone(); m.stub_on(b.sym("stock_af_box_save"), move |_| { c.set(c.get() + 1); Some(0) }); }
+        { let c = Rc::clone(&af_saves); m.stub_on(b.sym("stock_af_box_save"), move |_| { c.set(c.get() + 1); Some(0) }); }
         m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
         m.call(af_hook, &[SCRATCH])?;
         let af_on_ok = af_saves.get() == 1 && px(&m, 320, 212) == 0xFFFE && px(&m, 313, 212) == 0xFFFE;
@@ -6354,11 +6351,11 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
             let mut clip_hits = 0u32;
             for r in 0..64usize {
                 let hi = if r < 2 { 0xF22Fu16 } else if r < 7 { 0xFD2Fu16 } else { 0 };
-                let grat = (r & 15) == 0 || r == 63;
+                let grat = r.is_multiple_of(16) || r == 63;
                 for c in 0..128usize {
                     let cnt = bins[r * 128 + c];
                     let px_col = if cnt == 0 {
-                        if grat && (c & 3) == 0 { 0x5559 } else { 0x000B }
+                        if grat && c.is_multiple_of(4) { 0x5559 } else { 0x000B }
                     } else if hi != 0 {
                         if r < 2 {
                             clip_hits += u32::from(cnt);
@@ -6474,17 +6471,17 @@ fn check_hud(b: &Build, r: &mut Report, peakcol_addr: u32, peaksens_addr: u32, z
         ms.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
         ms.stub_on(b.sym("stock_lv_active"), |_| Some(1));
         let ax = Rc::new(std::cell::Cell::new(0i8));
-        { let ax = ax.clone(); ms.stub_on(b.sym("stock_accel_x"), move |_| Some(ax.get() as u8 as u32)); }
+        { let ax = Rc::clone(&ax); ms.stub_on(b.sym("stock_accel_x"), move |_| Some(ax.get() as u8 as u32)); }
         ms.stub_on(b.sym("stock_accel_y"), |_| Some(64));
         {
-            let fills_c = fills.clone();
+            let fills_c = Rc::clone(&fills);
             ms.watch(b.sym("stock_fill_rect"), move |cpu| {
                 let p = cpu.r[0];
                 fills_c.borrow_mut().push([cpu.r16_be(p), cpu.r16_be(p + 2), cpu.r16_be(p + 4), cpu.r16_be(p + 6)]);
             });
         }
         {
-            let flushes_c = flushes.clone();
+            let flushes_c = Rc::clone(&flushes);
             ms.watch(b.sym("stock_flush_rect"), move |cpu| {
                 flushes_c.borrow_mut().push([cpu.r[0] as i32, cpu.r[1] as i32, cpu.r[2] as i32, cpu.r[3] as i32]);
             });
@@ -6692,7 +6689,7 @@ fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     // 5. Real LV OSD renderer (via ev_osd_str_hook) renders "+5.0" / "-5.0" in P mode
     let drawn: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     {
-        let log = drawn.clone();
+        let log = Rc::clone(&drawn);
         m.stub_on(s.text_draw, move |cpu| {
             let mut buf = [0u8; 16];
             for (i, b) in buf.iter_mut().enumerate() {
@@ -6982,14 +6979,14 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     m.load_nv_defaults();
     let lv_ref_cnt = Rc::new(std::cell::Cell::new(0u32));
     {
-        let c = lv_ref_cnt.clone();
+        let c = Rc::clone(&lv_ref_cnt);
         m.stub_on(b.sym("stock_lv_refresh"), move |_| {
             c.set(c.get() + 1);
             Some(0)
         });
     }
     let mut flt_bad = Vec::new();
-    for v in 0u32..=5 {
+    for v in 0u32..=6 {
         m.call(b.sym("iq_set_bw_filter"), &[v])?;
         let got = m.call(b.sym("iq_get_bw_filter"), &[])?;
         let w = m.call(b.sym("iq_pipe_word"), &[])?;
@@ -6997,21 +6994,21 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
             flt_bad.push((v, got, w));
         }
     }
-    m.call(b.sym("iq_set_bw_filter"), &[6])?;
-    let flt_c6 = m.call(b.sym("iq_get_bw_filter"), &[])?;
     m.call(b.sym("iq_set_bw_filter"), &[7])?;
     let flt_c7 = m.call(b.sym("iq_get_bw_filter"), &[])?;
+    m.call(b.sym("iq_set_bw_filter"), &[8])?;
+    let flt_c8 = m.call(b.sym("iq_get_bw_filter"), &[])?;
     r.eq(
-        (flt_bad, flt_c6, flt_c7, lv_ref_cnt.get()),
-        (vec![], 0, 0, 8),
-        "wave 3b: iq_bw_filter (0..=5 + clamp >5) round-trips and refreshes LV",
+        (flt_bad, flt_c7, flt_c8, lv_ref_cnt.get()),
+        (vec![], 0, 0, 9),
+        "wave 3b: iq_bw_filter (0..=6 + clamp >6) round-trips and refreshes LV",
     );
 
     let nor_buf = 0xA092_0000u32;
     let nv_dst = 0xA092_1000u32;
     let flushed_iq = Rc::new(std::cell::Cell::new(0u32));
     {
-        let fi = flushed_iq.clone();
+        let fi = Rc::clone(&flushed_iq);
         m.stub_on(b.sym("stock_nor_write"), move |cpu| {
             let (off, n, buf) = (cpu.r[0], cpu.r[1], cpu.r[2]);
             if off <= 0x58C && off + n >= 0x590 {
@@ -7059,10 +7056,10 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     r.eq(ipc_bad, vec![], "wave 3b: ipc_pack emits bw_flt in cmd[0x31..0x32][14:12] strictly for all mono modes (stock 1..2 + all mono films)");
     // 1b. wave 3b: live view lv_cmcm_hook applies bit-exact bw_flt @ cc on mono modes and leaves color modes stock
     let cc_lv: [i16; 9] = [210, -45, -18, -32, 195, -24, -14, -52, 224];
-    let got_mat = Rc::new(std::cell::RefCell::new(None::<[i16; 9]>));
+    let got_mat = Rc::new(RefCell::new(None::<[i16; 9]>));
     let hit_stock_lv = Rc::new(std::cell::Cell::new(0u32));
     {
-        let gm = got_mat.clone();
+        let gm = Rc::clone(&got_mat);
         m.stub_on(b.sym("stock_b2y_set_mat"), move |cpu| {
             let p = cpu.r[0];
             let mut row = [0i16; 9];
@@ -7075,7 +7072,7 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
         });
     }
     {
-        let hs = hit_stock_lv.clone();
+        let hs = Rc::clone(&hit_stock_lv);
         m.stub_on(b.sym("stock_lv_cmcm"), move |_| { hs.set(hs.get() + 1); Some(0) });
     }
     m.stub_on(b.sym("stock_lv_mono"), |_| Some(0));
@@ -7119,6 +7116,26 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
         (vec![], 1, true),
         "wave 3b: live view lv_cmcm_hook applies bit-exact bw_flt @ cc on mono modes and leaves color modes stock",
     );
+    // bw_flt == 6 (Blue (Top)): pure Foveon top-layer Q7 [0, 0, 128] bypassing CCMatrix on mono modes
+    m.call(b.sym("iq_set_bw_filter"), &[6])?;
+    let exp_top: [i16; 9] = [0, 0, 128, 0, 0, 128, 0, 0, 128];
+    let mut lv_top_bad = Vec::new();
+    for cm in [1u32, 2, mono_film_cm] {
+        *got_mat.borrow_mut() = None;
+        hit_stock_lv.set(0);
+        m.call(b.sym("lv_cmcm_hook"), &[1, cm])?;
+        if *got_mat.borrow() != Some(exp_top) || hit_stock_lv.get() != 0 {
+            lv_top_bad.push((cm, *got_mat.borrow(), hit_stock_lv.get()));
+        }
+    }
+    *got_mat.borrow_mut() = None;
+    hit_stock_lv.set(0);
+    m.call(b.sym("lv_cmcm_hook"), &[1, 3])?;
+    r.eq(
+        (lv_top_bad, hit_stock_lv.get(), got_mat.borrow().is_none()),
+        (vec![], 1, true),
+        "wave 3b: live view lv_cmcm_hook emits direct Q7 [0, 0, 128] for Blue (Top) on mono modes and leaves color modes stock",
+    );
 
     // 2. wave 3a: long-exposure >60s timeout fix, lock-free countdown hud, [OK] early-close & race guard
     let mut lm = Machine::new(&b.img, 0);
@@ -7139,7 +7156,7 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     let ok_press_ms = Rc::new(std::cell::Cell::new(u64::MAX));
 
     {
-        let t = now_ms.clone();
+        let t = Rc::clone(&now_ms);
         lm.stub_on(b.sym("stock_get_tim"), move |cpu| {
             let v = t.get();
             cpu.w32(cpu.r[0], (v >> 32) as u32);
@@ -7148,40 +7165,40 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
         });
     }
     {
-        let p = psave_in.clone();
+        let p = Rc::clone(&psave_in);
         lm.stub_on(b.sym("stock_psave_inhibit"), move |cpu| { p.set(cpu.r[0]); Some(0) });
     }
     {
-        let p = psave_rel.clone();
+        let p = Rc::clone(&psave_rel);
         lm.stub_on(b.sym("stock_psave_release"), move |cpu| { p.set(cpu.r[0]); Some(0) });
     }
     lm.stub_on(b.sym("stock_imager_pwr_start"), |_| Some(1));
     {
-        let c = stock_wait_cnt.clone();
+        let c = Rc::clone(&stock_wait_cnt);
         lm.stub_on(b.sym("stock_imager_pwr_wait"), move |_| { c.set(c.get() + 1); Some(0) });
     }
     {
-        let c = wake_cnt.clone();
+        let c = Rc::clone(&wake_cnt);
         lm.stub_on(b.sym("stock_imager_pwr_wake"), move |_| { c.set(c.get() + 1); Some(0) });
     }
     {
-        let a = alarm_stop_id.clone();
+        let a = Rc::clone(&alarm_stop_id);
         lm.stub_on(b.sym("stock_alarm_stop"), move |cpu| { a.set(cpu.r[0]); Some(0) });
     }
     {
-        let d = dly_ms.clone();
+        let d = Rc::clone(&dly_ms);
         lm.stub_on(b.sym("stock_dly_tsk"), move |cpu| { d.set(cpu.r[0]); Some(0) });
     }
     {
-        let tc = tmr_stop_ch.clone();
+        let tc = Rc::clone(&tmr_stop_ch);
         lm.stub_on(b.sym("stock_tmr32_stop"), move |cpu| { tc.set(cpu.r[0]); Some(0) });
     }
     {
-        let cc = close_cnt.clone();
+        let cc = Rc::clone(&close_cnt);
         lm.stub_on(b.sym("stock_shutter_close_isr"), move |_| { cc.set(cc.get() + 1); Some(0) });
     }
     {
-        let pr = pol_rc.clone();
+        let pr = Rc::clone(&pol_rc);
         lm.stub_on(b.sym("stock_pol_flg"), move |cpu| {
             let rc = pr.get();
             if rc == 0 { cpu.w32(cpu.r[3], 0x1000); }
@@ -7190,15 +7207,15 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     }
     let flush_oob = Rc::new(std::cell::Cell::new(false));
     {
-        let fo = flush_oob.clone();
+        let fo = Rc::clone(&flush_oob);
         lm.stub_on(b.sym("stock_flush_rect"), move |cpu| {
             if cpu.r[3] > 424 { fo.set(true); }
             Some(0)
         });
     }
     {
-        let sa = hud_saw_amber.clone();
-        let sc = hud_saw_cyan.clone();
+        let sa = Rc::clone(&hud_saw_amber);
+        let sc = Rc::clone(&hud_saw_cyan);
         lm.stub_on(b.sym("stock_argb_commit"), move |cpu| {
             for y in 368u32..408 {
                 for x in (120u32..520).step_by(4) {
@@ -7211,9 +7228,9 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
         });
     }
     {
-        let t = now_ms.clone();
-        let af = alarm_fire_ms.clone();
-        let op = ok_press_ms.clone();
+        let t = Rc::clone(&now_ms);
+        let af = Rc::clone(&alarm_fire_ms);
+        let op = Rc::clone(&ok_press_ms);
         lm.stub_on(b.sym("stock_timer_start"), move |cpu| {
             let next = t.get() + 500;
             t.set(next);
@@ -7321,7 +7338,6 @@ fn check_wave3_long_exp_and_bw_filter(b: &Build, r: &mut Report) -> Result<(), S
     Ok(())
 }
 fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
-    let s = b.img.stock();
     use crate::arm9::HookAction;
     #[derive(Default)]
     struct IoLog {
@@ -7331,6 +7347,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         writes: Vec<(i32, u32, u32)>,
         closed: Vec<i32>,
     }
+    let s = b.img.stock();
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
@@ -7348,7 +7365,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         HookAction::Return(Some(0))
     });
     {
-        let io = io.clone();
+        let io = Rc::clone(&io);
         m.cpu.add_hook(s.mdf_create, move |cpu| {
             let mut s = Vec::new();
             let mut a = cpu.r[0];
@@ -7367,7 +7384,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let io = io.clone();
+        let io = Rc::clone(&io);
         m.cpu.add_hook(s.mdf_write, move |cpu| {
             let mut st = io.borrow_mut();
             let idx = st.writes.len();
@@ -7381,7 +7398,7 @@ fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let io = io.clone();
+        let io = Rc::clone(&io);
         m.cpu.add_hook(s.mdf_close, move |cpu| {
             io.borrow_mut().closed.push(cpu.r[0] as i32);
             HookAction::Return(Some(0))
@@ -7482,13 +7499,13 @@ fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32))); // (osd_clr, full_draw, bottom_draw, blit, rect, close_sub, bar_bg)
-    { let st = st.clone(); m.stub_on(b.sym("stock_osd_clear"), move |_| { st.borrow_mut().0 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw"), move |_| { st.borrow_mut().1 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw_bottom"), move |_| { st.borrow_mut().2 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_osd_blit"), move |_| { st.borrow_mut().3 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_osd_rect"), move |_| { st.borrow_mut().4 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_qs_close_sub"), move |_| { st.borrow_mut().5 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_qs_draw_bar_bg"), move |_| { st.borrow_mut().6 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_osd_clear"), move |_| { st.borrow_mut().0 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_qs_draw"), move |_| { st.borrow_mut().1 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_qs_draw_bottom"), move |_| { st.borrow_mut().2 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_osd_blit"), move |_| { st.borrow_mut().3 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_osd_rect"), move |_| { st.borrow_mut().4 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_qs_close_sub"), move |_| { st.borrow_mut().5 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_qs_draw_bar_bg"), move |_| { st.borrow_mut().6 += 1; None }); }
     m.stub_on(b.sym("stock_text"), |_| Some(0));
     m.stub_on(b.sym("stock_menu_refresh_flags"), |_| None);
     m.stub_on(b.sym("stock_qs_key_handler"), |_| None);
@@ -7748,11 +7765,11 @@ fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Result<(), Stri
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32))); // (pic_draw, pic_key, lv_refresh, focus_box, osd_commit)
     m.stub_on(b.sym("stock_pic_open"), |_| None);
-    { let st = st.clone(); m.stub_on(b.sym("stock_pic_draw"), move |_| { st.borrow_mut().0 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_pic_key"), move |_| { st.borrow_mut().1 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_lv_refresh"), move |_| { st.borrow_mut().2 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_osd_focus_box"), move |_| { st.borrow_mut().3 += 1; None }); }
-    { let st = st.clone(); m.stub_on(b.sym("stock_osd_commit"), move |_| { st.borrow_mut().4 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_pic_draw"), move |_| { st.borrow_mut().0 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_pic_key"), move |_| { st.borrow_mut().1 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_lv_refresh"), move |_| { st.borrow_mut().2 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_osd_focus_box"), move |_| { st.borrow_mut().3 += 1; None }); }
+    { let st = Rc::clone(&st); m.stub_on(b.sym("stock_osd_commit"), move |_| { st.borrow_mut().4 += 1; None }); }
     m.stub_on(b.sym("stock_osd_rect"), |_| None);
     m.stub_on(b.sym("stock_osd_blit"), |_| None);
     m.stub_on(b.sym("stock_text"), |_| Some(0));
@@ -7913,9 +7930,9 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     let s1_held = Rc::new(std::cell::Cell::new(0u32));
     let fmode = Rc::new(std::cell::Cell::new(4u32)); // 4 = pure MF, 3 = AF
     let posts = Rc::new(RefCell::new(Vec::<(u32, u32, u32, u32)>::new()));
-    { let c = s1_held.clone(); m.stub_on(b.sym("stock_s1_half_pressed"), move |_| Some(c.get())); }
-    { let c = fmode.clone(); m.stub_on(b.sym("stock_get_focus_mode"), move |_| Some(c.get())); }
-    { let p = posts.clone(); m.stub_on(b.sym("stock_mf_spot_post"), move |cpu| { p.borrow_mut().push((cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3])); Some(0) }); }
+    { let c = Rc::clone(&s1_held); m.stub_on(b.sym("stock_s1_half_pressed"), move |_| Some(c.get())); }
+    { let c = Rc::clone(&fmode); m.stub_on(b.sym("stock_get_focus_mode"), move |_| Some(c.get())); }
+    { let p = Rc::clone(&posts); m.stub_on(b.sym("stock_mf_spot_post"), move |cpu| { p.borrow_mut().push((cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3])); Some(0) }); }
     m.stub_on(b.sym("stock_mf_tick_mode"), |_| Some(1));
 
     m.call(reset, &[])?;
@@ -7983,7 +8000,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     );
     let st2_ev3_calls = Rc::new(std::cell::Cell::new(0u32));
     {
-        let c = st2_ev3_calls.clone();
+        let c = Rc::clone(&st2_ev3_calls);
         m.stub_on(f.mf_spot_st2_ev3, move |_| {
             c.set(c.get() + 1);
             Some(0)
@@ -8078,14 +8095,14 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
 
     let stock_calls = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, Vec::<i32>::new(), Vec::<(u32, u32, u32)>::new())));
     let cur_pos = Rc::new(std::cell::Cell::new(0i32));
-    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_ring_open"), move |_| { c.borrow_mut().0 += 1; Some(0) }); }
-    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_ring_clear"), move |_| { c.borrow_mut().1 += 1; Some(0) }); }
-    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_ring_get"), move |_| { c.borrow_mut().2 += 1; Some(7) }); }
-    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_mf_afmf_guard"), move |_| { c.borrow_mut().3 += 1; Some(1) }); }
-    { let c = stock_calls.clone(); m.stub_on(b.sym("stock_afif_move_mf"), move |cpu| { c.borrow_mut().4.push(cpu.r[0] as i32); Some(0) }); }
+    { let c = Rc::clone(&stock_calls); m.stub_on(b.sym("stock_mf_ring_open"), move |_| { c.borrow_mut().0 += 1; Some(0) }); }
+    { let c = Rc::clone(&stock_calls); m.stub_on(b.sym("stock_mf_ring_clear"), move |_| { c.borrow_mut().1 += 1; Some(0) }); }
+    { let c = Rc::clone(&stock_calls); m.stub_on(b.sym("stock_mf_ring_get"), move |_| { c.borrow_mut().2 += 1; Some(7) }); }
+    { let c = Rc::clone(&stock_calls); m.stub_on(b.sym("stock_mf_afmf_guard"), move |_| { c.borrow_mut().3 += 1; Some(1) }); }
+    { let c = Rc::clone(&stock_calls); m.stub_on(b.sym("stock_afif_move_mf"), move |cpu| { c.borrow_mut().4.push(cpu.r[0] as i32); Some(0) }); }
     {
-        let c = stock_calls.clone();
-        let p = cur_pos.clone();
+        let c = Rc::clone(&stock_calls);
+        let p = Rc::clone(&cur_pos);
         m.stub_on(b.sym("stock_afif_move_relative"), move |cpu| {
             let (dir, mag, wait) = (cpu.r[0], cpu.r[1], cpu.r[2]);
             c.borrow_mut().5.push((dir, mag, wait));
@@ -8094,7 +8111,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Some(0)
         });
     }
-    { let p = cur_pos.clone(); m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(p.get() as u32)); }
+    { let p = Rc::clone(&cur_pos); m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(p.get() as u32)); }
 
     // Standard (0): delegates 100% to stock
     m.call(set_ring, &[0])?;
@@ -8257,12 +8274,12 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     let drawn_texts = Rc::new(RefCell::new(Vec::<String>::new()));
 
     m.stub_on(b.sym("stock_wid07_key"), |_| Some(0x0012_3456));
-    { let c = clr_calls.clone(); m.stub_on(b.sym("stock_wid07_clear"), move |_| { c.set(c.get() + 1); Some(0) }); }
-    { let c = bar_draws.clone(); m.stub_on(b.sym("stock_wid07_mf_bar_draw"), move |_| { c.set(c.get() + 1); Some(0) }); }
-    { let c = lv_av.clone(); m.stub_on(b.sym("stock_get_lv_av"), move |_| Some(c.get())); }
-    { let c = mf_unit.clone(); m.stub_on(b.sym("stock_mf_unit_get"), move |_| Some(c.get())); }
+    { let c = Rc::clone(&clr_calls); m.stub_on(b.sym("stock_wid07_clear"), move |_| { c.set(c.get() + 1); Some(0) }); }
+    { let c = Rc::clone(&bar_draws); m.stub_on(b.sym("stock_wid07_mf_bar_draw"), move |_| { c.set(c.get() + 1); Some(0) }); }
+    { let c = Rc::clone(&lv_av); m.stub_on(b.sym("stock_get_lv_av"), move |_| Some(c.get())); }
+    { let c = Rc::clone(&mf_unit); m.stub_on(b.sym("stock_mf_unit_get"), move |_| Some(c.get())); }
     {
-        let d = dist_f64.clone();
+        let d = Rc::clone(&dist_f64);
         // Big-endian ARM AAPCS double return: r0 = high word, r1 = low word; exercises real stock_d2i via focus_dist_mm
         m.stub_on(b.sym("stock_lens_dist_mm_f64"), move |cpu| {
             let bits = d.get().to_bits();
@@ -8272,7 +8289,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let rc = rect_clears.clone();
+        let rc = Rc::clone(&rect_clears);
         m.stub_on(b.sym("stock_osd_rect"), move |cpu| {
             let p = cpu.r[0];
             let x = cpu.r16_be(p);
@@ -8284,7 +8301,7 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         });
     }
     {
-        let dt = drawn_texts.clone();
+        let dt = Rc::clone(&drawn_texts);
         m.stub_on(b.sym("stock_text"), move |cpu| {
             let mut s = String::new();
             for ptr in (cpu.r[1]..).take(48) {
@@ -8366,8 +8383,8 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     );
     let stock_rls = Rc::new(std::cell::Cell::new(1u32));
     let af_res = Rc::new(std::cell::Cell::new(0u32));
-    { let c = stock_rls.clone(); m.stub_on(b.sym("stock_rls_ready"), move |_| Some(c.get())); }
-    { let c = af_res.clone(); m.stub_on(b.sym("stock_af_get_result"), move |_| Some(c.get())); }
+    { let c = Rc::clone(&stock_rls); m.stub_on(b.sym("stock_rls_ready"), move |_| Some(c.get())); }
+    { let c = Rc::clone(&af_res); m.stub_on(b.sym("stock_af_get_result"), move |_| Some(c.get())); }
 
     fmode.set(3); // AF-S
     m.call(set_afp, &[0])?; // Release priority (default)
@@ -8416,9 +8433,9 @@ fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     let wake_calls = Rc::new(std::cell::Cell::new(0u32));
     let ui_scr = Rc::new(std::cell::Cell::new(0x15u32));
     let lv_disp = Rc::new(std::cell::Cell::new(3u32));
-    { let c = wake_calls.clone(); m.stub_on(b.sym("stock_temp_mode_wake_3s"), move |_| { c.set(c.get() + 1); Some(0) }); }
-    { let c = ui_scr.clone(); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(c.get())); }
-    { let c = lv_disp.clone(); m.stub_on(disp_get_sym, move |_| Some(c.get())); }
+    { let c = Rc::clone(&wake_calls); m.stub_on(b.sym("stock_temp_mode_wake_3s"), move |_| { c.set(c.get() + 1); Some(0) }); }
+    { let c = Rc::clone(&ui_scr); m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(c.get())); }
+    { let c = Rc::clone(&lv_disp); m.stub_on(disp_get_sym, move |_| Some(c.get())); }
 
     m.call(set_wake, &[0])?;
     m.call(wake_hook, &[])?; // t = 3s -> calls stock
@@ -8448,7 +8465,7 @@ fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     m.load_nv_defaults();
 
     let auto_tbl = m.menu_table(s.menu_iso_auto)?;
-    let auto_ids: Vec<u32> = read_rows_mach(&m, auto_tbl, 8).into_iter().map(|row| row.id()).collect();
+    let auto_ids: Vec<u32> = read_rows_mach(&m, auto_tbl, 8).into_iter().map(super::MenuRow::id).collect();
     r.eq(
         auto_ids,
         vec![s.menu_iso_min, s.menu_iso_max, stock::MENU_MINSHUTTER],
@@ -8462,7 +8479,7 @@ fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result<(), String> {
     let s = b.img.stock();
     let (site, old_getter, flash_fn, rolling_fn, mech_fn, cap_state) = match b.img.model {
         CameraModel::Dp1m => (0xA003_BE52u32, 0xA016_85E4u32, 0xA001_CA44u32, 0xA003_B43Eu32, 0xA003_ABE8u32, 0xA07B_1B30u32),
@@ -8530,12 +8547,12 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
 
     // 4. Execute real stock CaptureExec branch slice (site -> RollingShutter vs MechShutter)
     let path_hit = Rc::new(RefCell::new(Vec::<u8>::new()));
-    let hit_r = path_hit.clone();
+    let hit_r = Rc::clone(&path_hit);
     m.stub_on(rolling_fn | 1, move |_| {
         hit_r.borrow_mut().push(b'R');
         Some(0)
     });
-    let hit_m = path_hit.clone();
+    let hit_m = Rc::clone(&path_hit);
     m.stub_on(mech_fn | 1, move |_| {
         hit_m.borrow_mut().push(b'M');
         Some(0)
@@ -8609,7 +8626,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     let title_seen = Rc::new(RefCell::new(String::new()));
     let commits = Rc::new(std::cell::Cell::new(0u32));
     {
-        let p = posts.clone();
+        let p = Rc::clone(&posts);
         sm.stub_on(b.sym("stock_screen_post"), move |cpu| {
             p.borrow_mut().push((cpu.r[0], cpu.r[1]));
             Some(0)
@@ -8617,7 +8634,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     }
     sm.stub_on(b.sym("stock_osd_clear_bg"), |_| Some(0));
     {
-        let t = title_seen.clone();
+        let t = Rc::clone(&title_seen);
         sm.stub_on(b.sym("stock_draw_title_bar"), move |cpu| {
             let mut va = cpu.r[0];
             let mut s = String::new();
@@ -8633,7 +8650,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     }
     sm.stub_on(b.sym("stock_qs_draw_bar_bg"), |_| Some(0));
     {
-        let dr = drawn_rows.clone();
+        let dr = Rc::clone(&drawn_rows);
         sm.stub_on(b.sym("stock_draw_menu_row"), move |cpu| {
             let read_cstr = |mut va: u32| -> String {
                 if va == 0 { return String::new(); }
@@ -8658,7 +8675,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     }
     sm.stub_on(b.sym("stock_draw_picker"), |_| Some(0));
     {
-        let c = commits.clone();
+        let c = Rc::clone(&commits);
         sm.stub_on(b.sym("stock_osd_commit"), move |_| {
             c.set(c.get() + 1);
             Some(0)
@@ -8765,7 +8782,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     Ok(())
 }
 
-fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<String, u32>) -> Result<(), String> {
+fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result<(), String> {
     let s = b.img.stock();
     let (
         tv_tbl_stock, tv_tbl_lit1, tv_flt_stock, tv_flt_lit,
@@ -8959,7 +8976,7 @@ fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<Stri
     let mut l1_got = Vec::new();
     let cur_av = Rc::new(std::cell::Cell::new(0u32));
     {
-        let ca = cur_av.clone();
+        let ca = Rc::clone(&cur_av);
         dm.stub_on(nv_get_av, move |_| Some(ca.get()));
     }
     for (av, start_tv, exp_tv) in [(0u32, 0x36u32, 0x2Eu32), (3, 0x36, 0x2F), (6, 0x36, 0x30), (0, 0x37, 0x37)] {
@@ -8992,7 +9009,7 @@ fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<Stri
     gm.cpu.w32(job_va + 100, meta_a);
     let seen_mech_code = Rc::new(RefCell::new(Vec::<u8>::new()));
     {
-        let sc = seen_mech_code.clone();
+        let sc = Rc::clone(&seen_mech_code);
         gm.stub_on(mech_fn | 1, move |cpu| {
             let meta = cpu.r32(cpu.r[0] + 100);
             sc.borrow_mut().push(cpu.r8(meta + 0xF36));
@@ -9029,14 +9046,14 @@ fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<Stri
     let stock_rgb_va = SCRATCH + 0x540;
     let stock_us_calls = Rc::new(std::cell::Cell::new(0u32));
     {
-        let su = stock_us_calls.clone();
+        let su = Rc::clone(&stock_us_calls);
         gm.stub_on(us_rows_fn | 1, move |cpu| {
             su.set(su.get() + 1);
             cpu.w32(cpu.r[0], 999);
             Some(0)
         });
     }
-    // Cold-boot dirty-.bss safety: before fast_shutter_boot_reset() (during WaitLVStabilization),
+    // Cold-boot dirty-.bss guard: before fast_shutter_boot_reset() (during WaitLVStabilization),
     // unzeroed payload .bss (0xFF) MUST NOT cause us_to_exp_rows_hook to dereference roll_active_meta!
     if let (Some(am), Some(mag)) = (b.syms.get("roll_active_meta"), b.syms.get("roll_active_magic")) {
         gm.cpu.w32(am.va(), 0xFFFF_FFFF);
@@ -9067,7 +9084,7 @@ fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<Stri
     // Wire stock_rolling_shutter stub to invoke us_to_exp_rows_hook inside roll_shutter_wrap
     let stub_exp_us = Rc::new(std::cell::Cell::new(0u32));
     {
-        let se = stub_exp_us.clone();
+        let se = Rc::clone(&stub_exp_us);
         gm.stub_on(roll_fn | 1, move |cpu| {
             // Invoke us_to_exp_rows_hook(rows_out_va, exp_us, 1) directly from inside RollingShutter!
             let saved_r = cpu.r;
@@ -9228,12 +9245,12 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let next_cnt = Rc::new(std::cell::Cell::new(0u32));
     let busy_flag = Rc::new(std::cell::Cell::new(1u32));
     {
-        let nc = next_cnt.clone();
+        let nc = Rc::clone(&next_cnt);
         m.stub_on(b.sym("stock_intv_next"), move |_| {
             nc.set(nc.get() + 1);
             Some(0)
         });
-        let bf = busy_flag.clone();
+        let bf = Rc::clone(&busy_flag);
         m.stub_on(b.sym("stock_busy_check"), move |_| Some(bf.get()));
         m.stub_on(b.sym("stock_cap_pending_any"), |_| Some(0));
     }
@@ -9245,7 +9262,7 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     // Unlimited OSD counter + sprintf ("00/INF", "07/INF", "123/INF")
     let cnt_val = Rc::new(std::cell::Cell::new(0u32));
     {
-        let cv = cnt_val.clone();
+        let cv = Rc::clone(&cnt_val);
         m.stub_on(b.sym("stock_intv_cnt_get"), move |_| Some(cv.get()));
     }
     let osd_inf = m.call(b.sym("intv_osd_cnt_hook"), &[])?;
@@ -9275,7 +9292,7 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let dg_in = SCRATCH + 0x700;
     let dg_seen = Rc::new(RefCell::new(Vec::<([u16; 3], u32)>::new()));
     {
-        let ds = dg_seen.clone();
+        let ds = Rc::clone(&dg_seen);
         m.stub_on(b.sym("stock_fpga_set_dgain"), move |cpu| {
             let p = cpu.r[0];
             ds.borrow_mut().push(([cpu.r16(p), cpu.r16(p + 2), cpu.r16(p + 4)], cpu.r[1]));
@@ -9362,8 +9379,8 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let ax_val = Rc::new(std::cell::Cell::new(0u32));
     let ay_val = Rc::new(std::cell::Cell::new(64u32));
     {
-        let ax = ax_val.clone();
-        let ay = ay_val.clone();
+        let ax = Rc::clone(&ax_val);
+        let ay = Rc::clone(&ay_val);
         m.stub_on(b.sym("stock_accel_x"), move |_| Some(ax.get()));
         m.stub_on(b.sym("stock_accel_y"), move |_| Some(ay.get()));
     }
@@ -9382,7 +9399,7 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let p_pitch = m.call(b.sym("afn_ext_pack_byte"), &[])?;
     r.eq(
         (p_tca_only, p_pos, p_neg, p_clamp, p_pitch),
-        (0x01, 0x01 | (17 << 1), 0x01 | (((-17i32 as u32) & 0x3F) << 1), 0x01 | (31 << 1), 0x01),
+        (0x01, 0x01 | (0x11 << 1), 0x01 | (((-0x11i32 as u32) & 0x3F) << 1), 0x01 | (0x1F << 1), 0x01),
         "Pillar D afn_ext_pack_byte: tca bit 0, signed 6-bit roll_q (+/-17, +/-31 clamp, pitch guard), bit 7=0",
     );
 
@@ -9392,23 +9409,23 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let caps = Rc::new(RefCell::new(Vec::<u8>::new()));
     let cur_pos = Rc::new(std::cell::Cell::new(-200i32));
     {
-        let fe = flg_events.clone();
+        let fe = Rc::clone(&flg_events);
         m.stub_on(b.sym("stock_set_flg"), move |cpu| {
             fe.borrow_mut().push((cpu.r[0], cpu.r[1]));
             Some(0)
         });
-        let mv = moves.clone();
-        let cp = cur_pos.clone();
+        let mv = Rc::clone(&moves);
+        let cp = Rc::clone(&cur_pos);
         m.stub_on(b.sym("stock_afif_move_abs"), move |cpu| {
             let target = cpu.r[0] as i32;
             mv.borrow_mut().push((target, cpu.r[1]));
             cp.set(target);
             Some(0)
         });
-        let cp2 = cur_pos.clone();
+        let cp2 = Rc::clone(&cur_pos);
         m.stub_on(b.sym("stock_focus_get_pos"), move |_| Some(cp2.get() as u32));
-        let cap_log = caps.clone();
-        let fbrk_va = b.syms.get("fbrk").map(|s| s.va()).unwrap_or(0);
+        let cap_log = Rc::clone(&caps);
+        let fbrk_va = b.syms.get("fbrk").map_or(0, |s| s.va());
         m.stub_on(b.sym("stock_cap_trigger"), move |cpu| {
             // fbrk.triggering (offset 8) MUST be 1 inside stock_cap_trigger() so focus_rls_ready_hook(0) passes through
             let trig = if fbrk_va != 0 { cpu.r8(fbrk_va + 8) } else { 1 };
@@ -9510,13 +9527,13 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     let expo_mode = Rc::new(std::cell::Cell::new(2u32)); // A
     let base_ev = Rc::new(std::cell::Cell::new(0x000A_0000u32)); // EV 10.0 Q16
     {
-        let s1 = s1_flag.clone();
+        let s1 = Rc::clone(&s1_flag);
         me.stub_on(b.sym("stock_s1_half_pressed"), move |_| Some(s1.get()));
-        let es = expo_sub.clone();
+        let es = Rc::clone(&expo_sub);
         me.stub_on(b.sym("stock_get_expo_sub"), move |_| Some(es.get()));
-        let em = expo_mode.clone();
+        let em = Rc::clone(&expo_mode);
         me.stub_on(b.sym("stock_get_expo_mode"), move |_| Some(em.get()));
-        let ev = base_ev.clone();
+        let ev = Rc::clone(&base_ev);
         me.stub_on(b.sym("stock_ae_meter_ev"), move |_| Some(ev.get()));
         me.stub_on(b.sym("stock_hw_hist_sync"), |_| Some(0));
     }
@@ -9673,7 +9690,7 @@ fn check_wave2c_dr_and_long_exp(b: &Build, r: &mut Report) -> Result<(), String>
     let nv_dst = 0xA092_1000u32;
     let flushed_iq = Rc::new(std::cell::Cell::new(0u32));
     {
-        let fi = flushed_iq.clone();
+        let fi = Rc::clone(&flushed_iq);
         m.stub_on(b.sym("stock_nor_write"), move |cpu| {
             let off = cpu.r[0];
             let n = cpu.r[1];
@@ -9735,7 +9752,7 @@ fn check_wave2c_dr_and_long_exp(b: &Build, r: &mut Report) -> Result<(), String>
     let qv_dg_hk = b.sym("qv_dgain_hook");
     let stub_exp_us = Rc::new(std::cell::Cell::new(0u32));
     {
-        let se = stub_exp_us.clone();
+        let se = Rc::clone(&stub_exp_us);
         gm.stub_on(roll_fn | 1, move |cpu| {
             let saved_r = cpu.r;
             let saved_flags = (cpu.n, cpu.z, cpu.c, cpu.v, cpu.q, cpu.thumb);
@@ -9879,17 +9896,17 @@ fn check_wave2c_dr_and_long_exp(b: &Build, r: &mut Report) -> Result<(), String>
     let cur_esub = Rc::new(std::cell::Cell::new(1u32));
     let close_calls = Rc::new(std::cell::Cell::new(0u32));
     {
-        let em = cur_emode.clone();
+        let em = Rc::clone(&cur_emode);
         lm.stub_on(b.sym("stock_get_expo_mode"), move |_| Some(em.get()));
     }
     {
-        let es = cur_esub.clone();
+        let es = Rc::clone(&cur_esub);
         lm.stub_on(b.sym("stock_get_expo_sub"), move |_| Some(es.get()));
     }
     lm.stub_on(b.sym("stock_flash_active"), |_| Some(0));
     lm.stub_on(b.sym("stock_get_shutter_mode"), |_| Some(0));
     {
-        let cc = close_calls.clone();
+        let cc = Rc::clone(&close_calls);
         lm.stub_on(b.sym("stock_shutter_close"), move |_| {
             cc.set(cc.get() + 1);
             Some(0)

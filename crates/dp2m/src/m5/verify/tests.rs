@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use super::*;
 use dp2m_emu::fr80;
 
@@ -257,7 +258,7 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
 /// `DP2M_BENCH_STRESS=1` adds constant boundary frames and full-range noise;
 /// `DP2M_REF_EXACT=1` makes any output difference against `DP2M_REF_ASM` fail.
 #[test]
-#[ignore]
+#[ignore = "benchmark; run explicitly with --ignored --nocapture"]
 fn ycc_bench() {
     let refs = std::env::var_os("DP2M_REF_ASM").map(|d| {
         let mut r = FIRM.clone();
@@ -273,7 +274,7 @@ fn ycc_bench() {
     let mut labels = fr80::assemble_file_labels(&root.join("firmware/m5/ycc.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap().1;
     labels.insert(0, (VA_YCC_SUB, "<entry>".into()));
     let groups = [("color", COLOR_TEST_MODE, 0), ("color fill=1", COLOR_TEST_MODE, 1), ("color fill=2", COLOR_TEST_MODE, 2), ("color fill=3", COLOR_TEST_MODE, 3), ("B&W toner", BW_TEST_MODE, 0), ("B&W fill=2", BW_TEST_MODE, 2)];
-    let mut sizes = vec![("mixed".to_string(), Ycc::synth(256, 128), Ycc::synth(256, 128)), ("strip".to_string(), Ycc::synth(FULL_W, 8), Ycc::synth(FULL_W, FULL_H))];
+    let mut sizes = vec![("mixed".to_owned(), Ycc::synth(256, 128), Ycc::synth(256, 128)), ("strip".to_owned(), Ycc::synth(FULL_W, 8), Ycc::synth(FULL_W, FULL_H))];
     if std::env::var_os("DP2M_BENCH_STRESS").is_some() {
         for level in [0, 1, 127, 128, 254, 255] {
             let mut img = Ycc::synth(64, 32);
@@ -288,12 +289,12 @@ fn ycc_bench() {
                 *pixel = seed as u8;
             }
         }
-        sizes.push(("noise".to_string(), img.clone(), img));
+        sizes.push(("noise".to_owned(), img.clone(), img));
     }
     if let Some(dir) = std::env::var_os("DP2M_BENCH_YCC") {
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ycc"))
             .collect();
@@ -331,7 +332,7 @@ fn ycc_bench() {
                         assert!(run_driver(r, cm, p1d, cap, None, false).unwrap().call.is_none(),
                                 "{label} fx={fx}: reference ran YCC while candidate did not");
                     }
-                    println!("  {:<13} fx={}  stock HW JPEG", label, fx);
+                    println!("  {label:<13} fx={fx}  stock HW JPEG");
                     continue;
                 };
                 let mut hits = vec![];
@@ -343,12 +344,12 @@ fn ycc_bench() {
                 );
                 if let Some(r) = &refs {
                     let rc = run_driver(r, cm, p1d, cap, None, false).unwrap().call.unwrap();
-                    assert!(rc.ctx[..21] == c.ctx[..21], "{} fx={}: driver ctx differ from ref", label, fx);
+                    assert!(rc.ctx[..21] == c.ctx[..21], "{label} fx={fx}: driver ctx differ from ref");
                     if c.ctx[19] != 0 {
-                        assert!(rc.scratch[..0x1100] == c.scratch[..0x1100], "{} fx={}: halo grid differs", label, fx);
+                        assert!(rc.scratch[..0x1100] == c.scratch[..0x1100], "{label} fx={fx}: halo grid differs");
                     }
                     if c.ctx[20] != 0 {
-                        assert!(rc.ctx[21] == c.ctx[21] && rc.scratch[0x2200..0x3300] == c.scratch[0x2200..0x3300], "{} fx={}: fill grid differs", label, fx);
+                        assert!(rc.ctx[21] == c.ctx[21] && rc.scratch[0x2200..0x3300] == c.scratch[0x2200..0x3300], "{label} fx={fx}: fill grid differs");
                     }
                     let (rout, rsteps, rmem) = run_engine(r, &rc, img, None).unwrap();
                     let diffs = out.p.iter().zip(&rout.p).flat_map(|(a, b)| a.iter().zip(b));
@@ -363,9 +364,9 @@ fn ycc_bench() {
                     if exact {
                         assert_eq!(ndiff, 0, "{label} fx={fx}: output differs from reference");
                     }
-                    line += &format!("  {:>9.1}  {:>9.2}  {:>6}  {:>7.4}  ({})", per(rsteps), per(rmem[0]), maxd, mean, ndiff);
+                    let _ = write!(line, "  {:>9.1}  {:>9.2}  {:>6}  {:>7.4}  ({})", per(rsteps), per(rmem[0]), maxd, mean, ndiff);
                 }
-                println!("{}", line);
+                println!("{line}");
                 if prof {
                     for (k, (va, name)) in labels.iter().enumerate() {
                         let end = labels.get(k + 1).map_or(VA_YCC_END, |l| l.0);
@@ -419,7 +420,7 @@ fn prop_color_effect_invariants() {
             e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
         }
         let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
-        let gc = got.clone();
+        let gc = Rc::clone(&got);
         e.set_handler(0x0053_BEF0, |em| em.rp);
         e.set_handler(0x0053_C178, |em| em.rp);
         e.set_handler(0x004B_1F20, move |em| {
@@ -475,7 +476,7 @@ fn prop_color_effect_invariants() {
             em.rp
         });
         let got: Rc<RefCell<Option<[i16; 108]>>> = Rc::new(RefCell::new(None));
-        let gc = got.clone();
+        let gc = Rc::clone(&got);
         e.set_handler(0x004B_2088, move |em| {
             // MCAS struct layout: 12 sectors starting at +0x46, stride 0x1E (9 Q10 i16s + 12B tail)
             let mut mck = [0i16; 108];
@@ -828,7 +829,7 @@ fn prop_m5_nor_and_bank_b_invariants_all_models() {
         ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
         ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
     ] {
-        let p = std::env::var_os(env_key).map(std::path::PathBuf::from).unwrap_or_else(|| root.join(rel));
+        let p = std::env::var_os(env_key).map_or_else(|| root.join(rel), std::path::PathBuf::from);
         if p.is_file() {
             fw_paths.push((name, p));
         }
@@ -868,9 +869,7 @@ fn m5_stock_updater_flash_pass_all_models() {
         ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
         ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
     ] {
-        let p = std::env::var_os(env_key)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| root.join(rel));
+        let p = std::env::var_os(env_key).map_or_else(|| root.join(rel), std::path::PathBuf::from);
         if p.is_file() {
             fw_paths.push((name, p));
         }
@@ -882,7 +881,7 @@ fn m5_stock_updater_flash_pass_all_models() {
         let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
         let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
             .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
-        let stats = crate::m5::bench::verify_m5_post_stock_updater(&built, stock_s2)
+        let stats = bench::verify_m5_post_stock_updater(&built, stock_s2)
             .unwrap_or_else(|e| panic!("{name}: post-stock-updater M5 verify failed: {e}"));
         assert_eq!(stats.bank_b_diff_bytes, 0, "{name}: Bank B must have 0 modified bytes");
         assert_eq!(stats.updater_keep_diff_bytes, 0, "{name}: updater-preserved region must be untouched");
@@ -898,7 +897,7 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
     let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
     let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
 
-    let lut_err = crate::m5::bench::measure_lut1d_packing_error(stock_s2, &pack);
+    let lut_err = bench::measure_lut1d_packing_error(stock_s2, &pack);
     assert!(lut_err.lut_count >= 350, "expected full recipe coverage, got {}", lut_err.lut_count);
     assert_eq!(
         lut_err.max_lsb_err, 0,
@@ -908,7 +907,7 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
     );
     assert_eq!(lut_err.rms_lsb_err, 0.0, "512 B lossless 1D LUT RMS error must be 0.0, got {:.4}", lut_err.rms_lsb_err);
 
-    let seams = crate::m5::bench::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
+    let seams = bench::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
     assert_eq!(seams.len(), 2);
     for s in &seams {
         assert!(s.y_ratio_8x8.is_finite() && s.y_ratio_16x16.is_finite(), "{}: non-finite Y ratio", s.label);
@@ -1361,7 +1360,7 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
 }
 
 #[test]
-fn pillar_b_hw_iq_pipeline_hooks_end_to_end() {
+fn hw_iq_pipeline_hooks_end_to_end() {
     const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
     const SCRATCH_TONE_MAGIC: u32 = 0x8010_4804;
     const SCRATCH_TONE_CACHED: u32 = 0x8010_4808;
@@ -1423,49 +1422,65 @@ fn pillar_b_hw_iq_pipeline_hooks_end_to_end() {
         assert_eq!(e.r32(SCRATCH_JOB_IQ + 9 * 4), 0x4951_0000);
     }
 
-    // 3. Im_MBch Start/End/Run: cold-boot guard, Off bypass, Low (0.5x), High (1.5x clamped 0xFF)
+    // 3. iq_mbch_start latches SCRATCH_IQ_ACTIVE without altering Im_MBch WB pre-gain,
+    //    and iq_ynr_hook drives real stock Im_B2Y_Ctrl_Ynr (0x4B28C4) -> shadow 0x80012FF0 & MMIO 0x40100700
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.map_sdram(0x8001_0000, 0x4000);
+        e.map_sdram(0x4010_0000, 0x1000);
         e.r[15] = 0x8008_0400;
-        let called = std::rc::Rc::new(std::cell::Cell::new(0u32));
-        let last_r5 = std::rc::Rc::new(std::cell::Cell::new(0u32));
-        let c1 = called.clone();
+        let mbch_calls = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let c1 = std::rc::Rc::clone(&mbch_calls);
         e.set_handler(0x004D_562C, move |em| { c1.set(c1.get() + 1); em.rp });
-        let c2 = called.clone();
-        e.set_handler(0x004D_56FE, move |em| { c2.set(c2.get() + 10); em.rp });
-        let lr5 = last_r5.clone();
-        e.set_handler(0x004E_685C, move |em| { lr5.set(em.r[5]); em.rp });
 
-        // Cold boot uninitialized SDRAM -> runs stock Start & End
+        // Cold boot uninitialized SDRAM -> latches 0x4951_0000 and still runs stock MBch_Start
         e.w32(SCRATCH_JOB_IQ + 3 * 4, 0xDEAD_BEEF);
         e.r[5] = 3;
         e.run(VA_IQ_MBCH_START, 200).unwrap();
-        e.run(VA_IQ_MBCH_END, 200).unwrap();
-        assert_eq!(called.get(), 11, "cold-boot uninitialized SDRAM must fall back to stock MBch");
+        assert_eq!(mbch_calls.get(), 1);
+        assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000);
 
-        // luma_nr == 1 (Off) -> skips both Start and End cleanly
-        called.set(0);
+        // Even with luma_nr == 1 (Off), Im_MBch WB pre-gain MUST still run untouched (never green tint)
         e.w32(SCRATCH_JOB_IQ + 4 * 4, 0x4951_0000 | (1 << 2));
         e.r[5] = 4;
         e.run(VA_IQ_MBCH_START, 200).unwrap();
-        e.run(VA_IQ_MBCH_END, 200).unwrap();
-        assert_eq!(called.get(), 0, "luma_nr=Off must skip MBch_Start and MBch_End");
+        assert_eq!(mbch_calls.get(), 2, "Im_MBch WB pre-gain must never be skipped");
+        assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000 | (1 << 2));
 
-        // luma_nr == 2 (Low) -> r5 >>= 1
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (2 << 2));
-        e.r[5] = 0x80;
-        e.run(VA_IQ_MBCH_RUN, 200).unwrap();
-        assert_eq!(last_r5.get(), 0x40);
-
-        // luma_nr == 3 (High) -> min(r5 * 3 / 2, 0xFF)
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (3 << 2));
-        e.r[5] = 0x80;
-        e.run(VA_IQ_MBCH_RUN, 200).unwrap();
-        assert_eq!(last_r5.get(), 0xC0);
-        e.r[5] = 0xC0;
-        e.run(VA_IQ_MBCH_RUN, 200).unwrap();
-        assert_eq!(last_r5.get(), 0xFF);
+        // Real stock Im_B2Y_Ctrl_Ynr (0x4B28C4) execution via iq_ynr_hook
+        e.w8(0x8001_2D30, 0x00); // B2Y HW idle (bit 1 clear -> shadow mirrors to MMIO 0x40100700..6)
+        let cfg_va = 0x8008_1000u32;
+        let run_ynr = |em: &mut Emulator, iq: u32, mode: u8, thr: u8| -> (u16, u16) {
+            em.w32(SCRATCH_IQ_ACTIVE, iq);
+            em.w8(cfg_va, mode);
+            em.w8(cfg_va + 1, thr);
+            em.w16(cfg_va + 2, 0x0060);
+            em.w16(cfg_va + 4, 0x0010);
+            em.w16(cfg_va + 6, 0x0008);
+            em.r[4] = cfg_va;
+            em.r[15] = 0x8008_0400;
+            em.run(VA_IQ_YNR_HOOK, 500).unwrap();
+            let shadow = u16::from_be_bytes([em.r8(0x8001_2FF0), em.r8(0x8001_2FF1)]);
+            let mmio = u16::from_be_bytes([em.r8(0x4010_0700), em.r8(0x4010_0701)]);
+            assert_eq!(shadow, mmio, "B2Y YNR shadow and MMIO must match");
+            assert_eq!(u16::from_be_bytes([em.r8(0x4010_0702), em.r8(0x4010_0703)]), 0x0060);
+            assert_eq!(u16::from_be_bytes([em.r8(0x4010_0704), em.r8(0x4010_0705)]), 0x0010);
+            assert_eq!(u16::from_be_bytes([em.r8(0x4010_0706), em.r8(0x4010_0707)]), 0x0008);
+            (shadow, mmio)
+        };
+        // Std (0) & uninitialized SDRAM fallback -> untouched (mode=4, thr=40)
+        let pack_ynr = |lvl: u16, th: u16| (lvl << 12) | th;
+        assert_eq!(run_ynr(&mut e, 0xDEAD_BEEF, 4, 40).0, pack_ynr(4, 40));
+        assert_eq!(run_ynr(&mut e, 0x4951_0000, 4, 40).0, pack_ynr(4, 40));
+        // Off (1) -> mode=0, thr=0 -> 0x0000
+        assert_eq!(run_ynr(&mut e, 0x4951_0000 | (1 << 2), 4, 40).0, 0x0000);
+        // Low (2) -> mode-1 (clamped >= 1), thr>>1
+        assert_eq!(run_ynr(&mut e, 0x4951_0000 | (2 << 2), 4, 40).0, pack_ynr(3, 20));
+        assert_eq!(run_ynr(&mut e, 0x4951_0000 | (2 << 2), 1, 9).0, (1 << 12) | 4);
+        // High (3) -> min(mode+1, 8), min(thr*3/2, 127)
+        assert_eq!(run_ynr(&mut e, 0x4951_0000 | (3 << 2), 4, 40).0, pack_ynr(5, 60));
+        assert_eq!(run_ynr(&mut e, 0x4951_0000 | (3 << 2), 8, 100).0, (8 << 12) | 127);
     }
 
     // 4. Im_SPR Chroma NR: Std / Off / Low / High
@@ -1612,9 +1627,9 @@ fn pillar_b_hw_iq_pipeline_hooks_end_to_end() {
         for i in 0..4096u32 { e.w8(lut_va + i, (i >> 4) as u8); }
         let gmactl = std::rc::Rc::new(std::cell::Cell::new(99u32));
         let loads = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u32, u32, u32)>::new()));
-        let g = gmactl.clone();
+        let g = std::rc::Rc::clone(&gmactl);
         e.set_handler(0x004B_2BC6, move |em| { g.set(em.r[4]); em.rp });
-        let ld = loads.clone();
+        let ld = std::rc::Rc::clone(&loads);
         e.set_handler(0x004B_3546, move |em| { ld.borrow_mut().push((em.r[4], em.r[5], em.r[6])); em.rp });
 
         // Standard (0): GMACTL(1), ch=0 with unmodified lut_va
@@ -1656,6 +1671,25 @@ fn pillar_b_hw_iq_pipeline_hooks_end_to_end() {
         assert_eq!(gmactl.get(), 0);
         assert!(e.r8(SCRATCH_RGB_LUT_G) >= 14 && e.r8(SCRATCH_RGB_LUT_B + 768) > e.r8(SCRATCH_RGB_LUT_R + 768));
     }
+
+    // 8. Pure Foveon Top-Layer Blue Monochrome (bw_flt == 6): direct Q7 [0, 0, 128] bypassing CCMatrix
+    {
+        const VA_BW_FLT_TOP_Q7: u32 = 0x0076_F8A0;
+        let mut e = Emulator::new(&FIRM, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[15] = 0x8008_0400;
+        let committed_va = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let cv = std::rc::Rc::clone(&committed_va);
+        e.set_handler(0x004B_1F20, move |em| {
+            cv.set(em.r[4]);
+            em.rp
+        });
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (6 << 12));
+        e.run(VA_MATRIX_BODY, 500).unwrap();
+        assert_eq!(committed_va.get(), VA_BW_FLT_TOP_Q7, "bw_flt=6 must tail-call SYM_COMMIT_CCMAT with VA_BW_FLT_TOP_Q7");
+        let words: [u16; 10] = core::array::from_fn(|i| e.r16(VA_BW_FLT_TOP_Q7 + (i as u32) * 2));
+        assert_eq!(words, [0x0200, 0, 0, 128, 0, 0, 128, 0, 0, 128], "VA_BW_FLT_TOP_Q7 must encode pure top-layer [0,0,128] Q7");
+    }
 }
 
 /// exact integer sakamoto tetrahedral reference matching ycc.fr80:sak_eval_slot
@@ -1681,9 +1715,9 @@ fn sakamoto_ref_deltas(verts: &[u8], y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
     } else {
         (p0 + 9, p0 + 90, 32 - fy, fy - fx, fx - fz, fz)
     };
-    const N: usize = 17 * 9 * 9;
+    let n_verts = 17 * 9 * 9;
     let at_ycb = |idx: usize, off: usize| i32::from(verts[idx * 4 + off]);
-    let at_cr = |idx: usize| i32::from(verts[N * 4 + idx]);
+    let at_cr = |idx: usize| i32::from(verts[n_verts * 4 + idx]);
     let dy = (w0 * at_ycb(p0, 1) + w1 * at_ycb(p1, 1) + w2 * at_ycb(p2, 1) + w3 * at_ycb(p3, 1) - 4096 + 32) >> 6;
     let dcb = (w0 * at_ycb(p0, 3) + w1 * at_ycb(p1, 3) + w2 * at_ycb(p2, 3) + w3 * at_ycb(p3, 3) - 4096 + 32) >> 6;
     let dcr = (w0 * at_cr(p0) + w1 * at_cr(p1) + w2 * at_cr(p2) + w3 * at_cr(p3) - 4096 + 32) >> 6;
@@ -2478,7 +2512,7 @@ fn afn_ipc_cmd33_unpacks_tca_and_roll_q_with_guard() {
     for (cmd30, cmd33, exp_tca, exp_roll) in [
         (0x40u8, 0x01u8, 1u32, 0i32),
         (0x00, ((15u8 & 0x3F) << 1) | 1, 1, 15),
-        (0x40, ((-19i8 as u8 & 0x3F) << 1), 0, -19),
+        (0x40, ((-0x13i8 as u8 & 0x3F) << 1), 0, -19),
         (0x40, 0x41, 1, 0),    // reserved roll_q == -32 (0x20<<1) cleared, tca kept
         (0x40, 0x81, 0, 0),    // guard bit 7 set -> reject entire cmd[0x33]
         (0x80, 0x1F, 0, 0),    // cmd30 guard bit 7 set -> reject entire extension

@@ -34,6 +34,7 @@ struct RangeStub {
     ret: Option<u32>,
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "ARM CPSR condition flags and emulator state bits")]
 pub struct Cpu {
     pub r: [u32; 16],
     pub n: bool,
@@ -866,7 +867,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn shift_imm(&self, val: u32, stype: u32, imm: u32, cin: bool) -> (u32, bool) {
+    fn shift_imm(val: u32, stype: u32, imm: u32, cin: bool) -> (u32, bool) {
         match stype {
             0 => {
                 if imm == 0 {
@@ -901,30 +902,22 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn shift_reg(&self, val: u32, stype: u32, rs: u32, cin: bool) -> (u32, bool) {
+    fn shift_reg(val: u32, stype: u32, rs: u32, cin: bool) -> (u32, bool) {
         let amt = rs & 0xFF;
         if amt == 0 {
             return (val, cin);
         }
         match stype {
-            0 => {
-                if amt < 32 {
-                    (val << amt, (val >> (32 - amt)) & 1 != 0)
-                } else if amt == 32 {
-                    (0, (val & 1) != 0)
-                } else {
-                    (0, false)
-                }
-            }
-            1 => {
-                if amt < 32 {
-                    (val >> amt, (val >> (amt - 1)) & 1 != 0)
-                } else if amt == 32 {
-                    (0, (val >> 31) != 0)
-                } else {
-                    (0, false)
-                }
-            }
+            0 => match amt.cmp(&32) {
+                std::cmp::Ordering::Less => (val << amt, (val >> (32 - amt)) & 1 != 0),
+                std::cmp::Ordering::Equal => (0, (val & 1) != 0),
+                std::cmp::Ordering::Greater => (0, false),
+            },
+            1 => match amt.cmp(&32) {
+                std::cmp::Ordering::Less => (val >> amt, (val >> (amt - 1)) & 1 != 0),
+                std::cmp::Ordering::Equal => (0, (val >> 31) != 0),
+                std::cmp::Ordering::Greater => (0, false),
+            },
             2 => {
                 if amt < 32 {
                     (((val as i32) >> amt) as u32, (val >> (amt - 1)) & 1 != 0)
@@ -1067,7 +1060,7 @@ impl Cpu {
             0b010 | 0b011 => {
                 // Single Data Transfer: LDR / STR / LDRB / STRB
                 if top3 == 0b011 && (insn & 0x10) != 0 {
-                    return self.fault(format!("ARM undefined @ {:#010x}: {:#010x}", pc, insn));
+                    return self.fault(format!("ARM undefined @ {pc:#010x}: {insn:#010x}"));
                 }
                 let reg_off = top3 == 0b011;
                 let p = (insn >> 24) & 1 != 0;
@@ -1078,15 +1071,15 @@ impl Cpu {
                 let rn = ((insn >> 16) & 0xF) as usize;
                 let rd = ((insn >> 12) & 0xF) as usize;
                 let base = self.arm_reg(rn, pc8);
-                let off = if !reg_off {
-                    insn & 0xFFF
-                } else {
+                let off = if reg_off {
                     let rm = self.arm_reg((insn & 0xF) as usize, pc8);
                     if (insn & 0xFF0) == 0 {
                         rm
                     } else {
-                        self.shift_imm(rm, (insn >> 5) & 3, (insn >> 7) & 0x1F, self.c).0
+                        Self::shift_imm(rm, (insn >> 5) & 3, (insn >> 7) & 0x1F, self.c).0
                     }
+                } else {
+                    insn & 0xFFF
                 };
                 let ea = if u { base.wrapping_add(off) } else { base.wrapping_sub(off) };
                 let addr = if p { ea } else { base };
@@ -1178,9 +1171,9 @@ impl Cpu {
                 let stype = (insn >> 5) & 3;
                 if reg_shift {
                     let rs = self.r[((insn >> 8) & 0xF) as usize];
-                    self.shift_reg(rm, stype, rs, self.c)
+                    Self::shift_reg(rm, stype, rs, self.c)
                 } else {
-                    self.shift_imm(rm, stype, (insn >> 7) & 0x1F, self.c)
+                    Self::shift_imm(rm, stype, (insn >> 7) & 0x1F, self.c)
                 }
             }
         };
@@ -1299,7 +1292,7 @@ impl Cpu {
                         self.z = prod == 0;
                     }
                 }
-                _ => return self.fault(format!("ARM unknown mul @ {:#010x}: {:#010x}", pc, insn)),
+                _ => return self.fault(format!("ARM unknown mul @ {pc:#010x}: {insn:#010x}")),
             }
             return Ok(());
         }
@@ -1356,7 +1349,7 @@ impl Cpu {
                     self.r[rn] = ea;
                 }
             }
-            _ => return self.fault(format!("ARM extra mem @ {:#010x}: {:#010x}", pc, insn)),
+            _ => return self.fault(format!("ARM extra mem @ {pc:#010x}: {insn:#010x}")),
         }
         Ok(())
     }
@@ -1394,7 +1387,7 @@ impl Cpu {
                     }
                 }
                 10 => {
-                    let acc = ((self.r[rd] as u64) << 32 | (self.r[rn] as u64)) as i64;
+                    let acc = (((self.r[rd] as u64) << 32) | (self.r[rn] as u64)) as i64;
                     let sum = acc.wrapping_add((mx as i64) * (sy as i64)) as u64;
                     self.r[rn] = sum as u32;
                     self.r[rd] = (sum >> 32) as u32;
@@ -1476,7 +1469,7 @@ impl Cpu {
                     self.r[rd] = res as u32;
                     return Ok(());
                 }
-                _ => return self.fault(format!("ARM misc @ {:#010x}: {:#010x}", pc, insn)),
+                _ => return self.fault(format!("ARM misc @ {pc:#010x}: {insn:#010x}")),
             }
         } else if opcode & 1 == 1 {
             let rot = ((insn >> 8) & 0xF) * 2;
@@ -1499,14 +1492,7 @@ impl Cpu {
                 let sub = (op >> 11) & 3;
                 let rd = (op & 7) as usize;
                 let rs = ((op >> 3) & 7) as usize;
-                if sub != 3 {
-                    // Format 1: LSL / LSR / ASR #imm5
-                    let imm = (op >> 6) & 0x1F;
-                    let (res, cout) = self.shift_imm(self.r[rs], sub, imm, self.c);
-                    self.r[rd] = res;
-                    self.set_nz(res);
-                    self.c = cout;
-                } else {
+                if sub == 3 {
                     // Format 2: ADD / SUB reg or imm3
                     let rn_imm = (op >> 6) & 7;
                     let rhs = if (op >> 10) & 1 != 0 { rn_imm } else { self.r[rn_imm as usize] };
@@ -1515,6 +1501,13 @@ impl Cpu {
                     } else {
                         self.add_flags(self.r[rs], rhs)
                     };
+                } else {
+                    // Format 1: LSL / LSR / ASR #imm5
+                    let imm = (op >> 6) & 0x1F;
+                    let (res, cout) = Self::shift_imm(self.r[rs], sub, imm, self.c);
+                    self.r[rd] = res;
+                    self.set_nz(res);
+                    self.c = cout;
                 }
             }
             0b001 => {
@@ -1551,12 +1544,12 @@ impl Cpu {
                         match alu {
                             0x0 => { let r = a & b; self.r[rd] = r; self.set_nz(r); }
                             0x1 => { let r = a ^ b; self.r[rd] = r; self.set_nz(r); }
-                            0x2 => { let (r, c) = self.shift_reg(a, 0, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
-                            0x3 => { let (r, c) = self.shift_reg(a, 1, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
-                            0x4 => { let (r, c) = self.shift_reg(a, 2, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
+                            0x2 => { let (r, c) = Self::shift_reg(a, 0, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
+                            0x3 => { let (r, c) = Self::shift_reg(a, 1, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
+                            0x4 => { let (r, c) = Self::shift_reg(a, 2, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
                             0x5 => { self.r[rd] = self.adc_flags(a, b, self.c); }
                             0x6 => { self.r[rd] = self.sbc_flags(a, b, self.c); }
-                            0x7 => { let (r, c) = self.shift_reg(a, 3, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
+                            0x7 => { let (r, c) = Self::shift_reg(a, 3, b, self.c); self.r[rd] = r; self.set_nz(r); self.c = c; }
                             0x8 => { self.set_nz(a & b); }
                             0x9 => { self.r[rd] = self.sub_flags(0, b); }
                             0xA => { self.sub_flags(a, b); }
@@ -1741,27 +1734,26 @@ impl Cpu {
                                     return Ok(self.thumb);
                                 }
                             } else {
-                                let mut a = a;
+                                let mut addr = a;
                                 let mut m = list;
                                 while m != 0 {
                                     let reg = m.trailing_zeros() as usize;
                                     m &= m - 1;
-                                    self.r[reg] = self.r32(a);
-                                    a = a.wrapping_add(4);
+                                    self.r[reg] = self.r32(addr);
+                                    addr = addr.wrapping_add(4);
                                 }
                                 if rbit {
-                                    let tgt = self.r32(a);
-                                    a = a.wrapping_add(4);
-                                    self.r[13] = a;
+                                    let tgt = self.r32(addr);
+                                    addr = addr.wrapping_add(4);
+                                    self.r[13] = addr;
                                     self.branch_exchange(tgt);
                                     return Ok(self.thumb);
-                                } else {
-                                    self.r[13] = a;
                                 }
+                                self.r[13] = addr;
                             }
                         }
                     } else {
-                        return self.fault(format!("Thumb undefined @ {:#010x}: {:#06x}", pc, op));
+                        return self.fault(format!("Thumb undefined @ {pc:#010x}: {op:#06x}"));
                     }
                 }
             }
@@ -1785,15 +1777,15 @@ impl Cpu {
                             }
                             self.r[rb] = a.wrapping_add(count * 4);
                         } else {
-                            let mut a = a;
+                            let mut addr = a;
                             let mut m = list;
                             while m != 0 {
                                 let reg = m.trailing_zeros() as usize;
                                 m &= m - 1;
-                                self.w32_inner::<WATCH>(a, self.r[reg]);
-                                a = a.wrapping_add(4);
+                                self.w32_inner::<WATCH>(addr, self.r[reg]);
+                                addr = addr.wrapping_add(4);
                             }
-                            self.r[rb] = a;
+                            self.r[rb] = addr;
                         }
                     } else if in_sdram {
                         let words = &self.sdram.as_chunks::<4>().0[off >> 2..(off >> 2) + count as usize];
@@ -1807,16 +1799,16 @@ impl Cpu {
                             self.r[rb] = a.wrapping_add(count * 4);
                         }
                     } else {
-                        let mut a = a;
+                        let mut addr = a;
                         let mut m = list;
                         while m != 0 {
                             let reg = m.trailing_zeros() as usize;
                             m &= m - 1;
-                            self.r[reg] = self.r32(a);
-                            a = a.wrapping_add(4);
+                            self.r[reg] = self.r32(addr);
+                            addr = addr.wrapping_add(4);
                         }
                         if (list >> rb) & 1 == 0 {
-                            self.r[rb] = a;
+                            self.r[rb] = addr;
                         }
                     }
                 } else {
@@ -1825,7 +1817,7 @@ impl Cpu {
                     if cond == 0xF {
                         self.stock_swi(op & 0xFF);
                     } else if cond == 0xE {
-                        return self.fault(format!("Thumb UDF @ {:#010x}: {:#06x}", pc, op));
+                        return self.fault(format!("Thumb UDF @ {pc:#010x}: {op:#06x}"));
                     } else if self.cond_ok(cond) {
                         let simm = ((op as i8) as i32) << 1;
                         self.r[15] = pc.wrapping_add(4).wrapping_add(simm as u32) & !1;
@@ -1854,7 +1846,7 @@ impl Cpu {
                     1 => {
                         // ARMv5TE BLX #tgt (op bit 0 must be 0)
                         if op & 1 != 0 {
-                            return self.fault(format!("Thumb undefined BLX @ {:#010x}: {:#06x}", pc, op));
+                            return self.fault(format!("Thumb undefined BLX @ {pc:#010x}: {op:#06x}"));
                         }
                         let tgt = self.r[14].wrapping_add((op & 0x7FF) << 1) & !3;
                         self.r[14] = pc.wrapping_add(2) | 1;

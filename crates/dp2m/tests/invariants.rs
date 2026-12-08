@@ -6,7 +6,7 @@
 mod common;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -51,7 +51,7 @@ const M5_GUARDS: [(u32, usize, u8); 3] = [
 struct BuiltImage {
     pkg: Vec<u8>,
     firm: Vec<u8>,
-    syms: HashMap<String, Sym>,
+    syms: BTreeMap<String, Sym>,
 }
 
 fn built_dp2m() -> &'static BuiltImage {
@@ -122,9 +122,9 @@ fn run_m5_spatial(firm: &[u8], frame: &YccPlanes<'_>, job: M5Job) -> Result<M5Ru
     let mut e = Fr80Emu::new(firm, M5_DELTA);
     let y_len = (w * h) as usize;
     let c_len = ((w / 2) * h) as usize;
-    assert_eq!(frame.y.len(), y_len);
-    assert_eq!(frame.cb.len(), c_len);
-    assert_eq!(frame.cr.len(), c_len);
+    if frame.y.len() != y_len || frame.cb.len() != c_len || frame.cr.len() != c_len {
+        return Err(format!("plane length mismatch: y={} cb={} cr={}", frame.y.len(), frame.cb.len(), frame.cr.len()));
+    }
 
     // surround every plane with sentinel guard rows to detect any oob write
     let y_guard = w as usize;
@@ -645,7 +645,7 @@ fn extreme_combined_fx_m5_capture_fuzz() {
         };
         let scene_idx = trial % scenes.len();
         let scene = scenes[scene_idx];
-        let (ref sy, ref scb, ref scr) = scene_bufs[scene_idx];
+        let (sy, scb, scr) = &scene_bufs[scene_idx];
         let sframe = YccPlanes { w: fw, h: fh, y: sy, cb: scb, cr: scr };
 
         let p1d = (hdf_lvl << 19) | (halo_lvl << 13) | (grain_lvl << 11) | (fill << 5) | (fx << 2) | cs;
@@ -1073,7 +1073,7 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         check_sanitized_boot(&mut cam, "fx06-roundtrip");
         let nv = cam.stock().nv_block;
 
-        // set non-zero global Live View Settings & Setup settings that MUST remain untouched across all profile switches
+        // set non-zero global Live View & Setup settings that MUST remain untouched across all profile switches
         let pc0 = cam.cpu().r8(nv + 0x08);
         let ps0 = cam.cpu().r8(nv + 0x0D);
         cam.cpu_mut().w8(nv + 0x08, (pc0 & !0x03) | 3); // Focus Peaking Color = White (3)

@@ -102,7 +102,7 @@ fn full_dual_cpu_camera_flow() {
     assert!(z0.iter().any(|&b| b != 0), "sun disc must trigger 95% IRE zebras");
     assert!(cam.tick(), "tick() must animate diagonal zebras when grid == 13");
     let z1 = &cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * LCD_H * 2];
-    assert_ne!(&z0[..], z1, "zebra phase must advance on tick()");
+    assert_ne!(&*z0, z1, "zebra phase must advance on tick()");
     // Transitioning Zebras (13) -> Electronic Level (7) -> Off (0) must leave zero stale overlay pixels
     cam.set_grid_mode(7);
     let lvl_argb = &cam.cpu().sdram()[0x021D_8C00..0x021D_8C00 + LCD_W * 60 * 2];
@@ -122,7 +122,7 @@ fn full_dual_cpu_camera_flow() {
     let insns = cam.press(Key::Shutter);
     assert!(insns > 500_000, "expected real FR80 pyramid + YCC engine execution, got {insns}");
     assert!(cam.in_playback());
-    let cap = cam.last_capture().expect("capture recorded").clone();
+    let cap = cam.last_capture().expect("capture recorded");
     assert!(cap.packed_cm >= 9, "expected packed film mode, got {}", cap.packed_cm);
     assert_eq!(cap.p1d, (1 << 5) | (7 << 2) | 1); // fill=1, fx=7, cs=1 (sRGB)
     assert_eq!(cap.tag3d, "Film 16");
@@ -377,7 +377,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     let shade_lv = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter); // Capture #1 (Shade WB, Portra)
     assert_eq!(cam.screen_id(), 0x19);
-    let cap1 = cam.last_capture().unwrap().clone();
+    let cap1 = cam.last_capture().unwrap();
     cam.press(Key::Play); // return to LV
     assert_eq!(cam.screen_id(), 0x15);
 
@@ -400,7 +400,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     assert_eq!(cam.screen_id(), 0x19);
     assert!(cam.in_playback());
     assert_eq!(cam.capture_count(), 2);
-    let cap2 = cam.last_capture().unwrap().clone();
+    let cap2 = cam.last_capture().unwrap();
     assert_ne!(cap1.rgba, cap2.rgba);
 
     // 6. Native SCREEN_PB (0x19): opens newest capture (#2), updates DCF dir count, and DISP cycles all 4 views
@@ -449,7 +449,7 @@ fn menus_exposure_wb_and_native_playback_views() {
         assert!(pb_views[i] != pb_views[next], "PB DISP view {i} and {next} must differ");
     }
     // After 4 DISP presses, view wraps back to view 0
-    assert!(cam.render_lcd() == &pb_views[0][..], "4 DISP presses must wrap around all 4 PB layouts");
+    assert!(cam.render_lcd() == &*pb_views[0], "4 DISP presses must wrap around all 4 PB layouts");
 
     // Step between DCF images with Left/Right
     let img2_fb = cam.render_lcd().to_vec();
@@ -457,7 +457,7 @@ fn menus_exposure_wb_and_native_playback_views() {
     let img1_fb = cam.render_lcd().to_vec();
     assert!(img1_fb != img2_fb, "Key::Left in Playback must step to previous captured photo");
     cam.press(Key::Right);
-    assert!(cam.render_lcd() == &img2_fb[..], "Key::Right must step forward back to photo #2");
+    assert!(cam.render_lcd() == &*img2_fb, "Key::Right must step forward back to photo #2");
 
     // DialRight zooms in, DialLeft zooms back out
     cam.press(Key::DialRight);
@@ -545,7 +545,7 @@ fn auto_iso_lower_limit_50_flow() {
             "{label} mode bright EV with min=50 must solve Sv=4.0 and commit ISO idx 1"
         );
         cam.press(Key::Shutter);
-        let cap50 = cam.last_capture().expect("bright ISO 50 capture").clone();
+        let cap50 = cam.last_capture().expect("bright ISO 50 capture");
         assert_eq!(cap50.iso, 50, "{label} mode bright EV capture must report ISO 50");
         cam.press(Key::Play);
         assert_eq!(cam.screen_id(), 0x15);
@@ -560,7 +560,7 @@ fn auto_iso_lower_limit_50_flow() {
             "{label} mode bright EV negative control (min=100) must stay at Sv=5.0 / idx 2"
         );
         cam.press(Key::Shutter);
-        let cap100 = cam.last_capture().expect("bright ISO 100 capture").clone();
+        let cap100 = cam.last_capture().expect("bright ISO 100 capture");
         assert_eq!(cap100.iso, 100, "{label} mode negative control must report ISO 100");
         cam.press(Key::Play);
         assert_eq!(cam.screen_id(), 0x15);
@@ -658,7 +658,7 @@ fn corrupt_nvram_first_boot_fuzz() {
     // Capture with all-0xFF custom NVRAM: every sanitized field must collapse cleanly to default 0
     cam.press(Key::Shutter);
     assert!(cam.cpu().last_error.is_none(), "0xFF NVRAM capture failed: {:?}", cam.cpu().last_error);
-    let cap_ff = cam.last_capture().expect("0xFF NVRAM capture recorded").clone();
+    let cap_ff = cam.last_capture().expect("0xFF NVRAM capture recorded");
     assert_eq!(cap_ff.p1d, 1, "0xFF NVRAM leaked unsanitized engine/fill/grain/halo/no_paper into p1d: {:#x}", cap_ff.p1d);
     assert_eq!((cap_ff.width, cap_ff.height), (4704, 3136), "0xFF NV_SAVED_CROP accidentally cropped capture");
     cam.press(Key::Play);
@@ -708,7 +708,7 @@ fn corrupt_nvram_first_boot_fuzz() {
 
         cam.press(Key::Shutter);
         assert!(cam.cpu().last_error.is_none(), "fuzz #{idx} capture failed: {:?}", cam.cpu().last_error);
-        let cap = cam.last_capture().expect("fuzz capture").clone();
+        let cap = cam.last_capture().expect("fuzz capture");
         assert!(cap.packed_cm >= 1 && cap.packed_cm <= 232, "fuzz #{idx} OOB packed_cm={}", cap.packed_cm);
         assert!(cap.width >= 1024 && cap.width <= 4704 && cap.height >= 1024 && cap.height <= 3136, "fuzz #{idx} OOB dims {}x{}", cap.width, cap.height);
         cam.press(Key::Play);
@@ -719,8 +719,8 @@ fn corrupt_nvram_first_boot_fuzz() {
 
 #[test]
 fn saved_photo_menu_and_crop_capture_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_SAVED_CROP: u32 = 0xA093_9693;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     // defaults to full frame (0)
     assert_eq!(cam.cpu().r8(NV_SAVED_CROP), 0);
@@ -800,8 +800,8 @@ fn saved_photo_menu_and_crop_capture_flow() {
 
 #[test]
 fn exp_comp_5ev_dial_and_capture_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_EV_COMP: u32 = 0xA093_96E8;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     assert_eq!(cam.screen_id(), 0x15);
     assert_eq!(cam.cpu().r8(NV_EV_COMP), 9, "default EV comp must be 0.0 EV (idx 9)");
@@ -839,9 +839,9 @@ fn exp_comp_5ev_dial_and_capture_flow() {
 
 #[test]
 fn live_view_mcas_and_bw_paper_tint_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_COLOR_PAPER: u32 = 0xA093_9688;
     const NV_BW_PAPER: u32 = 0xA093_968F;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     assert_eq!(cam.screen_id(), 0x15);
     let lv_std0 = mean_lv_rgb(cam.render_lcd());
@@ -898,13 +898,13 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
     cam.set_color_mode(40);
     let lv_flat = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_flat = cam.last_capture().expect("Flat Scan capture failed").clone();
+    let cap_flat = cam.last_capture().expect("Flat Scan capture failed");
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_COLOR_PAPER, 10);
     cam.set_color_mode(40);
     let lv_raw = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_raw = cam.last_capture().expect("Raw Negative capture failed").clone();
+    let cap_raw = cam.last_capture().expect("Raw Negative capture failed");
     cam.press(Key::Play);
     let lv_diff = (lv_flat[0] - lv_raw[0]).abs() + (lv_flat[1] - lv_raw[1]).abs() + (lv_flat[2] - lv_raw[2]).abs();
     assert!(lv_diff < 0.5, "Raw Negative LV must match Flat Scan positive preview (diff={lv_diff})");
@@ -929,11 +929,11 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
     cam.cpu_mut().w8(NV_COLOR_PAPER, 0);
     cam.cpu_mut().w8(0xA093_968D, 2); // Grain Low
     cam.press(Key::Shutter);
-    let cap_glow = cam.last_capture().expect("Grain Low capture failed").clone();
+    let cap_glow = cam.last_capture().expect("Grain Low capture failed");
     cam.press(Key::Play);
     cam.cpu_mut().w8(0xA093_968D, 4); // Grain High
     cam.press(Key::Shutter);
-    let cap_ghigh = cam.last_capture().expect("Grain High capture failed").clone();
+    let cap_ghigh = cam.last_capture().expect("Grain High capture failed");
     cam.press(Key::Play);
     assert_ne!(cap_glow.rgba, cap_ghigh.rgba, "Grain Low vs High must alter captured frame");
     cam.cpu_mut().w8(0xA093_968D, 0);
@@ -942,8 +942,8 @@ fn live_view_mcas_and_bw_paper_tint_flow() {
 
 #[test]
 fn qs_live_preview_autohide_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const LV_OSD_BYTES: usize = LCD_W * 424;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     let lv_osd_nz = |c: &Camera| -> usize {
         c.cpu().sdram()[0x0213_0000..0x0213_0000 + LV_OSD_BYTES]
@@ -1117,10 +1117,10 @@ fn qs_live_preview_autohide_flow() {
 
 #[test]
 fn qs_four_banks_and_cqs_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_CM_EFFECT: u32 = 0xA093_9694;
     const NV_HALATION: u32 = 0xA093_968E;
     const LV_OSD_BYTES: usize = LCD_W * 424;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     let tab_bar_color = |c: &Camera, bank: usize| -> u8 {
         let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
@@ -1186,10 +1186,13 @@ fn qs_four_banks_and_cqs_flow() {
 
 #[test]
 fn af_limit_screen_and_clamp_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_AF_LIMIT_EN: u32 = 0xA093_9709;
     const NV_CUSTOM_NEAR: u32 = 0xA093_971A;
     const NV_CUSTOM_FAR: u32 = 0xA093_971C;
+    const NV_PEAKCOL: u32 = 0xA093_968C;
+    const NV_PEAKSENS: u32 = 0xA093_9691;
+    const NV_ZEBRALVL: u32 = 0xA093_9692;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     assert_eq!(cam.screen_id(), 0x15);
     assert_eq!(cam.cpu().r8(NV_AF_LIMIT_EN), 0);
@@ -1235,9 +1238,6 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "cancel must preserve saved Far stop");
 
     // configure rows 1..5 inside Screen 0x22 without clobbering existing Focus Peaking Color/Level
-    const NV_PEAKCOL: u32 = 0xA093_968C;
-    const NV_PEAKSENS: u32 = 0xA093_9691;
-    const NV_ZEBRALVL: u32 = 0xA093_9692;
     cam.cpu_mut().w8(NV_PEAKCOL, 2); // White
     cam.cpu_mut().w8(NV_PEAKSENS, 1); // High
     cam.press(Key::Down); // row 1: Focus Ring Control -> Linear Medium (2)
@@ -1265,7 +1265,7 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r8(NV_PEAKCOL), 2 | (2 << 2) | (1 << 4) | (1 << 5), "NV_PEAKCOL must pack color=2, ring=2, mf_only=1, mf_dof=1");
     assert_eq!(cam.cpu().r8(NV_PEAKSENS), 1 | (2 << 2) | (1 << 5), "NV_PEAKSENS must pack sens=1, enlarge=2, af_priority=1");
 
-    // MENU pops Screen 0x22 -> Menu 0x1B (Shoot P5 row 5); navigate to Setup P1 (page 7) row 3 -> Live View Settings (Screen 0x23)
+    // MENU pops Screen 0x22 -> Menu 0x1B (Shoot P5 row 5); navigate to Setup P1 (page 7) row 3 -> Live View (Screen 0x23)
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x22 must pop back to Menu 0x1B");
     for _ in 0..6 {
@@ -1275,10 +1275,10 @@ fn af_limit_screen_and_clamp_flow() {
         cam.press(Key::Right); // Shoot P5 (4) -> Play P1 (5) -> Play P2 (6) -> Setup P1 (7)
     }
     for _ in 0..4 {
-        cam.press(Key::Down); // row 3: Live View Settings
+        cam.press(Key::Down); // row 3: Live View
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x23, "Setup P1 row 3 (Live View Settings) must open Screen 0x23");
+    assert_eq!(cam.screen_id(), 0x23, "Setup P1 row 3 (Live View) must open Screen 0x23");
     cam.press(Key::Ok); // row 0: Outer Frame -> Black (1)
     cam.press(Key::Down);
     cam.press(Key::Ok);
@@ -1301,7 +1301,7 @@ fn af_limit_screen_and_clamp_flow() {
     cam.press(Key::Down); // Dot (1)
     cam.press(Key::Down); // Cross (2)
     cam.press(Key::Ok);
-    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "Live View Settings row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
+    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "Live View row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
 
     // MENU pops Screen 0x23 -> Menu 0x1B (Setup P1 row 3); Down -> row 4 (LCD Wake Delay) -> 0 sec. (1)
     cam.press(Key::Menu);
@@ -1318,8 +1318,8 @@ fn af_limit_screen_and_clamp_flow() {
 
 #[test]
 fn color_effect_slider_live_view_and_capture_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_CM_EFFECT: u32 = 0xA093_9694;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     let lv_main_nz = |c: &Camera| -> usize {
         let osd = &c.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * 424];
@@ -1343,7 +1343,7 @@ fn color_effect_slider_live_view_and_capture_flow() {
     // 1. Capture baseline at strength 0 (exact bypass)
     let lv_0 = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_0 = cam.last_capture().expect("strength 0 capture").clone();
+    let cap_0 = cam.last_capture().expect("strength 0 capture");
     cam.press(Key::Play);
 
     // 2. Open QS1, select Color Effect (UP): steps 0 -> +1 (keeps full QS overview); DialRight x4 -> +5 (hides main LV to right-edge guide)
@@ -1358,7 +1358,7 @@ fn color_effect_slider_live_view_and_capture_flow() {
     cam.press(Key::Ok);
     let lv_p5 = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_p5 = cam.last_capture().expect("strength +5 capture").clone();
+    let cap_p5 = cam.last_capture().expect("strength +5 capture");
     cam.press(Key::Play);
 
     // 3. Re-open QS1 and press UP from +5 (raw 5): wraps directly to -5 (raw 10)
@@ -1368,7 +1368,7 @@ fn color_effect_slider_live_view_and_capture_flow() {
     cam.press(Key::Ok);
     let lv_m5 = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_m5 = cam.last_capture().expect("strength -5 capture").clone();
+    let cap_m5 = cam.last_capture().expect("strength -5 capture");
     cam.press(Key::Play);
 
     // Both Live View and M5 FR80 captures must visibly change between -5, 0, and +5
@@ -1385,13 +1385,13 @@ fn color_effect_slider_live_view_and_capture_flow() {
     cam.set_color_mode(1);
     let sep_lv_m5 = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let sep_cap_m5 = cam.last_capture().expect("Sepia -5 capture").clone();
+    let sep_cap_m5 = cam.last_capture().expect("Sepia -5 capture");
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5 (1.50x sepia tint)
     cam.set_color_mode(1);
     let sep_lv_p5 = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let sep_cap_p5 = cam.last_capture().expect("Sepia +5 capture").clone();
+    let sep_cap_p5 = cam.last_capture().expect("Sepia +5 capture");
     cam.press(Key::Play);
     assert!(
         (sep_lv_p5[0] - sep_lv_p5[2]) > (sep_lv_m5[0] - sep_lv_m5[2]) + 15.0,
@@ -1403,10 +1403,10 @@ fn color_effect_slider_live_view_and_capture_flow() {
 
 #[test]
 fn fp_bf_color_looks_and_duotone_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_ENGINE: u32 = 0xA093_9689;
     const NV_CM_EFFECT: u32 = 0xA093_9694;
     const NV_DUOTONE_PAL: u32 = 0xA093_9695;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     let mean_cap = |px: &[u8]| -> [f64; 3] {
         let n = (px.len() / 4) as f64;
@@ -1425,7 +1425,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.set_color_mode(14);
     let lv_pb = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_pb = cam.last_capture().expect("Powder Blue 3D capture").clone();
+    let cap_pb = cam.last_capture().expect("Powder Blue 3D capture");
     assert_eq!(cap_pb.packed_cm, 220);
     assert_eq!(cap_pb.tag59, "Powder Blue");
     assert_eq!(cap_pb.decoded_cm, 14);
@@ -1434,7 +1434,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
     cam.set_color_mode(14);
     cam.press(Key::Shutter);
-    let cap_pb_p5 = cam.last_capture().expect("Powder Blue +5 capture").clone();
+    let cap_pb_p5 = cam.last_capture().expect("Powder Blue +5 capture");
     assert_ne!(cap_pb.rgba, cap_pb_p5.rgba, "Powder Blue +5 must differ from strength 0");
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_CM_EFFECT, 0);
@@ -1443,7 +1443,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.set_color_mode(15);
     let lv_wg = mean_lv_rgb(cam.render_lcd());
     cam.press(Key::Shutter);
-    let cap_wg = cam.last_capture().expect("Warm Gold 3D capture").clone();
+    let cap_wg = cam.last_capture().expect("Warm Gold 3D capture");
     assert_eq!(cap_wg.packed_cm, 221);
     assert_eq!(cap_wg.tag59, "Warm Gold");
     assert_eq!(cap_wg.decoded_cm, 15);
@@ -1466,7 +1466,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
         cam.cpu_mut().w8(NV_CM_EFFECT, 0);
         cam.set_color_mode(cm);
         cam.press(Key::Shutter);
-        let cap0 = cam.last_capture().expect("BF 3D capture").clone();
+        let cap0 = cam.last_capture().expect("BF 3D capture");
         assert_eq!(cap0.packed_cm, exp_packed);
         assert_eq!(cap0.tag59, exp_name);
         assert_eq!(u32::from(cap0.decoded_cm), cm);
@@ -1480,7 +1480,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
         cam.cpu_mut().w8(NV_CM_EFFECT, 5);
         cam.set_color_mode(cm);
         cam.press(Key::Shutter);
-        let cap5 = cam.last_capture().expect("BF +5 capture").clone();
+        let cap5 = cam.last_capture().expect("BF +5 capture");
         assert_ne!(cap0.rgba, cap5.rgba, "{exp_name} +5 must differ from strength 0");
         cam.press(Key::Play);
         cam.cpu_mut().w8(NV_CM_EFFECT, 0);
@@ -1490,7 +1490,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.cpu_mut().w8(NV_ENGINE, 0);
     cam.set_color_mode(18);
     cam.press(Key::Shutter);
-    let cap_709 = cam.last_capture().expect("709 Look capture").clone();
+    let cap_709 = cam.last_capture().expect("709 Look capture");
     assert_eq!(cap_709.packed_cm, 224);
     assert_eq!(cap_709.tag59, "709 Look");
     assert_eq!(cap_709.decoded_cm, 18);
@@ -1539,7 +1539,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.set_scene_rgba(&gray_scene, LCD_W, 424);
     cam.set_color_mode(19);
     cam.press(Key::Shutter);
-    let cap_d1 = cam.last_capture().expect("DuoTone #1 capture").clone();
+    let cap_d1 = cam.last_capture().expect("DuoTone #1 capture");
     assert_eq!(cap_d1.packed_cm, 225);
     assert_eq!(cap_d1.tag59, "DuoTone");
     assert_eq!(cap_d1.decoded_cm, 19);
@@ -1569,7 +1569,7 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.press(Key::Ok);
 
     cam.press(Key::Shutter);
-    let cap_d8 = cam.last_capture().expect("DuoTone #8 Cyanotype capture").clone();
+    let cap_d8 = cam.last_capture().expect("DuoTone #8 Cyanotype capture");
     assert_eq!(cap_d8.packed_cm, 231);
     let m_d8 = mean_cap(&cap_d8.rgba);
     assert!(m_d8[2] > m_d8[0] + 15.0, "DuoTone #8 Cyanotype capture must have strong blue/cyan cast: {m_d8:?}");
@@ -1579,12 +1579,12 @@ fn fp_bf_color_looks_and_duotone_flow() {
     cam.cpu_mut().w8(NV_CM_EFFECT, 10); // -5
     cam.set_color_mode(19);
     cam.press(Key::Shutter);
-    let cap_d8_m5 = cam.last_capture().expect("DuoTone #8 -5 capture").clone();
+    let cap_d8_m5 = cam.last_capture().expect("DuoTone #8 -5 capture");
     cam.press(Key::Play);
     cam.cpu_mut().w8(NV_CM_EFFECT, 5); // +5
     cam.set_color_mode(19);
     cam.press(Key::Shutter);
-    let cap_d8_p5 = cam.last_capture().expect("DuoTone #8 +5 capture").clone();
+    let cap_d8_p5 = cam.last_capture().expect("DuoTone #8 +5 capture");
     cam.press(Key::Play);
     let (m_m5, m_p5) = (mean_cap(&cap_d8_m5.rgba), mean_cap(&cap_d8_p5.rgba));
     assert!(
@@ -1596,8 +1596,8 @@ fn fp_bf_color_looks_and_duotone_flow() {
 
 #[test]
 fn qs_v20_nvram_upgrade_and_corrupt_slot_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_QS_SLOTS: u32 = 0xA093_978C; // M_NV_BLOCK (0xA093_9684) + 0x108
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     // 1. Seed legacy v2.0 custom QS IDs (0x2F0..0x2FA) directly into NVRAM, then exercise QS + Custom QS without crash
     // Belt-and-suspenders: even before qs_sanitize_nv runs, menu_lookup aliases 0x2F0..0x2FA -> 0x320..0x32A
@@ -1636,9 +1636,9 @@ fn qs_v20_nvram_upgrade_and_corrupt_slot_flow() {
 
 #[test]
 fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_CM_EFFECT: u32 = 0xA093_9694;
     const NV_ENGINE: u32 = 0xA093_9689;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     // film menu (tab 2) has Film Engine at row 1 (Paper, Engine, Grain, Highlight Diffusion, Halation, Fill)
     cam.press(Key::Menu);
@@ -1700,8 +1700,8 @@ fn picture_settings_color_effect_live_slider_and_film_engine_menu_flow() {
 
 #[test]
 fn auto_iso_screen61_three_row_min_shutter_flow() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
     const NV_MINSH: u32 = 0xA093_968B;
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
 
     // Navigate Auto ISO Settings (Screen 0x3D): row 0 Lower limit, row 1 Upper limit, row 2 Min Shutter
     cam.press(Key::Menu);
@@ -1736,9 +1736,9 @@ fn auto_iso_screen61_three_row_min_shutter_flow() {
 
 #[test]
 fn cold_boot_warm_gold_nvram_safety() {
-    let pkg = pkg_bytes();
     const NV_GRAIN: u32 = 0xA093_968D;
     const NV_HALATION: u32 = 0xA093_968E;
+    let pkg = pkg_bytes();
 
     // 1. Seed Warm Gold (cm 15), Grain=3, Halation=2, save into custom slot F1 (FX04), and flush NOR
     let mut cam = Camera::from_package(pkg).expect("initial boot");
@@ -1766,7 +1766,7 @@ fn cold_boot_warm_gold_nvram_safety() {
 
     // 3. Capture on cold-booted Warm Gold + Grain=3 + Halation=2
     cold.press(Key::Shutter);
-    let cap = cold.last_capture().expect("cold-boot Warm Gold capture").clone();
+    let cap = cold.last_capture().expect("cold-boot Warm Gold capture");
     assert_eq!(cap.packed_cm, 221);
     assert_eq!(cap.tag59, "Warm Gold");
     assert!(cap.m5_insns > 500_000);
@@ -2053,17 +2053,17 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     // 3. Shoot Baseline (HDF=0, Quartz=0), HDF=Strong (HDF=3, Quartz=0), and Quartz=YYYY MM DD (HDF=0, Quartz=2)
     cam.write_u8(nv_extra, 0);
     cam.press(Key::Shutter);
-    let cap_base = cam.last_capture().expect("baseline capture").clone();
+    let cap_base = cam.last_capture().expect("baseline capture");
     cam.press(Key::Play);
 
     cam.write_u8(nv_extra, 3); // HDF=Strong, Quartz=Off
     cam.press(Key::Shutter);
-    let cap_hdf = cam.last_capture().expect("HDF Strong capture").clone();
+    let cap_hdf = cam.last_capture().expect("HDF Strong capture");
     cam.press(Key::Play);
 
     cam.write_u8(nv_extra, 2 << 2); // HDF=Off, Quartz=YYYY MM DD
     cam.press(Key::Shutter);
-    let cap_qd = cam.last_capture().expect("Quartz Date capture").clone();
+    let cap_qd = cam.last_capture().expect("Quartz Date capture");
     cam.press(Key::Play);
     if let Ok(dir) = std::env::var("DP2M_DUMP_TASK21_DIR") {
         let dir = std::path::Path::new(&dir);
@@ -2321,5 +2321,160 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Distortion Correction Off must clear IPC cmd[0x30] bit 6");
     assert_eq!((cold.cpu().r8(cmd_va + 0x30) >> 3) & 7, 5, "clearing Distortion Correction must preserve vig_mode=5 in cmd[0x30][5:3]");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
+    assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
+}
+
+#[test]
+fn ael_custom_remap_flow() {
+    const M_KEY0_AEL_BYTE: u32 = 0xA07F_AA1C + 1; // big-endian u32 bit 16 (k=7 -> 30 - 2*7 = 16) -> byte +1 bit 0
+    const OSD0_FB: u32 = 0xA213_0000;
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M");
+    let nv = cam.stock().nv_block;
+    let nv_exif = nv + 0x12; // bit 3 = Shutter Mode (0=Mechanical, 1=Electronic)
+    let nv_crop = nv + 0x0F; // Match LV Mask (0=Off, 1=On)
+    let nv_grain = nv + 0x09; // Film Grain (0..4)
+
+    let toast_nonzero = |c: &Camera| -> usize {
+        let mut n = 0usize;
+        for y in 44..76u32 {
+            for x in 128..512u32 {
+                if c.cpu().r8(OSD0_FB + y * 640 + x) != 0 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    // 1. Navigate Menu -> Shoot P5 (page 4) -> row 0 (AEL Button Settings) -> Custom (row 3) -> opens Screen 0x28
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B);
+    for _ in 0..4 {
+        cam.press(Key::Right); // Shoot P1 -> P5
+    }
+    cam.press(Key::Down); // row 0 = AEL Button Settings (menu 0x23)
+    cam.press(Key::Ok); // open AEL picker
+    for _ in 0..3 {
+        cam.press(Key::Down); // row 0 (AEL) -> row 3 (Custom)
+    }
+    cam.press(Key::Right); // stock Menu 0x1B launches row.extra() on Right (just like ISO Auto -> Right -> Screen 0x3D)
+    assert_eq!(cam.screen_id(), 0x28, "AEL -> Custom -> Right must launch Screen 0x28");
+
+    // 2. Verify defaults on Screen 0x28 (Tap Toggle = Shutter Mode, Hold + Dial = ISO) and exit to Live View
+    cam.press(Key::Menu); // pop Screen 0x28 -> Menu 0x1B
+    assert_eq!(cam.screen_id(), 0x1B);
+    cam.press(Key::Menu); // exit Menu -> Live View
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 3. Quick tap AEL (M_KEY0 bit 16 = 0): flips Shutter Mode 0 -> 1 immediately + renders OSD0 toast pill
+    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 0);
+    cam.press(Key::Ael);
+    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 1, "AEL tap must toggle Shutter Mode 0 -> 1");
+    let tn = toast_nonzero(&cam);
+    assert!(tn > 8000, "AEL tap must draw OSD0 toast pill surviving LV redraw (got {tn}, err={:?})", cam.cpu().last_error);
+    cam.advance_ms(1500);
+    assert_eq!(toast_nonzero(&cam), 0, "OSD0 toast pill must auto-clear after 1.4 s");
+
+    // 4. Physical hold + release without dialing: armed on press, toggles Shutter Mode 1 -> 0 on release
+    cam.write_u8(M_KEY0_AEL_BYTE, 1);
+    cam.press(Key::Ael);
+    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 1, "holding AEL must defer Tap Toggle until release");
+    cam.write_u8(M_KEY0_AEL_BYTE, 0);
+    cam.advance_ms(30);
+    assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 0, "releasing AEL without dial turn must fire Tap Toggle 1 -> 0");
+
+    // 5. Re-open Screen 0x28: stock Menu 0x1B remembers Shoot P5 + row 0 (AEL Button Settings)
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B);
+    cam.press(Key::Ok); // open AEL picker (Custom already selected)
+    cam.press(Key::Right); // launch Screen 0x28
+    assert_eq!(cam.screen_id(), 0x28);
+    // Row 0 (Tap Toggle): current is row 1 (Shutter Mode) -> Down to row 2 (Match LV Mask) -> OK
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x28);
+    // Row 1 (Hold + Dial): default is row 1 (ISO Sensitivity); Up -> row 0 (Off), then Up x 12 wraps to Film Grain!
+    cam.press(Key::Down); // row 0 -> row 1 (Hold + Dial)
+    cam.press(Key::Ok);
+    cam.press(Key::Up); // row 1 (ISO) -> row 0 (Off)
+    for _ in 0..12 {
+        cam.press(Key::Up); // NightLV, LongExp, BW, ETTR, Tone, Vig, QDate, Diff, Grid, Fill, Halo, Grain
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x28);
+    cam.press(Key::Menu); // -> Menu 0x1B
+    cam.press(Key::Menu); // -> Live View 0x15
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // 6. Test Hold AEL + DialRight/DialLeft -> steps Film Grain (0 -> 1 -> 2 -> 1), repeat AEL while held, release does NOT toggle Match LV Mask!
+    assert_eq!(cam.cpu().r8(nv_crop), 0);
+    assert_eq!(cam.cpu().r8(nv_grain), 0);
+    cam.write_u8(M_KEY0_AEL_BYTE, 1);
+    cam.press(Key::Ael);
+    cam.press(Key::DialRight);
+    assert_eq!(cam.cpu().r8(nv_grain), 1, "Hold AEL + DialRight must step Film Grain 0 -> 1");
+    cam.press(Key::DialRight);
+    assert_eq!(cam.cpu().r8(nv_grain), 2, "Hold AEL + DialRight must step Film Grain 1 -> 2");
+    cam.press(Key::Ael); // simulated key-repeat while still held — must NOT reset dialed flag
+    cam.press(Key::DialLeft);
+    assert_eq!(cam.cpu().r8(nv_grain), 1, "Hold AEL + DialLeft must step Film Grain 2 -> 1");
+    cam.write_u8(M_KEY0_AEL_BYTE, 0);
+    cam.advance_ms(30);
+    assert_eq!(cam.cpu().r8(nv_crop), 0, "releasing AEL after Hold+Dial must NOT fire Tap Toggle");
+
+    // 7. Quick tap AEL now toggles Match LV Mask (0 -> 1)
+    cam.press(Key::Ael);
+    assert_eq!(cam.cpu().r8(nv_crop), 1, "AEL tap must now toggle Match LV Mask 0 -> 1");
+
+    // 8. Also select B&W Filter = Blue (Top) (row 6 in Image Processing -> B&W Filter) and verify cold-boot NOR persistence of BOTH AEL Custom & Blue (Top)!
+    cam.press(Key::Menu); // remembers Shoot P5 (idx 4) row 0 (AEL Button Settings)
+    cam.press(Key::Up); // row 0 -> tab bar
+    for _ in 0..4 {
+        cam.press(Key::Right); // Shoot P5 (idx 4) -> Setup P2 (idx 8)
+    }
+    for _ in 0..4 {
+        cam.press(Key::Down); // tab bar -> row 0 -> 1 -> 2 -> row 3 (Image Processing)
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26);
+    for _ in 0..6 {
+        cam.press(Key::Down); // row 6 = B&W Filter
+    }
+    cam.press(Key::Ok);
+    for _ in 0..6 {
+        cam.press(Key::Down); // Off(0) -> Blue (Top)(6)
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    cam.flush_nvram();
+    let nor = cam.nor_bytes();
+    let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(cold.screen_id(), 0x15);
+    assert_eq!(cold.cpu().r8(nv_crop), 1);
+    assert_eq!(cold.cpu().r8(nv_grain), 1);
+
+    // Verify AEL Custom persisted across cold boot: tap toggles Match LV Mask (1 -> 0), Hold+Dial steps Film Grain (1 -> 2)
+    cold.press(Key::Ael);
+    assert_eq!(cold.cpu().r8(nv_crop), 0, "cold boot must preserve AEL Custom Tap Toggle = Match LV Mask");
+    cold.write_u8(M_KEY0_AEL_BYTE, 1);
+    cold.press(Key::Ael);
+    cold.press(Key::DialRight);
+    assert_eq!(cold.cpu().r8(nv_grain), 2, "cold boot must preserve AEL Custom Hold + Dial = Film Grain");
+    cold.write_u8(M_KEY0_AEL_BYTE, 0);
+    cold.advance_ms(30);
+    assert_eq!(cold.cpu().r8(nv_crop), 0);
+
+    // Verify Blue (Top) (bw_flt=6) survived cold boot in M6M->M5 IPC capture (active in Monochrome cm=1)!
+    cold.set_color_mode(1);
+    cold.press(Key::Shutter);
+    assert!(cold.in_playback());
+    let cmd_va = 0xA2B0_0100u32;
+    let bw_flt = (cold.cpu().r8(cmd_va + 0x32) >> 4) & 7;
+    assert_eq!(bw_flt, 6, "cold boot must preserve B&W Filter = Blue (Top) (6) into M5 IPC cmd[0x32][6:4]");
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }

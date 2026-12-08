@@ -8,7 +8,7 @@ use dp2m_emu::stock::{
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_AE_ETTR, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV,
+    MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
@@ -130,7 +130,18 @@ fn stock_rows(s3: &S3, va: u32, min: usize) -> Result<Vec<[u32; 8]>, String> {
     Err(format!("stock menu @ {va:#010x} lacks a zero terminator"))
 }
 
+fn write_csv<T: std::fmt::Display>(out: &mut String, xs: &[T]) {
+    for (i, x) in xs.iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        write!(out, "{x}").unwrap();
+    }
+}
+
 pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Result<Generated, String> {
+    const DUO_KNOT_YS: [usize; 17] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
+    const STD_KNOT_XS: [usize; 18] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 320, 384, 512, 640, 768, 896, 1023];
     let mut st = Strings(Vec::new());
     let mut menus: Vec<(u32, &'static str, Vec<Row>)> = Vec::new();
     let mut hooks = String::new();
@@ -148,7 +159,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         color_rows.push(Row::stock([
             t[0],
             0x0100_0000 | (ICON_LABEL_L + si),
-            (ICON_LABEL_OSD + si) << 16 | (ICON_LABEL_S + si),
+            ((ICON_LABEL_OSD + si) << 16) | (ICON_LABEL_S + si),
             film_sid[i] << 16,
             FILM_MODE0 as u32 + i as u32,
             t[5],
@@ -450,6 +461,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         st.add("Red #25"),
         st.add("Green #11"),
         st.add("Deep Red #29"),
+        st.add("Blue (Top)"),
     ]
     .into_iter()
     .enumerate()
@@ -497,12 +509,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_LENS_DIST, t_lens_dist, t_dist_qs),
         (MENU_SHUTTER_TYPE, t_shutter_type, t_shutter_qs),
     ];
-    assert!(QS_ROW0 + qs_items.len() as u32 <= ISO50_ROW_ID, "qs_items row IDs collide with ISO50_ROW_ID (0x157)");
-    let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> (u32, u32) {
+    if QS_ROW0 + qs_items.len() as u32 > ISO50_ROW_ID {
+        return Err("qs_items row IDs collide with ISO50_ROW_ID (0x157)".into());
+    }
+    let qs_labels = |menu_id: u32, val: u32, sid: u32, st: &mut Strings| -> Result<(u32, u32), String> {
         let pair: Option<(&str, &str)> = match menu_id {
             id if id == MENU_PAPER_CLS0 => Some(("Paper Off", "Off")),
             id if (MENU_PAPER_CLS0 + 1..=MENU_PAPER_CLS0 + 4).contains(&id) => match val {
-                0 => return (paper_auto - SID0, st.intern("Auto") - SID0),
+                0 => return Ok((paper_auto - SID0, st.intern("Auto") - SID0)),
                 9 => Some(("Flat Scan", "Flat")),
                 10 => Some(("Raw Neg", "Neg")),
                 _ => None,
@@ -510,7 +524,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             MENU_ENGINE => Some(match val {
                 0 => ("Engine Fast", "HW Fast"),
                 1 => ("Engine 3D", "3D Spec"),
-                other => panic!("unexpected MENU_ENGINE value {other}"),
+                other => return Err(format!("unexpected MENU_ENGINE value {other}")),
             }),
             MENU_GRAIN => Some(match val {
                 0 => ("Grain Off", "Off"),
@@ -518,7 +532,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 2 => ("Grain Low", "Low"),
                 3 => ("Grain Med", "Med"),
                 4 => ("Grain High", "High"),
-                other => panic!("unexpected MENU_GRAIN value {other}"),
+                other => return Err(format!("unexpected MENU_GRAIN value {other}")),
             }),
             MENU_HALATION => Some(match val {
                 0 => ("Halo Off", "Off"),
@@ -526,14 +540,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 2 => ("Halo Low", "Low"),
                 3 => ("Halo Med", "Med"),
                 4 => ("Halo High", "High"),
-                other => panic!("unexpected MENU_HALATION value {other}"),
+                other => return Err(format!("unexpected MENU_HALATION value {other}")),
             }),
             MENU_FILL => Some(match val {
                 0 => ("Fill Off", "Off"),
                 1 => ("Fill +0.5", "+0.5"),
                 2 => ("Fill +1.0", "+1.0"),
                 3 => ("Fill -0.5", "-0.5"),
-                other => panic!("unexpected MENU_FILL value {other}"),
+                other => return Err(format!("unexpected MENU_FILL value {other}")),
             }),
             MENU_CM_EFFECT => Some(match val {
                 10 => ("CFX -1.0", "-1.0"),
@@ -547,19 +561,19 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 3 => ("CFX +0.6", "+0.6"),
                 4 => ("CFX +0.8", "+0.8"),
                 5 => ("CFX +1.0", "+1.0"),
-                other => panic!("unexpected MENU_CM_EFFECT value {other}"),
+                other => return Err(format!("unexpected MENU_CM_EFFECT value {other}")),
             }),
             MENU_SAVED_CROP => Some(match val {
                 0 => ("Mask Off", "Off"),
                 1 => ("Mask On", "On"),
-                other => panic!("unexpected MENU_SAVED_CROP value {other}"),
+                other => return Err(format!("unexpected MENU_SAVED_CROP value {other}")),
             }),
             MENU_DIFFUSION => Some(match val {
                 0 => ("Diff Off", "Off"),
                 1 => ("Diff 1/8", "1/8"),
                 2 => ("Diff 1/4", "1/4"),
                 3 => ("Diff 1/2", "1/2"),
-                other => panic!("unexpected MENU_DIFFUSION value {other}"),
+                other => return Err(format!("unexpected MENU_DIFFUSION value {other}")),
             }),
             MENU_QUARTZ_DATE => Some(match val {
                 0 => ("Date Off", "Off"),
@@ -567,7 +581,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 2 => ("YYYY MM DD", "YYYY"),
                 3 => ("MM DD 'YY", "MM DD"),
                 4 => ("DD MM 'YY", "DD MM"),
-                other => panic!("unexpected MENU_QUARTZ_DATE value {other}"),
+                other => return Err(format!("unexpected MENU_QUARTZ_DATE value {other}")),
             }),
             MENU_VIGNETTE => Some(match val {
                 0 => ("Vig Off", "Off"),
@@ -577,17 +591,17 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 4 => ("Vig -1", "-1"),
                 5 => ("Vig -2", "-2"),
                 6 => ("Vig -3", "-3"),
-                other => panic!("unexpected MENU_VIGNETTE value {other}"),
+                other => return Err(format!("unexpected MENU_VIGNETTE value {other}")),
             }),
             MENU_LENS_DIST => Some(match val {
                 0 => ("Dist Off", "Off"),
                 1 => ("Dist On", "On"),
-                other => panic!("unexpected MENU_LENS_DIST value {other}"),
+                other => return Err(format!("unexpected MENU_LENS_DIST value {other}")),
             }),
             MENU_SHUTTER_TYPE => Some(match val {
                 0 => ("Shutter Mech", "Mech"),
                 1 => ("Shutter Elec", "Elec"),
-                other => panic!("unexpected MENU_SHUTTER_TYPE value {other}"),
+                other => return Err(format!("unexpected MENU_SHUTTER_TYPE value {other}")),
             }),
             id if id == spec.menu_grid => Some(match val {
                 0 => ("Grid Off", "Off"),
@@ -611,15 +625,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 18 => ("Grid A Size", "A Size"),
                 19 => ("Grid Diagonal", "Diag"),
                 20 => ("Waveform", "Wave"),
-                other => panic!("unexpected grid value {other}"),
+                other => return Err(format!("unexpected grid value {other}")),
             }),
             _ => None,
         };
         if let Some((tile, strip)) = pair {
-            (st.intern(tile) - SID0, st.intern(strip) - SID0)
+            Ok((st.intern(tile) - SID0, st.intern(strip) - SID0))
         } else {
-            let si = sid.checked_sub(SID0).expect("QS value without a dp2m label");
-            (si, si)
+            let si = sid.checked_sub(SID0).ok_or("QS value without a dp2m label")?;
+            Ok((si, si))
         }
     };
     // qs copies mirror their base menus with tile/strip label icons; ui.c materializes them in RAM
@@ -634,7 +648,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         qs_copy_descs.push((id | MENU_QS_COPY, qs_copy_icons.len() as u32));
         qs_copy_max_rows = qs_copy_max_rows.max(rows.len() + 1);
         for r in rows {
-            qs_copy_icons.push(qs_labels(*id, r.w[4], r.w[3] >> 16, &mut st));
+            qs_copy_icons.push(qs_labels(*id, r.w[4], r.w[3] >> 16, &mut st)?);
         }
     }
 
@@ -799,7 +813,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             },
         ],
     ));
-    let t_lv_overlays = st.add("Live View Settings");
+    let t_lv_overlays = st.add("Live View");
     let t_outer_frame = st.add("Outer Frame");
     let t_zebra_col = st.add("Zebra Pattern Color");
     let t_center_mark = st.add("Center Mark");
@@ -877,7 +891,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .ok_or("missing File Numbering row in Setup P2")?;
     let mut setup_p2_rows: Vec<Row> = setup_p2_stock[..=fnum_idx].to_vec();
     let mut display_power_rows: Vec<Row> = setup_p2_stock[fnum_idx + 1..].to_vec();
-    assert_eq!(display_power_rows.len(), 3, "expected 3 stock display/power rows after File Numbering in Setup P2");
+    if display_power_rows.len() != 3 {
+        return Err(format!("expected 3 stock display/power rows after File Numbering in Setup P2, got {}", display_power_rows.len()));
+    }
     let t_night_lv = st.add("Night Vision LV");
     let night_lv_rows: Vec<Row> = [SID_OFF, st.add("+2 EV"), st.add("+4 EV"), st.add("Astro 3fps")]
         .into_iter()
@@ -950,6 +966,82 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     menus.push((0x28, ".data.menu", bkt_rows));
 
+    // AEL Button Settings (menu 0x23): keep 3 stock rows + append Custom (value=3 -> opens Screen 0x28)
+    let t_ael_custom = st.add("AEL Custom");
+    let t_ael_tap = st.add("Tap Toggle");
+    let t_ael_hold = st.add("Hold + Dial");
+    let ael_stock = stock_rows(s3, sm.ael_btn, 3)?;
+    let mut ael_btn_rows: Vec<Row> = ael_stock.iter().copied().map(Row::stock).collect();
+    ael_btn_rows.push(Row {
+        w: [0x011A, 0x0100_0000, 0, st.intern("Custom") << 16, 3],
+        get: Fp::Addr(ael_stock[0][5]),
+        set: Fp::Addr(ael_stock[0][6]),
+        extra: Fp::Sym("ael_custom_screen_open"),
+    });
+    menus.push((0x23, ".data.menu", ael_btn_rows));
+
+    // Tap Toggle (binary shooting toggles: 0=Off or 2-row menu ID)
+    let ael_tap_items: &[(u32, u32)] = &[
+        (0, SID_OFF),
+        (MENU_SHUTTER_TYPE, t_shutter_type),
+        (MENU_SAVED_CROP, t_saved_crop),
+        (MENU_ENGINE, t_engine),
+        (MENU_LENS_DIST, t_lens_dist),
+        (MENU_TCA, t_tca),
+        (MENU_AUTO_HORIZON, t_auto_horizon),
+        (MENU_LONG_EXP_NR, t_long_exp_nr),
+        (MENU_PEAK_MODE, t_peak_mode),
+        (MENU_MF_DOF, t_mf_dof),
+        (MENU_AF_PRIORITY, t_af_priority),
+        (MENU_OUTER_FRAME, t_outer_frame),
+        (MENU_LCD_WAKE, t_lcd_wake),
+    ];
+    let ael_tap_rows: Vec<Row> = ael_tap_items
+        .iter()
+        .map(|&(val, sid)| value_row(sid, val, Fp::Sym("ael_get_tap"), Fp::Sym("ael_set_tap")))
+        .collect();
+    menus.push((MENU_AEL_TAP, ".hif_rodata.menu", ael_tap_rows));
+
+    // Hold + Dial (multi-choice QS & shooting items: 0=Off, stock QS items, custom QS & IQ menus)
+    let mut ael_hold_rows: Vec<Row> = vec![
+        value_row(SID_OFF, 0, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")),
+    ];
+    for w in stock_rows(s3, sm.qs_slots[0], 1)? {
+        let menu_id = w[4];
+        let sid = w[3] >> 16;
+        if menu_id != 0 && sid != 0 {
+            ael_hold_rows.push(value_row(sid, menu_id, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")));
+        }
+    }
+    for &(menu_id, sid) in &[
+        (MENU_CM_EFFECT, t_cm_effect),
+        (MENU_PAPER, paper_title),
+        (MENU_GRAIN, t_grain),
+        (MENU_HALATION, t_halation),
+        (MENU_FILL, t_fill),
+        (spec.menu_grid, SID_GRID),
+        (MENU_DIFFUSION, t_diffusion),
+        (MENU_QUARTZ_DATE, t_qdate),
+        (MENU_VIGNETTE, t_vignette),
+        (MENU_TONE_CURVE, t_tone_curve),
+        (MENU_AE_ETTR, t_ae_ettr),
+        (MENU_BW_FILTER, t_bw_filter),
+        (MENU_LONG_EXP, t_long_exp),
+        (MENU_NIGHT_LV, t_night_lv),
+    ] {
+        ael_hold_rows.push(value_row(sid, menu_id, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")));
+    }
+    menus.push((MENU_AEL_HOLD, ".lv_mcas.menu", ael_hold_rows));
+
+    menus.push((
+        MENU_AEL_CUSTOM,
+        ".data.menu",
+        vec![
+            Row::page(MENU_AEL_TAP, t_ael_tap),
+            Row::page(MENU_AEL_HOLD, t_ael_hold),
+        ],
+    ));
+
     // exposure modes F1/F2 (9, 10) as copies of C3; the "F1"/"F2" strings label their icons like the stock "C1" glyphs
     let expo = stock_rows(s3, sm.expo, 1)?;
     let c3 = *expo.iter().find(|w| w[4] == 7).ok_or("stock exposure menu 0x05 has no C3 row")?;
@@ -962,7 +1054,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         expo_rows.push(Row::stock([
             c3[0],
             0x0100_0000 | (ICON_LABEL_L + si),
-            (ICON_LABEL_MODE + si) << 16 | (ICON_LABEL_S + si),
+            ((ICON_LABEL_MODE + si) << 16) | (ICON_LABEL_S + si),
             sid << 16,
             9 + k as u32,
             c3[5],
@@ -1028,6 +1120,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_AE_ETTR", MENU_AE_ETTR),
         ("MENU_LONG_EXP", MENU_LONG_EXP),
         ("MENU_BW_FILTER", MENU_BW_FILTER),
+        ("MENU_AEL_CUSTOM", MENU_AEL_CUSTOM),
+        ("MENU_AEL_TAP", MENU_AEL_TAP),
+        ("MENU_AEL_HOLD", MENU_AEL_HOLD),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -1036,6 +1131,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_LENS_SHUTTER", t_lens_shutter),
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
+        ("SID_AEL_CUSTOM", t_ael_custom),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -1085,7 +1181,12 @@ uint32_t iq_screen_open(void);
 uint32_t fbrk_screen_open(void);
 uint32_t fbrk_start_now(void);
 uint32_t fbrk_get_armed(void);
-void fbrk_set_armed(uint32_t);").unwrap();
+void fbrk_set_armed(uint32_t);
+uint32_t ael_custom_screen_open(void);
+uint32_t ael_get_tap(void);
+void ael_set_tap(uint32_t);
+uint32_t ael_get_hold(void);
+void ael_set_hold(uint32_t);").unwrap();
     for &(nv, get, set) in NV_SETTINGS {
         let _ = nv;
         writeln!(c, "uint32_t {get}(void);\nvoid {set}(uint32_t);").unwrap();
@@ -1122,14 +1223,6 @@ void fbrk_set_armed(uint32_t);").unwrap();
     }
     writeln!(c, "}};\nconst uint32_t dp2m_film_count = {};", FILMS.len()).unwrap();
 
-    fn write_csv<T: std::fmt::Display>(out: &mut String, xs: &[T]) {
-        for (i, x) in xs.iter().enumerate() {
-            if i != 0 {
-                out.push(',');
-            }
-            write!(out, "{x}").unwrap();
-        }
-    }
 
     writeln!(c, "\nconst struct lv_look dp2m_lv_looks[] __attribute__((section(\".lv\"))) = {{").unwrap();
     for (p, l) in looks.iter().enumerate() {
@@ -1147,7 +1240,6 @@ void fbrk_set_armed(uint32_t);").unwrap();
     }
     writeln!(c, "}};").unwrap();
 
-    const DUO_KNOT_YS: [usize; 17] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
     let fp = fp_profiles();
     writeln!(c, "\nconst int8_t dp2m_duotone_lut[8][17][2] __attribute__((section(\".lv2\"))) = {{").unwrap();
     for (k, d) in fp.duotone.iter().enumerate() {
@@ -1160,11 +1252,10 @@ void fbrk_set_armed(uint32_t);").unwrap();
             let cr = d.toner_cb_cr[y * 2 + 1] as i8;
             write!(c, "{{{cb},{cr}}}").unwrap();
         }
-        writeln!(c, " }}, /* duotone {} */", k).unwrap();
+        writeln!(c, " }}, /* duotone {k} */").unwrap();
     }
     writeln!(c, "}};").unwrap();
 
-    const STD_KNOT_XS: [usize; 18] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 320, 384, 512, 640, 768, 896, 1023];
     let stock_lv_g = super::read(s3, sm.lv_gamma, 1024);
     let std_knots: [u8; 18] = STD_KNOT_XS.map(|x| stock_lv_g[x]);
     c.push_str("\nconst uint8_t dp2m_lv_std_knots[18] __attribute__((section(\".hif_rodata.stdk\"))) = { ");
@@ -1175,7 +1266,7 @@ void fbrk_set_armed(uint32_t);").unwrap();
     for (i, q) in mcas.iter().enumerate() {
         c.push_str("    { ");
         write_csv(&mut c, q);
-        writeln!(c, " }}, /* {} */", i).unwrap();
+        writeln!(c, " }}, /* {i} */").unwrap();
     }
     writeln!(c, "}};").unwrap();
 

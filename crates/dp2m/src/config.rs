@@ -83,6 +83,7 @@ pub enum HaloTint {
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[expect(clippy::struct_excessive_bools, reason = "independent build feature toggle flags")]
 pub struct M6mCfg {
     pub iso50: bool,
     pub bkt5: bool,
@@ -360,8 +361,8 @@ mod tests {
     #[test]
     fn programmatic_config_uses_catalog() {
         let cfg = load_str(
-            r#"{:films (collect [_ f (ipairs dp2m.films)] (values f.slug (not= f.kind :mono)))
-                :m5 {:grain-scale (/ 1 2)}}"#,
+            "{:films (collect [_ f (ipairs dp2m.films)] (values f.slug (not= f.kind :mono)))
+                :m5 {:grain-scale (/ 1 2)}}",
         )
         .unwrap();
         assert!(!cfg.film_enabled("mono-red-25") && cfg.film_enabled("velvia-100"));

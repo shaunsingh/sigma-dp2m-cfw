@@ -121,7 +121,7 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
 
     let queue = Mutex::new(jobs.iter().collect::<Vec<_>>());
     let first_err: Mutex<Option<String>> = Mutex::new(None);
-    let n_threads = thread::available_parallelism().map_or(1, |p| p.get()).min(jobs.len().max(1));
+    let n_threads = thread::available_parallelism().map_or(1, std::num::NonZero::get).min(jobs.len().max(1));
 
     thread::scope(|s| {
         for _ in 0..n_threads {

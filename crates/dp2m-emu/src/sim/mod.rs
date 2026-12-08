@@ -15,7 +15,7 @@ mod isp;
 mod m5;
 
 use hooks::{clear_yuv420_buf, install_m6m_hooks};
-use isp::*;
+use isp::{invert_monotonic_lut, default_scene_srgb, mean_scene_luma, sv_to_iso_speed, sensor_noise_rgb, hue_sector_12, apply_contrast_u8, apply_luma_sharpness, read_cstr, stock_cm_name, wb_q7_matrix, tv_idx_rational, av_idx_rational, ycbcr_to_rgb};
 use m5::{M5_DELTA, M5_FLASH_LIMIT, M5_STD_LUT_VA};
 
 pub const LCD_W: usize = 640;
@@ -114,7 +114,7 @@ pub(crate) struct HeapBlock {
 }
 
 pub(crate) struct OpenSdFile {
-    pub(crate) data: Rc<Vec<u8>>,
+    pub(crate) data: Rc<[u8]>,
     pub(crate) pos: usize,
 }
 
@@ -156,7 +156,7 @@ pub(crate) struct HwState {
     pub(crate) sim_ms: u64,
     pub(crate) sleep_calls: usize,
     pub(crate) sleep_hook: Option<SleepHook>,
-    pub(crate) sd_files: Vec<(String, Rc<Vec<u8>>)>,
+    pub(crate) sd_files: Vec<(String, Rc<[u8]>)>,
     pub(crate) sd_fds: [Option<OpenSdFile>; 16],
     pub(crate) rtc_date: (u16, u8, u8),
     pub(crate) b2y_mcas_calls: usize,
@@ -164,7 +164,7 @@ pub(crate) struct HwState {
 }
 
 impl HwState {
-    fn new(b2y_gamma: [u8; 1024]) -> Self {
+    fn new(b2y_gamma: &[u8; 1024]) -> Self {
         Self {
             events: VecDeque::with_capacity(16),
             mbx_packets: VecDeque::new(),
@@ -175,7 +175,7 @@ impl HwState {
             b2y_mat: [128, 0, 0, 0, 128, 0, 0, 0, 128],
             b2y_mcas_en: false,
             b2y_mcas: [[1024, 0, 0, 0, 1024, 0, 0, 0, 1024]; 12],
-            b2y_gamma,
+            b2y_gamma: *b2y_gamma,
             b2y_mono_en: false,
             b2y_mono_cb: 0,
             b2y_mono_cr: 0,
@@ -217,7 +217,7 @@ pub struct Camera {
     pub(crate) cpu: Cpu,
     pub(crate) hw: Rc<RefCell<HwState>>,
     pub(crate) m5_flash: Vec<u8>,
-    sd_luts: [Option<Rc<Vec<u8>>>; 8],
+    pub(crate) sd_luts: [Option<Rc<[u8]>>; 8],
     pub(crate) lv_inv_lut: [u16; 256],
     pub(crate) m5_inv_lut: [u16; 256],
     pub(crate) scene_srgb: Vec<[u8; 3]>, // 640 * 424
@@ -227,7 +227,7 @@ pub struct Camera {
     pub(crate) pb_menu_parent: bool,
     pub(crate) lcd_rgba: Vec<u8>, // 640 * 480 * 4
     pub(crate) lcd_dirty: bool,
-    luma_src: Vec<u8>,
+    pub(crate) luma_src: Vec<u8>,
     last_shoot_err: Option<String>,
 }
 
@@ -353,7 +353,7 @@ impl Camera {
         let mut b2y_gamma = [0u8; 1024];
         b2y_gamma.copy_from_slice(&s3[lv_lut_off..lv_lut_off + 1024]);
 
-        let hw = Rc::new(RefCell::new(HwState::new(b2y_gamma)));
+        let hw = Rc::new(RefCell::new(HwState::new(&b2y_gamma)));
         if let Some(saved_nor) = nor {
             hw.borrow_mut().nor.copy_from_slice(saved_nor);
         }
@@ -773,7 +773,7 @@ impl Camera {
             return false;
         }
         let s = self.model.stock();
-        self.sd_luts[slot - 1] = Some(Rc::new(data));
+        self.sd_luts[slot - 1] = Some(Rc::from(data));
         self.cpu.w8(s.nv_lut_slot, slot as u8);
         self.cpu.w8(s.nv_engine, 1); // enable 3D LUT engine
         let cmd_va = SCRATCH_VA + 0x100;
@@ -943,7 +943,7 @@ impl Camera {
         if (hi & 0xF800) != 0xF000 || (lo & 0xF800) != 0xF800 {
             return 0;
         }
-        let off = (((hi & 0x7FF) << 12 | (lo & 0x7FF) << 1) as i32) << 9 >> 9;
+        let off = ((((hi & 0x7FF) << 12) | ((lo & 0x7FF) << 1)) as i32) << 9 >> 9;
         let target = site.wrapping_add(4).wrapping_add(off as u32);
         self.cpu.w32(SCRATCH_VA, LV_Y_VA + 0x4_2900);
         self.cpu.w32(SCRATCH_VA + 4, LV_CB_VA + 0x1_0A40);
@@ -1051,7 +1051,7 @@ impl Camera {
 
         let wb_mat = wb_q7_matrix(&self.cpu, s);
         let (rgba, (width, height), m5_insns) =
-            self.run_m5_capture(cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat)?;
+            m5::run_m5_capture(self, cmd_va, packed_cm, p1d, exp, wb_mat, sharp, contrast, sat)?;
         total_insns += m5_insns;
 
         let (tv_num, tv_den) = tv_idx_rational(exp.tv_idx);
@@ -1163,11 +1163,7 @@ impl Camera {
         for y in 0..LCD_H {
             let row_px = y * LCD_W;
             let osd_row = &sdram[OSD_OFF + row_px..OSD_OFF + row_px + LCD_W];
-            let argb_row = if show_argb_hud {
-                Some(&sdram[ARGB_OFF + row_px * 2..ARGB_OFF + (row_px + LCD_W) * 2])
-            } else {
-                None
-            };
+            let argb_row = show_argb_hud.then(|| &sdram[ARGB_OFF + row_px * 2..ARGB_OFF + (row_px + LCD_W) * 2]);
             let video_rows = if show_lv_video && y < LV_H {
                 let c_row = (y >> 1) * (LCD_W / 2);
                 Some((
@@ -1261,7 +1257,7 @@ impl Camera {
 
     pub fn mount_sd_file(&mut self, path: &str, data: Vec<u8>) {
         let key = normalize_sd_name(path);
-        let rc = Rc::new(data);
+        let rc = Rc::from(data);
         let mut st = self.hw.borrow_mut();
         if let Some(entry) = st.sd_files.iter_mut().find(|(k, _)| k == &key) {
             entry.1 = rc;

@@ -84,8 +84,7 @@ impl FilmPack {
         let _reserved = c.read_u32()?;
         if version != 1 || n_color != 132 || n_bw != 40 || n_neg != 16 || n_rev != 4 || n_bw_stocks != 5 {
             return Err(format!(
-                "unsupported D2MP header: v={} color={} bw={}",
-                version, n_color, n_bw
+                "unsupported D2MP header: v={version} color={n_color} bw={n_bw}"
             ));
         }
 
@@ -362,6 +361,9 @@ fn sample_x_lin_scaled(x_lin: &[f64], i: usize, gain: f64) -> f64 {
 }
 
 pub fn pack_lv_18_knots(lut4096: &[u8; 4096], stock_lv_lut1024: &[u8], gain: f64) -> [u8; 18] {
+    const DP_RAD: u8 = 12;
+    const CD_RAD: u8 = 16;
+    const SPAN: usize = (DP_RAD as usize) * 2 + 1;
     let x_lin = destaircase_stock_lut(&stock_lv_lut1024[..1024]);
     let mut target = [0u8; 1024];
     for (i, slot) in target.iter_mut().enumerate() {
@@ -379,9 +381,6 @@ pub fn pack_lv_18_knots(lut4096: &[u8; 4096], stock_lv_lut1024: &[u8], gain: f64
 
     // exact bounded monotonic dp over interior knots minimizing (max_abs_err, sum_sq_err)
     // endpoints knots[0] and knots[17] remain anchored to target[0] and target[1023]
-    const DP_RAD: u8 = 12;
-    const CD_RAD: u8 = 16;
-    const SPAN: usize = (DP_RAD as usize) * 2 + 1;
 
     let mut lo = [0u8; 18];
     let mut hi = [0u8; 18];
@@ -586,7 +585,7 @@ pub fn build_flat_neg_cmcm(recipes: &[ColorRecipe]) -> [i16; 9] {
         med[j] = if n % 2 == 1 {
             col[n / 2]
         } else {
-            ((col[n / 2 - 1] as i32 + col[n / 2] as i32) / 2) as i16
+            i32::midpoint(col[n / 2 - 1] as i32, col[n / 2] as i32) as i16
         };
     }
     norm_lv_cmcm(&med).0
@@ -767,7 +766,7 @@ mod tests {
         assert!(worst_sample >= 10, "expected baseline >= 10 lsb, got {worst_sample}");
         assert!(worst_err <= 7, "minimax worst error {worst_err} > 7 lsb");
         assert!(sq_minimax < sq_sample, "minimax rms did not beat direct sampling");
-        assert!(total == 172 * 1024);
+        assert_eq!(total, 172 * 1024);
 
         // Warm Gold (gain=1.1097) LV highlight knot 12 (x=384) must not clip early to 255,
         // and all 5 fp/BF/709 modes must track M5's calibrated 1D LUT within stock LV-vs-M5 shoulder delta

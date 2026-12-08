@@ -28,7 +28,7 @@ fn fmt_reglist(mask: u32) -> String {
     format!("{{{}}}", parts.join(", "))
 }
 
-fn note_val(img: &Image, names: &HashMap<u32, String>, v: u32) -> String {
+fn note_val<S: std::hash::BuildHasher>(img: &Image, names: &HashMap<u32, String, S>, v: u32) -> String {
     if let Some(n) = names.get(&(v & !1)) {
         return n.clone();
     }
@@ -39,7 +39,16 @@ fn note_val(img: &Image, names: &HashMap<u32, String>, v: u32) -> String {
     String::new()
 }
 
-pub fn dis_range(img: &Image, names: &HashMap<u32, String>, start: u32, end: u32, limit: Option<usize>, arm: bool) -> Vec<String> {
+pub fn dis_range<S: std::hash::BuildHasher>(
+    img: &Image,
+    names: &HashMap<u32, String, S>,
+    start: u32,
+    end: u32,
+    limit: Option<usize>,
+    arm: bool,
+) -> Vec<String> {
+    use std::fmt::Write;
+
     let mut out = Vec::new();
     let mut va = start & if arm { !3 } else { !1 };
     let stop = end.min(END);
@@ -54,7 +63,10 @@ pub fn dis_range(img: &Image, names: &HashMap<u32, String>, start: u32, end: u32
         } else {
             dis_thumb(img, names, va)
         };
-        let raw_hex: String = img.rd(va, size).iter().map(|b| format!("{b:02x}")).collect();
+        let mut raw_hex = String::with_capacity(size * 2);
+        for &b in img.rd(va, size) {
+            let _ = write!(raw_hex, "{b:02x}");
+        }
         let line = if note.is_empty() {
             format!("{va:08x}: {raw_hex:<8} {mn:<7} {ops}")
         } else {
@@ -67,7 +79,7 @@ pub fn dis_range(img: &Image, names: &HashMap<u32, String>, start: u32, end: u32
     out
 }
 
-fn dis_thumb(img: &Image, names: &HashMap<u32, String>, va: u32) -> (usize, String, String, String) {
+fn dis_thumb<S: std::hash::BuildHasher>(img: &Image, names: &HashMap<u32, String, S>, va: u32) -> (usize, String, String, String) {
     let op = img.u16(va) as u32;
     let top3 = op >> 13;
     match top3 {
@@ -75,15 +87,15 @@ fn dis_thumb(img: &Image, names: &HashMap<u32, String>, va: u32) -> (usize, Stri
             let sub = (op >> 11) & 3;
             let rd = (op & 7) as usize;
             let rs = ((op >> 3) & 7) as usize;
-            if sub != 3 {
-                let imm = (op >> 6) & 0x1F;
-                let mn = ["lsls", "lsrs", "asrs"][sub as usize];
-                (2, mn.into(), format!("{}, {}, #{imm}", REG[rd], REG[rs]), String::new())
-            } else {
+            if sub == 3 {
                 let rn = (op >> 6) & 7;
                 let mn = if (op >> 9) & 1 != 0 { "subs" } else { "adds" };
                 let rhs = if (op >> 10) & 1 != 0 { format!("#{rn}") } else { REG[rn as usize].into() };
                 (2, mn.into(), format!("{}, {}, {rhs}", REG[rd], REG[rs]), String::new())
+            } else {
+                let imm = (op >> 6) & 0x1F;
+                let mn = ["lsls", "lsrs", "asrs"][sub as usize];
+                (2, mn.into(), format!("{}, {}, #{imm}", REG[rd], REG[rs]), String::new())
             }
         }
         0b001 => {
@@ -232,7 +244,7 @@ fn dis_thumb(img: &Image, names: &HashMap<u32, String>, va: u32) -> (usize, Stri
     }
 }
 
-fn dis_arm(img: &Image, names: &HashMap<u32, String>, va: u32) -> (usize, String, String, String) {
+fn dis_arm<S: std::hash::BuildHasher>(img: &Image, names: &HashMap<u32, String, S>, va: u32) -> (usize, String, String, String) {
     let w = img.u32(va);
     let c = ((w >> 28) & 0xF) as usize;
     let cc = COND[c];

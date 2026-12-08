@@ -377,7 +377,7 @@ pub(crate) fn is_illegal_delay_slot_op(op: u16) -> bool {
 #[inline(always)]
 fn dchcr_overlap_byte<const N: usize>(addr: u32, bytes: [u8; N]) -> Option<u8> {
     let off = SFR_DCHCR.wrapping_sub(addr) as usize;
-    if off < N { Some(bytes[off]) } else { None }
+    (off < N).then(|| bytes[off])
 }
 
 #[cold]
@@ -595,9 +595,7 @@ impl<'a> Emulator<'a> {
         }
         if N == 1 && addr == SFR_DCHCR {
             let v = bytes[0];
-            if !self.dcache_present {
-                self.dchcr = 0;
-            } else {
+            if self.dcache_present {
                 if v & 0x02 != 0
                     && !self.dcache_write_through
                     && let Some((wb_addr, old_val)) = self.wb_shadow.take()
@@ -606,6 +604,8 @@ impl<'a> Emulator<'a> {
                 }
                 // bit 1 (FLSH) is self-clearing; bit 0 (ENAB) latches
                 self.dchcr = v & 0x01;
+            } else {
+                self.dchcr = 0;
             }
             return;
         }
@@ -749,15 +749,13 @@ impl<'a> Emulator<'a> {
         }
         if addr < NOR_FLASH_END && addr.saturating_add(N as u32) > NOR_FLASH_BASE {
             return Err(format!(
-                "FR80 illegal {}B write to NOR Flash @ 0x{:08X} (pc=0x{:06X}): NOR ROM (0x{:08X}..0x{:08X}) is read-only",
-                N, addr, pc, NOR_FLASH_BASE, NOR_FLASH_END
+                "FR80 illegal {N}B write to NOR Flash @ 0x{addr:08X} (pc=0x{pc:06X}): NOR ROM (0x{NOR_FLASH_BASE:08X}..0x{NOR_FLASH_END:08X}) is read-only"
             ));
         }
         if let Some(v) = dchcr_overlap_byte(addr, bytes) {
             if v != 0 {
                 return Err(format!(
-                    "FR80 DCHCR (0x03E3) non-zero write 0x{:02X} via {}B store @ 0x{:08X} (pc=0x{:06X}): forbidden by FR80 §5.4.6 (aliases REALOS kernel RAM 0x0000_8000..0x0000_BFFF)",
-                    v, N, addr, pc
+                    "FR80 DCHCR (0x03E3) non-zero write 0x{v:02X} via {N}B store @ 0x{addr:08X} (pc=0x{pc:06X}): forbidden by FR80 §5.4.6 (aliases REALOS kernel RAM 0x0000_8000..0x0000_BFFF)"
                 ));
             }
             self.dchcr = 0;
@@ -1404,7 +1402,7 @@ impl<'a> Emulator<'a> {
             }
         }
         flush_state!();
-        Err(format!("FR80 step limit ({}) reached @ 0x{:06X}", max_steps, pc))
+        Err(format!("FR80 step limit ({max_steps}) reached @ 0x{pc:06X}"))
     }
 }
 
@@ -1766,8 +1764,6 @@ mod tests {
 
     #[test]
     fn mulh_muluh_addn_and_delayed_branches() {
-        use super::super::asm::assemble_file;
-        let _ = assemble_file;
         // test mulh (-3 * 5 = -15), muluh (0xFFFF * 2 = 0x1FFFE), addn preserves flags,
         // call:d + ret:d + bne:d delay slot execution
         let rom = [

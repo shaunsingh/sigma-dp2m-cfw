@@ -40,8 +40,7 @@
 .equ SYM_SGAIN_CACHE_AP,  0x80001614
 .equ SYM_F32_TO_U32,      0x005307D6
 .equ SYM_MBCH_START,      0x004D562C
-.equ SYM_MBCH_END,        0x004D56FE
-.equ SYM_MBCH_RUN,        0x004E685C
+.equ SYM_B2Y_YNR,         0x004B28C4
 .equ SYM_SPR_MEMCPY,      0x00531CFC
 .equ SYM_SHARP_TAIL,      0x00497F24
 .equ SYM_SHARP_IDX,       0x800014A0
@@ -179,8 +178,7 @@
 
 .equ VA_IQ_IPC_EXT,       0x00764200
 .equ VA_IQ_MBCH_START,    0x00764280
-.equ VA_IQ_MBCH_END,      0x00764300
-.equ VA_IQ_MBCH_RUN,      0x00764380
+.equ VA_IQ_YNR_HOOK,      0x00764300
 .equ VA_IQ_SPR_HOOK,      0x00764400
 .equ VA_IQ_SHARP_HOOK,    0x00764500
 .equ VA_IQ_CONTRAST_HOOK, 0x00764700
@@ -193,4 +191,5 @@
 .equ VA_IQ_DR_IDX,        0x0076B800  // 2 x 4096 x u16 be linear shoulder indices
 .equ VA_IQ_DR_IDX_END,    0x0076F800
 .equ VA_BW_FLT_CMCM,      0x0076F800  // 5 x 32 B Q10 wratten b&w optical filter matrices (ends 0x0076F8A0)
+.equ VA_BW_FLT_TOP_Q7,    0x0076F8A0  // 20 B direct Q7 pure Foveon top-layer mono [0,0,128] bypassing CCMatrix (ends 0x0076F8B4)
 .equ VA_MATRIX_BODY,      0x0076F900  // hook_matrix body (ends <= 0x0076FC00)

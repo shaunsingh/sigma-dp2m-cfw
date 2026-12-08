@@ -27,13 +27,13 @@ pub(crate) fn wb_q7_matrix(c: &Cpu, s: &StockMap) -> [i32; 9] {
 }
 
 pub(crate) fn sv_to_iso_speed(sv: f32) -> u16 {
-    if sv < 4.5 {
-        return 50;
-    }
     const ISOS: [u16; 19] = [
         100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200,
         4000, 5000, 6400,
     ];
+    if sv < 4.5 {
+        return 50;
+    }
     let step = ((sv - 5.0) * 3.0).round().clamp(0.0, (ISOS.len() - 1) as f32) as usize;
     ISOS[step]
 }
@@ -174,7 +174,6 @@ pub(crate) fn stock_cm_name(cm: u8) -> &'static str {
     match cm {
         1 => "Sepia",
         2 => "Monochrome",
-        3 => "Standard",
         4 => "Vivid",
         5 => "Neutral",
         6 => "Portrait",

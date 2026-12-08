@@ -5,6 +5,7 @@ mod bench;
 mod codegen;
 pub(crate) mod model;
 
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -70,7 +71,7 @@ fn thumb_call_target(src: u32, w: u32) -> Option<u32> {
     if hi & 0xF800 != 0xF000 || !matches!(lo & 0xF800, 0xF800 | 0xE800) {
         return None;
     }
-    let off = (((hi & 0x7FF) << 12 | (lo & 0x7FF) << 1) as i32) << 9 >> 9;
+    let off = ((((hi & 0x7FF) << 12) | ((lo & 0x7FF) << 1)) as i32) << 9 >> 9;
     let t = (src + 4).wrapping_add(off as u32);
     Some(if lo & 0xF800 == 0xE800 { t & !3 } else { t })
 }
@@ -155,13 +156,13 @@ impl Toolchain<'_> {
 }
 
 fn compile_parallel(tc: &Toolchain, sources: &[std::path::PathBuf]) -> Result<Vec<std::path::PathBuf>, String> {
-    let n = std::thread::available_parallelism().map_or(1, |p| p.get()).min(sources.len().max(1));
+    let n = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(sources.len().max(1));
     if n <= 1 {
         return sources.iter().map(|s| tc.compile(s)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<Result<std::path::PathBuf, String>>>> =
-        (0..sources.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        std::iter::repeat_with(|| std::sync::Mutex::new(None)).take(sources.len()).collect();
     std::thread::scope(|s| {
         for _ in 0..n {
             s.spawn(|| loop {
@@ -251,6 +252,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let lens_shutter_scr = elf.symbol("lens_shutter_screen").ok_or("payload lacks lens_shutter_screen")?.value;
     let iq_scr = elf.symbol("iq_screen").ok_or("payload lacks iq_screen")?.value;
     let fbrk_scr = elf.symbol("fbrk_screen").ok_or("payload lacks fbrk_screen")?.value;
+    let ael_scr = elf.symbol("ael_custom_screen").ok_or("payload lacks ael_custom_screen")?.value;
     for slot in (spec.dead_screen_slots.0..spec.dead_screen_slots.1).step_by(4) {
         let old = be32(stock_s3, slot);
         if !(spec.regions[0].1..spec.regions[0].2).contains(&(old & !1)) {
@@ -270,6 +272,8 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             iq_scr
         } else if slot == spec.dead_screen_slots.0 + 24 {
             fbrk_scr
+        } else if slot == spec.dead_screen_slots.0 + 28 {
+            ael_scr
         } else {
             ret0
         };
@@ -300,7 +304,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         };
         let ok = match kind {
             HOOK_CALL => thumb_call_target(site, cur) == Some(expect & !1),
-            HOOK_ARM_CALL => site & 3 == 0 && arm_bl_target(site, cur) == Some(expect),
+            HOOK_ARM_CALL => site.is_multiple_of(4) && arm_bl_target(site, cur) == Some(expect),
             HOOK_BL | HOOK_WORD | HOOK_HALF => cur == expect,
             _ => return Err(format!("unknown hook kind {kind} @ {site:#x}")),
         };
@@ -334,18 +338,14 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         write(s3, va, &slot);
     }
 
-    let syms: String = elf
-        .symbols
-        .iter()
-        .filter(|s| {
-            let alloc = elf.sections.get(s.shndx as usize).is_some_and(|sec| (sec.flags & elf::SHF_ALLOC) != 0);
-            !s.name.is_empty() && (s.value >= VA_BASE || (alloc && (ITCM.0..ITCM.1).contains(&(s.value & !1))))
-        })
-        .map(|s| {
+    let mut syms = String::new();
+    for s in &elf.symbols {
+        let alloc = elf.sections.get(s.shndx as usize).is_some_and(|sec| (sec.flags & elf::SHF_ALLOC) != 0);
+        if !s.name.is_empty() && (s.value >= VA_BASE || (alloc && (ITCM.0..ITCM.1).contains(&(s.value & !1)))) {
             let kind = if (s.info & 0x0f) == elf::STT_OBJECT { 'D' } else { 'T' };
-            format!("{:08x} {:6} {} {kind}\n", s.value, s.size, s.name)
-        })
-        .collect();
+            let _ = writeln!(syms, "{:08x} {:6} {} {kind}", s.value, s.size, s.name);
+        }
+    }
     fs::write(work.join("m6m.syms"), syms).map_err(|e| e.to_string())?;
 
     for (region, lo, hi) in spec.regions {

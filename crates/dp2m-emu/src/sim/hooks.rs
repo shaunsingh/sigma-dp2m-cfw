@@ -23,7 +23,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         cpu.add_hook(va, move |c| {
             let (dst, src, len) = (c.r[0], c.r[1], c.r[2] as usize);
             c.copy_within_bytes(dst, src, len);
-            HookAction::Return(if ret_r0 { Some(dst) } else { None })
+            HookAction::Return(ret_r0.then_some(dst))
         });
     }
     cpu.add_hook(sm.libc_memset, |c| {
@@ -1213,7 +1213,7 @@ mod tests {
         for model in [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m] {
         let sm = model.stock();
         let mut c = Cpu::new();
-        let hw = Rc::new(RefCell::new(HwState::new([0; 1024])));
+        let hw = Rc::new(RefCell::new(HwState::new(&[0; 1024])));
         install_kernel_hooks(&mut c, &hw, sm);
         let out = SCRATCH_VA;
         let call = |c: &mut Cpu, va, args: &[u32]| {
@@ -1278,7 +1278,7 @@ mod tests {
 
     #[test]
     fn bump_allocator_clears_dp3m_bss_and_skips_payload_bss_on_exact_end() {
-        let mut st = HwState::new([0; 1024]);
+        let mut st = HwState::new(&[0; 1024]);
         let first = heap_alloc(&mut st, 64, false);
         assert!(first >= 0xA0A3_0000, "first alloc {first:#x} must clear DP3M stock .bss");
         // fill HEAP_LO right up to HEAP_LO.end exactly, then allocate again

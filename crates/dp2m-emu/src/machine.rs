@@ -291,7 +291,7 @@ impl Nor {
         ] {
             m.stub(va, ret);
         }
-        let dr = data.clone();
+        let dr = Rc::clone(&data);
         m.stub_on(s.nor_read, move |c| {
             let (off, n, buf) = (c.r[0] as usize, c.r[1] as usize, c.r[2]);
             let d = dr.borrow();
@@ -300,7 +300,7 @@ impl Nor {
             }
             None
         });
-        let wr = writes.clone();
+        let wr = Rc::clone(&writes);
         m.stub_on(s.nor_write, move |c| {
             let (off, n, buf) = (c.r[0], c.r[1], c.r[2]);
             let mut tmp = vec![0u8; n as usize];

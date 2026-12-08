@@ -1,13 +1,12 @@
-// Pillar A: Electronic-only fast shutter (1/2000s @ f/2.8..f/4 and 1/2500s..1/8000s at all apertures),
-// two-layer mechanical leaf-shutter safety clamp, and exact sub-row ceil + FPGA DGAIN exposure compensation.
+// electronic-only fast shutter (1/2000s @ f/2.8..f/4 and 1/2500s..1/8000s at all apertures),
+// two-layer mechanical leaf-shutter safety clamp, sub-row ceil + fpga dgain comp, and 45..600s timed long exposure
 #include "dp2m.h"
 
 #define FS_TEXT __attribute__((section(".code_text")))
 #define FS_COLD __attribute__((section(".x3f_text"), minsize))
 
-// 55-entry Tv lookup table (55 x 20 B = 1,100 B in DATA cave).
-// Entries [0..48] are bit-identical to stock tv_tbl_49 (30"..1/2000s);
-// entries [49..54] extend to 1/2500s..1/8000s (0x31..0x36).
+// 55-entry tv lookup table (55 x 20 B = 1,100 B in data cave)
+// [0..48] match stock tv_tbl_49 (30"..1/2000s); [49..54] extend to 1/2500s..1/8000s (0x31..0x36)
 struct tv_entry {
     int32_t tv_q16;
     int32_t th_q16;
@@ -76,8 +75,8 @@ static const struct tv_entry tv_tbl_ext[55] = {
     { (int32_t)0x000D0000u, (int32_t)0x000D2AAAu, 0x36u, 0u, 1u, 8000u },
 };
 
-// 55-entry IEEE-754 f32 exposure seconds table (55 x 4 B = 220 B in DATA cave).
-// Entries [0..51] are bit-identical to stock tv_float_tbl; [52..54] = 2^(-37/3), 2^(-38/3), 2^(-13).
+// 55-entry ieee-754 f32 exposure seconds table (55 x 4 B = 220 B in data cave)
+// [0..51] match stock tv_float_tbl; [52..54] = 2^(-37/3), 2^(-38/3), 2^(-13)
 static const uint32_t tv_float_tbl_ext[55] = {
     0x42000000u, 0x41CB2FF5u, 0x41A14518u, 0x41800000u, 0x414B2FF5u, 0x41214518u, 0x41000000u, 0x40CB2FF5u,
     0x40A14518u, 0x40800000u, 0x404B2FF5u, 0x40214518u, 0x40000000u, 0x3FCB2FF5u, 0x3FA14518u, 0x3F800000u,
@@ -88,8 +87,8 @@ static const uint32_t tv_float_tbl_ext[55] = {
     0x39FFFFF7u, 0x39CB2FF2u, 0x39A1451Bu, 0x3980000Du, 0x394B2FF5u, 0x39214518u, 0x39000000u,
 };
 
-// Repoint all stock literal pool references and extend scan loops 49 (0x31) -> 55 (0x37).
-// Also fix the stock off-by-one fallback (15<<6 - 32 + 20 = +0x3B4 = [47].id) -> (17<<6 - 20 + 20 = +0x440 = [54].id).
+// repoint stock literal pool refs and extend scan loops 49 (0x31) -> 55 (0x37)
+// fix stock fallback offset: (15<<6 - 32 + 20 = +0x3B4 = [47].id) -> (17<<6 - 20 + 20 = +0x440 = [54].id)
 HOOK_WORD(M_TV_FLOAT_TBL_LIT, tv_float_tbl_ext, M_TV_FLOAT_TBL_OLD);
 HOOK_WORD(M_TV_TBL_LIT_1, tv_tbl_ext, M_TV_TBL_OLD);
 HOOK_WORD(M_TV_TBL_LIT_2, tv_tbl_ext, M_TV_TBL_OLD);
@@ -114,7 +113,7 @@ HOOK_HALF(M_TV_SCAN_4 + 14u, 0x3814u, 0x3820u);
 
 HOOK_HALF(M_TV_SCAN_5, 0x2937u, 0x2931u);
 
-// Central predicate: fast shutter (>1/2000s & 1/2000s @ f/2.8..f/4) is strictly Electronic-only without flash.
+// fast shutter (>1/2000s & 1/2000s @ f/2.8..f/4) is strictly electronic-only without flash
 FS_TEXT uint32_t es_fast_active(void) {
     return (nv_get_shutter_type() == 1u && stock_flash_active() == 0u) ? 1u : 0u;
 }
@@ -127,8 +126,8 @@ static inline uint32_t mech_max_tv_code(uint32_t av_idx) {
     return (av_idx < 3u) ? 0x8Bu : (av_idx < 6u) ? 0x8Du : 0x90u;
 }
 
-// Layer 1 mechanical leaf-shutter clamp: clamps NVRAM tv_idx (leaving Bulb 0x37 / Sync 0x38 untouched)
-// and resyncs M_AE_STATE+0x08 without calling stock_ae_solve_ui() (safe inside ae_solve_ui & boot).
+// layer 1 mechanical leaf-shutter clamp: clamp nvram tv_idx (preserving bulb 0x37 / sync 0x38)
+// and resync M_AE_STATE+0x08 without calling stock_ae_solve_ui (safe inside ae_solve_ui & boot)
 FS_TEXT uint32_t tv_clamp_nv_for_mech(void) {
     uint32_t tv = stock_nv_get_tv();
     if (tv > 0x36u) return 0u;
@@ -145,14 +144,14 @@ FS_TEXT void tv_clamp_for_mech(void) {
     if (tv_clamp_nv_for_mech()) stock_ae_solve_ui();
 }
 
-// Entry hook in stock_ae_solve_ui: immediately clamps illegal Tv if flash was hot-plugged or mode flipped.
+// entry hook in stock_ae_solve_ui: clamp illegal tv if flash was hot-plugged or mode flipped
 FS_TEXT uint32_t ae_ui_enter_hook(void) {
     if (!es_fast_active()) tv_clamp_nv_for_mech();
     return stock_ae_ui_bkt_mode();
 }
 HOOK_CALL(M_AE_UI_ENTER_CALL, ae_ui_enter_hook, M_AE_UI_ENTER_OLD);
 
-// AE & dial leaf-shutter bypasses (strictly Electronic + no flash; Mechanical/flash delegates 100% to stock).
+// ae & dial leaf-shutter bypasses (electronic + no flash only; mechanical/flash delegates to stock)
 FS_TEXT uint32_t es_clamp_tv_by_av(uint32_t av_id, int32_t *tv_q16) {
     if (!es_fast_active()) return stock_clamp_tv_by_av(av_id, tv_q16);
     if (REG8(M_AE_STATE) == 3u) return 0u;
@@ -185,7 +184,7 @@ HOOK_CALL(M_AE_MAX_TV_C3, es_ae_get_max_tv, M_AE_MAX_TV_OLD);
 HOOK_CALL(M_AE_MAX_TV_C4, es_ae_get_max_tv, M_AE_MAX_TV_OLD);
 HOOK_CALL(M_AE_MAX_TV_C5, es_ae_get_max_tv, M_AE_MAX_TV_OLD);
 
-// P-mode program line above EV 19.0: hold f/16 (0x00080000) and step shutter up to 1/8000s (0x000D0000).
+// p-mode program line above ev 19.0: hold f/16 (0x00080000) and step shutter up to 1/8000s (0x000D0000)
 FS_TEXT int32_t es_ae_p_prog_tv(uint32_t mode, uint32_t sel, int32_t ev_q16) {
     int32_t tv = stock_ae_p_prog_tv(mode, sel, ev_q16);
     if (es_fast_active() && ev_q16 > 0x00130000) {
@@ -377,7 +376,7 @@ FS_TEXT uint32_t roll_shutter_wrap(uint8_t *job) {
 }
 HOOK_CALL(M_ROLL_SHUTTER_CALL, roll_shutter_wrap, M_ROLL_SHUTTER_OLD);
 
-// Exact 1/3-EV APEX target exposure in units of 1/64 us (= PCLK ticks at 64 MHz) for 1/1000s..1/8000s.
+// exact 1/3-ev apex target exposure in 1/64 us ticks (64 mhz pclk) for 1/1000s..1/8000s
 static FS_TEXT uint32_t exact_apex_pclk(uint32_t tv_code) {
     switch (tv_code) {
         case 0x88u: return 62500u; /* 1/1000s: 2^-10 s = 976.5625 us */
@@ -394,7 +393,7 @@ static FS_TEXT uint32_t exact_apex_pclk(uint32_t tv_code) {
     }
 }
 
-// Exact integer ceiling row calculation + sub-row Q16 gain factor k_q16 <= 1.0 (zero float, zero clipping).
+// exact integer ceiling row count + sub-row q16 gain factor k_q16 <= 1.0 (zero float, zero clipping)
 FS_TEXT uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32_t mode) {
     if (roll_active_magic != ROLL_ACTIVE_MAGIC)
         return stock_us_to_exp_rows(rows_out, exp_us, mode);
@@ -429,7 +428,8 @@ FS_TEXT uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32
     return 0u;
 }
 HOOK_CALL(M_US_TO_EXP_ROWS_CALL, us_to_exp_rows_hook, M_US_TO_EXP_ROWS_OLD);
-// wave 3a: long-exposure >60s power-save timeout fix, live countdown hud, [OK] early-close, [DISP] toggle
+
+// long-exposure >60s power-save timeout fix, live countdown hud, [OK] early-close, [DISP] toggle
 #define LEXP_TEXT        __attribute__((section(".lv_mcas"), minsize))
 #define LEXP_MAGIC       0x4C455850u /* "LEXP" */
 #define LEXP_EXIF_MAGIC  0x4C455846u /* "LEXF" */
@@ -699,7 +699,6 @@ static LEXP_TEXT void lexp_save_exif_rat(uint8_t *out) {
     lexp.exif_rat = out;
     lexp.exif_magic = LEXP_EXIF_MAGIC;
 }
-
 
 static inline uint16_t scale_dgain_reg(uint16_t reg, uint32_t k_q16) {
     uint32_t v = (((uint32_t)reg + 1u) * k_q16 + 0x8000u) >> 16;

@@ -47,20 +47,19 @@ const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
 type M5CaptureOut = (Vec<u8>, (u16, u16), u64);
 
-impl Camera {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_m5_capture(
-        &mut self,
-        cmd_va_m6m: u32,
-        packed_cm: u8,
-        p1d: u8,
-        exp: ExposureParams,
-        wb_mat: [i32; 9],
-        sharp: u8,
-        contrast: u8,
-        sat: u8,
-    ) -> Result<M5CaptureOut, String> {
-        let mut emu = Fr80Emu::new(&self.m5_flash, M5_DELTA);
+#[expect(clippy::too_many_arguments, reason = "M5 capture passes full camera ISP exposure and tone state")]
+pub(crate) fn run_m5_capture(
+    cam: &mut Camera,
+    cmd_va_m6m: u32,
+    packed_cm: u8,
+    p1d: u8,
+    exp: ExposureParams,
+    wb_mat: [i32; 9],
+    sharp: u8,
+    contrast: u8,
+    sat: u8,
+) -> Result<M5CaptureOut, String> {
+    let mut emu = Fr80Emu::new(&cam.m5_flash, M5_DELTA);
         let mut m5_insns = 0u64;
         let has_m5_hooks = emu.r16(M5_MATRIX_HOOK) != 0;
 
@@ -70,7 +69,7 @@ impl Camera {
         let ipc_va: u32 = 0x8008_1000;
         let slot_va: u32 = 0x8008_1200;
         for i in 0..0x31u32 {
-            emu.w8(ipc_va + i, self.cpu.r8(cmd_va_m6m + i));
+            emu.w8(ipc_va + i, cam.cpu.r8(cmd_va_m6m + i));
         }
         let stock_m5_cm = match packed_cm {
             1 => 1u32, // Sepia
@@ -203,14 +202,14 @@ impl Camera {
             }
             buf
         };
-        let (lut_r, lut_g, lut_b) = if !gma_shared.get() {
-            (read_lut4096(lut_vas[1]), read_lut4096(lut_vas[2]), read_lut4096(lut_vas[3]))
-        } else {
+        let (lut_r, lut_g, lut_b) = if gma_shared.get() {
             let shared = read_lut4096(lut_vas[0]);
             (shared, shared, shared)
+        } else {
+            (read_lut4096(lut_vas[1]), read_lut4096(lut_vas[2]), read_lut4096(lut_vas[3]))
         };
         let mcas_va = *mcas_buf_va.borrow();
-        let mcas_sectors = if mcas_va != 0 {
+        let mcas_sectors = (mcas_va != 0).then(|| {
             let mut mck = [[0i32; 9]; 12];
             for (s, sec) in mck.iter_mut().enumerate() {
                 let base = mcas_va + 0x46 + (s as u32) * 0x1E;
@@ -218,10 +217,8 @@ impl Camera {
                     *v = (emu.r16(base + (k as u32) * 2) as i16) as i32;
                 }
             }
-            Some(mck)
-        } else {
-            None
-        };
+            mck
+        });
 
         let is_stock_sepia = packed_cm == 1;
         let is_stock_mono = packed_cm == 2;
@@ -238,7 +235,7 @@ impl Camera {
         let mut y_plane = vec![0u8; LCD_W * LV_H];
         let mut cb_plane = vec![0u8; (LCD_W / 2) * LV_H];
         let mut cr_plane = vec![0u8; (LCD_W / 2) * LV_H];
-        let inv = &self.m5_inv_lut;
+        let inv = &cam.m5_inv_lut;
 
         for y in 0..LV_H {
             let row_px = y * LCD_W;
@@ -250,7 +247,7 @@ impl Camera {
                 let mut b_sum = 0i32;
                 for (k, y_out) in ys.iter_mut().enumerate() {
                     let px_idx = row_px + pair * 2 + k;
-                    let srgb = self.scene_srgb[px_idx];
+                    let srgb = cam.scene_srgb[px_idx];
                     let mut r_in = ((inv[srgb[0] as usize] as i32) * exp.gain_q8 + 128) >> 8;
                     let mut g_in = ((inv[srgb[1] as usize] as i32) * exp.gain_q8 + 128) >> 8;
                     let mut b_in = ((inv[srgb[2] as usize] as i32) * exp.gain_q8 + 128) >> 8;
@@ -268,7 +265,7 @@ impl Camera {
                     let mut g_l = ((cc[3] * r_in + cc[4] * g_in + cc[5] * b_in + 64) >> 7).clamp(0, 4095);
                     let mut b_l = ((cc[6] * r_in + cc[7] * g_in + cc[8] * b_in + 64) >> 7).clamp(0, 4095);
 
-                    if let Some(ref mck) = mcas_sectors {
+                    if let Some(mck) = &mcas_sectors {
                         let sec = hue_sector_12(r_l, g_l, b_l);
                         let m = &mck[sec];
                         let rm = ((m[0] * r_l + m[1] * g_l + m[2] * b_l + 512) >> 10).clamp(0, 4095);
@@ -315,10 +312,10 @@ impl Camera {
             }
         }
         if sharp != 5 {
-            apply_luma_sharpness(&mut y_plane, LCD_W, LV_H, (sharp as i32) - 5, &mut self.luma_src);
+            apply_luma_sharpness(&mut y_plane, LCD_W, LV_H, (sharp as i32) - 5, &mut cam.luma_src);
         }
 
-        let mut drv = Fr80Emu::new(&self.m5_flash, M5_DELTA);
+        let mut drv = Fr80Emu::new(&cam.m5_flash, M5_DELTA);
         let p_y = drv.map_sdram(M5_IMG_VA[0], y_plane.len());
         let p_cb = drv.map_sdram(M5_IMG_VA[1], cb_plane.len());
         let p_cr = drv.map_sdram(M5_IMG_VA[2], cr_plane.len());
@@ -361,7 +358,7 @@ impl Camera {
             e.rp
         });
 
-        let sd_files = self.sd_luts.clone();
+        let sd_files = cam.sd_luts.clone();
         let open_slot = Rc::new(Cell::new(None));
         {
             let os = Rc::clone(&open_slot);
@@ -383,7 +380,7 @@ impl Camera {
             let os = Rc::clone(&open_slot);
             drv.set_handler(M5_SYM_MDF_READ, move |e| {
                 if let Some(idx) = os.get()
-                    && let Some(ref data) = sd_files[idx]
+                    && let Some(data) = &sd_files[idx]
                 {
                     let n = (e.r[6] as usize).min(data.len());
                     for (i, &b) in data[..n].iter().enumerate() {
@@ -468,6 +465,5 @@ impl Camera {
             }
             _ => {}
         }
-        Ok((rgba, saved_dims, m5_insns))
-    }
+    Ok((rgba, saved_dims, m5_insns))
 }

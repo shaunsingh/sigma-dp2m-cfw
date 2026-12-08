@@ -110,7 +110,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
         (CameraModel::Dp3m, "DP3M_FW", "data/ref/DP3MV102.bin", "DP3MV200.bin", "C79FRM.bin"),
     ];
     for (model, env_var, rel_path, pkg_name, m6m_name) in cases {
-        let fw = std::env::var_os(env_var).map(PathBuf::from).unwrap_or_else(|| root.join(rel_path));
+        let fw = std::env::var_os(env_var).map_or_else(|| root.join(rel_path), PathBuf::from);
         if !fw.is_file() {
             continue;
         }
@@ -243,7 +243,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.cpu_mut().w8(s.nv_block + 0x10, 0); // NV_CM_EFFECT = 0
             cam.set_color_mode(14); // Powder Blue
             cam.press(Key::Shutter);
-            let cap_pb0 = cam.last_capture().expect("Powder Blue 0 capture").clone();
+            let cap_pb0 = cam.last_capture().expect("Powder Blue 0 capture");
             assert_eq!(cap_pb0.packed_cm, 220);
             assert_eq!(cap_pb0.tag59, "Powder Blue");
             cam.press(Key::Play);
@@ -251,7 +251,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.cpu_mut().w8(s.nv_block + 0x10, 5); // NV_CM_EFFECT = +5
             cam.set_color_mode(14);
             cam.press(Key::Shutter);
-            let cap_pb5 = cam.last_capture().expect("Powder Blue +5 capture").clone();
+            let cap_pb5 = cam.last_capture().expect("Powder Blue +5 capture");
             assert_ne!(cap_pb0.rgba, cap_pb5.rgba, "{} Powder Blue +5 must differ from 0", model.name());
             cam.press(Key::Play);
 
@@ -259,7 +259,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.cpu_mut().w8(s.nv_block + 0x11, 7); // NV_DUOTONE_PAL = 7 (#8 Cyanotype)
             cam.set_color_mode(19); // DuoTone
             cam.press(Key::Shutter);
-            let cap_dt = cam.last_capture().expect("DuoTone #8 capture").clone();
+            let cap_dt = cam.last_capture().expect("DuoTone #8 capture");
             assert_eq!(cap_dt.packed_cm, 231);
             assert_eq!(cap_dt.tag59, "DuoTone");
             cam.press(Key::Play);

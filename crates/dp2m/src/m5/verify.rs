@@ -1,3 +1,4 @@
+#[cfg_attr(not(test), expect(clippy::wildcard_imports, reason = "m5::verify tests internal m5 constants and builders"))]
 use super::*;
 use crate::{catalog::{PACKED_MAX, PACKED_NEG0}, lut::D2ML_LEN};
 use dp2m_emu::fr80::Emulator;
@@ -142,7 +143,7 @@ pub(super) fn run_driver_with_scratch(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, s
     run_driver_with_options(s2, cm, p1d, img, sd, engine, scratch, 0)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "test driver helper configuring full M5 job context")]
 fn run_driver_with_options(
     s2: &[u8],
     cm: u32,
@@ -168,7 +169,7 @@ fn run_driver_with_options(
     e.r[8..12].copy_from_slice(&saved);
     let (w, h) = (img.w, img.h);
     let ldc_arg = Rc::new(std::cell::Cell::new(None));
-    let lc = ldc_arg.clone();
+    let lc = Rc::clone(&ldc_arg);
     e.set_handler(SYM_GET_JOB_LDC, move |em| {
         lc.set(Some(em.r[4]));
         em.r[4] = is_wide;
@@ -197,7 +198,7 @@ fn run_driver_with_options(
         e.set_handler(SYM_MDF_CLOSE, |em| { em.r[4] = 0; em.rp });
     }
     let call = Rc::new(RefCell::new(None::<Result<EngineCall, String>>));
-    let cc = call.clone();
+    let cc = Rc::clone(&call);
     e.set_handler(VA_YCC_SUB, move |em| {
         let (ret, sp) = (em.rp, em.r[15]);
         let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
@@ -222,7 +223,7 @@ fn run_driver_with_options(
     let post = Rc::new(RefCell::new(None::<PostCall>));
     if !engine {
         for post_va in [VA_NEG_INV_SUB, VA_STR_SEPIA_SCALE] {
-            let pc = post.clone();
+            let pc = Rc::clone(&post);
             e.set_handler(post_va, move |em| {
                 let ctx = std::array::from_fn(|i| em.r32(em.r[4] + i as u32 * 4));
                 let scratch = em.sdram[si].data.clone();
@@ -355,7 +356,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
         }
         let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::<i32>::new()));
-        let got_c = got.clone();
+        let got_c = std::rc::Rc::clone(&got);
         e.set_handler(0x004B_1F20, move |em| {
             let mut row = Vec::with_capacity(9);
             for k in 0..9 {
@@ -377,7 +378,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             let mut e = Emulator::new(s2, DELTA);
             e.r[4] = (3 << 5) | (4 << 2) | cs_val;
             let got = std::rc::Rc::new(std::cell::Cell::new(0u32));
-            let gc = got.clone();
+            let gc = std::rc::Rc::clone(&got);
             e.set_handler(orig, move |em| {
                 gc.set(em.r[4]);
                 em.rp
@@ -398,9 +399,9 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 e.w16(0x8000_CC44 + k * 2, if k == 0 || k == 4 || k == 8 { 0x0080 } else { 0 });
             }
             let tag = std::rc::Rc::new(std::cell::Cell::new(0u32));
-            let t1 = tag.clone();
-            let t1c = tag.clone();
-            let t2 = tag.clone();
+            let t1 = std::rc::Rc::clone(&tag);
+            let t1c = std::rc::Rc::clone(&tag);
+            let t2 = std::rc::Rc::clone(&tag);
             e.set_handler(0x0053_BEF0, move |em| { t1.set(1); em.rp });
             e.set_handler(0x0053_C178, move |em| { t1c.set(2); em.rp });
             e.set_handler(0x004B_1F20, move |em| { t2.set(em.r16(em.r[4]) as u32); em.rp });
@@ -422,12 +423,12 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             e.w32(0x8000_1B88, cs_val);
             e.r[5] = cm;
             let hit_stock = std::rc::Rc::new(std::cell::Cell::new(false));
-            let hs = hit_stock.clone();
+            let hs = std::rc::Rc::clone(&hit_stock);
             e.set_handler(0x0049_50E0, move |em| { hs.set(true); em.rp });
             e.run(VA_LUTSEL_HOOK, 200_000)?;
             if cm <= 8 {
                 if !hit_stock.get() {
-                    return Err(format!("lutsel mode {} did not hit stock", cm));
+                    return Err(format!("lutsel mode {cm} did not hit stock"));
                 }
             } else {
                 let packed_va = if cm >= u32::from(PACKED_FP0) {
@@ -447,7 +448,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 for (i, &ev) in exp.iter().enumerate() {
                     let gv = e.r8(SCRATCH_LUT1D_BUF + i as u32);
                     if gv != ev {
-                        return Err(format!("lutsel({}, cs={})[{}]: {gv} != {ev}", cm, cs_val, i));
+                        return Err(format!("lutsel({cm}, cs={cs_val})[{i}]: {gv} != {ev}"));
                     }
                 }
             }
@@ -466,8 +467,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 }
                 let mcas_src = std::rc::Rc::new(std::cell::Cell::new(0u32));
                 let shadow_ok = std::rc::Rc::new(std::cell::Cell::new(false));
-                let ms = mcas_src.clone();
-                let so = shadow_ok.clone();
+                let ms = std::rc::Rc::clone(&mcas_src);
+                let so = std::rc::Rc::clone(&shadow_ok);
                 e.set_handler(0x004B_2BC6, |em| em.rp);
                 e.set_handler(0x004B_3546, |em| em.rp);
                 e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
@@ -498,7 +499,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     (if cs_val == 2 { VA_MCAS_ARGB } else { VA_MCAS_SRGB }) + (cm - u32::from(FILM_MODE0)) * MCAS_STRIDE
                 };
                 if e.r[15] != 0x8008_0180 || !shadow_ok.get() || mcas_src.get() != exp_m {
-                    return Err(format!("MCAS mode {} cs={} no_paper={:#x} failed", cm, cs_val, no_paper));
+                    return Err(format!("MCAS mode {cm} cs={cs_val} no_paper={no_paper:#x} failed"));
                 }
             }
             Ok(())
@@ -540,7 +541,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         e.run(VA_IPC_UNPK_HOOK, 500)?;
         let exp_cm = if cm_v < 9 { 3 } else { cm_v };
         if e.r32(slot_va + 0x150) != exp_cm || e.r32(slot_va + 0x14C) != exp_p1d {
-            return Err(format!("IPC unpack failed for cm={} p1d={:#x} crop={} gl={} hl={}", cm_v, p1d, crop_v, gl_v, hl_v));
+            return Err(format!("IPC unpack failed for cm={cm_v} p1d={p1d:#x} crop={crop_v} gl={gl_v} hl={hl_v}"));
         }
 
         // cmd[6]==0 keeps stock slot[+0x14C] cs while still carrying crop_mode + fx levels
@@ -559,7 +560,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         e0.set_handler(0x004D_CC48, |em| em.rp);
         e0.run(VA_IPC_UNPK_HOOK, 500)?;
         if e0.r32(slot_va + 0x14C) != (cs_v | hi_bits) {
-            return Err(format!("IPC unpack cmd[6]==0 failed for cs={} crop={} gl={} hl={}", cs_v, crop_v, gl_v, hl_v));
+            return Err(format!("IPC unpack cmd[6]==0 failed for cs={cs_v} crop={crop_v} gl={gl_v} hl={hl_v}"));
         }
 
         for &(orig_w, orig_h) in CROP_SIZES.iter().chain(&[(4704u16, 1488u16)]) {
@@ -590,7 +591,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 || e2.r16(0x8008_1304) != exp_w
                 || e2.r16(0x8008_1306) != exp_h
             {
-                return Err(format!("EXIF CS/dim hook failed for {}x{} crop={}", orig_w, orig_h, crop_v));
+                return Err(format!("EXIF CS/dim hook failed for {orig_w}x{orig_h} crop={crop_v}"));
             }
         }
     }
@@ -616,7 +617,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             e.r[5] = 0x00A0_0000;
             e.r[15] = 0x8008_0400;
             let hit = std::rc::Rc::new(std::cell::Cell::new(false));
-            let hc = hit.clone();
+            let hc = std::rc::Rc::clone(&hit);
             e.set_handler(SYM_HW_JPEG_RUN, move |em| {
                 hc.set(em.r[4] == jcfg_va && em.r[5] == 0x00A0_0000 && em.r[15] == 0x8008_0400);
                 em.rp
@@ -637,10 +638,10 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                 || e.r32(jcfg_va + 0x1C) != exp_cb
                 || e.r32(jcfg_va + 0x20) != exp_cr
             {
-                return Err(format!("crop_enc hook failed for {}x{} crop={}", orig_w, orig_h, crop_v));
+                return Err(format!("crop_enc hook failed for {orig_w}x{orig_h} crop={crop_v}"));
             }
             if is_known && (cx % 32 != 0 || exp_w % 32 != 0 || exp_h % 16 != 0) {
-                return Err(format!("crop_enc alignment violation for {}x{} crop={}", orig_w, orig_h, crop_v));
+                return Err(format!("crop_enc alignment violation for {orig_w}x{orig_h} crop={crop_v}"));
             }
         }
     }
@@ -659,7 +660,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
         e.r[4] = planes_va;
         e.r[5] = 0;
         let stock_hit = std::rc::Rc::new(std::cell::Cell::new(false));
-        let sh = stock_hit.clone();
+        let sh = std::rc::Rc::clone(&stock_hit);
         e.set_handler(SYM_PREV_BARS, move |em| {
             sh.set(em.r[4] == planes_va && em.r[5] == 0);
             em.rp
@@ -669,7 +670,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             em.rp
         });
         let rects = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u32, u32, u32, u32, u32)>::new()));
-        let rc = rects.clone();
+        let rc = std::rc::Rc::clone(&rects);
         e.set_handler(SYM_MEMSET_RECT, move |em| {
             rc.borrow_mut().push((em.r[4], em.r[5], em.r[6], em.r[7], em.r32(em.r[15])));
             em.rp
@@ -708,13 +709,13 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     let max_m = u32::from(cy).max(u32::from(orig_h - cy - ch));
                     let need_h = 28 + (424 * max_m).div_ceil(u32::from(orig_h));
                     if rh < need_h {
-                        return Err(format!("crop_prev bar_h={} < {} for {}x{} crop={}", rh, need_h, orig_w, orig_h, crop_v));
+                        return Err(format!("crop_prev bar_h={rh} < {need_h} for {orig_w}x{orig_h} crop={crop_v}"));
                     }
                 } else {
                     let max_m = u32::from(cx).max(u32::from(orig_w - cx - cw));
                     let need_w = (640 * max_m).div_ceil(u32::from(orig_w));
                     if rw < need_w {
-                        return Err(format!("crop_prev bar_w={} < {} for {}x{} crop={}", rw, need_w, orig_w, orig_h, crop_v));
+                        return Err(format!("crop_prev bar_w={rw} < {need_w} for {orig_w}x{orig_h} crop={crop_v}"));
                     }
                 }
             }
@@ -786,7 +787,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     for fx in [4, 5] {
         let bloom = strip_out[fx].p[2].iter().zip(&strip_out[fx ^ 4].p[2]).map(|(&a, &b)| a as i32 - b as i32).max();
         if tint != 1 && bloom < Some(8) {
-            return Err(format!("4704x8 fx={} halation did not bloom Cr", fx));
+            return Err(format!("4704x8 fx={fx} halation did not bloom Cr"));
         }
     }
 
@@ -836,10 +837,10 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             _ => 0,
         };
         let shots = (0..8u32)
-            .map(|fx| run_driver(s2, cm, (fill << 5) | (fx << 2) | cs, &img, (cm >= 191).then_some(&sd[..]), true))
+            .map(|fx| run_driver(s2, cm, (fill << 5) | (fx << 2) | cs, &img, (cm >= 191).then_some(&*sd), true))
             .collect::<Result<Vec<_>, _>>()?;
         for (fx, shot) in (0u32..).zip(&shots) {
-            let tag = format!("cm={} cs={} fill={} fx={}", cm, cs, fill, fx);
+            let tag = format!("cm={cm} cs={cs} fill={fill} fx={fx}");
             let (lut_on, grain_on, halo_on) = (fx & 1 != 0 && lut != 0, fx & 2 != 0, fx & 4 != 0 && meta[2] != 0);
             let work = lut_on || grain_on || halo_on || fill != 0 || toner != 0;
             match &shot.call {
@@ -847,7 +848,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
                     let got = (c.ctx[7], c.ctx[8], c.ctx[9], c.ctx[10], grain_on.then_some(c.ctx[12]), c.ctx[19] != 0, c.ctx[20] != 0);
                     let exp = (fx, fill, if lut_on { lut } else { 0 }, toner, grain_on.then_some(meta[0] as u32), halo_on, fill != 0);
                     if got != exp {
-                        return Err(format!("{}: ctx {:?} != {:?}", tag, got, exp));
+                        return Err(format!("{tag}: ctx {got:?} != {exp:?}"));
                     }
                 }
                 None if !work => {}
@@ -1068,6 +1069,7 @@ fn verify_afn_tables_and_disabled(s2: &[u8]) -> Result<(), String> {
 }
 
 fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String> {
+    type DispatchRes = (u8, [u32; 3], Option<[i32; 9]>);
     use std::{cell::{Cell, RefCell}, rc::Rc};
 
     // ipc_unpack + str_cs_set round-trip for strength 0..=15 x bool_bit 0..=1 x cs 1..=2
@@ -1091,7 +1093,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
                 e.w8(cmd + 0x23, ((s << 4) | b_bit) as u8);
                 e.w8(job + 0x15, ((s << 4) | b_bit) as u8);
                 let committed = Rc::new(Cell::new(0u32));
-                let cc = committed.clone();
+                let cc = Rc::clone(&committed);
                 e.set_handler(0x004D_CC48, move |em| {
                     cc.set(1);
                     em.rp
@@ -1109,7 +1111,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
                 e2.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
                 e2.r[4] = (packed_slot & !(0xF << 15)) | (s << 15);
                 let got_cs = Rc::new(Cell::new(0u32));
-                let gc = got_cs.clone();
+                let gc = Rc::clone(&got_cs);
                 e2.set_handler(0x0049_7674, move |em| {
                     gc.set(em.r[4]);
                     em.rp
@@ -1197,7 +1199,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
         let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
         let hit_stock = Rc::new(Cell::new(0u8)); // 1 = 0x53BEF0, 2 = 0x53C178
-        let (gc, hs, hsc) = (got.clone(), hit_stock.clone(), hit_stock.clone());
+        let (gc, hs, hsc) = (Rc::clone(&got), Rc::clone(&hit_stock), Rc::clone(&hit_stock));
         e.set_handler(0x0053_BEF0, move |em| {
             hs.set(1);
             em.rp
@@ -1254,7 +1256,6 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
     }
 
     // caller-level dispatcher check from stock entry 0x4D3748 (proves both 0x4D3770 and 0x4D3782 sites route cleanly)
-    type DispatchRes = (u8, [u32; 3], Option<[i32; 9]>);
     let run_dispatcher = |cs: u32, cm: u32, arg2: u32, strength: u32| -> Result<DispatchRes, String> {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -1271,7 +1272,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         let got: Rc<RefCell<Option<[i32; 9]>>> = Rc::new(RefCell::new(None));
         let reached_join = Rc::new(Cell::new(false));
         let (t1, r1, t2, r2, t3, g3, rj) = (
-            target.clone(), regs.clone(), target.clone(), regs.clone(), target.clone(), got.clone(), reached_join.clone(),
+            Rc::clone(&target), Rc::clone(&regs), Rc::clone(&target), Rc::clone(&regs), Rc::clone(&target), Rc::clone(&got), Rc::clone(&reached_join),
         );
         e.set_handler(0x0053_BEF0, move |em| {
             t1.set(1);
@@ -1467,7 +1468,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         e.w32(0x8000_1B88, 1);
         e.w32(SCRATCH_STRENGTH, s as u32);
         let captured = Rc::new(RefCell::new(Vec::<u8>::new()));
-        let cap_c = captured.clone();
+        let cap_c = Rc::clone(&captured);
         e.set_handler(0x004B_3546, |em| em.rp);
         e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
         e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
@@ -1611,11 +1612,11 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         let lut_va = 0x8008_2000u32;
         for i in 0..4096u32 { e.w8(lut_va + i, (i >> 4) as u8); }
         e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
-        let gmactl = Rc::new(std::cell::Cell::new(99u32));
+        let gmactl = Rc::new(Cell::new(99u32));
         let loads = Rc::new(RefCell::new(Vec::<(u32, u32, u32)>::new()));
-        let g_c = gmactl.clone();
+        let g_c = Rc::clone(&gmactl);
         e.set_handler(0x004B_2BC6, move |em| { g_c.set(em.r[4]); em.rp });
-        let ld_c = loads.clone();
+        let ld_c = Rc::clone(&loads);
         e.set_handler(0x004B_3546, move |em| { ld_c.borrow_mut().push((em.r[4], em.r[5], em.r[6])); em.rp });
         e.set_handler(SYM_GET_JOB_CM, move |em| { em.r[4] = cm; em.rp });
         e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 1; em.rp });
@@ -1640,7 +1641,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         }
         let rom_off = va_off(rom_va);
         let a = EFFECT_ALPHA_Q8[s] as i32;
-        let xform_off = if rgb_lut > 0 { Some(va_off(VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768)) } else { None };
+        let xform_off = (rgb_lut > 0).then(|| va_off(VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768));
         for y in 0..256usize {
             let dcb_raw = s2[rom_off + 2 * y] as i8 as i32;
             let dcr_raw = s2[rom_off + 2 * y + 1] as i8 as i32;
@@ -1835,6 +1836,8 @@ fn verify_iq_dr_tone(s2: &[u8]) -> Result<(), String> {
 }
 
 fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String> {
+    const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
+    const SYM_IPC_SLOT_COMMIT: u32 = 0x004D_CC48;
     use std::{cell::RefCell, rc::Rc};
 
     const LUT: u32 = 0x8008_2000;
@@ -1917,9 +1920,7 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             }
         }
     }
-    // wave 3b: ipc unpack preserves bw_flt [14:12] in 0..=5 and masks out-of-range 6..=7
-    const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
-    const SYM_IPC_SLOT_COMMIT: u32 = 0x004D_CC48;
+    // ipc unpack preserves bw_flt [14:12] in 0..=6 and masks out-of-range 7
     for bw_flt in 0u32..=7 {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -1945,14 +1946,14 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             em.rp
         });
         e.run(VA_IQ_IPC_EXT, 5_000)?;
-        let exp = 0x4951_0000 | iq_lo | (if bw_flt <= 5 { bw_flt << 12 } else { 0 });
+        let exp = 0x4951_0000 | iq_lo | (if bw_flt <= 6 { bw_flt << 12 } else { 0 });
         let got = e.r32(SCRATCH_JOB_IQ + 3 * 4);
         if !committed.get() || got != exp {
             return Err(format!("iq_ipc_ext bw_flt={bw_flt}: got {got:#010x} != {exp:#010x}"));
         }
     }
 
-    // wave 3b: hardware b&w optical filter override in hook_matrix (bit-exact BW_FLT_CMCM_Q10 @ CCMatrix)
+    // hardware b&w optical filter override in hook_matrix (1..=5: BW_FLT_CMCM_Q10 @ CCMatrix; 6: direct top-layer Q7 [0,0,128])
     let cc_test: [i16; 9] = [210, -45, -18, -32, 195, -24, -14, -52, 224];
     for (k, mat) in BW_FLT_CMCM_Q10.iter().enumerate() {
         let sum = i32::from(mat[0]) + i32::from(mat[1]) + i32::from(mat[2]);
@@ -1993,20 +1994,25 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             if e.r[15] != EMU_SP {
                 return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: SP unbalanced"));
             }
-            if !bad_magic && (1..=5).contains(&bw_flt) {
+            if !bad_magic && (1..=6).contains(&bw_flt) {
                 if hit_stock.get() != 0 {
                     return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: unexpectedly fell through to stock"));
                 }
-                let flt = &BW_FLT_CMCM_Q10[bw_flt as usize - 1];
-                let mut exp = [0i16; 9];
-                for i in 0..3 {
-                    for j in 0..3 {
-                        let s = i32::from(flt[i * 3]) * i32::from(cc_test[j])
-                            + i32::from(flt[i * 3 + 1]) * i32::from(cc_test[3 + j])
-                            + i32::from(flt[i * 3 + 2]) * i32::from(cc_test[6 + j]);
-                        exp[i * 3 + j] = ((s + 512) >> 10).clamp(-2047, 2047) as i16;
+                let exp = if bw_flt == 6 {
+                    [0i16, 0, 128, 0, 0, 128, 0, 0, 128]
+                } else {
+                    let flt = &BW_FLT_CMCM_Q10[bw_flt as usize - 1];
+                    let mut m = [0i16; 9];
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            let s = i32::from(flt[i * 3]) * i32::from(cc_test[j])
+                                + i32::from(flt[i * 3 + 1]) * i32::from(cc_test[3 + j])
+                                + i32::from(flt[i * 3 + 2]) * i32::from(cc_test[6 + j]);
+                            m[i * 3 + j] = ((s + 512) >> 10).clamp(-2047, 2047) as i16;
+                        }
                     }
-                }
+                    m
+                };
                 if *got.borrow() != Some(exp) {
                     return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: got {:?} != {exp:?}", *got.borrow()));
                 }
@@ -2086,9 +2092,11 @@ fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
         e.r[4] = 0x1122_3344;
         e.r[5] = 0x5566_7788;
         let saw_build = Rc::new(Cell::new((0u32, 0u32)));
-        let sb = saw_build.clone();
+        let saw_job = Rc::new(Cell::new(0u32));
+        let sb = Rc::clone(&saw_build);
+        let sj = Rc::clone(&saw_job);
         e.set_handler(SYM_GET_JOB_1D, move |em| {
-            assert_eq!(em.r[4], 0x42, "sgain_build_hook must pass job_id to SYM_GET_JOB_1D");
+            sj.set(em.r[4]);
             em.r[4] = (in_vig << 21) | 0x0005_4321;
             em.rp
         });
@@ -2098,6 +2106,9 @@ fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
             em.rp
         });
         e.run(VA_SGAIN_BUILD_HOOK, 500)?;
+        if saw_job.get() != 0x42 {
+            return Err(format!("sgain_build_hook passed job_id {:#x} != 0x42", saw_job.get()));
+        }
         if e.r[15] != 0x8008_0100 || saw_build.get() != (0x1122_3344, 0x5566_7788) {
             return Err(format!("sgain_build_hook SP/args corrupted for vig={in_vig}: sp={:#x} args={:?}", e.r[15], saw_build.get()));
         }

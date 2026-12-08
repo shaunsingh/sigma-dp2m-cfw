@@ -9,3 +9,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 dp2m-emu = { path = "../dp2m-emu" }
+
+[lints]
+workspace = true

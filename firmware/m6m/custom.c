@@ -18,8 +18,11 @@
 #define FX05_MAGIC   0x46583035u       /* "FX05" legacy 13-byte FX record */
 #define FX_MAGIC     0x46583036u       /* "FX06" 13 FX bytes + 1 packed Focus byte */
 #define QS_MAGIC     0x51533034u       /* "QS04" */
-#define IQ_MAGIC     0x49513031u       /* "IQ01" M5 HW IQ + Pillar D settings */
-#define IQ_PIPE_MASK 0x7FFFFFFFu       /* [9:0]=pillar b iq, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir, [22:21]=ae_ettr, [23]=dr400, [27:24]=long_exp, [30:28]=bw_filter */
+#define IQ_MAGIC     0x49513031u       /* "IQ01" m5 hw iq + shooting tools settings */
+#define AEL_MAGIC    0x41453031u       /* "AE01" AEL Custom remap (tap toggle + hold+dial) */
+#define AEL_TAP_DEF  MENU_SHUTTER_TYPE /* default Tap Toggle: Shutter Mode */
+#define AEL_HOLD_DEF 0x0001u           /* default Hold + Dial: ISO Sensitivity */
+#define IQ_PIPE_MASK 0x7FFFFFFFu       /* [9:0]=hw_iq, [10]=tca, [11]=horizon, [13:12]=night_lv, [15:14]=fbrk_step, [18:16]=fbrk_cnt, [20:19]=fbrk_dir, [22:21]=ae_ettr, [23]=dr400, [27:24]=long_exp, [30:28]=bw_filter */
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
 #define FX_N         14u
@@ -63,10 +66,13 @@ static struct {
     volatile uint32_t qs_magic;
     uint16_t qs[8];                    /* QS3 (0..3) & QS4 (4..7) menu IDs */
     volatile uint32_t iq_magic;        /* "IQ01" */
-    uint32_t iq_pipe;                  /* M5 HW IQ pipeline packed bits (0..0x3FF) */
+    uint32_t iq_pipe;                  /* M5 HW IQ + shooting tools bitfield (IQ_PIPE_MASK, bits [30:0]) */
+    volatile uint32_t ael_magic;       /* "AE01" */
+    uint16_t ael_tap;                  /* AEL Custom Tap Toggle menu ID (0 = Off) */
+    uint16_t ael_hold;                 /* AEL Custom Hold + Dial menu ID (0 = Off) */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
-_Static_assert(sizeof cs == 0x190u, "unexpected cs record size");
+_Static_assert(sizeof cs == 0x198u, "unexpected cs record size");
 
 static uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
@@ -120,7 +126,30 @@ static APPLET_TEXT void iq_sanitize(void) {
     if (((cs.iq_pipe >> 19) & 3u) > 2u) cs.iq_pipe &= ~(3u << 19);
     if (((cs.iq_pipe >> 21) & 3u) > 2u) cs.iq_pipe &= ~(3u << 21);
     if (((cs.iq_pipe >> 24) & 0xFu) > 9u) cs.iq_pipe &= ~(0xFu << 24);
-    if (((cs.iq_pipe >> 28) & 7u) > 5u) cs.iq_pipe &= ~(7u << 28);
+    if (((cs.iq_pipe >> 28) & 7u) > 6u) cs.iq_pipe &= ~(7u << 28);
+}
+
+static APPLET_TEXT uint32_t ael_id_valid(uint32_t list_menu, uint32_t id) {
+    const struct menu_row *t = menu_lookup(list_menu);
+    if (!t) return 0u;
+    for (uint32_t i = 0u; t[i].id || t[i].flags || t[i].sid || t[i].get || t[i].set; i++)
+        if (t[i].value == id) return 1u;
+    return 0u;
+}
+
+static APPLET_TEXT void ael_reset(void) {
+    cs.ael_magic = AEL_MAGIC;
+    cs.ael_tap = (uint16_t)AEL_TAP_DEF;
+    cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
+}
+
+static APPLET_TEXT void ael_sanitize(void) {
+    if (cs.ael_magic != AEL_MAGIC) {
+        ael_reset();
+        return;
+    }
+    if (!ael_id_valid(MENU_AEL_TAP, cs.ael_tap)) cs.ael_tap = (uint16_t)AEL_TAP_DEF;
+    if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
 }
 
 static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
@@ -131,6 +160,7 @@ static __attribute__((section(".applet.text"), minsize)) void cs_reset(void) {
     cs.fx_magic = FX_MAGIC;
     qs_ext_reset();
     iq_reset();
+    ael_reset();
 }
 
 // payload RAM is not cleared at boot and the boot load skips the copy if its buffer allocation fails
@@ -142,6 +172,7 @@ static void cs_ready(void) {
     if (cs.fx_magic != FX_MAGIC) fx_reset();
     if (cs.qs_magic != QS_MAGIC) qs_ext_reset();
     if (cs.iq_magic != IQ_MAGIC) iq_reset();
+    if (cs.ael_magic != AEL_MAGIC) ael_reset();
 }
 
 APPLET_TEXT uint32_t iq_pipe_word(void) {
@@ -194,8 +225,25 @@ APPLET_TEXT uint32_t iq_get_ae_ettr(void) { uint32_t v = iq_get_field(21u, 3u); 
 APPLET_TEXT void iq_set_ae_ettr(uint32_t v) { iq_set_field(21u, 3u, v <= 2u ? v : 0u); ettr_reset(); }
 APPLET_TEXT uint32_t iq_get_long_exp(void) { uint32_t v = iq_get_field(24u, 0xFu); return v <= 9u ? v : 0u; }
 APPLET_TEXT void iq_set_long_exp(uint32_t v) { iq_set_field(24u, 0xFu, v <= 9u ? v : 0u); }
-APPLET_TEXT uint32_t iq_get_bw_filter(void) { uint32_t v = iq_get_field(28u, 7u); return v <= 5u ? v : 0u; }
-APPLET_TEXT void iq_set_bw_filter(uint32_t v) { iq_set_field(28u, 7u, v <= 5u ? v : 0u); stock_lv_refresh(); }
+APPLET_TEXT uint32_t iq_get_bw_filter(void) { uint32_t v = iq_get_field(28u, 7u); return v <= 6u ? v : 0u; }
+APPLET_TEXT void iq_set_bw_filter(uint32_t v) { iq_set_field(28u, 7u, v <= 6u ? v : 0u); stock_lv_refresh(); }
+
+APPLET_TEXT uint32_t ael_get_tap(void) {
+    if (cs.magic != CS_MAGIC || cs.ael_magic != AEL_MAGIC) return AEL_TAP_DEF;
+    return cs.ael_tap;
+}
+APPLET_TEXT void ael_set_tap(uint32_t v) {
+    cs_ready();
+    cs.ael_tap = ael_id_valid(MENU_AEL_TAP, v) ? (uint16_t)v : (uint16_t)AEL_TAP_DEF;
+}
+APPLET_TEXT uint32_t ael_get_hold(void) {
+    if (cs.magic != CS_MAGIC || cs.ael_magic != AEL_MAGIC) return AEL_HOLD_DEF;
+    return cs.ael_hold;
+}
+APPLET_TEXT void ael_set_hold(uint32_t v) {
+    cs_ready();
+    cs.ael_hold = ael_id_valid(MENU_AEL_HOLD, v) ? (uint16_t)v : (uint16_t)AEL_HOLD_DEF;
+}
 
 APPLET_TEXT uint32_t qs_ext_get(uint32_t i) {
     cs_ready();
@@ -411,6 +459,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     fx_sanitize();
     qs_ext_sanitize();
     iq_sanitize();
+    ael_sanitize();
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

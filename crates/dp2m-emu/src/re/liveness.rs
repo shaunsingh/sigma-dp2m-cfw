@@ -1,6 +1,6 @@
 //! Recursive-descent M6M code map, function liveness, and dead-region finder.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::image::{BASE, CameraModel, Image, S3_LEN};
 
@@ -73,7 +73,7 @@ fn in_any(va: u32, ranges: &[(u32, u32)]) -> bool {
 pub struct CodeMap {
     pub mode: Vec<u8>,
     pub entry: HashMap<u32, (bool, Origin)>, // va -> (is_thumb, origin)
-    pub edges: HashMap<u32, Vec<(u32, EdgeKind)>>,
+    pub edges: BTreeMap<u32, Vec<(u32, EdgeKind)>>,
     pub root: HashMap<u32, u32>,
     pub black: HashSet<u32>,
     code_end: u32,
@@ -86,7 +86,7 @@ impl CodeMap {
         Self {
             mode: vec![0; S3_LEN],
             entry: HashMap::with_capacity(16384),
-            edges: HashMap::with_capacity(65536),
+            edges: BTreeMap::new(),
             root: HashMap::with_capacity(65536),
             black,
             code_end,
@@ -100,7 +100,7 @@ impl CodeMap {
             return v;
         }
         let v = in_code(t, self.code_end)
-            && (t & 3) == 0
+            && t.is_multiple_of(4)
             && t + 24 <= self.code_end
             && (rd32(s3, t), rd32(s3, t + 20)) == SWITCH8;
         self.sw_cache.insert(t, v);
@@ -455,7 +455,8 @@ fn code_ptr_words(s3: &[u8], fpga: (u32, u32), code_end: u32) -> Vec<(u32, u32)>
     out
 }
 
-pub fn build(s3: &[u8], model: CameraModel, black: HashSet<u32>) -> CodeMap {
+pub fn build<S: std::hash::BuildHasher>(s3: &[u8], model: CameraModel, black: HashSet<u32, S>) -> CodeMap {
+    let black: HashSet<u32> = black.into_iter().collect();
     let code_end = model.code_end();
     let fpga = model.fpga();
     let vectors = (model.bss(), model.bss() + 0x338);
@@ -535,7 +536,7 @@ pub fn build(s3: &[u8], model: CameraModel, black: HashSet<u32>) -> CodeMap {
                 if !looks_arm(s3, va & !3, code_end) {
                     cm.run(s3, &[(va, true)], Origin::Orphan);
                 }
-            } else if (o & 3) == 0 && s3[o] == 0xE9 && s3[o + 1] == 0x2D && (s3[o + 2] & 0x40) != 0 {
+            } else if o.is_multiple_of(4) && s3[o] == 0xE9 && s3[o + 1] == 0x2D && (s3[o + 2] & 0x40) != 0 {
                 cm.run(s3, &[(va, false)], Origin::Orphan);
             }
         }
@@ -589,7 +590,7 @@ pub fn build_clean(s3: &[u8], model: CameraModel) -> CodeMap {
 pub struct Liveness {
     pub cm: CodeMap,
     pub ents: Vec<u32>,
-    pub live: HashSet<u32>,
+    pub live: BTreeSet<u32>,
     pub roots: HashSet<u32>,
     code_end: u32,
 }
@@ -713,13 +714,13 @@ pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
             continue;
         }
         let tm = cm.mode[((val & !1) - BASE) as usize];
-        let ok = ((val & 1) == 1 && tm == MODE_THUMB) || ((val & 3) == 0 && tm == MODE_ARM);
+        let ok = ((val & 1) == 1 && tm == MODE_THUMB) || (val.is_multiple_of(4) && tm == MODE_ARM);
         if ok && let Some(f) = fn_of(val) {
             roots.insert(f);
         }
     }
 
-    let mut live = HashSet::with_capacity(ents.len());
+    let mut live = BTreeSet::new();
     let mut dq: VecDeque<u32> = roots.iter().copied().collect();
     while let Some(f) = dq.pop_front() {
         if live.insert(f)

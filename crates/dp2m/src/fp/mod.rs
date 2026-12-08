@@ -26,7 +26,7 @@ pub struct DuotoneProfile {
 }
 
 pub struct FpProfiles {
-    pub color: [FpColorProfile; 5],    // Powder Blue (220), Warm Gold (221), Rich (222), Calm (223), 709 Look (224)
+    pub color: Vec<FpColorProfile>,    // Powder Blue (220), Warm Gold (221), Rich (222), Calm (223), 709 Look (224)
     pub duotone: [DuotoneProfile; 8],  // DuoTone palettes 225..=232
 }
 
@@ -99,7 +99,7 @@ fn inv_curve65(c: &[f64; 65], y: f64) -> f64 {
     let mut lo = 0usize;
     let mut hi = 64usize;
     while lo < hi {
-        let mid = (lo + hi) / 2;
+        let mid = usize::midpoint(lo, hi);
         if c[mid] < y {
             lo = mid + 1;
         } else {
@@ -329,9 +329,9 @@ fn dp2m_mcas_sector(rgb: [f64; 3]) -> usize {
 }
 
 struct BfModeCtx {
-    std_c: [f64; 65],
-    std_cc0_inv: [[f64; 3]; 3],
-    std_mac_inv: [[[f64; 3]; 3]; 12],
+    curve: [f64; 65],
+    cc0_inv: [[f64; 3]; 3],
+    mac_inv: [[[f64; 3]; 3]; 12],
 }
 
 impl BfModeCtx {
@@ -339,28 +339,28 @@ impl BfModeCtx {
         let std_cc0 = norm_mat3_i16(&raw::BF_STD_CC0_Q8);
         let std_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_STD_MAC_LV1_Q10[s]));
         Self {
-            std_c: norm_bf_curve(&raw::BF_CURVE_STD_RAW_65),
-            std_cc0_inv: mat_inv3(std_cc0),
-            std_mac_inv: std::array::from_fn(|s| mat_inv3(std_mac[s])),
+            curve: norm_bf_curve(&raw::BF_CURVE_STD_RAW_65),
+            cc0_inv: mat_inv3(std_cc0),
+            mac_inv: std::array::from_fn(|s| mat_inv3(std_mac[s])),
         }
     }
 
     /// per-sector relative matrix M_rel[g] = (CC0_mode * MAC_mode[g]) * (CC0_std * MAC_std[g])^-1
     fn rel_sectors(&self, mode_cc0: [[f64; 3]; 3], mode_mac: &[[[f64; 3]; 3]; 12]) -> [[[f64; 3]; 3]; 12] {
-        std::array::from_fn(|g| mat_mul3(mat_mul3(mode_cc0, mode_mac[g]), mat_mul3(self.std_mac_inv[g], self.std_cc0_inv)))
+        std::array::from_fn(|g| mat_mul3(mat_mul3(mode_cc0, mode_mac[g]), mat_mul3(self.mac_inv[g], self.cc0_inv)))
     }
 
     /// resolve BF M20V sector and pre-MAC sensor vector from linear standard RGB
     fn resolve_sector(&self, y_lin: [f64; 3]) -> (usize, [f64; 3]) {
-        let v_std = mat_vec(self.std_cc0_inv, y_lin);
-        for (g, &mac_inv) in self.std_mac_inv.iter().enumerate() {
+        let v_std = mat_vec(self.cc0_inv, y_lin);
+        for (g, &mac_inv) in self.mac_inv.iter().enumerate() {
             let cand = mat_vec(mac_inv, v_std);
             if bf_mac_sector(cand) == g {
                 return (g, cand);
             }
         }
         let g = bf_mac_sector(v_std);
-        (g, mat_vec(self.std_mac_inv[g], v_std))
+        (g, mat_vec(self.mac_inv[g], v_std))
     }
 }
 
@@ -373,9 +373,9 @@ fn eval_bf_rel_srgb(
     mode_mac: &[[[f64; 3]; 3]; 12],
 ) -> [f64; 3] {
     let g_in = [
-        inv_curve65(&ctx.std_c, rgb[0]),
-        inv_curve65(&ctx.std_c, rgb[1]),
-        inv_curve65(&ctx.std_c, rgb[2]),
+        inv_curve65(&ctx.curve, rgb[0]),
+        inv_curve65(&ctx.curve, rgb[1]),
+        inv_curve65(&ctx.curve, rgb[2]),
     ];
     let y_lin = [srgb_eotf(g_in[0]), srgb_eotf(g_in[1]), srgb_eotf(g_in[2])];
     let (g_hit, s) = ctx.resolve_sector(y_lin);
@@ -430,8 +430,9 @@ fn quantize_mcas_row(row: [f64; 3], r: usize) -> [i16; 3] {
 
 /// factor BF M_rel into CMCM and residual MCAS remapped onto dp2m's uniform 30-deg post-CMCM sectors
 fn bf_factor_cmcm_mck(ctx: &BfModeCtx, sectors: &[[[f64; 3]; 3]; 12]) -> ([i16; 9], [i16; 108]) {
-    let mut avg = [[0.0; 3]; 3];
     const N_ANG: usize = 360;
+    const N_SUB: usize = 30;
+    let mut avg = [[0.0; 3]; 3];
     for deg in 0..N_ANG {
         let rad = (deg as f64 + 0.5).to_radians();
         let (cb, cr) = (0.25 * rad.cos(), 0.25 * rad.sin());
@@ -454,7 +455,6 @@ fn bf_factor_cmcm_mck(ctx: &BfModeCtx, sectors: &[[[f64; 3]; 3]; 12]) -> ([i16; 
     }
     let cmcm_inv = mat_inv3(cmcm_f);
     let mut mck_q10 = [0i16; 108];
-    const N_SUB: usize = 30;
     for s in 0..12 {
         // dp2m sector s covers post-CMCM angles ((s-1)*30, s*30] mod 360
         let a0 = ((s as f64 - 1.0) * 30.0).rem_euclid(360.0);
@@ -515,7 +515,7 @@ fn inv_lut4096_f64(lut: &[u8; 4096], y: f64) -> f64 {
     }
     let (mut lo, mut hi) = (0usize, 2048usize);
     while lo < hi {
-        let mid = (lo + hi) / 2;
+        let mid = usize::midpoint(lo, hi);
         if (lut[mid] as f64) < target {
             lo = mid + 1;
         } else {
@@ -564,7 +564,6 @@ fn fit_fp_mcas_dp2m(
         }
     }
     let mut mck = [0i16; 108];
-    const LAM: f64 = 0.08;
     for (s, samples) in bins.iter().enumerate() {
         for r in 0..3 {
             let (c0, c1) = match r {
@@ -572,7 +571,7 @@ fn fit_fp_mcas_dp2m(
                 1 => (0, 2),
                 _ => (0, 1),
             };
-            let (mut a00, mut a01, mut a11, mut b0, mut b1) = (LAM, 0.0, LAM, 0.0, 0.0);
+            let (mut a00, mut a01, mut a11, mut b0, mut b1) = (0.08, 0.0, 0.08, 0.0, 0.0);
             for &(v, tl) in samples {
                 let (d0, d1, rhs) = (v[c0] - v[r], v[c1] - v[r], tl[r] - v[r]);
                 a00 += d0 * d0;
@@ -698,8 +697,8 @@ fn build_profiles() -> FpProfiles {
     // build quantized HW stages (CMCM + dp2m 30-deg MCAS + 1D LUT) before fitting residual 3D LUTs
     let (rich_cmcm, rich_mck_s) = bf_factor_cmcm_mck(&bf_ctx, &bf_rich_rel);
     let (calm_cmcm, calm_mck_s) = bf_factor_cmcm_mck(&bf_ctx, &bf_calm_rel);
-    let rich_lut_257 = bf_lut_srgb_257(&bf_ctx.std_c, &bf_rich_c);
-    let calm_lut_257 = bf_lut_srgb_257(&bf_ctx.std_c, &bf_calm_c);
+    let rich_lut_257 = bf_lut_srgb_257(&bf_ctx.curve, &bf_rich_c);
+    let calm_lut_257 = bf_lut_srgb_257(&bf_ctx.curve, &bf_calm_c);
 
     let pb_lut_s = upsample_257_to_4096(&raw::POWDER_BLUE_LUT_SRGB_257);
     let pb_lut_a = upsample_257_to_4096_argb(&raw::POWDER_BLUE_LUT_SRGB_257);
@@ -797,7 +796,7 @@ fn build_profiles() -> FpProfiles {
         )
     });
 
-    let color = [
+    let color = vec![
         FpColorProfile {
             cmcm_q10: raw::POWDER_BLUE_CMCM_Q10,
             mck_srgb_q10: Some(pb_mck_s),
@@ -1141,10 +1140,10 @@ mod tests {
                             assert_eq!(sum, 1024, "{tag} MCAS sector {s} row {r} sum = {sum}");
                             for col in 0..3 {
                                 let v = m[s * 9 + r * 3 + col];
-                                if col != r {
-                                    assert!((-1024..=1024).contains(&v), "{tag} MCAS off-diag {v} out of range");
-                                } else {
+                                if col == r {
                                     assert!((-2047..=2047).contains(&v), "{tag} MCAS diag {v} out of range");
+                                } else {
+                                    assert!((-1024..=1024).contains(&v), "{tag} MCAS off-diag {v} out of range");
                                 }
                             }
                         }

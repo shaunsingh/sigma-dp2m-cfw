@@ -16,10 +16,14 @@ const FX_MAGIC_V5: u32 = 0x4658_3035;
 const FX_MAGIC: u32 = 0x4658_3036;
 const QS_MAGIC: u32 = 0x5153_3034;
 const IQ_MAGIC: u32 = 0x4951_3031;
+const AEL_MAGIC: u32 = 0x4145_3031;
+const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
+const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
 const FX_N: usize = 14;
 const NV_MAGIC: u32 = 0x2012_0918;
 const FAKE_ICON: u32 = 0xA1F0_0000;
+type CallLog = Rc<RefCell<Vec<(&'static str, [u32; 4])>>>;
 
 fn slot_of(mode: u32) -> Option<usize> {
     match mode {
@@ -78,7 +82,6 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let got_imms: Vec<(u32, u16)> = imms.iter().map(|&(a, _)| (a, b.img.u16(a))).collect();
     r.eq(got_imms, imms.to_vec(), format!("{} immediates", imms.len()));
 
-    type CallLog = Rc<RefCell<Vec<(&'static str, [u32; 4])>>>;
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let calls: CallLog = Rc::new(RefCell::new(Vec::new()));
@@ -90,14 +93,14 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         ("str", s.ui_string, Some(0)),
     ];
     for &(name, va, ret) in s.custom_stubs.iter().chain(extra_stubs.iter()) {
-        let cc = calls.clone();
+        let cc = Rc::clone(&calls);
         m.stub_on(va, move |c| {
             cc.borrow_mut().push((name, [c.r[0], c.r[1], c.r[2], c.r[3]]));
             ret
         });
     }
     for (name, va) in [("hilite", s.custom_hilite_fn), ("box", s.custom_box_fn)] {
-        let (cc, rc) = (calls.clone(), rects.clone());
+        let (cc, rc) = (Rc::clone(&calls), Rc::clone(&rects));
         m.stub_on(va, move |c| {
             cc.borrow_mut().push((name, [c.r[0], c.r[1], c.r[2], c.r[3]]));
             let p = c.r[0];
@@ -106,7 +109,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         });
     }
     {
-        let cc = calls.clone();
+        let cc = Rc::clone(&calls);
         m.stub_on(s.icon_get, move |c| {
             let i = c.r[0];
             cc.borrow_mut().push(("icon", [i, c.r[1], c.r[2], c.r[3]]));
@@ -172,6 +175,9 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     }
     cs_rom.extend_from_slice(&IQ_MAGIC.to_be_bytes());
     cs_rom.extend_from_slice(&0u32.to_be_bytes());
+    cs_rom.extend_from_slice(&AEL_MAGIC.to_be_bytes());
+    cs_rom.extend_from_slice(&AEL_TAP_DEF.to_be_bytes());
+    cs_rom.extend_from_slice(&AEL_HOLD_DEF.to_be_bytes());
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -197,6 +203,9 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     }
     cs_test.extend_from_slice(&IQ_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&0x02A5u32.to_be_bytes());
+    cs_test.extend_from_slice(&AEL_MAGIC.to_be_bytes());
+    cs_test.extend_from_slice(&(stock::MENU_SAVED_CROP as u16).to_be_bytes());
+    cs_test.extend_from_slice(&(stock::MENU_GRAIN as u16).to_be_bytes());
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {
@@ -416,7 +425,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             let exp = if mode <= 4 || mode == 8 {
                 mode as u32
             } else {
-                match prog { 1 => 0, 2 => 3, 3 => 2, 4 => 1, _ => 3 }
+                match prog { 1 => 0, 3 => 2, 4 => 1, _ => 3 }
             };
             if got != exp {
                 bad_res.push((mode, prog, got, exp));
@@ -479,7 +488,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
 
     // Film FX + packed Focusing per-slot save / switch / backup-restore / global overlay & setup isolation
     let p_fx: [u8; FX_N] = [6, 1, 3, 2, 1, 0, 4, 2, 1, 6, 5, 1, 0x0D, 0x4E];
-    // seed non-zero global Live View Settings & Setup bits: Center Mark=2 (0x80) + Focus Peaking Color=3 (0x03), LCD Wake Delay=1 (0x40) + Focus Peaking Level=2 (0x02), Zebra/Outer=0x3A
+    // seed non-zero global Live View & Setup bits: Center Mark=2 (0x80) + Focus Peaking Color=3 (0x03), LCD Wake Delay=1 (0x40) + Focus Peaking Level=2 (0x02), Zebra/Outer=0x3A
     m.w8(nv_peakcol, 0x83);
     m.w8(nv_peaksens, 0x42);
     m.w8(nv_zebralvl, 0x3A);
@@ -519,7 +528,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.eq(
         (g_c1, g_f2, g_c2, g_p),
         ((0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A), (0x83, 0x42, 0x3A)),
-        "global Live View Settings (Center Mark, Focus Peaking Color/Level, Zebra Pattern, Outer Frame) and Setup (LCD Wake Delay) untouched across custom switches",
+        "global Live View (Center Mark, Focus Peaking Color/Level, Zebra Pattern, Outer Frame) and Setup (LCD Wake Delay) untouched across custom switches",
     );
 
     // Slot save / boot reload / compare

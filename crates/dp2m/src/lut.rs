@@ -79,7 +79,7 @@ impl CubeLut {
                 let s = rest.trim().parse::<usize>().map_err(|_| "bad LUT_3D_SIZE")?;
                 let cap = (2..=MAX_CUBE_SIZE)
                     .contains(&s)
-                    .then(|| s.checked_mul(s).and_then(|v| v.checked_mul(s)))
+                    .then(|| s.checked_mul(s)?.checked_mul(s))
                     .flatten()
                     .ok_or_else(|| format!("invalid LUT_3D_SIZE {s} (expected 2..={MAX_CUBE_SIZE})"))?;
                 rows.reserve(cap);
@@ -395,7 +395,7 @@ pub fn compile_cube_to_d2ml(
             }
         }
     }
-    errs.sort_by(|a, b| a.total_cmp(b));
+    errs.sort_by(f64::total_cmp);
     let mae = errs.iter().sum::<f64>() / errs.len() as f64;
     let p95 = errs[(errs.len() * 95) / 100];
     let max_err = *errs.last().unwrap_or(&0.0);
@@ -495,6 +495,8 @@ pub fn inspect_d2ml(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write;
+
     use super::*;
 
     fn synth_cube(n: usize, dom_min: [f64; 3], dom_max: [f64; 3], f: impl Fn([f64; 3]) -> [f64; 3]) -> CubeLut {
@@ -507,7 +509,7 @@ mod tests {
                 for r in 0..n {
                     let t = [r as f64 / (n - 1) as f64, g as f64 / (n - 1) as f64, b as f64 / (n - 1) as f64];
                     let o = f(t);
-                    s.push_str(&format!("{:.5} {:.5} {:.5}\n", o[0], o[1], o[2]));
+                    let _ = writeln!(s, "{:.5} {:.5} {:.5}", o[0], o[1], o[2]);
                 }
             }
         }
@@ -602,7 +604,7 @@ mod tests {
         for b in 0..2 {
             for g in 0..2 {
                 for r in 0..2 {
-                    text.push_str(&format!("{b}.0 {r}.0 {g}.0\n"));
+                    let _ = writeln!(text, "{b}.0 {r}.0 {g}.0");
                 }
             }
         }

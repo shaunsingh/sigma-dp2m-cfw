@@ -232,6 +232,8 @@ uint32_t stock_cap_pending_any(void);
 uint32_t stock_m5_jobs_cnt(void);
 void stock_hw_hist_sync(const uint8_t *y, uint32_t w, uint32_t h);
 int32_t stock_ae_meter_ev(void);
+uint32_t stock_ael_get(void);
+void stock_lv_key(uint32_t key);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -335,6 +337,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_LENS_SHUTTER 0x25u
 #define SCREEN_IQ_PIPE      0x26u
 #define SCREEN_FBRK         0x27u
+#define SCREEN_AEL_CUSTOM   0x28u
 #define FILM_MODE0      9u
 
 struct menu_row {
@@ -547,6 +550,14 @@ uint32_t fbrk_get_armed(void);
 void fbrk_set_armed(uint32_t v);
 uint32_t fbrk_s2_intercept(void);
 void pillar_d_boot_reset(void);
+uint32_t ael_custom_screen_open(void);
+uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
+uint32_t ael_get_tap(void);
+void ael_set_tap(uint32_t v);
+uint32_t ael_get_hold(void);
+void ael_set_hold(uint32_t v);
+void ael_idle_poll(void);
+void ael_leave_lv(void);
 uint8_t afn_ext_pack_byte(void);
 uint32_t nv_get_long_exp_nr(void);
 #define EXIF_TEXT  __attribute__((section(".exif_text")))

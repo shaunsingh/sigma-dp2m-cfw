@@ -64,7 +64,7 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t efx = extra_fx_byte();
     uint32_t qd = (efx >> 2) & 7u;
     uint32_t vig = (efx >> 5) & 7u;
-    uint32_t qword = (vig << 19) | (nv_get_lens_dist() << 22);
+    uint32_t qword = (vig << 19) | ((nv_get_lens_dist() ^ 1u) << 22);
     if (qd - 1u < 4u) {
         uint32_t y = ((uint32_t)meta[-0x22] << 8) | meta[-0x21];
         uint32_t m = meta[-0x20];

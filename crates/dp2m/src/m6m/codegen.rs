@@ -337,7 +337,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("long_exp_nr")), Fp::Sym(nv_set("long_exp_nr"))))
         .collect();
     menus.push((MENU_LONG_EXP_NR, ".x3f.menu", long_exp_nr_rows));
-    let lens_dist_rows: Vec<Row> = [SID_OFF, SID_ON]
+    let lens_dist_rows: Vec<Row> = [SID_ON, SID_OFF]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("lens_dist")), Fp::Sym(nv_set("lens_dist"))))
@@ -368,7 +368,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_tca = st.add("Lateral CA");
     let t_auto_horizon = st.add("Auto Horizon");
     let t_long_exp = st.add("Long Exp Timer");
-    let tca_rows: Vec<Row> = [SID_OFF, SID_ON]
+    let tca_rows: Vec<Row> = [SID_ON, SID_OFF]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_tca"), Fp::Sym("iq_set_tca")))
@@ -594,8 +594,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 other => return Err(format!("unexpected MENU_VIGNETTE value {other}")),
             }),
             MENU_LENS_DIST => Some(match val {
-                0 => ("Dist Off", "Off"),
-                1 => ("Dist On", "On"),
+                0 => ("Dist On", "On"),
+                1 => ("Dist Off", "Off"),
                 other => return Err(format!("unexpected MENU_LENS_DIST value {other}")),
             }),
             MENU_SHUTTER_TYPE => Some(match val {

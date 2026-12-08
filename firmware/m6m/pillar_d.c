@@ -322,7 +322,7 @@ PD_TEXT uint32_t nv_lv_exp_max_impl(void) {
 
 // packed cmd[0x33]: bit 0 = tca_en, bits[6:1] = signed 6-bit roll_q (-31..+31), bit 7 = 0
 PD_TEXT uint8_t afn_ext_pack_byte(void) {
-    uint32_t b = iq_get_tca() & 1u;
+    uint32_t b = (iq_get_tca() ^ 1u) & 1u;
     if (iq_get_auto_horizon()) {
         int32_t ax = (int8_t)stock_accel_x();
         int32_t ay = (int8_t)stock_accel_y();

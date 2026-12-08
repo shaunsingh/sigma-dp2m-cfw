@@ -139,7 +139,7 @@ Stock firmware sets `GMACTL[15] = 1` (`0x40100A00`) to share a single 1D gamma b
   1. **Distortion Correction** (`slot+0x14C[24]`): Brown-Conrady polynomial $r' = r \cdot \mathrm{zoom} \cdot (1 + k_1 r^2 + k_2 r^4 + k_3 r^6)$.
   2. **Lateral CA / TCA** (`slot+0x14C[25]`): independent radial scaling `s_cb`, `s_cr` for the Cb and Cr planes.
   3. **Auto-Horizon** (`slot+0x14C[31:26]`): signed 6-bit `roll_q` (`-31..+31`, `0.161°/step`, up to `±5.0°`) sampled from the MXC6226XC accelerometer (`afn_ext_pack_byte`, pitch-guarded `den >= 24`, deadband `<= 0.16°`), applying a 2-pass crop-free rotation using `VA_AFN_ROT_LUT`.
-- **Why Distortion Correction & Lateral CA default to Off (`0`)**: Merrill's fixed prime lenses (especially DP2M 30 mm and DP3M 50 mm) are already optically well-corrected, and enabling `Im_AFN` resamples every pixel through a bilinear mesh (trading slight micro-contrast / sharpness and ~0.3–0.6 s of DMA time for geometric straightening). Keeping them opt-in preserves stock 1:1 Foveon pixel acutance out of the box.
+- **Defaults**: Distortion Correction (`NV_EXIF_META` bit 2: `0 = On`, `1 = Off`) and Lateral CA (`iq_pipe` bit 10: `0 = On`, `1 = Off`) are **On by default**, so fresh installs and factory resets apply per-model geometric & lateral-CA correction automatically (`Auto Horizon` and manual `Vignetting` remain Off by default).
 
 ---
 

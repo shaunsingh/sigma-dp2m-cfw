@@ -211,7 +211,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 if cap.width == 0 || cap.height == 0 {
                     return Err(format!("step {step_idx}: zero capture dims"));
                 }
-                let exp_bit6 = if (model.exif_meta & 0x04) != 0 { 0x40 } else { 0x00 };
+                let exp_bit6 = if (model.exif_meta & 0x04) == 0 { 0x40 } else { 0x00 };
                 let got_c30 = cam.cpu().r8(0xA2B0_0100 + 0x30);
                 if (got_c30 & 0xC0) != exp_bit6 {
                     return Err(format!(

@@ -306,7 +306,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
 #define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
 #define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* bit 0: Extended EXIF (0=On,1=Off), bit 1: Long Exposure NR (0=Auto,1=Off), bit 2: Distortion Correction (0=Off,1=On), bit 3: Shutter Mode (0=Mechanical,1=Electronic) */
+#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* bit 0: Extended EXIF (0=On,1=Off), bit 1: Long Exposure NR (0=Auto,1=Off), bit 2: Distortion Correction (0=On,1=Off), bit 3: Shutter Mode (0=Mechanical,1=Electronic) */
 #define NV_EXIF_META_MAX   0x0Fu
 #define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=Vignette(0..6) */
 #define NV_EXTRA_FX_MAX    0xD3u

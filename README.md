@@ -18,32 +18,22 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 </p>
 
 
-- Support for the full Merrill lineup
+- Support for the full Merrill lineup (DP1M / DP2M / DP3M)
 - 42 built-in color & film modes w/ physically accurate emulation
-  - custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
-  - Print/Darkroom Papers (8 papers, `Flat Scan` paperless positive, `Raw Negative` C-41 orange-mask / B&W silver negative)
-  - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
-  - Backported Quattro modes, Sigma fp/BF looks, & zero-cost hardware DuoTone
-  - Hardware B&W optical filter simulation (Wratten Yellow #8 / Orange #21 / Red #25 / Green #11 / Deep Red #29 + Pure Foveon Top-Layer `Blue (Top)` bypassing `CCMatrix`)
-  - Quartz Date Back Sim
-- Hardware ISP & Shooting Controls
-  - `Image Processing` menu: B2Y Luma NR, `Im_SPR` Chroma NR, B2Y Sharpness (Off / Anti-Halo / Clarity), 12-bit Highlight Tone (`Soft` / `Filmic` / linear `DR200` / `DR400`), per-channel RGB 1D LUTs (`HW Split` / `Matte`), & `Im_Xch` HW-histogram `Auto-ETTR / HL`
-  - `Lens & Shutter` menu: truly silent Electronic Shutter, Long Exp Timer (`45s..600s` w/ countdown pill & `[OK]` early close), RAW `SpatialGain` Vignetting, & `Im_AFN` Distortion / Lateral CA / Auto-Horizon
-  - In-camera Focus Bracketing (`Screen 0x27`), unlocked Interval Timer Pro (`1s` floor & unlimited `INF`), & `Night Vision LV` (`+2 EV` / `+4 EV` / `Astro 3fps`)
-- Live Preview & Focusing enhancements
-  - 20 Grid/HUD/Aspect modes w/ XPAN simulation & Center Mark
-  - Focus peaking, Linear Focus Ring, Auto Magnification, AF-S Priority, & MF Distance / DoF HUD
-  - Zebras, RGB histogram, & False Color
-- 2x extra Custom exposure modes (`F1`/`F2`), ISO 50 (manual & Auto-ISO lower limit w/ shutter), 5-shot bracketing
-- 2x extra Quick Set banks (`QS3`/`QS4`) w/ Auto-hide for live-preview items
-- Custom AEL button remap (`AEL Custom`: one **Tap Toggle** for any binary setting + one **Hold + Dial** for any multi-choice setting, w/ live OSD status pill)
-- Revised USB stack
-  - Native PTP photo transfer & USB firmware staging
-  - Live debug, FPGA/imager, & control bridge
-  - Emulated Canon EOS tethering (live view, remote capture, etc.)
-- `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Service Menus (Imager temp readout, real shutter count, & screenshot capture)
-- DOOM & Wasm emulator
+  - Custom 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+  - Print & darkroom papers, `Flat Scan`, & `Raw Negative`
+  - Film grain, halation, highlight diffusion, & quartz date back
+  - Backported Quattro & Sigma fp/BF modes, zero-cost DuoTone, & B&W filters
+- Hardware ISP & shooting controls
+  - Luma/Chroma NR, sharpness, highlight tone (`DR200`/`DR400`), & `Auto-ETTR / HL`
+  - Distortion & lateral CA corrections (on by default), vignetting, & auto-horizon
+  - Silent electronic shutter (up to `1/8000s`), timed long exposure, focus bracketing, & interval timer
+- Live View & focusing
+  - 20 grid/HUD/aspect modes (XPan, zebras, RGB histogram, false color) & Night Vision LV
+  - Focus peaking, linear focus ring, auto magnification, & MF distance / DoF HUD
+- Extra custom modes (`F1`/`F2`), ISO 50, `±5.0 EV` comp, 5-shot bracketing, `QS3`/`QS4` w/ auto-hide, & custom AEL remap
+- Revised USB stack: native PTP transfer, live debug/flash bridge, & emulated Canon EOS tethering
+- Service menus (imager temp, shutter count, screenshots), DOOM, & Wasm emulator
 
 <p align="center">
   <img src="docs/screenshots/film-menu.png" alt="Film Menu" width="49%" />
@@ -61,10 +51,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 </p>
 </details>
 
-See `dp2m.example.fnl` for additional configuration, and `docs/` for technical documentation:
-- [docs/hardware.md](docs/hardware.md) — full hardware, memory map, hook table, & updater reference
-- [docs/isp-pipeline.md](docs/isp-pipeline.md) — M5Slave ("TRUE II") hardware ISP, B2Y YNR, Foveon B&W filters, `Im_AFN`, & Auto-ETTR
-- [docs/controls-and-ui.md](docs/controls-and-ui.md) — M6M menus, `Screen 0x21..0x28`, AEL Custom state machine, & NOR persistence
+See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md) ([ISP pipeline](docs/isp-pipeline.md), [controls & UI](docs/controls-and-ui.md)) for internals.
 
 ## Requirements
 

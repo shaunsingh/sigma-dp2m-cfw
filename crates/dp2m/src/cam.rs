@@ -695,11 +695,11 @@ fn cmd_bench(cam: &mut CamSession, handle_opt: Option<&str>, max_bytes: u32) -> 
 
 fn decode_nv_exif_meta(b: u8) -> String {
     if b > 0x0F {
-        return "invalid >0x0f -> sanitized to 0 (EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical)".into();
+        return "invalid >0x0f -> sanitized to 0 (EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical)".into();
     }
     let exif = if b & 0x01 == 0 { "On" } else { "Off" };
     let nr = if b & 0x02 == 0 { "Auto" } else { "Off" };
-    let dist = if b & 0x04 == 0 { "Off" } else { "On" };
+    let dist = if b & 0x04 == 0 { "On" } else { "Off" };
     let shutter = if b & 0x08 == 0 { "Mechanical" } else { "Electronic" };
     format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}")
 }
@@ -1567,19 +1567,19 @@ mod tests {
     fn decode_nv_exif_meta_and_shutter_stock() {
         assert_eq!(
             decode_nv_exif_meta(0x00),
-            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical"
-        );
-        assert_eq!(
-            decode_nv_exif_meta(0x04),
             "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical"
         );
         assert_eq!(
+            decode_nv_exif_meta(0x04),
+            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical"
+        );
+        assert_eq!(
             decode_nv_exif_meta(0x08),
-            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Electronic"
+            "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Electronic"
         );
         assert_eq!(
             decode_nv_exif_meta(0x0F),
-            "EXIF=Off, LongExpNR=Off, LensDist=On, Shutter=Electronic"
+            "EXIF=Off, LongExpNR=Off, LensDist=Off, Shutter=Electronic"
         );
         for b in 0u8..=0x0Fu8 {
             let s = decode_nv_exif_meta(b);

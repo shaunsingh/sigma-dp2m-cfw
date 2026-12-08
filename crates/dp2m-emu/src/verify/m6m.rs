@@ -2967,7 +2967,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
             m.wr(cmd, &[0u8; 0x32]);
             m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
             let got = (m.u8(cmd + 0x2E) as u32) | ((m.u8(cmd + 0x2F) as u32) << 8) | ((m.u8(cmd + 0x30) as u32) << 16);
-            let exp = if fmt == 0 { 0 } else { fmt | (26 << 3) | (4 << 10) | (20 << 14) };
+            let exp = (1u32 << 22) | if fmt == 0 { 0 } else { fmt | (26 << 3) | (4 << 10) | (20 << 14) };
             if got != exp {
                 bad_qd.push((1u8, fmt, got, exp));
             }
@@ -2978,7 +2978,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
             m.wr(cmd, &[0u8; 0x32]);
             m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
             let got_fb = (m.u8(cmd + 0x2E) as u32) | ((m.u8(cmd + 0x2F) as u32) << 8) | ((m.u8(cmd + 0x30) as u32) << 16);
-            let exp_fb = if fmt == 0 { 0 } else { fmt | (27 << 3) | (11 << 10) | (9 << 14) };
+            let exp_fb = (1u32 << 22) | if fmt == 0 { 0 } else { fmt | (27 << 3) | (11 << 10) | (9 << 14) };
             if got_fb != exp_fb {
                 bad_qd.push((2u8, fmt, got_fb, exp_fb));
             }
@@ -2987,7 +2987,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
         r.eq(bad_qd, vec![], "ipc_pack encodes 19-bit quartz date into cmd[0x2E..=0x30] from shutter meta and RTC fallback");
     }
 
-    // Lens Distortion IPC bit: cmd[0x30] bit 6 (0x40) set iff NV_EXIF_META bit 2 == 1, cleared when 0, without disturbing vignette/quartz/other bits
+    // Lens Distortion IPC bit: cmd[0x30] bit 6 (0x40) set iff NV_EXIF_META bit 2 == 0 (On by default), cleared when 1 (Off)
     if let (Some(&nv_em), Some(&nv_efx)) = (addrs.get("lens_dist"), addrs.get("vignette")) {
         let mut bad_dist = Vec::new();
         m.w16(meta - 0x22, 2026);
@@ -3012,8 +3012,9 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
                                 let c30 = m.u8(cmd + 0x30);
                                 let ipc_w = (m.u8(cmd + 0x2E) as u32) | ((m.u8(cmd + 0x2F) as u32) << 8) | ((c30 as u32) << 16);
                                 let exp_qd = if qd == 0 { 0 } else { (qd as u32) | (26 << 3) | (4 << 10) | (20 << 14) };
-                                let exp_w = exp_qd | ((vig as u32) << 19) | ((dist as u32) << 22);
-                                let exp_c30_bit6 = if dist == 1 { 0x40 } else { 0x00 };
+                                let exp_dist_on = u32::from(dist ^ 1);
+                                let exp_w = exp_qd | ((vig as u32) << 19) | (exp_dist_on << 22);
+                                let exp_c30_bit6 = if dist == 0 { 0x40 } else { 0x00 };
                                 let got_cs = m.u32(STACK.1 + 0x04);
                                 let exp_cs = 1u32 | (2u32 << 4) | (1u32 << 6); // adobe=1, gl=3-1=2, hl=2-1=1
                                 if ipc_w != exp_w || (c30 & 0x40) != exp_c30_bit6 || (c30 & 0x80) != 0 || got_cs != exp_cs {
@@ -3025,7 +3026,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
                 }
             }
         }
-        // Corrupt NV_EXIF_META (> 0x0F) must fail closed with cmd[0x30] bit 6 == 0
+        // Corrupt NV_EXIF_META (> 0x0F) sanitizes to default 0 (Distortion Correction On -> bit 6 == 0x40, bit 7 == 0)
         for bad_em in [0x14u8, 0xFFu8] {
             m.w8(nv_em, bad_em);
             m.w8(nv_efx, 5u8 << 5);
@@ -3033,8 +3034,8 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
             m.w32(STACK.1 + 0x14, meta);
             m.wr(cmd, &[0xFFu8; 0x32]);
             m.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)])?;
-            if (m.u8(cmd + 0x30) & 0xC0) != 0 || ((m.u8(cmd + 0x30) >> 3) & 7) != 5 {
-                bad_dist.push((bad_em, 5, 0, 0xFF, m.u8(cmd + 0x30) as u32, 5 << 3, 0));
+            if (m.u8(cmd + 0x30) & 0xC0) != 0x40 || ((m.u8(cmd + 0x30) >> 3) & 7) != 5 {
+                bad_dist.push((bad_em, 5, 0, 0xFF, m.u8(cmd + 0x30) as u32, 0x40 | (5 << 3), 0));
             }
         }
         m.w8(nv_em, 0);
@@ -3077,7 +3078,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
             let c32 = m.u8(cmd + 0x32) as u32;
             let c33 = m.u8(cmd + 0x33) as u32;
             let c34 = m.u8(cmd + 0x34) as u32;
-            if got_w != exp_w || got_g != (c, l, sh, tn, rgb) || (c31 | (c32 << 8)) != exp_w || c33 != 0 || c34 != 0 {
+            if got_w != exp_w || got_g != (c, l, sh, tn, rgb) || (c31 | (c32 << 8)) != exp_w || c33 != 1 || c34 != 0 {
                 bad_iq.push((exp_w, got_w, c31 | (c32 << 8), c33, c34));
             }
         }
@@ -3085,7 +3086,7 @@ fn check_ipc(b: &Build, r: &mut Report, addrs: &BTreeMap<String, u32>) -> Result
         for sym in ["iq_set_chroma_nr", "iq_set_luma_nr", "iq_set_sharp_mode", "iq_set_tone_curve", "iq_set_rgb_lut"] {
             m.call(b.sym(sym), &[0])?;
         }
-        r.eq(bad_iq, vec![], "Pillar B HW IQ getters/setters round-trip and pack into cmd[0x31..=0x32] with cmd[0x33..=0x34]=0");
+        r.eq(bad_iq, vec![], "Pillar B HW IQ getters/setters round-trip and pack into cmd[0x31..=0x32] with default TCA on (cmd[0x33]=1, cmd[0x34]=0)");
     }
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {
@@ -8615,7 +8616,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &BTreeMap<S
                 Some("Long Exp Timer"),
             ],
             vec![Some("Mechanical"), Some("Electronic")],
-            vec![Some("Off"), Some("On")],
+            vec![Some("On"), Some("Off")],
         ),
         "Screen 0x25 MENU_LENS_SHUTTER rows & Shutter Mode / Distortion Correction labels match native Sigma contract",
     );
@@ -8701,10 +8702,10 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &BTreeMap<S
             "Lens & Shutter".to_owned(),
             vec![
                 (0, 1, "Vignetting".to_owned(), "Off".to_owned()),
-                (1, 0, "Distortion Correction".to_owned(), "Off".to_owned()),
+                (1, 0, "Distortion Correction".to_owned(), "On".to_owned()),
                 (2, 0, "Shutter Mode".to_owned(), "Mechanical".to_owned()),
                 (3, 0, "Long Exposure NR".to_owned(), "Auto".to_owned()),
-                (4, 0, "Lateral CA".to_owned(), "Off".to_owned()),
+                (4, 0, "Lateral CA".to_owned(), "On".to_owned()),
                 (5, 0, "Auto Horizon".to_owned(), "Off".to_owned()),
             ],
         ),
@@ -9384,8 +9385,10 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
         m.stub_on(b.sym("stock_accel_x"), move |_| Some(ax.get()));
         m.stub_on(b.sym("stock_accel_y"), move |_| Some(ay.get()));
     }
-    m.call(b.sym("iq_set_tca"), &[1])?;
+    m.call(b.sym("iq_set_tca"), &[1])?; // Off
     m.call(b.sym("iq_set_auto_horizon"), &[0])?;
+    let p_tca_off = m.call(b.sym("afn_ext_pack_byte"), &[])?;
+    m.call(b.sym("iq_set_tca"), &[0])?; // On (default)
     let p_tca_only = m.call(b.sym("afn_ext_pack_byte"), &[])?;
     m.call(b.sym("iq_set_auto_horizon"), &[1])?;
     ax_val.set(3); // ~2.68 deg landscape -> roll_q = round(355*3/64) = 17
@@ -9398,9 +9401,9 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     ay_val.set(10); // pitch guard den=10 < 24 -> roll_q=0
     let p_pitch = m.call(b.sym("afn_ext_pack_byte"), &[])?;
     r.eq(
-        (p_tca_only, p_pos, p_neg, p_clamp, p_pitch),
-        (0x01, 0x01 | (0x11 << 1), 0x01 | (((-0x11i32 as u32) & 0x3F) << 1), 0x01 | (0x1F << 1), 0x01),
-        "Pillar D afn_ext_pack_byte: tca bit 0, signed 6-bit roll_q (+/-17, +/-31 clamp, pitch guard), bit 7=0",
+        (p_tca_off, p_tca_only, p_pos, p_neg, p_clamp, p_pitch),
+        (0x00, 0x01, 0x01 | (0x11 << 1), 0x01 | (((-0x11i32 as u32) & 0x3F) << 1), 0x01 | (0x1F << 1), 0x01),
+        "Pillar D afn_ext_pack_byte: default-On tca bit 0, signed 6-bit roll_q (+/-17, +/-31 clamp, pitch guard), bit 7=0",
     );
 
     // 5. Focus Bracketing end-to-end: Screen 0x27, fbrk_start_now, fbrk_s2_intercept, fbrk_worker (Far & Both + restore)

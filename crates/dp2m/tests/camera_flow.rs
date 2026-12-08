@@ -2185,13 +2185,13 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!((cam.cpu().r8(nv_extra) >> 5) & 7, 5, "Screen 0x25 row 0 -> Vignetting must set NV_EXTRA_FX[7:5] = 5 (-2)");
     assert_eq!(cam.cpu().r8(nv_extra) & 0x1F, (3u8 << 2) | 2u8, "setting Vignetting must preserve HDF=2 & Quartz=3");
 
-    // 1b. Row 1 = Distortion Correction -> select On (1)
+    // 1b. Row 1 = Distortion Correction (default 0 = On) -> select Off (1)
     cam.press(Key::Down); // row 0 -> row 1 (Distortion Correction)
     cam.press(Key::Ok);
-    cam.press(Key::Down); // Off(0) -> On(1)
+    cam.press(Key::Down); // On(0) -> Off(1)
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x25, "Distortion Correction picker commit must stay on Screen 0x25");
-    assert_eq!(cam.cpu().r8(nv_exif), 0x04, "Screen 0x25 row 1 -> Distortion Correction On must set NV_EXIF_META bit 2 (0x04)");
+    assert_eq!(cam.cpu().r8(nv_exif), 0x04, "Screen 0x25 row 1 -> Distortion Correction Off must set NV_EXIF_META bit 2 (0x04)");
 
     // 1c. Row 2 = Shutter Mode -> select Electronic (1), then open picker & cancel with Left
     cam.press(Key::Down); // row 1 -> row 2 (Shutter Mode)
@@ -2277,11 +2277,11 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 0, "QS1 Up DialRight must toggle Shutter Mode to Mechanical (0)");
     cam.press(Key::DialRight); // Mechanical(0) -> Electronic(1)
     assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 1, "QS1 Up DialRight must toggle Shutter Mode back to Electronic (1)");
-    cam.press(Key::Left);      // focus Distortion Correction (currently 1 = On)
-    cam.press(Key::DialRight); // On(1) -> Off(0)
-    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 0, "QS1 Left DialRight must toggle Distortion Correction to Off (0)");
-    cam.press(Key::DialRight); // Off(0) -> On(1)
-    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 1, "QS1 Left DialRight must toggle Distortion Correction back to On (1)");
+    cam.press(Key::Left);      // focus Distortion Correction (currently 1 = Off)
+    cam.press(Key::DialRight); // Off(1) -> On(0)
+    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 0, "QS1 Left DialRight must toggle Distortion Correction to On (0)");
+    cam.press(Key::DialRight); // On(0) -> Off(1)
+    assert_eq!((cam.cpu().r8(nv_exif) >> 2) & 1, 1, "QS1 Left DialRight must toggle Distortion Correction back to Off (1)");
     let _ = cam.render_lcd(); // verify QS1 renders custom Shutter Mode + Distortion Correction label tiles without error
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
@@ -2297,28 +2297,29 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!(cold.cpu().r32(nv_qs_slots), 0x33F, "cold boot must preserve QS1 Up = Shutter Mode (0x33F)");
     assert_eq!(cold.cpu().r32(nv_qs_slots + 4), 0x33E, "cold boot must preserve QS1 Left = Distortion Correction (0x33E)");
 
-    // 5. Capture with Vignetting = -2 (5), Distortion Correction = On (bit 2), Long Exposure NR = Off (bit 1), Shutter Mode = Electronic (bit 3)
+    // 5. Capture with Vignetting = -2 (5), Distortion Correction = Off (bit 2 = 1), Long Exposure NR = Off (bit 1), Shutter Mode = Electronic (bit 3)
     cold.write_u8(nv_extra, 5u8 << 5);
     cold.press(Key::Shutter);
-    assert!(cold.in_playback(), "capture with Vignetting = -2 and Distortion Correction = On failed");
+    assert!(cold.in_playback(), "capture with Vignetting = -2 and Distortion Correction = Off failed");
     let cmd_va = 0xA2B0_0100u32;
     let ipc_word = u32::from(cold.cpu().r8(cmd_va + 0x2E))
         | (u32::from(cold.cpu().r8(cmd_va + 0x2F)) << 8)
         | (u32::from(cold.cpu().r8(cmd_va + 0x30)) << 16);
     assert_eq!((ipc_word >> 19) & 7, 5, "M6M->M5 IPC cmd[0x2E..=0x30] must pack vig_mode=5 in bits[21:19], got {ipc_word:#x}");
-    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x40, "Distortion Correction On must set IPC cmd[0x30] bit 6 (0x40)");
+    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Distortion Correction Off (bit 2=1) must clear IPC cmd[0x30] bit 6");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
+    assert_eq!(cold.cpu().r8(cmd_va + 0x33) & 0x01, 0x01, "Lateral CA default On must set IPC cmd[0x33] bit 0");
     assert_eq!(ipc_word & 0x7FFFF, 0, "Quartz Date=Off must leave cmd[0x2E..=0x30][18:0] == 0, got {ipc_word:#x}");
     assert_eq!(cold.cpu().r8(nv_df_nr), 3, "capture must keep factory DF-NR byte = 3");
     assert_eq!(cold.cpu().r8(nv_shutter_stock), 0, "capture must keep factory NV+0x411 untouched");
 
-    // 6. Toggle Distortion Correction Off and capture again -> verify cmd[0x30] bit 6 clears while vignette stays 5
+    // 6. Toggle Distortion Correction On (bit 2 = 0, default) and capture again -> verify cmd[0x30] bit 6 sets while vignette stays 5
     cold.press(Key::Play);
     assert_eq!(cold.screen_id(), 0x15);
-    cold.write_u8(nv_exif, 0x0A); // Long Exposure NR Off (bit 1) + Shutter Electronic (bit 3), Distortion Correction Off (bit 2 = 0)
+    cold.write_u8(nv_exif, 0x0A); // Long Exposure NR Off (bit 1) + Shutter Electronic (bit 3), Distortion Correction On (bit 2 = 0)
     cold.press(Key::Shutter);
-    assert!(cold.in_playback(), "capture with Distortion Correction = Off failed");
-    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Distortion Correction Off must clear IPC cmd[0x30] bit 6");
+    assert!(cold.in_playback(), "capture with Distortion Correction = On failed");
+    assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x40, "Distortion Correction On (bit 2=0) must set IPC cmd[0x30] bit 6");
     assert_eq!((cold.cpu().r8(cmd_va + 0x30) >> 3) & 7, 5, "clearing Distortion Correction must preserve vig_mode=5 in cmd[0x30][5:3]");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);

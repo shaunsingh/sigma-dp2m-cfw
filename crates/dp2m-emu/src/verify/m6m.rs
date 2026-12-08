@@ -8519,6 +8519,19 @@ fn check_fast_electronic_shutter(b: &Build, r: &mut Report, addrs: &HashMap<Stri
             Some(0)
         });
     }
+    // Cold-boot dirty-.bss safety: before fast_shutter_boot_reset() (during WaitLVStabilization),
+    // unzeroed payload .bss (0xFF) MUST NOT cause us_to_exp_rows_hook to dereference roll_active_meta!
+    if let (Some(am), Some(mag)) = (b.syms.get("roll_active_meta"), b.syms.get("roll_active_magic")) {
+        gm.cpu.w32(am.va(), 0xFFFF_FFFF);
+        gm.cpu.w32(mag.va(), 0xFFFF_FFFF);
+        gm.call(us_rows_hk, &[rows_out_va, 8000, 1])?;
+        r.eq(
+            (stock_us_calls.get(), gm.u32(rows_out_va)),
+            (1, 999),
+            "Cold-boot dirty-.bss safety: us_to_exp_rows_hook ignores 0xFFFFFFFF roll_active_meta before labels_boot()",
+        );
+        stock_us_calls.set(0);
+    }
     gm.call(b.sym("fast_shutter_boot_reset"), &[])?;
     // Initialize F20 64 MHz full-res still readout state so real ROM stock_row_pclk(1) returns 4521
     gm.w8(clk_state + 8, 1);

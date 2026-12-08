@@ -217,17 +217,35 @@ FS_TEXT void exif_tv_rat_hook(uint32_t tv_code, uint8_t *out) {
 HOOK_CALL(M_EXIF_TV_RAT_CALL, exif_tv_rat_hook, M_EXIF_TV_RAT_OLD);
 
 // Per-shot sub-row FPGA DGAIN compensation ring (burst-safe: up to 8 in-flight capture metadata pointers).
-#define ROLL_RING_N 8u
+// Payload .bss is NOT zeroed before labels_boot() (and WaitLVStabilization calls us_to_exp_rows_hook
+// before labels_boot()), so BOTH roll_ring and roll_active_meta are gated by 32-bit magic words.
+#define ROLL_RING_N       8u
+#define ROLL_RING_MAGIC   0x524F4C31u /* "ROL1" */
+#define ROLL_ACTIVE_MAGIC 0x52414354u /* "RACT" */
 struct roll_comp {
     const uint8_t *meta;
     uint32_t k_q16;
 };
 static struct roll_comp roll_ring[ROLL_RING_N];
 static uint32_t roll_ring_idx;
+static volatile uint32_t roll_ring_magic;
+static volatile uint32_t roll_active_magic;
 static volatile const uint8_t *roll_active_meta;
+
+static FS_TEXT void roll_ring_ensure(void) {
+    if (roll_ring_magic != ROLL_RING_MAGIC) {
+        roll_ring_idx = 0u;
+        for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
+            roll_ring[i].meta = 0;
+            roll_ring[i].k_q16 = 0x10000u;
+        }
+        roll_ring_magic = ROLL_RING_MAGIC;
+    }
+}
 
 static FS_TEXT void roll_ring_put(const uint8_t *meta, uint32_t k_q16) {
     if (!meta) return;
+    roll_ring_ensure();
     for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
         if (roll_ring[i].meta == meta) {
             roll_ring[i].k_q16 = k_q16;
@@ -241,7 +259,7 @@ static FS_TEXT void roll_ring_put(const uint8_t *meta, uint32_t k_q16) {
 }
 
 static FS_TEXT uint32_t roll_ring_get(const uint8_t *meta) {
-    if (!meta) return 0x10000u;
+    if (!meta || roll_ring_magic != ROLL_RING_MAGIC) return 0x10000u;
     for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
         if (roll_ring[i].meta == meta) return roll_ring[i].k_q16;
     }
@@ -249,12 +267,10 @@ static FS_TEXT uint32_t roll_ring_get(const uint8_t *meta) {
 }
 
 FS_TEXT void fast_shutter_boot_reset(void) {
+    roll_active_magic = 0u;
     roll_active_meta = 0;
-    roll_ring_idx = 0u;
-    for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
-        roll_ring[i].meta = 0;
-        roll_ring[i].k_q16 = 0x10000u;
-    }
+    roll_ring_magic = 0u;
+    roll_ring_ensure();
     if (!es_fast_active()) tv_clamp_nv_for_mech();
 }
 
@@ -283,9 +299,11 @@ HOOK_CALL(M_MECH_SHUTTER_CALL, mech_shutter_gate, M_MECH_SHUTTER_OLD);
 // (never alters Live View or calibration callers of us_to_exp_rows).
 FS_TEXT uint32_t roll_shutter_wrap(uint8_t *job) {
     const uint8_t *meta = *(const uint8_t **)(job + 100u);
-    roll_active_meta = meta;
     roll_ring_put(meta, 0x10000u);
+    roll_active_meta = meta;
+    roll_active_magic = meta ? ROLL_ACTIVE_MAGIC : 0u;
     uint32_t rc = stock_rolling_shutter(job);
+    roll_active_magic = 0u;
     roll_active_meta = 0;
     return rc;
 }
@@ -310,6 +328,8 @@ static FS_TEXT uint32_t exact_apex_pclk(uint32_t tv_code) {
 
 // Exact integer ceiling row calculation + sub-row Q16 gain factor k_q16 <= 1.0 (zero float, zero clipping).
 FS_TEXT uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32_t mode) {
+    if (roll_active_magic != ROLL_ACTIVE_MAGIC)
+        return stock_us_to_exp_rows(rows_out, exp_us, mode);
     const uint8_t *meta = (const uint8_t *)roll_active_meta;
     if (!meta || exp_us >= 16384u) {
         if (meta) roll_ring_put(meta, 0x10000u);

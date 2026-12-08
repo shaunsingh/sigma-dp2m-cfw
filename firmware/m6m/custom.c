@@ -141,12 +141,12 @@ static void cs_ready(void) {
 }
 
 APPLET_TEXT uint32_t iq_pipe_word(void) {
-    cs_ready();
+    if (cs.magic != CS_MAGIC || cs.iq_magic != IQ_MAGIC) return 0u;
     return cs.iq_pipe & 0x000003FFu;
 }
 
 static APPLET_TEXT __attribute__((noinline)) uint32_t iq_get_field(uint32_t shift, uint32_t mask) {
-    cs_ready();
+    if (cs.magic != CS_MAGIC || cs.iq_magic != IQ_MAGIC) return 0u;
     return (cs.iq_pipe >> shift) & mask;
 }
 

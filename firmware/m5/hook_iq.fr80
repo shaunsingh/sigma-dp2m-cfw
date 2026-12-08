@@ -1,10 +1,11 @@
-// M5Slave hardware IQ pipeline hooks (0.00 ms runtime overhead):
+// m5slave hardware iq pipeline hooks
 //   - Per-job IQ word unpacked from IPC cmd[0x31..0x32] into SCRATCH_JOB_IQ[slot & 15]
 //   - Im_MBch Luma/RAW NR: Std / Off (clean zero-copy bypass) / Low (0.5x) / High (1.5x)
 //   - Im_SPR Chroma NR: Std / Off (zero 14 B profile) / Low (0.5x) / High (1.5x)
 //   - B2Y Sharpness: Std / Off (true-zero + gain restore) / Anti-Halo / Clarity (r=2 kernel)
 //   - B2Y 12-bit Tone LUT (0x4010A000): Std / Soft / Filmic / DR200 (full 12-bit monotonic)
 //   - B2Y Per-Channel RGB 1D LUTs (GMACTL=0, 0x4010D000/E000/F000): Std / HW Split / Matte / Matte+Split
+//   - b2y linear-light dr200/dr400 shoulder remap at gamma lut commit
 
 .include "m5_addrs.inc"
 
@@ -41,7 +42,7 @@ iie_iq:
     ldub    @(r13, r0), r3
     lsl     #8, r3
     or      r3, r2
-    ldi:20  #0x003FF, r3
+    ldi:20  #0x00FFF, r3
     and     r3, r2
     bra     iie_store
 iie_zero:
@@ -389,9 +390,19 @@ ish_cl_ok:
 ich_valid:
     ldi:32  #SCRATCH_IQ_ACTIVE, r12
     st      r0, @r12
-    lsr     #6, r0
+    mov     r0, r2
+    lsr     #10, r2
     ldi:8   #3, r1
-    and     r1, r0                      // tone_curve = iq[7:6]
+    and     r1, r2
+    add2    #-1, r2
+    cmp     #1, r2
+    bls     ich_tone_std                 // only dr_shift 1 or 2 bypasses the software curve
+    lsr     #6, r0
+    and     r1, r0
+    bra     ich_tone_ready
+ich_tone_std:
+    ldi:8   #0, r0
+ich_tone_ready:
     ldi:32  #SCRATCH_TONE_MAGIC, r12
     ld      @r12, r1
     ldi:32  #0x544E3031, r2             // "TN01"
@@ -421,9 +432,19 @@ ich_go:
     beq     itl_valid
     ldi:8   #0, r0
 itl_valid:
-    lsr     #6, r0
+    mov     r0, r2
+    lsr     #10, r2
     ldi:8   #3, r1
-    and     r1, r0                      // tone_curve (0..3)
+    and     r1, r2
+    add2    #-1, r2
+    cmp     #1, r2
+    bls     itl_tone_std                 // keep stock contrast without the software dr curve
+    lsr     #6, r0
+    and     r1, r0
+    bra     itl_tone_ready
+itl_tone_std:
+    ldi:8   #0, r0
+itl_tone_ready:
     ldi:32  #0x544E3031, r1             // "TN01"
     ldi:32  #SCRATCH_TONE_MAGIC, r12
     st      r1, @r12
@@ -520,6 +541,31 @@ itl_hi_ok:
     beq     ilc_valid
     ldi:8   #0, r0
 ilc_valid:
+    mov     r0, r1
+    lsr     #10, r1
+    ldi:8   #3, r2
+    and     r2, r1
+    add2    #-1, r1
+    cmp     #1, r1
+    bhi     ilc_rgb                      // dr_shift 0 or 3 leaves the input lut unchanged
+
+    // remap in 12-bit linear light before gamma and rgb effects, preserving r0 and r4
+    lsl     #13, r1
+    ldi:32  #VA_IQ_DR_IDX, r6
+    add     r1, r6
+    ldi:32  #SCRATCH_DR_LUT1D, r7
+    mov     r7, r9
+    ldi:20  #4096, r3
+ilc_dr_lp:
+    lduh    @r6, r13
+    ldub    @(r13, r8), r2
+    stb     r2, @r7
+    add     #2, r6
+    add     #1, r7
+    add2    #-1, r3
+    bne     ilc_dr_lp
+    mov     r9, r8
+ilc_rgb:
     lsr     #8, r0
     ldi:8   #3, r1
     and     r1, r0                      // rgb_lut = iq[9:8] (0=Std, 1=HW Split, 2=Matte, 3=Matte+Split)

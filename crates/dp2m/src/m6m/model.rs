@@ -507,6 +507,9 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_SWITCH8_OLD", 0xA017_3588),
     ("M_EXIF_TV_RAT_CALL", 0xA003_BAD4),
     ("M_EXIF_TV_RAT_OLD", 0xA000_0C9A),
+    ("M_TV_TO_SEC_OLD", 0xA000_1164),
+    ("M_MECH_TV_SITE", 0xA003_AC00),
+    ("M_CAP_PREP_TV_SITE", 0xA003_BAEA),
     ("M_MECH_SHUTTER_CALL", 0xA003_BEA6),
     ("M_MECH_SHUTTER_OLD", 0xA003_ABE8),
     ("M_ROLL_SHUTTER_CALL", 0xA003_BE78),
@@ -754,6 +757,7 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_nv_get_av", 0xA016_7DC1),
     ("stock_ae_sync_tv_from_nv", 0xA003_EFE5),
     ("stock_tv_code_to_exif_rat", 0xA000_0C9B),
+    ("stock_tv_to_sec", 0xA000_1165),
     ("stock_mech_shutter_exec", 0xA003_ABE9),
     ("stock_rolling_shutter", 0xA003_B43F),
     ("stock_us_to_exp_rows", 0xA001_6135),
@@ -1214,6 +1218,9 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_SWITCH8_OLD", 0xA017_3358),
     ("M_EXIF_TV_RAT_CALL", 0xA003_B8C0),
     ("M_EXIF_TV_RAT_OLD", 0xA000_0C9A),
+    ("M_TV_TO_SEC_OLD", 0xA000_1164),
+    ("M_MECH_TV_SITE", 0xA003_A9CC),
+    ("M_CAP_PREP_TV_SITE", 0xA003_B970),
     ("M_MECH_SHUTTER_CALL", 0xA003_BC8E),
     ("M_MECH_SHUTTER_OLD", 0xA003_A9B4),
     ("M_ROLL_SHUTTER_CALL", 0xA003_BC60),
@@ -1461,6 +1468,7 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_nv_get_av", 0xA016_7BA9),
     ("stock_ae_sync_tv_from_nv", 0xA003_EDD1),
     ("stock_tv_code_to_exif_rat", 0xA000_0C9B),
+    ("stock_tv_to_sec", 0xA000_1165),
     ("stock_mech_shutter_exec", 0xA003_A9B5),
     ("stock_rolling_shutter", 0xA003_B20B),
     ("stock_us_to_exp_rows", 0xA001_60F5),
@@ -1921,6 +1929,9 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_SWITCH8_OLD", 0xA017_3918),
     ("M_EXIF_TV_RAT_CALL", 0xA003_BDC0),
     ("M_EXIF_TV_RAT_OLD", 0xA000_0C9A),
+    ("M_TV_TO_SEC_OLD", 0xA000_1164),
+    ("M_MECH_TV_SITE", 0xA003_AEEE),
+    ("M_CAP_PREP_TV_SITE", 0xA003_BDD6),
     ("M_MECH_SHUTTER_CALL", 0xA003_C1A0),
     ("M_MECH_SHUTTER_OLD", 0xA003_AED6),
     ("M_ROLL_SHUTTER_CALL", 0xA003_C172),
@@ -2166,6 +2177,7 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_nv_get_av", 0xA016_80E9),
     ("stock_ae_sync_tv_from_nv", 0xA003_F2E1),
     ("stock_tv_code_to_exif_rat", 0xA000_0C9B),
+    ("stock_tv_to_sec", 0xA000_1165),
     ("stock_mech_shutter_exec", 0xA003_AED7),
     ("stock_rolling_shutter", 0xA003_B729),
     ("stock_us_to_exp_rows", 0xA001_612D),
@@ -2376,6 +2388,7 @@ mod tests {
                 check_thumb("M_AE_P_PROG_OLD", "stock_ae_p_prog_tv");
                 check_thumb("M_AE_UI_ENTER_OLD", "stock_ae_ui_bkt_mode");
                 check_thumb("M_EXIF_TV_RAT_OLD", "stock_tv_code_to_exif_rat");
+                check_thumb("M_TV_TO_SEC_OLD", "stock_tv_to_sec");
                 check_thumb("M_MECH_SHUTTER_OLD", "stock_mech_shutter_exec");
                 check_thumb("M_ROLL_SHUTTER_OLD", "stock_rolling_shutter");
                 check_thumb("M_US_TO_EXP_ROWS_OLD", "stock_us_to_exp_rows");

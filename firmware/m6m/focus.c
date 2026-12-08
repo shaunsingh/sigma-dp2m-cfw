@@ -85,6 +85,7 @@ void focus_boot_reset(void) {
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
 uint32_t overlay_screen(uint32_t msg, uint32_t arg);
 uint32_t display_screen(uint32_t msg, uint32_t arg);
+uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg);
 
 uint32_t focus_screen_open(void) {
     /* keep focus_screen alive under --gc-sections */
@@ -148,6 +149,7 @@ static void sub_commit(void) {
 }
 
 static void sub_key(uint32_t ev) {
+    if (sub_scr.sel_row >= sub_scr.n_rows) sub_scr.sel_row = 0u;
     if (ev == 1u || ev == 5u) {
         if (sub_scr.in_picker == 1u) {
             uint32_t has_extra = sub_scr.picker_tbl[sub_scr.picker_sel].extra != 0;
@@ -231,7 +233,7 @@ static uint32_t sub_screen(uint32_t msg, uint32_t arg, uint32_t menu_id, uint32_
             sub_draw_list();
         } else if (arg == 2u) {
             sub_scr.full_redraw = 1u;
-            if (sub_scr.in_picker == 1u) sub_draw_picker();
+            if (sub_scr.in_picker == 1u && sub_scr.picker_tbl) sub_draw_picker();
             else sub_draw_list();
         }
     }
@@ -257,6 +259,19 @@ uint32_t display_screen_open(void) {
 __attribute__((section(".x3f_text"), minsize))
 uint32_t display_screen(uint32_t msg, uint32_t arg) {
     return sub_screen(msg, arg, MENU_DISPLAY_POWER, SID_DISPLAY_POWER, 4u);
+}
+
+__attribute__((section(".x3f_text"), minsize))
+uint32_t lens_shutter_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)lens_shutter_screen;
+    (void)keep;
+    stock_screen_post(1u, SCREEN_LENS_SHUTTER);
+    return 0u;
+}
+
+__attribute__((section(".x3f_text"), minsize))
+uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg) {
+    return sub_screen(msg, arg, MENU_LENS_SHUTTER, SID_LENS_SHUTTER, 7u);
 }
 
 __attribute__((section(".x3f_text"), minsize))

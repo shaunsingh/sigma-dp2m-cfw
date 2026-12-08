@@ -3,6 +3,7 @@
 #include "dp2m.h"
 
 #define FS_TEXT __attribute__((section(".code_text")))
+#define FS_COLD __attribute__((section(".x3f_text"), minsize))
 
 // 55-entry Tv lookup table (55 x 20 B = 1,100 B in DATA cave).
 // Entries [0..48] are bit-identical to stock tv_tbl_49 (30"..1/2000s);
@@ -199,9 +200,41 @@ HOOK_CALL(M_AE_P_PROG_C2, es_ae_p_prog_tv, M_AE_P_PROG_OLD);
 HOOK_CALL(M_AE_P_PROG_C3, es_ae_p_prog_tv, M_AE_P_PROG_OLD);
 HOOK_CALL(M_AE_P_PROG_C4, es_ae_p_prog_tv, M_AE_P_PROG_OLD);
 
-// EXIF ExposureTime packed rational hook for 1/5000s (0x9B), 1/6000s (0x9D), 1/8000s (0xA0).
-// Stock tv_code_to_exif_rat (0xA0000C9A) stops at 0x99 (1/4000s) and falls through to 1/10s.
-FS_TEXT void exif_tv_rat_hook(uint32_t tv_code, uint8_t *out) {
+// extended timed long exposure (45s..600s) active only in manual still mode (including c1..c3/f1..f2 in m)
+static const uint32_t long_exp_f32[9] = {
+    0x42340000u, 0x42700000u, 0x42B40000u, 0x42F00000u, 0x43340000u,
+    0x43700000u, 0x43960000u, 0x43F00000u, 0x44160000u,
+};
+static const uint16_t long_exp_secs[9] = {
+    45u, 60u, 90u, 120u, 180u, 240u, 300u, 480u, 600u,
+};
+
+FS_COLD uint32_t long_exp_active_idx(void) {
+    uint32_t idx = iq_get_long_exp();
+    if (idx == 0u || idx > 9u) return 0u;
+    uint32_t emode = stock_get_expo_mode();
+    if (emode == 4u || emode == 8u) return 0u;
+    return stock_get_expo_sub() == 1u ? idx : 0u;
+}
+
+FS_COLD uint32_t long_exp_tv_to_sec_hook(uint32_t tv_code) {
+    uint32_t idx = long_exp_active_idx();
+    if (idx != 0u) return long_exp_f32[idx - 1u];
+    return stock_tv_to_sec(tv_code);
+}
+HOOK_CALL(M_MECH_TV_SITE, long_exp_tv_to_sec_hook, M_TV_TO_SEC_OLD);
+HOOK_CALL(M_CAP_PREP_TV_SITE, long_exp_tv_to_sec_hook, M_TV_TO_SEC_OLD);
+
+// exif exposure time rational hook: timed long exposure (45s..600s) and fast shutter 1/5000..1/8000s
+FS_COLD void exif_tv_rat_hook(uint32_t tv_code, uint8_t *out) {
+    uint32_t idx = long_exp_active_idx();
+    if (idx != 0u) {
+        *(out - 0x3Au) = 0x08u;
+        *(uint16_t *)out = (uint16_t)(long_exp_secs[idx - 1u] * 10u);
+        uint32_t w = *(uint32_t *)(out + 4u);
+        *(uint32_t *)(out + 4u) = (w & 0xFFu) | (10u << 8);
+        return;
+    }
     uint32_t den = 0u;
     if (tv_code == 0x9Bu) den = 5000u;
     else if (tv_code == 0x9Du) den = 6000u;
@@ -216,15 +249,14 @@ FS_TEXT void exif_tv_rat_hook(uint32_t tv_code, uint8_t *out) {
 }
 HOOK_CALL(M_EXIF_TV_RAT_CALL, exif_tv_rat_hook, M_EXIF_TV_RAT_OLD);
 
-// Per-shot sub-row FPGA DGAIN compensation ring (burst-safe: up to 8 in-flight capture metadata pointers).
-// Payload .bss is NOT zeroed before labels_boot() (and WaitLVStabilization calls us_to_exp_rows_hook
-// before labels_boot()), so BOTH roll_ring and roll_active_meta are gated by 32-bit magic words.
+// per-shot sub-row and dr200/dr400 dgain compensation ring (burst-safe, magic-guarded)
 #define ROLL_RING_N       8u
 #define ROLL_RING_MAGIC   0x524F4C31u /* "ROL1" */
 #define ROLL_ACTIVE_MAGIC 0x52414354u /* "RACT" */
 struct roll_comp {
     const uint8_t *meta;
     uint32_t k_q16;
+    uint8_t dr_shift;
 };
 static struct roll_comp roll_ring[ROLL_RING_N];
 static uint32_t roll_ring_idx;
@@ -232,18 +264,43 @@ static volatile uint32_t roll_ring_magic;
 static volatile uint32_t roll_active_magic;
 static volatile const uint8_t *roll_active_meta;
 
+static FS_COLD uint32_t dr_shift_for_iso(uint32_t iso) {
+    uint32_t tc = iq_get_tone_curve();
+    if (tc == 3u) return iso >= 200u ? 1u : 0u;
+    if (tc == 4u) return iso >= 400u ? 2u : iso >= 200u ? 1u : 0u;
+    return 0u;
+}
+
 static FS_TEXT void roll_ring_ensure(void) {
     if (roll_ring_magic != ROLL_RING_MAGIC) {
         roll_ring_idx = 0u;
         for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
             roll_ring[i].meta = 0;
             roll_ring[i].k_q16 = 0x10000u;
+            roll_ring[i].dr_shift = 0u;
         }
         roll_ring_magic = ROLL_RING_MAGIC;
     }
 }
 
-static FS_TEXT void roll_ring_put(const uint8_t *meta, uint32_t k_q16) {
+static FS_TEXT void roll_ring_put(const uint8_t *meta, uint32_t k_q16, uint8_t dr_shift) {
+    if (!meta) return;
+    roll_ring_ensure();
+    for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
+        if (roll_ring[i].meta == meta) {
+            roll_ring[i].k_q16 = k_q16;
+            roll_ring[i].dr_shift = dr_shift;
+            return;
+        }
+    }
+    uint32_t slot = roll_ring_idx & (ROLL_RING_N - 1u);
+    roll_ring_idx = (slot + 1u) & (ROLL_RING_N - 1u);
+    roll_ring[slot].meta = meta;
+    roll_ring[slot].k_q16 = k_q16;
+    roll_ring[slot].dr_shift = dr_shift;
+}
+
+static FS_TEXT void roll_ring_set_k(const uint8_t *meta, uint32_t k_q16) {
     if (!meta) return;
     roll_ring_ensure();
     for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
@@ -252,10 +309,8 @@ static FS_TEXT void roll_ring_put(const uint8_t *meta, uint32_t k_q16) {
             return;
         }
     }
-    uint32_t slot = roll_ring_idx & (ROLL_RING_N - 1u);
-    roll_ring_idx = (slot + 1u) & (ROLL_RING_N - 1u);
-    roll_ring[slot].meta = meta;
-    roll_ring[slot].k_q16 = k_q16;
+    uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
+    roll_ring_put(meta, k_q16, (uint8_t)dr_shift_for_iso(iso));
 }
 
 static FS_TEXT uint32_t roll_ring_get(const uint8_t *meta) {
@@ -266,6 +321,15 @@ static FS_TEXT uint32_t roll_ring_get(const uint8_t *meta) {
     return 0x10000u;
 }
 
+FS_COLD uint32_t roll_ring_get_dr(const uint8_t *meta, uint32_t iso) {
+    if (meta && roll_ring_magic == ROLL_RING_MAGIC) {
+        for (uint32_t i = 0u; i < ROLL_RING_N; i++) {
+            if (roll_ring[i].meta == meta) return roll_ring[i].dr_shift;
+        }
+    }
+    return dr_shift_for_iso(iso);
+}
+
 FS_TEXT void fast_shutter_boot_reset(void) {
     roll_active_magic = 0u;
     roll_active_meta = 0;
@@ -274,13 +338,12 @@ FS_TEXT void fast_shutter_boot_reset(void) {
     if (!es_fast_active()) tv_clamp_nv_for_mech();
 }
 
-// Layer 2 capture-time hard safety gate right before MechShutterExec(job):
-// guarantees MechLeafSetup never receives an illegal (Tv, Av) pair under any circumstance,
-// and ensures mechanical shots never inherit a stale rolling sub-row gain factor.
+// capture-time mechanical safety gate and per-shot dr_shift latch before MechShutterExec
 FS_TEXT uint32_t mech_shutter_gate(uint8_t *job) {
     uint8_t *meta = *(uint8_t **)(job + 100u);
     if (meta) {
-        roll_ring_put(meta, 0x10000u);
+        uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
+        roll_ring_put(meta, 0x10000u, (uint8_t)dr_shift_for_iso(iso));
         uint32_t av_idx = REG8(M_CAP_AV_IDX);
         uint32_t max_code = mech_max_tv_code(av_idx);
         if (meta[0xF36u] > max_code) {
@@ -295,11 +358,13 @@ FS_TEXT uint32_t mech_shutter_gate(uint8_t *job) {
 }
 HOOK_CALL(M_MECH_SHUTTER_CALL, mech_shutter_gate, M_MECH_SHUTTER_OLD);
 
-// Wrap RollingShutter(job) so us_to_exp_rows_hook knows the active shot meta pointer
-// (never alters Live View or calibration callers of us_to_exp_rows).
+// wrap RollingShutter to latch dr_shift and tag active capture meta for us_to_exp_rows_hook
 FS_TEXT uint32_t roll_shutter_wrap(uint8_t *job) {
     const uint8_t *meta = *(const uint8_t **)(job + 100u);
-    roll_ring_put(meta, 0x10000u);
+    if (meta) {
+        uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
+        roll_ring_put(meta, 0x10000u, (uint8_t)dr_shift_for_iso(iso));
+    }
     roll_active_meta = meta;
     roll_active_magic = meta ? ROLL_ACTIVE_MAGIC : 0u;
     uint32_t rc = stock_rolling_shutter(job);
@@ -332,12 +397,12 @@ FS_TEXT uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32
         return stock_us_to_exp_rows(rows_out, exp_us, mode);
     const uint8_t *meta = (const uint8_t *)roll_active_meta;
     if (!meta || exp_us >= 16384u) {
-        if (meta) roll_ring_put(meta, 0x10000u);
+        if (meta) roll_ring_set_k(meta, 0x10000u);
         return stock_us_to_exp_rows(rows_out, exp_us, mode);
     }
     uint32_t pclk = stock_row_pclk(mode);
     if (pclk < 256u) {
-        roll_ring_put(meta, 0x10000u);
+        roll_ring_set_k(meta, 0x10000u);
         return stock_us_to_exp_rows(rows_out, exp_us, mode);
     }
     uint32_t target_pclk = exact_apex_pclk(meta[0xF36u]);
@@ -357,7 +422,7 @@ FS_TEXT uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32
     }
     if (k_q16 < 0x2000u) k_q16 = 0x2000u;
     if (k_q16 > 0x10000u) k_q16 = 0x10000u;
-    roll_ring_put(meta, k_q16);
+    roll_ring_set_k(meta, k_q16);
     return 0u;
 }
 HOOK_CALL(M_US_TO_EXP_ROWS_CALL, us_to_exp_rows_hook, M_US_TO_EXP_ROWS_OLD);
@@ -369,15 +434,20 @@ static inline uint16_t scale_dgain_reg(uint16_t reg, uint32_t k_q16) {
     return (uint16_t)(v - 1u);
 }
 
-// Called from m5_dgain_hook (r5 = meta) and qv_dgain_hook (r6 = meta) in hooks.S.
-FS_TEXT void dgain_comp_impl(uint16_t *rgb, uint32_t iso, const uint8_t *meta) {
+// called from m5_dgain_hook (r5=meta, is_m5=1) and qv_dgain_hook (r6=meta, is_m5=0)
+FS_TEXT void dgain_comp_impl(uint16_t *rgb, uint32_t iso, const uint8_t *meta, uint32_t is_m5) {
     stock_fpga_iso_to_dgain(rgb, iso);
     uint32_t k_q16 = roll_ring_get(meta);
+    if (is_m5) {
+        uint32_t dr = roll_ring_get_dr(meta, iso);
+        if (dr == 1u) k_q16 = (k_q16 + 1u) >> 1;
+        else if (dr == 2u) k_q16 = (k_q16 + 2u) >> 2;
+    }
     if (k_q16 != 0x10000u) {
         uint16_t rg = scale_dgain_reg(rgb[0], k_q16);
         rgb[0] = rg;
         rgb[1] = rg;
-        // Preserve exact hardware B = (R+1)/2 - 1 ratio (M5) cleanly without rounding drift.
+        // preserve hardware b = (r + 1) / 2 - 1 ratio without rounding drift
         uint32_t b_gain = ((uint32_t)rg + 1u) >> 1;
         rgb[2] = (uint16_t)(b_gain >= 2u ? (b_gain - 1u) : 1u);
     }

@@ -942,6 +942,7 @@ tv_idx_to_q16_hook:
 m5_dgain_hook:
     push {r4, lr}
     movs r2, r5
+    movs r3, #1
     bl   dgain_comp_impl
     pop  {r4, pc}
     .size m5_dgain_hook, . - m5_dgain_hook
@@ -955,6 +956,7 @@ m5_dgain_hook:
 qv_dgain_hook:
     push {r4, lr}
     movs r2, r6
+    movs r3, #0
     bl   dgain_comp_impl
     pop  {r4, pc}
     .size qv_dgain_hook, . - qv_dgain_hook

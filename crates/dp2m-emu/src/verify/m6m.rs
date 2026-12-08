@@ -2005,11 +2005,36 @@ fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_LONG_EXP_NR,
                 stock::MENU_TCA,
                 stock::MENU_AUTO_HORIZON,
+                stock::MENU_LONG_EXP,
             ]
             && dp_rows.len() == 4
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 6 rows), Lens & Shutter (0x140: 6 rows), Display & Power (0x13D: 4 rows)]",
+        "Setup P2 (0x15) has [File Name, File Numbering, Extended EXIF, Image Processing (0x175: 6 rows), Lens & Shutter (0x140: 7 rows), Display & Power (0x13D: 4 rows)]",
+    );
+    let tc_tbl = m.menu_table(stock::MENU_TONE_CURVE)?;
+    let tc_rows = read_rows_mach(&m, tc_tbl, 16);
+    let tc_lbls: Vec<Option<String>> = tc_rows.iter().map(|row| m.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let tc_vals: Vec<u32> = tc_rows.iter().map(|row| row.value()).collect();
+    r.eq(
+        (tc_lbls.iter().map(|o| o.as_deref()).collect::<Vec<_>>(), tc_vals),
+        (vec![Some("Standard"), Some("Soft"), Some("Filmic"), Some("DR200"), Some("DR400")], vec![0, 1, 2, 3, 4]),
+        "MENU_TONE_CURVE (0x173) has 5 rows [Standard, Soft, Filmic, DR200, DR400]",
+    );
+    let le_tbl = m.menu_table(stock::MENU_LONG_EXP)?;
+    let le_rows = read_rows_mach(&m, le_tbl, 16);
+    let le_lbls: Vec<Option<String>> = le_rows.iter().map(|row| m.ui_string(row.sid(), 0)).collect::<Result<_, _>>()?;
+    let le_vals: Vec<u32> = le_rows.iter().map(|row| row.value()).collect();
+    r.eq(
+        (le_lbls.iter().map(|o| o.as_deref()).collect::<Vec<_>>(), le_vals),
+        (
+            vec![
+                Some("Off"), Some("45s"), Some("60s"), Some("90s"), Some("120s"),
+                Some("180s"), Some("240s"), Some("300s"), Some("480s"), Some("600s"),
+            ],
+            (0..=9).collect::<Vec<_>>(),
+        ),
+        "MENU_LONG_EXP (0x17F) has 10 rows [Off, 45s..600s]",
     );
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
@@ -8154,7 +8179,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     let mut cap_cases = Vec::new();
     for (st, fl, stock_m, exp_hit, exp_cs2) in [
         (0u32, 1u8, 0u8, b'M', 2u8), // Mechanical + flash off -> MechShutter (CS[+2]=2)
-        (1u32, 1u8, 0u8, b'R', 1u8), // Electronic + flash off -> RollingShutter (CS[+2]=1)
+        (1u32, 1u8, 0u8, b'R', 1u8), // electronic + flash off -> RollingShutter (CS[+2]=1)
         (1u32, 3u8, 0u8, b'M', 2u8), // Electronic + flash ready -> fallback MechShutter (CS[+2]=2)
         (1u32, 2u8, 0u8, b'M', 2u8), // Electronic + flash charging -> fallback MechShutter (CS[+2]=2)
         (1u32, 0u8, 0u8, b'M', 2u8), // Electronic + flash uninit -> fail-safe MechShutter (CS[+2]=2)
@@ -8206,6 +8231,7 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
                 Some("Long Exposure NR"),
                 Some("Lateral CA"),
                 Some("Auto Horizon"),
+                Some("Long Exp Timer"),
             ],
             vec![Some("Mechanical"), Some("Electronic")],
             vec![Some("Off"), Some("On")],
@@ -8309,14 +8335,18 @@ fn check_shutter_mode_and_screen25(b: &Build, r: &mut Report, addrs: &HashMap<St
     sm.call(ls_scr, &[4, 2])?;
     r.check(commits.get() > c_before, "Screen 0x25 refresh (4, 2) commits OSD");
 
-    // Wrap test: Up from row 0 wraps to row 5; Down from row 5 wraps back to row 0
+    // wrap test: up from row 0 wraps to row 6 (scrolled slot 5 = Long Exp Timer); down wraps back to row 0
     drawn_rows.borrow_mut().clear();
-    sm.call(ls_scr, &[5, 2])?; // Up: 0 -> 5
-    let sel_after_up = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| r.0);
+    sm.call(ls_scr, &[5, 2])?;
+    let sel_after_up = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| (r.0, r.2.clone()));
     drawn_rows.borrow_mut().clear();
-    sm.call(ls_scr, &[5, 3])?; // Down: 5 -> 0
-    let sel_after_down = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| r.0);
-    r.eq((sel_after_up, sel_after_down), (Some(5), Some(0)), "Screen 0x25 Up/Down wraps cleanly between rows 0 and 5");
+    sm.call(ls_scr, &[5, 3])?;
+    let sel_after_down = drawn_rows.borrow().iter().find(|r| r.1 == 1).map(|r| (r.0, r.2.clone()));
+    r.eq(
+        (sel_after_up, sel_after_down),
+        (Some((5, "Long Exp Timer".to_owned())), Some((0, "Vignetting".to_owned()))),
+        "Screen 0x25 Up/Down scrolls and wraps cleanly between row 0 (Vignetting) and row 6 (Long Exp Timer)",
+    );
 
     // Toggle all 4 rows via picker keys (plus cancel check on Row 2)
     // Row 0 (Lens Vignette): OK -> Up x2 (-2 = val 5) -> OK
@@ -9226,6 +9256,373 @@ fn check_pillar_d(b: &Build, r: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+
+fn check_wave2c_dr_and_long_exp(b: &Build, r: &mut Report) -> Result<(), String> {
+    let s = b.img.stock();
+    let (
+        cap_av_idx, mech_fn, roll_fn, us_rows_fn, iso_dgain_fn, tv_to_sec_fn,
+    ) = match b.img.model {
+        CameraModel::Dp1m => (0xA07B_1B30u32, 0xA003_ABE8u32, 0xA003_B43Eu32, 0xA001_6134u32, 0xA001_49A2u32, 0xA000_1164u32),
+        CameraModel::Dp2m => (0xA07B_13E0u32, 0xA003_A9B4u32, 0xA003_B20Au32, 0xA001_60F4u32, 0xA001_4962u32, 0xA000_1164u32),
+        CameraModel::Dp3m => (0xA07B_1F10u32, 0xA003_AED6u32, 0xA003_B728u32, 0xA001_612Cu32, 0xA001_499Au32, 0xA000_1164u32),
+    };
+
+    // 1. tone_curve 0..=4 (bit 23 for dr400), long_exp 0..=9 (clamped >9), and iq_sanitize via nv_load_copy
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let mut tc_bad = Vec::new();
+    for v in 0u32..=4 {
+        m.call(b.sym("iq_set_tone_curve"), &[v])?;
+        let got = m.call(b.sym("iq_get_tone_curve"), &[])?;
+        let w = m.call(b.sym("iq_pipe_word"), &[])?;
+        let exp_lo = if v == 4 { 3 } else { v };
+        if got != v || ((w >> 6) & 3) != exp_lo || (w & !0x3FF) != 0 {
+            tc_bad.push((v, got, w));
+        }
+    }
+    m.call(b.sym("iq_set_tone_curve"), &[5])?;
+    let tc_clamp5 = m.call(b.sym("iq_get_tone_curve"), &[])?;
+    m.call(b.sym("iq_set_tone_curve"), &[99])?;
+    let tc_clamp99 = m.call(b.sym("iq_get_tone_curve"), &[])?;
+
+    let mut le_bad = Vec::new();
+    for v in 0u32..=9 {
+        m.call(b.sym("iq_set_long_exp"), &[v])?;
+        let got = m.call(b.sym("iq_get_long_exp"), &[])?;
+        let w = m.call(b.sym("iq_pipe_word"), &[])?;
+        if got != v || (w & !0x3FF) != 0 {
+            le_bad.push((v, got, w));
+        }
+    }
+    m.call(b.sym("iq_set_long_exp"), &[10])?;
+    let le_clamp10 = m.call(b.sym("iq_get_long_exp"), &[])?;
+    m.call(b.sym("iq_set_long_exp"), &[15])?;
+    let le_clamp15 = m.call(b.sym("iq_get_long_exp"), &[])?;
+    r.eq(
+        (tc_bad, tc_clamp5, tc_clamp99, le_bad, le_clamp10, le_clamp15),
+        (vec![], 0, 0, vec![], 0, 0),
+        "iq_tone_curve (0..=4 + bit 23) and iq_long_exp (0..=9 + clamp >9) round-trip cleanly",
+    );
+
+    // iq_sanitize via nv_load_copy + nv_flush_write capture
+    let nor_buf = 0xA092_0000u32;
+    let nv_dst = 0xA092_1000u32;
+    let flushed_iq = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let fi = flushed_iq.clone();
+        m.stub_on(b.sym("stock_nor_write"), move |cpu| {
+            let off = cpu.r[0];
+            let n = cpu.r[1];
+            let buf = cpu.r[2];
+            if off <= 0x58C && off + n >= 0x590 {
+                fi.set(cpu.r32(buf + (0x58C - off)));
+            }
+            Some(0)
+        });
+    }
+    let test_sanitize = |mach: &mut Machine, raw_iq: u32| -> Result<(u32, u32, u32), String> {
+        mach.wr(nor_buf, &[0u8; 0x600]);
+        mach.w32(nor_buf + 0x400, 0x4334_4335); // cs_magic
+        mach.w32(nor_buf + 0x400 + 0x11C, 0x4658_3036); // fx_magic
+        mach.w32(nor_buf + 0x400 + 0x174, 0x5153_3034); // qs_magic
+        mach.w32(nor_buf + 0x400 + 0x188, 0x4951_3031); // iq_magic
+        mach.w32(nor_buf + 0x400 + 0x18C, raw_iq);
+        mach.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+        flushed_iq.set(0xDEAD_BEEF);
+        mach.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
+        Ok((
+            mach.call(b.sym("iq_get_tone_curve"), &[])?,
+            mach.call(b.sym("iq_get_long_exp"), &[])?,
+            flushed_iq.get(),
+        ))
+    };
+    let san_valid = test_sanitize(&mut m, 0xF980_00C0)?; // [31:28]=F, [27:24]=9, [23]=1, [7:6]=3
+    let san_bad = test_sanitize(&mut m, 0x0A80_0080)?; // [27:24]=10 (>9), [23]=1 with [7:6]=2 (!=3)
+    r.eq(
+        (san_valid, san_bad),
+        ((4, 9, 0x0980_00C0), (2, 0, 0x0000_0080)),
+        "iq_sanitize preserves valid dr400+long_exp=9, strips [31:28], clears orphan bit 23 and long_exp > 9",
+    );
+
+    // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, std/dr200/dr400, fast shutter + ipc_pack latching
+    let mut gm = Machine::new(&b.img, 0);
+    gm.load_nv_defaults();
+    gm.call(b.sym("fast_shutter_boot_reset"), &[])?;
+    let job_va = 0xA093_0000u32;
+    let meta_a = 0xA093_1000u32;
+    let meta_b = 0xA093_3000u32;
+    let meta_unlatched = 0xA093_5000u32;
+    let rgb_va = 0xA093_7000u32;
+    let stock_rgb_va = 0xA093_7010u32;
+    let rows_out_va = 0xA093_7020u32;
+    let cmd_va = 0xA093_7100u32;
+    gm.wr(meta_a, &[0u8; 0x1000]);
+    gm.wr(meta_b, &[0u8; 0x1000]);
+    gm.wr(meta_unlatched, &[0u8; 0x1000]);
+    gm.w8(cap_av_idx, 6);
+    gm.stub_on(mech_fn | 1, |_| Some(0));
+    gm.stub_on(us_rows_fn | 1, |_| Some(0));
+    gm.stub_on(b.sym("stock_row_pclk"), |_| Some(4521));
+
+    let us_rows_hk = b.sym("us_to_exp_rows_hook");
+    let roll_wrap = b.sym("roll_shutter_wrap");
+    let mech_gate = b.sym("mech_shutter_gate");
+    let m5_dg_hk = b.sym("m5_dgain_hook");
+    let qv_dg_hk = b.sym("qv_dgain_hook");
+    let stub_exp_us = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let se = stub_exp_us.clone();
+        gm.stub_on(roll_fn | 1, move |cpu| {
+            let saved_r = cpu.r;
+            let saved_flags = (cpu.n, cpu.z, cpu.c, cpu.v, cpu.q, cpu.thumb);
+            cpu.r[0] = rows_out_va;
+            cpu.r[1] = se.get();
+            cpu.r[2] = 1;
+            cpu.r[14] = END | 1;
+            cpu.branch_exchange(us_rows_hk | 1);
+            let _ = cpu.run(END, 100_000);
+            cpu.r = saved_r;
+            (cpu.n, cpu.z, cpu.c, cpu.v, cpu.q, cpu.thumb) = saved_flags;
+            Some(0)
+        });
+    }
+    let call_dgain = |mach: &mut Machine, hk: u32, meta_reg: usize, mva: u32, iso: u32| -> Result<[u16; 3], String> {
+        let sp = STACK.1 - 0x400;
+        mach.cpu.r[0] = rgb_va;
+        mach.cpu.r[1] = iso;
+        mach.cpu.r[meta_reg] = mva;
+        mach.cpu.r[13] = sp;
+        mach.cpu.r[14] = END | 1;
+        mach.cpu.branch_exchange(hk | 1);
+        mach.cpu.run(END, 100_000)?;
+        Ok([mach.u16(rgb_va), mach.u16(rgb_va + 2), mach.u16(rgb_va + 4)])
+    };
+    let scale_ref = |reg: u16, k_q16: u32| -> [u16; 3] {
+        let v = (((reg as u32 + 1) * k_q16 + 0x8000) >> 16).clamp(2, 0x10000);
+        let rg = (v - 1) as u16;
+        let b_gain = ((rg as u32) + 1) >> 1;
+        let bv = if b_gain >= 2 { (b_gain - 1) as u16 } else { 1 };
+        [rg, rg, bv]
+    };
+
+    let mut dr_dgain_bad = Vec::new();
+    for &tc in &[0u32, 3, 4] {
+        gm.call(b.sym("iq_set_tone_curve"), &[tc])?;
+        for &iso in &[100u32, 200, 400, 1600] {
+            gm.w16(meta_a + 0xEFC, iso as u16);
+            gm.w8(meta_a + 0xF36, 0x58); // 1/60s
+            gm.cpu.w32(job_va + 100, meta_a);
+            gm.call(mech_gate, &[job_va])?;
+            gm.call(iso_dgain_fn | 1, &[stock_rgb_va, iso])?;
+            let stock_rgb = [gm.u16(stock_rgb_va), gm.u16(stock_rgb_va + 2), gm.u16(stock_rgb_va + 4)];
+            let m5_rgb = call_dgain(&mut gm, m5_dg_hk, 5, meta_a, iso)?;
+            let qv_rgb = call_dgain(&mut gm, qv_dg_hk, 6, meta_a, iso)?;
+            let exp_dr = match (tc, iso) {
+                (3, i) if i >= 200 => 1u32,
+                (4, i) if i >= 400 => 2u32,
+                (4, i) if i >= 200 => 1u32,
+                _ => 0u32,
+            };
+            let exp_m5 = match exp_dr {
+                1 => scale_ref(stock_rgb[0], 0x8000),
+                2 => scale_ref(stock_rgb[0], 0x4000),
+                _ => stock_rgb,
+            };
+            if qv_rgb != stock_rgb || m5_rgb != exp_m5 {
+                dr_dgain_bad.push((tc, iso, m5_rgb, exp_m5, qv_rgb, stock_rgb));
+            }
+        }
+    }
+    r.eq(
+        dr_dgain_bad,
+        vec![],
+        "m5_dgain_hook applies DR200 (0.5x) / DR400 (0.25x) with exact B=(R+1)/2-1 while qv_dgain_hook stays unshifted",
+    );
+
+    // combined fast electronic shutter (1/8000s, k_roll < 1.0) + dr200/dr400 + post-release tone_curve mutation latch
+    gm.w16(meta_b + 0xEFC, 400);
+    gm.w8(meta_b + 0xF36, 0xA0); // 1/8000s -> rows=2, actual_pclk=9042, target=7813 -> k_q16=56627
+    gm.cpu.w32(job_va + 100, meta_b);
+    stub_exp_us.set(120);
+    gm.call(b.sym("iq_set_tone_curve"), &[0])?;
+    gm.call(roll_wrap, &[job_va])?;
+    let qv_fast_std = call_dgain(&mut gm, qv_dg_hk, 6, meta_b, 400)?;
+    let m5_fast_std = call_dgain(&mut gm, m5_dg_hk, 5, meta_b, 400)?;
+
+    let mut combo_bad = Vec::new();
+    let k_roll_8000 = ((7813u32 << 16) + (9042u32 >> 1)) / 9042u32;
+    gm.call(iso_dgain_fn | 1, &[stock_rgb_va, 400])?;
+    let stock_r400 = gm.u16(stock_rgb_va);
+    for (tc, shift, k_comb) in [(3u32, 1u32, (k_roll_8000 + 1) >> 1), (4u32, 2u32, (k_roll_8000 + 2) >> 2)] {
+        gm.call(b.sym("iq_set_tone_curve"), &[tc])?;
+        gm.call(roll_wrap, &[job_va])?;
+        // mutate tone_curve after release; latched roll_ring dr_shift still governs m5_dgain and ipc_pack
+        gm.call(b.sym("iq_set_tone_curve"), &[0])?;
+        let qv_c = call_dgain(&mut gm, qv_dg_hk, 6, meta_b, 400)?;
+        let m5_c = call_dgain(&mut gm, m5_dg_hk, 5, meta_b, 400)?;
+        let exp_m5 = scale_ref(stock_r400, k_comb);
+        // invoke ipc_pack via ipc_cmd20 with meta = meta_b + 0xf60
+        let ipc_meta = meta_b + 0xF60;
+        gm.wr(ipc_meta + 0x1D, &[1u8, 3u8]);
+        gm.w32(STACK.1 + 0x04, 0);
+        gm.w32(STACK.1 + 0x14, ipc_meta);
+        gm.wr(cmd_va, &[0u8; 0x36]);
+        gm.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd_va)])?;
+        let iq_ipc = (gm.u8(cmd_va + 0x31) as u32) | ((gm.u8(cmd_va + 0x32) as u32) << 8);
+        let ipc_dr = (iq_ipc >> 10) & 3;
+        if qv_fast_std[0] >= stock_r400 || qv_c != qv_fast_std || m5_fast_std != qv_fast_std || m5_c != exp_m5 || ipc_dr != shift {
+            combo_bad.push((tc, shift, ipc_dr, m5_c, exp_m5, qv_c));
+        }
+    }
+    // mech_shutter_gate also latches dr_shift across post-release tone_curve change
+    gm.call(b.sym("iq_set_tone_curve"), &[4])?;
+    gm.w16(meta_a + 0xEFC, 400);
+    gm.w8(meta_a + 0xF36, 0x58);
+    gm.cpu.w32(job_va + 100, meta_a);
+    gm.call(mech_gate, &[job_va])?;
+    gm.call(b.sym("iq_set_tone_curve"), &[0])?;
+    let m5_mech_latched = call_dgain(&mut gm, m5_dg_hk, 5, meta_a, 400)?;
+    let ipc_meta_a = meta_a + 0xF60;
+    gm.wr(ipc_meta_a + 0x1D, &[1u8, 3u8]);
+    gm.w32(STACK.1 + 0x04, 0);
+    gm.w32(STACK.1 + 0x14, ipc_meta_a);
+    gm.wr(cmd_va, &[0u8; 0x36]);
+    gm.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd_va)])?;
+    let iq_mech = (gm.u8(cmd_va + 0x31) as u32) | ((gm.u8(cmd_va + 0x32) as u32) << 8);
+    if m5_mech_latched != scale_ref(stock_r400, 0x4000) || ((iq_mech >> 10) & 3) != 2 {
+        combo_bad.push((4, 2, (iq_mech >> 10) & 3, m5_mech_latched, scale_ref(stock_r400, 0x4000), [0; 3]));
+    }
+    // unlatched fallback in ipc_pack reads iso from meta - 0x64
+    gm.call(b.sym("iq_set_tone_curve"), &[4])?;
+    gm.w16(meta_unlatched + 0xEFC, 400);
+    let ipc_unlatched = meta_unlatched + 0xF60;
+    gm.wr(ipc_unlatched + 0x1D, &[1u8, 3u8]);
+    gm.w32(STACK.1 + 0x04, 0);
+    gm.w32(STACK.1 + 0x14, ipc_unlatched);
+    gm.wr(cmd_va, &[0u8; 0x36]);
+    gm.run_slice(s.ipc_cmd20, s.ipc_cmd20 + 6, 1_000_000, STACK.1, &[(0, 0x55), (1, 0x3F80_0000), (4, cmd_va)])?;
+    let iq_fb = (gm.u8(cmd_va + 0x31) as u32) | ((gm.u8(cmd_va + 0x32) as u32) << 8);
+    r.eq(
+        (combo_bad, (iq_fb >> 10) & 3, (iq_fb >> 6) & 3),
+        (vec![], 2, 3),
+        "Fast shutter + DR200/DR400 composes cleanly, latches across post-release tone change in m5_dgain & ipc_pack, and unlatched ipc_pack falls back to ISO",
+    );
+
+    // 3. extended timed long exposure (45s..600s) gating, shutter mode force, tv_to_sec f32 bits, exif_tv_rat_hook
+    let mut lm = Machine::new(&b.img, 0);
+    lm.load_nv_defaults();
+    let cur_emode = Rc::new(std::cell::Cell::new(0u32));
+    let cur_esub = Rc::new(std::cell::Cell::new(1u32));
+    let close_calls = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let em = cur_emode.clone();
+        lm.stub_on(b.sym("stock_get_expo_mode"), move |_| Some(em.get()));
+    }
+    {
+        let es = cur_esub.clone();
+        lm.stub_on(b.sym("stock_get_expo_sub"), move |_| Some(es.get()));
+    }
+    lm.stub_on(b.sym("stock_flash_active"), |_| Some(0));
+    lm.stub_on(b.sym("stock_get_shutter_mode"), |_| Some(0));
+    {
+        let cc = close_calls.clone();
+        lm.stub_on(b.sym("stock_shutter_close"), move |_| {
+            cc.set(cc.get() + 1);
+            Some(0)
+        });
+    }
+
+    lm.call(b.sym("iq_set_long_exp"), &[5])?; // 180s
+    let mut gate_got = Vec::new();
+    for &(em, sub) in &[(0u32, 1u32), (5, 1), (9, 1), (1, 0), (2, 2), (3, 3), (4, 1), (8, 1)] {
+        cur_emode.set(em);
+        cur_esub.set(sub);
+        gate_got.push(lm.call(b.sym("long_exp_active_idx"), &[])?);
+    }
+    lm.call(b.sym("iq_set_long_exp"), &[0])?;
+    cur_emode.set(0);
+    cur_esub.set(1);
+    gate_got.push(lm.call(b.sym("long_exp_active_idx"), &[])?);
+    r.eq(
+        gate_got,
+        vec![5, 5, 5, 0, 0, 0, 0, 0, 0],
+        "long_exp_active_idx gates strictly to Manual still mode (M, C1/F1 in M) and blocks P/A/S/Movie/Playback/Off",
+    );
+
+    // shutter_mode_impl forces mechanical shutter over Electronic when long_exp is active; roll_close_impl does not skip leaf close
+    lm.call(b.sym("nv_set_shutter_type"), &[1])?; // Electronic
+    lm.call(b.sym("iq_set_long_exp"), &[0])?;
+    let sm_es = lm.call(b.sym("shutter_mode_impl"), &[])?;
+    close_calls.set(0);
+    lm.call(b.sym("roll_close_impl"), &[1])?;
+    let cc_es = close_calls.get();
+
+    lm.call(b.sym("iq_set_long_exp"), &[3])?; // 90s in m
+    let sm_le = lm.call(b.sym("shutter_mode_impl"), &[])?;
+    close_calls.set(0);
+    lm.call(b.sym("roll_close_impl"), &[1])?;
+    let cc_le = close_calls.get();
+    r.eq(
+        (sm_es, cc_es, sm_le, cc_le),
+        (3, 0, 0, 1),
+        "Long Exp Timer forces mechanical shutter in shutter_mode_impl and closes leaf shutter in roll_close_impl",
+    );
+
+    // long_exp_tv_to_sec_hook exact IEEE-754 f32 bits and exif_tv_rat_hook meta[0xF36]=0x08 + (secs*10)/10
+    let presets: &[(u32, u32, u16)] = &[
+        (1, 0x4234_0000, 45),
+        (2, 0x4270_0000, 60),
+        (3, 0x42B4_0000, 90),
+        (4, 0x42F0_0000, 120),
+        (5, 0x4334_0000, 180),
+        (6, 0x4370_0000, 240),
+        (7, 0x4396_0000, 300),
+        (8, 0x43F0_0000, 480),
+        (9, 0x4416_0000, 600),
+    ];
+    let le_meta = 0xA093_8000u32;
+    let le_out = le_meta + 0xF70;
+    let mut le_hook_bad = Vec::new();
+    for &(idx, exp_f32, secs) in presets {
+        lm.call(b.sym("iq_set_long_exp"), &[idx])?;
+        let got_f32 = lm.call(b.sym("long_exp_tv_to_sec_hook"), &[0x58])?;
+        lm.w8(le_meta + 0xF36, 0x90);
+        lm.w16(le_out, 0);
+        lm.w32(le_out + 4, 0x1234_56AB);
+        lm.call(b.sym("exif_tv_rat_hook"), &[0x90, le_out])?;
+        let got_code = lm.u8(le_meta + 0xF36);
+        let got_num = lm.u16(le_out);
+        let got_den_w = lm.u32(le_out + 4);
+        if got_f32 != exp_f32 || got_code != 0x08 || got_num != secs * 10 || got_den_w != ((10 << 8) | 0xAB) {
+            le_hook_bad.push((idx, got_f32, exp_f32, got_code, got_num, got_den_w));
+        }
+    }
+    // off: long_exp_tv_to_sec_hook delegates to stock_tv_to_sec, exif_tv_rat_hook preserves 1/5000..1/8000s
+    lm.call(b.sym("iq_set_long_exp"), &[0])?;
+    let stock_1s = lm.call(tv_to_sec_fn | 1, &[0x38])?;
+    let hook_1s = lm.call(b.sym("long_exp_tv_to_sec_hook"), &[0x38])?;
+    let mut fast_rat_bad = Vec::new();
+    for &(code, den) in &[(0x9Bu32, 5000u32), (0x9D, 6000), (0xA0, 8000)] {
+        lm.w8(le_meta + 0xF36, code as u8);
+        lm.w16(le_out, 0);
+        lm.w32(le_out + 4, 0x0000_005A);
+        lm.call(b.sym("exif_tv_rat_hook"), &[code, le_out])?;
+        if lm.u8(le_meta + 0xF36) != code as u8
+            || lm.u16(le_out) != 1
+            || lm.u32(le_out + 4) != ((den << 8) | 0x5A)
+        {
+            fast_rat_bad.push(code);
+        }
+    }
+    r.eq(
+        (le_hook_bad, hook_1s == stock_1s, fast_rat_bad),
+        (vec![], true, vec![]),
+        "long_exp_tv_to_sec_hook emits exact f32 bits for 45s..600s and exif_tv_rat_hook sets meta[0xF36]=0x08 + (secs*10)/10 while preserving 1/5000..1/8000s when Off",
+    );
+
+    Ok(())
+}
+
 pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_invariants(b, r);
     check_rt(b, r)?;
@@ -9251,6 +9648,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     check_shutter_mode_and_screen25(b, r, &addrs)?;
     check_fast_electronic_shutter(b, r, &addrs)?;
     check_pillar_d(b, r)?;
+    check_wave2c_dr_and_long_exp(b, r)?;
     check_ael_screenshot(b, r)?;
     check_qs_autohide(b, r)?;
     check_qs_v20_migration(b, r)?;

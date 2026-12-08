@@ -67,6 +67,7 @@ pub const MENU_FBRK_COUNT: u32 = 0x17B;
 pub const MENU_FBRK_DIR: u32 = 0x17C;
 pub const MENU_FBRK_ARM: u32 = 0x17D;
 pub const MENU_AE_ETTR: u32 = 0x17E;
+pub const MENU_LONG_EXP: u32 = 0x17F;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

@@ -222,10 +222,12 @@ pub(super) const VA_IQ_TONE_CURVES: u32 = 0x0076_5400;
 pub(super) const VA_AFN_ROT_LUT: u32 = 0x0076_B400;
 pub(super) const VA_IQ_TONER_LUT1D: u32 = 0x0076_B500;
 const VA_IQ_TONER_LUT1D_END: u32 = 0x0076_B800;
+pub(super) const VA_IQ_DR_IDX: u32 = 0x0076_B800;
+const VA_IQ_DR_IDX_END: u32 = 0x0076_F800;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = VA_IQ_TONER_LUT1D_END;
+const VA_BANK_A_USED_END: u32 = VA_IQ_DR_IDX_END;
 
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
@@ -308,6 +310,28 @@ pub(super) fn build_iq_tone_curves() -> [[u16; 4096]; 3] {
                 }
             };
             let q = (y * 4095.0).round().clamp(prev as f64, 4095.0) as u16;
+            *slot = q;
+            prev = q;
+        }
+    }
+    out
+}
+
+/// 12-bit linear-light gamma lut indices for dr200 and dr400, with a c1 shoulder
+pub(super) fn build_iq_dr_idx() -> [[u16; 4096]; 2] {
+    let mut out = [[0u16; 4096]; 2];
+    for ((gain, knee), table) in [(2.0_f64, 0.45_f64), (4.0, 0.30)].into_iter().zip(&mut out) {
+        let s = (gain - knee) / (1.0 - knee);
+        let mut prev = 0u16;
+        for (i, slot) in table.iter_mut().enumerate() {
+            let x = gain * (i as f64 / 4095.0);
+            let y = if x <= knee {
+                x
+            } else {
+                let w = (x - knee) / (gain - knee);
+                knee + (1.0 - knee) * (s * w) / (1.0 + (s - 1.0) * w)
+            };
+            let q = (y * 4095.0).round().clamp(f64::from(prev), 4095.0) as u16;
             *slot = q;
             prev = q;
         }
@@ -466,6 +490,7 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("iq_tone_curves", VA_IQ_TONE_CURVES, 3 * 4096 * 2),
         ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, (VA_IQ_TONER_LUT1D_END - VA_IQ_TONER_LUT1D) as usize),
+        ("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -800,6 +825,11 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
             let off = va_off(VA_IQ_TONE_CURVES + ((m * 4096 + i) * 2) as u32);
             s2[off..off + 2].copy_from_slice(&val.to_be_bytes());
         }
+    }
+    let dr_start = va_off(VA_IQ_DR_IDX);
+    let dr_end = va_off(VA_IQ_DR_IDX_END);
+    for (dst, idx) in s2[dr_start..dr_end].as_chunks_mut::<2>().0.iter_mut().zip(build_iq_dr_idx().into_iter().flatten()) {
+        *dst = idx.to_be_bytes();
     }
     s2[va_off(VA_HDF_OPT_LUT)..va_off(VA_HDF_OPT_LUT) + 256].copy_from_slice(&quartz::build_hdf_opt_lut());
     s2[va_off(VA_HDF_LEVELS)..va_off(VA_HDF_LEVELS) + 4].copy_from_slice(&quartz::HDF_LEVELS);

@@ -167,14 +167,15 @@
 .equ SCRATCH_AFN_DESC,    0x80120040  // 64-aligned, at most 5550 x 64 B (ends 0x80176BC0)
 
 // hardware IQ pipeline scratch & Bank A ROM map
-.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[9:0]) active job IQ config
+.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[11:0]) active job IQ config
 .equ SCRATCH_TONE_MAGIC,  0x80104804  // "TN01" (0x544E3031) cache guard for 12-bit Tone LUT
-.equ SCRATCH_TONE_CACHED, 0x80104808  // last tone_curve mode (0..3) committed to 0x4010A000
+.equ SCRATCH_TONE_CACHED, 0x80104808  // last effective tone mode (0..3) committed to 0x4010A000
 .equ SCRATCH_JOB_IQ,      0x80104840  // 16 x u32 per-slot IQ words (ends 0x80104880)
 .equ SCRATCH_RGB_LUT_R,   0x80105000  // 4096 B R-channel 1D LUT (ends 0x80106000)
 .equ SCRATCH_RGB_LUT_G,   0x80106000  // 4096 B G-channel 1D LUT (ends 0x80107000)
 .equ SCRATCH_RGB_LUT_B,   0x80107000  // 4096 B B-channel 1D LUT (ends 0x80108000)
 .equ SCRATCH_TONER_RGB,   0x80108000  // 768 B (3 x 256 B R/G/B toner map, ends 0x80108300)
+.equ SCRATCH_DR_LUT1D,    0x80109000  // 4096 B remapped gamma lut (ends 0x8010A000)
 
 .equ VA_IQ_IPC_EXT,       0x00764200
 .equ VA_IQ_MBCH_START,    0x00764280
@@ -189,3 +190,5 @@
 .equ VA_IQ_TONE_CURVES,   0x00765400  // 3 modes x 4096 x u16 BE = 24,576 B (ends 0x0076B400)
 .equ VA_AFN_ROT_LUT,      0x0076B400  // 32 x (i32 c_q30, i32 s_q30) = 256 B (ends 0x0076B500)
 .equ VA_IQ_TONER_LUT1D,   0x0076B500  // 0.00 s HW per-channel RGB 1D LUT engine for B&W Toners (151..190) & DuoTone (225..232)
+.equ VA_IQ_DR_IDX,        0x0076B800  // 2 x 4096 x u16 be linear shoulder indices
+.equ VA_IQ_DR_IDX_END,    0x0076F800

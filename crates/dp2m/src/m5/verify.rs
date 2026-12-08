@@ -994,6 +994,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     }
 
     verify_color_effect_m5(s2, &img, &sd)?;
+    verify_iq_hooks(s2)?;
     verify_spatial_gain_vignette(s2)?;
     verify_afn_tables_and_disabled(s2)?;
 
@@ -1708,6 +1709,224 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
     }
 
     Ok(())
+}
+
+const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
+const SCRATCH_DR_LUT1D: u32 = 0x8010_9000;
+
+fn verify_iq_hooks(s2: &[u8]) -> Result<(), String> {
+    let dr_idx = build_iq_dr_idx();
+    for (mode, (table, (gain, knee, last_linear))) in dr_idx.iter().zip([(2, 0.45, 921), (4, 0.30, 307)]).enumerate() {
+        let dr = mode + 1;
+        let off = va_off(VA_IQ_DR_IDX) + mode * 8192;
+        if table[0] != 0 || table[4095] != 4095 || !table.is_sorted() {
+            return Err(format!("dr_shift={dr}: index endpoints or monotonicity mismatch"));
+        }
+
+        // simplified shoulder in code units: y = knee + d / (1 + curvature * d)
+        let knee_code = 4095.0 * knee;
+        let curvature = 1.0 / (4095.0 - knee_code) - 1.0 / (4095.0 * gain as f64 - knee_code);
+        for (i, &q) in table.iter().enumerate() {
+            let x = i * gain;
+            let d = x as f64 - knee_code;
+            let expected = if i <= last_linear {
+                x as u16
+            } else {
+                (knee_code + d / (1.0 + curvature * d)).round() as u16
+            };
+            if q != expected || s2[off + 2 * i..off + 2 * i + 2] != q.to_be_bytes() {
+                return Err(format!("dr_shift={dr}: incorrect shoulder index or rom bytes at {i}, expected {expected}"));
+            }
+        }
+    }
+
+    verify_iq_dr_tone(s2)?;
+    verify_iq_dr_lut1d(s2, &dr_idx)
+}
+
+fn verify_iq_dr_tone(s2: &[u8]) -> Result<(), String> {
+    const SCRATCH_TONE_MAGIC: u32 = 0x8010_4804;
+    const SCRATCH_TONE_CACHED: u32 = 0x8010_4808;
+    const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
+    const SYM_IPC_SLOT_COMMIT: u32 = 0x004D_CC48;
+    const SYM_CONTRAST_UPD: u32 = 0x0049_79A0;
+    const SYM_TONE_DIRTY: u32 = 0x8000_1BA8;
+    const SYM_SET_TONE_LUT: u32 = 0x004B_34B8;
+    const CMD: u32 = 0x8008_1000;
+    const LUT: u32 = 0x8008_2000;
+    const TONE_MMIO: u32 = 0x4010_A000;
+    const SLOT: u16 = 0x27;
+    const JOB_IQ: u32 = SCRATCH_JOB_IQ + (SLOT as u32 & 15) * 4;
+    const IQ_BASE: u32 = 0x03DD; // nonzero nr, sharpness, rgb, and tone_curve 3
+
+    let mut e = Emulator::new(s2, DELTA);
+    e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+    e.r[14] = EMU_FP;
+    e.r[15] = EMU_SP;
+    e.set_handler(SYM_IPC_SLOT_COMMIT, |em| em.rp);
+    e.set_handler(SYM_CONTRAST_UPD, |em| em.rp);
+    // the stock writer uses an unsupported fr80 opcode; check handoff and model its mmio writes
+    e.set_handler(SYM_SET_TONE_LUT, |em| {
+        if (em.r[4], em.r[5]) == (LUT, 4096) {
+            for i in 0..4096 {
+                let code = u16::from(em.r8(LUT + i)) << 4;
+                em.w16(TONE_MMIO + 2 * i, code);
+            }
+            em.r[4] = 0x0800_0000;
+        }
+        em.rp
+    });
+    e.w16(0x4010_0000, 0x0080);
+    e.w8(CMD + 0x33, 0x80); // afn guard
+    for i in 0..4096 {
+        e.w8(LUT + i, ((i >> 4) + (i >> 8)).min(255) as u8);
+    }
+
+    let stock: [u16; 4096] = std::array::from_fn(|i| u16::from(e.r8(LUT + i as u32)) << 4);
+    let dr_curve = &build_iq_tone_curves()[2];
+    let mut prev = 0;
+    let software: [u16; 4096] = std::array::from_fn(|i| {
+        prev = (i32::from(dr_curve[i]) + i32::from(stock[i]) - i as i32).clamp(prev, 4095);
+        prev as u16
+    });
+    if stock == software {
+        return Err("stock and software dr tone references must differ".into());
+    }
+
+    e.w32(JOB_IQ + 4, 0x1234_5678);
+    for (shift, dirty) in [(0, 1), (2, 1), (2, 0), (0, 1), (1, 1), (2, 0), (3, 1), (0, 0)] {
+        let iq = IQ_BASE | (shift << 10);
+        let word = 0x4951_0000 | iq;
+        e.w32(EMU_FP + 8, CMD);
+        e.w8(CMD + 0x31, iq as u8);
+        e.w8(CMD + 0x32, 0xF0 | (iq >> 8) as u8);
+        e.r[4] = u32::from(SLOT);
+        e.run(VA_IQ_IPC_EXT, 500)?;
+        if e.r32(JOB_IQ) != word || e.r32(JOB_IQ + 4) != 0x1234_5678 {
+            return Err(format!("dr_shift={shift}: ipc iq word or slot mismatch"));
+        }
+
+        e.w16(EMU_FP + 10, SLOT);
+        e.w32(SYM_TONE_DIRTY, 0);
+        e.run(VA_IQ_CONTRAST_HOOK, 500)?;
+        if e.r32(SCRATCH_IQ_ACTIVE) != word || e.r32(SYM_TONE_DIRTY) != dirty {
+            return Err(format!("dr_shift={shift}: contrast iq latch or tone dirty mismatch (expected dirty={dirty})"));
+        }
+
+        if dirty != 0 {
+            e.r[4] = LUT;
+            e.r[5] = 4096;
+            e.run(VA_IQ_TONE_LUT_HOOK, 150_000)?;
+            if e.r[4] != 0x0800_0000 {
+                return Err(format!("dr_shift={shift}: tone commit failed: {:#010x}", e.r[4]));
+            }
+        }
+        let (tone, expected) = if matches!(shift, 1 | 2) { (0, &stock) } else { (3, &software) };
+        if e.r32(SCRATCH_TONE_MAGIC) != 0x544E_3031 || e.r32(SCRATCH_TONE_CACHED) != tone {
+            return Err(format!("dr_shift={shift}: effective tone cache mismatch (expected {tone})"));
+        }
+        for (i, &expected) in expected.iter().enumerate() {
+            if e.r16(TONE_MMIO + 2 * i as u32) != expected {
+                return Err(format!("dr_shift={shift}: effective tone {tone} mismatch at {i}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String> {
+    use std::{cell::RefCell, rc::Rc};
+
+    const LUT: u32 = 0x8008_2000;
+    const RGB: [u32; 3] = [0x8010_5000, 0x8010_6000, 0x8010_7000];
+    const LOAD_RGB: [(u32, u32, u32); 4] = [
+        (1, RGB[0], 0x0800), (2, RGB[1], 0x0800), (3, RGB[2], 0x0800), (0, RGB[1], 0x0800),
+    ];
+    let lut: [u8; 4096] = std::array::from_fn(|i| (i ^ (i >> 4)) as u8);
+    let xforms = build_iq_rgb_xforms();
+    let duotone = u32::from(PACKED_DUOTONE0);
+    for (dr_shift, table) in [(0, None), (1, Some(&dr_idx[0])), (2, Some(&dr_idx[1])), (3, None)] {
+        let cases = [(0, 0), (0, 2), (0, 1), (0, 3), (158, 0), (158, 1), (duotone, 3)];
+        for &(cm, rgb_lut) in if table.is_some() { &cases[..] } else { &cases[..1] } {
+            let mut e = Emulator::new(s2, DELTA);
+            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+            e.r[15] = EMU_SP;
+            let saved = [0x1000, 0xCAFE_0007, 0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
+            e.r[6..12].copy_from_slice(&saved);
+            for (i, &b) in lut.iter().enumerate() {
+                e.w8(LUT + i as u32, b);
+            }
+            e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (dr_shift << 10) | (rgb_lut << 8));
+            e.r[4] = cm;
+            e.r[5] = LUT;
+
+            let writes = Rc::new(RefCell::new(Vec::new()));
+            let gma = Rc::clone(&writes);
+            e.set_handler(0x004B_2BC6, move |em| {
+                gma.borrow_mut().push((em.r[4], 0, 0));
+                em.rp
+            });
+            let loads = Rc::clone(&writes);
+            e.set_handler(0x004B_3546, move |em| {
+                loads.borrow_mut().push((em.r[4], em.r[5], em.r[6]));
+                em.rp
+            });
+            e.run(VA_IQ_LUT1D_COMMIT, 150_000)?;
+            let what = || format!("dr_shift={dr_shift} cm={cm} rgb_lut={rgb_lut}");
+            if e.r[15] != EMU_SP || e.r[6..12] != saved {
+                return Err(format!("{}: gamma hook did not restore registers", what()));
+            }
+
+            let remapped = if table.is_some() { SCRATCH_DR_LUT1D } else { LUT };
+            let toner = match cm {
+                0 => None,
+                158 => Some(va_off(VA_BW_TONER_40 + (cm - 151) * 512)),
+                _ => Some(va_off(VA_FP_TONER)),
+            };
+            let shared = toner.is_none() && matches!(rgb_lut, 0 | 2);
+            let load_shared = [(0, if rgb_lut == 0 { remapped } else { RGB[1] }, 0x0800)];
+            let expected_loads = if shared { &load_shared[..] } else { &LOAD_RGB[..] };
+            let writes = writes.borrow();
+            if writes.first() != Some(&(u32::from(shared), 0, 0)) || writes.get(1..) != Some(expected_loads) {
+                return Err(format!("{}: incorrect gmactl/load sequence {writes:?}", what()));
+            }
+
+            for (i, &original) in lut.iter().enumerate() {
+                let y = table.map_or(original, |tbl| lut[usize::from(tbl[i])]);
+                let i = i as u32;
+                if e.r8(remapped + i) != y || e.r8(LUT + i) != original {
+                    return Err(format!("{}: incorrect gamma remap or source write at {i}", what()));
+                }
+                let mut color = [y; 3];
+                if let Some(off) = toner {
+                    let y = i32::from(y);
+                    let dcb = i32::from(s2[off + 2 * y as usize] as i8);
+                    let dcr = i32::from(s2[off + 2 * y as usize + 1] as i8);
+                    color = [
+                        y + ((359 * dcr + 128) >> 8),
+                        y - ((88 * dcb + 183 * dcr + 128) >> 8),
+                        y + ((454 * dcb + 128) >> 8),
+                    ].map(|v| v.clamp(0, 255) as u8);
+                }
+                for (ch, (base, v)) in RGB.into_iter().zip(color).enumerate() {
+                    let expected = if rgb_lut == 0 { v } else { xforms[rgb_lut as usize - 1][ch][usize::from(v)] };
+                    if (!shared || (rgb_lut == 2 && ch == 1)) && e.r8(base + i) != expected {
+                        return Err(format!("{}: incorrect gamma channel {ch} at {i}", what()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn iq_hardware_dr_hooks() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fw = std::fs::read(root.join("data/DP2MV105.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let s2 = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap();
+    verify_iq_hooks(&s2).unwrap();
 }
 
 /// Reference model for hardware 14-bit linear RAW SpatialGain vignette (ch0 241x161, ch1/ch2 78x52)

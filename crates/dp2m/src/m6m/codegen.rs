@@ -8,7 +8,7 @@ use dp2m_emu::stock::{
     MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
     MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_AE_ETTR, MENU_AUTO_HORIZON, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_NIGHT_LV,
+    MENU_AE_ETTR, MENU_AUTO_HORIZON, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
@@ -356,6 +356,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_cfx_qs = st.intern("CFX");
     let t_tca = st.add("Lateral CA");
     let t_auto_horizon = st.add("Auto Horizon");
+    let t_long_exp = st.add("Long Exp Timer");
     let tca_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
@@ -368,6 +369,23 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_auto_horizon"), Fp::Sym("iq_set_auto_horizon")))
         .collect();
     menus.push((MENU_AUTO_HORIZON, ".data.menu", auto_horizon_rows));
+    let long_exp_rows: Vec<Row> = [
+        SID_OFF,
+        st.add("45s"),
+        st.add("60s"),
+        st.add("90s"),
+        st.add("120s"),
+        st.add("180s"),
+        st.add("240s"),
+        st.add("300s"),
+        st.add("480s"),
+        st.add("600s"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_long_exp"), Fp::Sym("iq_set_long_exp")))
+    .collect();
+    menus.push((MENU_LONG_EXP, ".x3f.menu", long_exp_rows));
     menus.push((
         MENU_LENS_SHUTTER,
         ".data.menu",
@@ -378,6 +396,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
             Row::page(MENU_TCA, t_tca),
             Row::page(MENU_AUTO_HORIZON, t_auto_horizon),
+            Row::page(MENU_LONG_EXP, t_long_exp),
         ],
     ));
     let t_iq_pipe = st.add("Image Processing");
@@ -405,7 +424,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
         .collect();
     menus.push((MENU_SHARP_MODE, ".x3f.menu", sharp_mode_rows));
-    let tone_curve_rows: Vec<Row> = ["Standard", "Soft", "Filmic", "DR200"]
+    let tone_curve_rows: Vec<Row> = ["Standard", "Soft", "Filmic", "DR200", "DR400"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_tone_curve"), Fp::Sym("iq_set_tone_curve")))
@@ -992,6 +1011,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FBRK_COUNT", MENU_FBRK_COUNT),
         ("MENU_FBRK_DIR", MENU_FBRK_DIR),
         ("MENU_AE_ETTR", MENU_AE_ETTR),
+        ("MENU_LONG_EXP", MENU_LONG_EXP),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),

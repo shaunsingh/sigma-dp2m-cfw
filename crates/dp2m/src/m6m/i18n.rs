@@ -75,6 +75,8 @@ pub const ZH_HANS: &[(&str, &str)] = &[
     ("$0.0", "±0.0"),
     ("Slowest Shutter Limit", "最慢快门速度"),
     ("Auto (1/30s)", "自动 (1/30s)"),
+    ("Auto (1/50s)", "自动 (1/50s)"),
+    ("Auto (1/80s)", "自动 (1/80s)"),
     ("Low", "低"),
     ("Medium", "中"),
     ("High", "高"),

@@ -38,8 +38,8 @@
             clippy
             rustfmt
             rust-analyzer
-            llvmPackages.clang-unwrapped
-            llvmPackages.lld
+            llvmPackages_21.clang-unwrapped
+            llvmPackages_21.lld
           ] ++ [ mold ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           "CARGO_TARGET_${pkgs.lib.toUpper (builtins.replaceStrings ["-"] ["_"] host.rust.rustcTarget)}_RUSTFLAGS" = "-C link-arg=-fuse-ld=${hostLinker}";

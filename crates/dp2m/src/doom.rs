@@ -96,6 +96,7 @@ fn run_cmd(cmd: &mut Command, what: &str) -> Result<(), String> {
 }
 
 pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -> Result<PathBuf, String> {
+    crate::toolchain::warn_if_not_release_llvm();
     let doom_src = root.join("firmware/doom");
     let shared_include = root.join("include");
     let work = out_dir.join("doom");

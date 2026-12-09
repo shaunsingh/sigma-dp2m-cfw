@@ -15,6 +15,7 @@ mod pack;
 mod package;
 #[cfg(test)]
 mod pbt;
+mod toolchain;
 
 use std::env;
 use std::fs;

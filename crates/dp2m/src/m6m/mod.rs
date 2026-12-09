@@ -180,6 +180,7 @@ fn compile_parallel(tc: &Toolchain, sources: &[std::path::PathBuf]) -> Result<Ve
 }
 
 pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
+    crate::toolchain::warn_if_not_release_llvm();
     let model = CameraModel::from_pkg_bytes(fw_raw)
         .ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
     let spec = ModelSpec::for_model(model);

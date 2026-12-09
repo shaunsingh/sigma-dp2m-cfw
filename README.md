@@ -67,9 +67,9 @@ If you want prebuilt binaries you can find them at https://github.com/shaunsingh
 These are builds w/ all features enabled
 
 Else:
-- Rust 1.88 or newer
-  - (optional) `wasm32-unknown-unknown` for wasm sim
-- LLVM clang & `ld.lld`
+- Rust (pinned in `rust-toolchain.toml`; rustup installs it on first `cargo` run)
+  - includes the `wasm32-unknown-unknown` target for the wasm sim
+- LLVM clang & `ld.lld` 21 (other versions build & verify, but only 21 reproduces the release bytes; `build` warns otherwise)
 - Host C compiler & `make` for `LuaJIT`
 - Stock Merrill firmware: `data/DP2MV105.bin` (vendored for DP2M), or pass `DP1MV104.bin` / `DP3MV102.bin` to `build`
 

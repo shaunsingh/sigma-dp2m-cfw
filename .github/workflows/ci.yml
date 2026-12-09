@@ -16,17 +16,20 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # pinned: the runner image decides which LLVM builds the release bytes
+    runs-on: ubuntu-26.04
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          target: wasm32-unknown-unknown
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y clang lld mold
+      - name: Install clang/lld 21 (keep in sync with crates/dp2m/src/toolchain.rs)
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-21 lld-21 mold
+          echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
+      - run: clang --version && ld.lld --version
       - uses: actions/cache@v4
         with:
           path: data/ref

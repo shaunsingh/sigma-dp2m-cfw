@@ -1235,14 +1235,9 @@ void ael_set_hold(uint32_t);").unwrap();
         return Err(format!("{} strings overflow the label icon index (class << 10 | string index)", strs.len()));
     }
     writeln!(c, "\nconst char __attribute__((section(\".mbch1_rodata.strpool\"))) dp2m_string_pool[] =").unwrap();
-    let mut str_offs: Vec<u16> = Vec::with_capacity(strs.len());
-    let mut pool_off: usize = 0;
-    for s in strs {
-        let off = u16::try_from(pool_off)
-            .map_err(|_| format!("dp2m_string_pool exceeds 65535 B ({pool_off} B)"))?;
-        str_offs.push(off);
+    let (pool, str_offs) = suffix_pool(strs.iter().map(String::as_str), "dp2m_string_pool", 0xFFFF)?;
+    for s in &pool {
         writeln!(c, "    \"{}\\0\"", s.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
-        pool_off += s.len() + 1;
     }
     writeln!(c, ";").unwrap();
     writeln!(c, "const uint16_t dp2m_string_off[] __attribute__((section(\".hif_rodata.stroff\"))) = {{").unwrap();
@@ -1257,35 +1252,21 @@ void ael_set_hold(uint32_t);").unwrap();
 
     // Simplified Chinese (stock language 7): per-string offset into dp2m_zh_pool (0xFFFF = keep English)
     // + overrides for stock sids on dp2m menus; read only by dp2m_str, never by labels.c or EXIF
-    let mut zh_pool: Vec<String> = Vec::new();
-    let mut zh_pool_len = 0usize;
-    let mut zh_intern = |t: String| -> Result<u16, String> {
-        let mut off = 0usize;
-        for p in &zh_pool {
-            if *p == t {
-                return u16::try_from(off).map_err(|_| "dp2m_zh_pool offset overflow".to_owned());
-            }
-            off += p.len() + 1;
-        }
-        let o = u16::try_from(zh_pool_len)
-            .ok()
-            .filter(|&o| o != u16::MAX)
-            .ok_or_else(|| format!("dp2m_zh_pool exceeds 65534 B ({zh_pool_len} B)"))?;
-        zh_pool_len += t.len() + 1;
-        zh_pool.push(t);
-        Ok(o)
-    };
-    let mut zh_offs: Vec<u16> = Vec::with_capacity(strs.len());
-    for s in strs {
-        zh_offs.push(match super::i18n::zh_hans(s) {
-            Some(t) => zh_intern(t)?,
-            None => u16::MAX,
-        });
-    }
-    let mut zh_stock: Vec<(u32, u16)> = Vec::new();
-    for &(sid, t) in super::i18n::ZH_HANS_STOCK {
-        zh_stock.push((sid, zh_intern(t.to_owned())?));
-    }
+    let zh_strs: Vec<Option<String>> = strs.iter().map(|s| super::i18n::zh_hans(s)).collect();
+    let zh_texts = zh_strs.iter().flatten().map(String::as_str);
+    let (zh_pool, zh_text_offs) = suffix_pool(
+        zh_texts.chain(super::i18n::ZH_HANS_STOCK.iter().map(|&(_, t)| t)),
+        "dp2m_zh_pool",
+        0xFFFE,
+    )?;
+    let zh_pool_len: usize = zh_pool.iter().map(|t| t.len() + 1).sum();
+    let mut zh_text_offs = zh_text_offs.into_iter();
+    let zh_offs: Vec<u16> = zh_strs
+        .iter()
+        .map(|t| t.as_ref().and_then(|_| zh_text_offs.next()).unwrap_or(u16::MAX))
+        .collect();
+    let zh_stock: Vec<(u32, u16)> =
+        super::i18n::ZH_HANS_STOCK.iter().map(|&(sid, _)| sid).zip(zh_text_offs).collect();
     let zh_count = zh_offs.iter().filter(|&&o| o != u16::MAX).count();
     writeln!(c, "\nconst char __attribute__((section(\".mcas_rodata.zhpool\"))) dp2m_zh_pool[] =").unwrap();
     for t in &zh_pool {
@@ -1485,6 +1466,37 @@ const NV_SETTINGS: &[(&str, &str, &str)] = &[
     ("usb_mode", "nv_get_usb_mode", "nv_set_usb_mode"),
     ("none", "nv_get_none", "nv_set_none"),
 ];
+
+/// String pool with suffix sharing: strings are placed longest first and one that ends an already placed
+/// string points into it (UTF-8 safe, since every pool string is itself valid UTF-8). Returns the placed
+/// strings in pool order and one offset per input string; offsets must stay at or below `max_off`.
+fn suffix_pool<'a>(
+    strs: impl Iterator<Item = &'a str>,
+    what: &str,
+    max_off: usize,
+) -> Result<(Vec<&'a str>, Vec<u16>), String> {
+    let strs: Vec<&str> = strs.collect();
+    let mut order: Vec<usize> = (0..strs.len()).collect();
+    order.sort_by(|&a, &b| strs[b].len().cmp(&strs[a].len()).then(a.cmp(&b)));
+    let mut placed: Vec<(usize, &str)> = Vec::new();
+    let mut offs = vec![0u16; strs.len()];
+    let mut len = 0usize;
+    for i in order {
+        let s = strs[i];
+        let off = if let Some(&(o, p)) = placed.iter().find(|(_, p)| p.ends_with(s)) {
+            o + p.len() - s.len()
+        } else {
+            placed.push((len, s));
+            len += s.len() + 1;
+            len - s.len() - 1
+        };
+        offs[i] = u16::try_from(off)
+            .ok()
+            .filter(|&o| usize::from(o) <= max_off)
+            .ok_or_else(|| format!("{what} exceeds {max_off} B ({off} B)"))?;
+    }
+    Ok((placed.into_iter().map(|(_, s)| s).collect(), offs))
+}
 
 fn nv_get(nv: &str) -> &'static str {
     NV_SETTINGS.iter().find(|&&(k, _, _)| k == nv).unwrap_or_else(|| panic!("unknown NV setting: {nv}")).1

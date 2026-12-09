@@ -149,7 +149,7 @@ uint32_t fbrk_lv_key_abort_hook(void) {
 }
 HOOK_CALL(M_LV_KEY_ABORT_SITE, fbrk_lv_key_abort_hook, M_LV_ACTIVE_OLD);
 
-static int32_t fbrk_clamp_pos(int32_t p) {
+static __attribute__((noinline)) int32_t fbrk_clamp_pos(int32_t p) {
     if (p < FBRK_SAFE_NEAR) return FBRK_SAFE_NEAR;
     if (p > FBRK_SAFE_FAR) return FBRK_SAFE_FAR;
     return p;
@@ -348,7 +348,7 @@ static struct {
     uint8_t _pad[3];
 } ettr;
 
-static void ettr_ensure(void) {
+static __attribute__((noinline)) void ettr_ensure(void) {
     if (ettr.magic != ETTR_MAGIC) {
         ettr.trim_q16 = 0;
         ettr.p995 = 0u;

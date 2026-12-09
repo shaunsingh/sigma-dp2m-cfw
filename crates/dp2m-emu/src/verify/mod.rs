@@ -122,20 +122,33 @@ fn c_literal_bytes(line: &str) -> Option<Vec<u8>> {
 
 type ZhTables = (Vec<Option<String>>, Vec<(u32, String)>);
 
-fn parse_zh(text: &str, n_strings: usize) -> Result<ZhTables, String> {
-    let start = text.find("dp2m_zh_pool[] =").ok_or("missing 'dp2m_zh_pool[] =' in catalog.c")?;
-    let body = text[start..].find('\n').ok_or("missing newline after dp2m_zh_pool")? + start + 1;
-    let end = text[body..].find("\n;").ok_or("missing '\\n;' for dp2m_zh_pool")? + body;
-    let mut by_off: BTreeMap<u32, String> = BTreeMap::new();
-    let mut off = 0u32;
+/// Bytes of an emitted string pool (`<name>[] =` + one literal per line); codegen shares suffixes, so an
+/// offset may point inside a literal: `pool_str` reads up to the next NUL.
+fn pool_bytes(text: &str, name: &str) -> Result<Vec<u8>, String> {
+    let marker = format!("{name}[] =");
+    let start = text.find(&marker).ok_or_else(|| format!("missing '{marker}' in catalog.c"))?;
+    let body = text[start..].find('\n').ok_or_else(|| format!("missing newline after {name}"))? + start + 1;
+    let end = text[body..].find("\n;").ok_or_else(|| format!("missing '\\n;' for {name}"))? + body;
+    let mut pool = Vec::new();
     for line in text[body..end].lines() {
-        let bytes = c_literal_bytes(line).ok_or_else(|| format!("bad dp2m_zh_pool line {line:?}"))?;
-        let len = bytes.len() as u32;
-        let s = String::from_utf8(bytes).map_err(|e| format!("dp2m_zh_pool not UTF-8: {e}"))?;
-        by_off.insert(off, s);
-        off += len + 1;
+        pool.extend(c_literal_bytes(line).ok_or_else(|| format!("bad {name} line {line:?}"))?);
+        pool.push(0);
     }
-    let at = |o: i64| by_off.get(&(o as u32)).cloned().ok_or_else(|| format!("dp2m_zh_pool has no string at {o}"));
+    Ok(pool)
+}
+
+fn pool_str(pool: &[u8], off: i64, name: &str) -> Result<String, String> {
+    let tail = usize::try_from(off)
+        .ok()
+        .and_then(|o| pool.get(o..))
+        .ok_or_else(|| format!("{name} has no string at {off}"))?;
+    let n = tail.iter().position(|&b| b == 0).ok_or_else(|| format!("{name} string at {off} is not terminated"))?;
+    String::from_utf8(tail[..n].to_vec()).map_err(|e| format!("{name} not UTF-8 at {off}: {e}"))
+}
+
+fn parse_zh(text: &str, n_strings: usize) -> Result<ZhTables, String> {
+    let pool = pool_bytes(text, "dp2m_zh_pool")?;
+    let at = |o: i64| pool_str(&pool, o, "dp2m_zh_pool");
     let mut zh = Vec::with_capacity(n_strings);
     for line in extract_block(text, "dp2m_zh_off[")? {
         for o in extract_ints(line) {
@@ -156,36 +169,11 @@ fn parse_zh(text: &str, n_strings: usize) -> Result<ZhTables, String> {
 
 impl Generated {
     pub fn parse(text: &str) -> Result<Self, String> {
+        let pool = pool_bytes(text, "dp2m_string_pool")?;
         let mut strings = Vec::new();
-        let pool_start = text
-            .find("dp2m_string_pool[] =")
-            .ok_or_else(|| "missing 'dp2m_string_pool[] =' in catalog.c".to_owned())?;
-        let pool_body = text[pool_start..]
-            .find('\n')
-            .ok_or_else(|| "missing newline after dp2m_string_pool".to_owned())?
-            + pool_start
-            + 1;
-        let pool_end = text[pool_body..]
-            .find("\n;")
-            .ok_or_else(|| "missing '\\n;' for dp2m_string_pool".to_owned())?
-            + pool_body;
-        for line in text[pool_body..pool_end].lines() {
-            let t = line.trim();
-            if let Some(rest) = t.strip_prefix('"')
-                && let Some(end) = rest.rfind("\\0\"")
-            {
-                let mut s = String::new();
-                let mut chars = rest[..end].chars();
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        if let Some(n) = chars.next() {
-                            s.push(n);
-                        }
-                    } else {
-                        s.push(c);
-                    }
-                }
-                strings.push(s);
+        for line in extract_block(text, "dp2m_string_off[")? {
+            for o in extract_ints(line) {
+                strings.push(pool_str(&pool, o, "dp2m_string_pool")?);
             }
         }
 

@@ -89,7 +89,7 @@ void nv_set_shutter_type(uint32_t v) {
 uint32_t nv_get_snap_focus(void) { uint32_t v = nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 4u, 0xFu); return v <= 8u ? v : 0u; }
 void nv_set_snap_focus(uint32_t v) { nv_bits_set(NV_EXIF_META, NV_EXIF_META_MAX, 4u, 0xFu, v <= 8u ? v : 0u); }
 
-uint32_t extra_fx_byte(void) {
+__attribute__((noinline)) uint32_t extra_fx_byte(void) {
     uint32_t v = REG8(NV_EXTRA_FX);
     if (v > NV_EXTRA_FX_MAX || ((v >> 2) & 7u) > 4u) return 0u;
     return v;

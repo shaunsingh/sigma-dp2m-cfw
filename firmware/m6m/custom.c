@@ -81,7 +81,7 @@ static struct {
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
-static uint32_t cslot(uint32_t mode) {
+static __attribute__((noinline)) uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
 }
 
@@ -122,7 +122,7 @@ static void qs_ext_sanitize(void) {
         if (!qs_slot_valid(cs.qs[i])) cs.qs[i] = qs_ext_def[i];
 }
 
-static void gl_reset(void) {
+static __attribute__((noinline)) void gl_reset(void) {
     cs.gl_magic = GL_MAGIC;
     cs.iq_cur[0] = 0u;
     cs.iq_cur[1] = 0u;
@@ -149,7 +149,7 @@ static uint32_t ael_id_valid(uint32_t list_menu, uint32_t id) {
     return 0u;
 }
 
-static void ael_reset(void) {
+static __attribute__((noinline)) void ael_reset(void) {
     cs.ael_magic = AEL_MAGIC;
     cs.ael_tap = (uint16_t)AEL_TAP_DEF;
     cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
@@ -164,7 +164,7 @@ static void ael_sanitize(void) {
     if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
 }
 
-static void cm_reset(void) {
+static __attribute__((noinline)) void cm_reset(void) {
     cs.cm_magic = CM_MAGIC;
     cs.cm_mask_lo = 0xFFFFFFFFu;
     cs.cm_mask_hi = 0xFFFFFFFFu;
@@ -178,7 +178,7 @@ static void cm_sanitize(void) {
     if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
 }
 
-static void fav_reset(void) {
+static __attribute__((noinline)) void fav_reset(void) {
     cs.fav_magic = FV_MAGIC;
     memset(cs.fav, 0, sizeof cs.fav);
 }
@@ -264,7 +264,7 @@ void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
 uint32_t iq_get_qs_cap_pos(void) { uint32_t v = gl_pref_get(10u, 3u); return v <= 2u ? v : 0u; }
 void iq_set_qs_cap_pos(uint32_t v) { gl_pref_set(10u, 3u, v <= 2u ? v : 0u); }
 
-void cm_mask_get(uint32_t *lo, uint32_t *hi) {
+__attribute__((noinline)) void cm_mask_get(uint32_t *lo, uint32_t *hi) {
     uint32_t ok = (cs.magic == CS_MAGIC && cs.cm_magic == CM_MAGIC);
     *lo = ok ? cs.cm_mask_lo : 0xFFFFFFFFu;
     *hi = ok ? cs.cm_mask_hi : 0xFFFFFFFFu;
@@ -339,11 +339,11 @@ void ael_set_hold(uint32_t v) {
     cs.ael_hold = ael_id_valid(MENU_AEL_HOLD, v) ? (uint16_t)v : (uint16_t)AEL_HOLD_DEF;
 }
 
-uint32_t qs_ext_get(uint32_t i) {
+__attribute__((noinline)) uint32_t qs_ext_get(uint32_t i) {
     cs_ready();
     return i < 8u ? (uint32_t)cs.qs[i] : 0u;
 }
-void qs_ext_set(uint32_t i, uint32_t v) {
+__attribute__((noinline)) void qs_ext_set(uint32_t i, uint32_t v) {
     cs_ready();
     if (i < 8u) cs.qs[i] = (uint16_t)v;
 }

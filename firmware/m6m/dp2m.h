@@ -346,6 +346,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_DOOM         0x21u
 #define SCREEN_FOCUSING     0x22u
 #define SCREEN_LV_OVERLAYS  0x23u
+#define SCREEN_OTHER        0x24u
 #define SCREEN_LENS_SHUTTER 0x25u
 #define SCREEN_IQ_PIPE      0x26u
 #define SCREEN_FBRK         0x27u
@@ -547,6 +548,8 @@ uint32_t ael_custom_screen_open(void);
 uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
 uint32_t cm_filter_screen_open(void);
 uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
+uint32_t other_screen_open(void);
+uint32_t other_screen(uint32_t msg, uint32_t arg);
 
 /* shutter.c & long_exp.c */
 void shutter_boot_reset(void);

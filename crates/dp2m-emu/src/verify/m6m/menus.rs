@@ -425,18 +425,20 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Color Effect (0x12B) rows map -5..0..+5 to NVRAM [10..6, 0, 1..5]",
     );
     let p4_ids = page_ids(&mut m, 0x17)?;
-    let has_doom_ok = !b.syms.contains_key("doom_open") || p4_ids.contains(&0x114);
+    let other_ids = page_ids(&mut m, stock::MENU_OTHER)?;
+    let has_doom_ok = !b.syms.contains_key("doom_open") || other_ids.get(1) == Some(&0x114);
     r.check(
         !p4_ids.contains(&0x23)
-            && p4_ids.windows(3).any(|w| {
-                w == [
-                    s.menu_imager_temp,
-                    s.menu_shutter_count,
-                    s.menu_screenshot_ael,
-                ]
-            })
+            && !p4_ids.contains(&0x114)
+            && p4_ids.ends_with(&[
+                s.menu_imager_temp,
+                s.menu_shutter_count,
+                s.menu_screenshot_ael,
+                0x117,
+            ])
+            && other_ids.first() == Some(&stock::MENU_QS_CAPTION)
             && has_doom_ok,
-        "Setup P4 (0x17) has [Imager Temp, Shutter Count, AEL Screenshot] and DOOM",
+        "Setup P4 (0x17) ends with [Imager Temp, Shutter Count, AEL Screenshot, Other Settings]; Other Settings (0x187) holds [QS Caption, DOOM]",
     );
 
     for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {

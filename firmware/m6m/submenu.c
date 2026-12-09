@@ -2,7 +2,7 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define SUB_SLOTS 6u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom */
+#define SUB_SLOTS 7u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom, 6=other */
 #define SUB_MAGIC 0x53554231u /* "SUB1" */
 
 struct sub_state {
@@ -202,6 +202,7 @@ SUB_SCREEN_DEF(lens_shutter_screen_open, lens_shutter_screen, SCREEN_LENS_SHUTTE
 SUB_SCREEN_DEF(iq_screen_open,           iq_screen,           SCREEN_IQ_PIPE,      3u, MENU_IQ_PIPE,      SID_IQ_PIPE,      DP2M_IQ_ROWS)
 SUB_SCREEN_DEF(fbrk_screen_open,         fbrk_screen,         SCREEN_FBRK,         4u, MENU_FBRK,         SID_FBRK,         DP2M_FBRK_ROWS)
 SUB_SCREEN_DEF(ael_custom_screen_open,   ael_custom_screen,   SCREEN_AEL_CUSTOM,   5u, MENU_AEL_CUSTOM,   SID_AEL_CUSTOM,   DP2M_AEL_ROWS)
+SUB_SCREEN_DEF(other_screen_open,        other_screen,        SCREEN_OTHER,        6u, MENU_OTHER,        SID_OTHER,        DP2M_OTHER_ROWS)
 
 // color modes visibility toggle screen (screen 0x29)
 static void cm_filter_draw(uint32_t force_cur) {

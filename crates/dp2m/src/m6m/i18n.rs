@@ -156,13 +156,14 @@ pub const ZH_HANS: &[(&str, &str)] = &[
     ("LCD Wake Delay", "LCD 唤醒延迟"),
     ("3 sec.", "3秒"),
     ("0 sec.", "0秒"),
+    // Setup, custom modes, AEL
+    ("Color Modes", "色彩模式列表"),
+    ("Pocket Lock", "防误触锁定"),
+    ("Other Settings", "其他设置"),
     ("QS Caption", "QS 说明位置"),
     ("Below Cross", "十字下方"),
     ("Lower Left", "左下角"),
     ("Upper Left", "左上角"),
-    // Setup, custom modes, AEL
-    ("Color Modes", "色彩模式列表"),
-    ("Pocket Lock", "防误触锁定"),
     ("AEL + Power", "AEL + 电源键"),
     ("Quartz Date", "日期印记"),
     ("5-Shot: 0 / - / +", "5 张: 0 / - / +"),

@@ -9,7 +9,7 @@ use dp2m_emu::stock::{
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
     MENU_LCD_WAKE, MENU_LONG_EXP, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
-    MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_CAPTION, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_OTHER, MENU_POCKET_LOCK, MENU_QS_CAPTION, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
     MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
@@ -854,7 +854,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Row::page(MENU_CENTER_MARK, t_center_mark),
         Row::page(MENU_NIGHT_LV, t_night_lv),
         Row::page(MENU_LCD_WAKE, t_lcd_wake),
-        Row::page(MENU_QS_CAPTION, t_qs_caption),
     ];
     let lv_row_count = lv_overlay_rows.len() as u32;
     menus.push((MENU_LV_OVERLAYS, ".menu", lv_overlay_rows));
@@ -909,21 +908,33 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .ok_or("missing Date / Time row in Setup P3")?;
     setup_p3_rows.insert(dt_idx + 1, Row::page(MENU_QUARTZ_DATE, t_qdate));
     menus.push((0x16, ".data.menu", setup_p3_rows));
+    // Setup P4 (0x17): 2 stock rows + Imager Temp / Shutter Count / AEL Screenshot + Other Settings
+    // (Screen 0x24, MENU_OTHER: QS Caption + DOOM launcher)
     let doom_entry = cfg.m6m.doom;
-    let mut setup_p4_add = vec![
-        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
-        Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
-        Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
-    ];
+    let t_other = st.add("Other Settings");
+    let mut other_rows = vec![Row::page(MENU_QS_CAPTION, t_qs_caption)];
     if doom_entry {
         let t_doom = st.add("DOOM");
-        setup_p4_add.push(Row {
+        other_rows.push(Row {
             w: [0x114, 0x0100_0000, 0, t_doom << 16, 0],
             get: Fp::Null,
             set: Fp::Null,
             extra: Fp::Sym("doom_open"),
         });
     }
+    let other_row_count = other_rows.len() as u32;
+    menus.push((MENU_OTHER, ".menu", other_rows));
+    let setup_p4_add = [
+        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
+        Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
+        Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
+        Row {
+            w: [0x117, 0x0100_0000, 0, t_other << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("other_screen_open"),
+        },
+    ];
     menus.push((0x17, ".data.menu", page(sm.setup_p4, &setup_p4_add)?));
     menus.push((
         spec.menu_iso_auto,
@@ -1091,6 +1102,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
         ("MENU_POCKET_LOCK", MENU_POCKET_LOCK),
         ("MENU_QS_CAPTION", MENU_QS_CAPTION),
+        ("MENU_OTHER", MENU_OTHER),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -1099,6 +1111,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
         ("SID_AEL_CUSTOM", t_ael_custom),
+        ("SID_OTHER", t_other),
         ("SID_CM_FILTER", t_cm_filter),
         ("SID_CM_EFFECT", t_cm_effect),
         ("SID_PAPER_TITLE", paper_title),
@@ -1133,6 +1146,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("DP2M_IQ_ROWS", iq_row_count),
         ("DP2M_FBRK_ROWS", fbrk_row_count),
         ("DP2M_AEL_ROWS", ael_row_count),
+        ("DP2M_OTHER_ROWS", other_row_count),
         ("DP2M_QS_COPY_COUNT", qs_copy_descs.len() as u32),
         ("DP2M_QS_COPY_MAX_ROWS", qs_copy_max_rows as u32),
         ("EXIF_STR_COLOR_PAPER0", paper_str0[0]),
@@ -1612,8 +1626,12 @@ mod tests {
         assert_eq!(parsed_all.menus["m_14"][4][7], "cm_filter_screen_open");
         assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
         assert_eq!(parsed_all.menus["m_140"].len(), 6, "MENU_LENS_SHUTTER must have 6 rows");
-        assert_eq!(parsed_all.menus["m_135"].len(), 10, "MENU_LV_OVERLAYS must have 10 rows");
-        assert_eq!(parsed_all.menus["m_135"][9][0], format!("{MENU_QS_CAPTION:#X}"), "QS Caption must be the last Live View row");
+        assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
+        assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + Other Settings");
+        assert_eq!(parsed_all.menus["m_17"][5][7], "other_screen_open");
+        assert_eq!(parsed_all.menus["m_187"].len(), 2, "Other Settings must hold QS Caption + DOOM");
+        assert_eq!(parsed_all.menus["m_187"][0][0], format!("{MENU_QS_CAPTION:#X}"));
+        assert_eq!(parsed_all.menus["m_187"][1][7], "doom_open");
         assert_eq!(parsed_all.menus["m_186"].len(), 3, "QS Caption must offer Below Cross / Lower Left / Upper Left");
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "default USB Mode must include MSC/PTP/EOS");
         assert!(!parsed_all.menus.contains_key("m_180"), "MENU_BW_FILTER must be retired");

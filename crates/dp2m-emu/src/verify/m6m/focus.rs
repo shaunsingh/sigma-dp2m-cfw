@@ -221,11 +221,10 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             ov_sids.get(6).and_then(|s| s.as_deref()),
             ov_sids.get(7).and_then(|s| s.as_deref()),
             ov_sids.get(8).and_then(|s| s.as_deref()),
-            ov_sids.get(9).and_then(|s| s.as_deref()),
             ov_lens,
         ),
         (
-            10,
+            9,
             Some("Outer Frame"),
             Some("Match LV Mask"),
             Some("Zebra Pattern Level"),
@@ -235,10 +234,9 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Some("Center Mark"),
             Some("Night Vision LV"),
             Some("LCD Wake Delay"),
-            Some("QS Caption"),
-            vec![2, 2, 5, 4, 4, 4, 3, 4, 2, 3],
+            vec![2, 2, 5, 4, 4, 4, 3, 4, 2],
         ),
-        "MENU_LV_OVERLAYS (0x135) has 10 rows with option counts [2, 2, 5, 4, 4, 4, 3, 4, 2, 3]",
+        "MENU_LV_OVERLAYS (0x135) has 9 rows with option counts [2, 2, 5, 4, 4, 4, 3, 4, 2]",
     );
 
     // 1c. OK Shortcut factory default -> Magnify (0x0006)

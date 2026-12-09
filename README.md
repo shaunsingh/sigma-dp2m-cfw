@@ -142,7 +142,7 @@ Hold **PLAY** while powering on to boot straight into Playback, then **MENU > Se
 
 ## DOOM
 
-Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > DOOM**.
+Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > Other Settings > DOOM**.
 
 ```sh
 git clone https://github.com/ozkl/doomgeneric vendor/doomgeneric

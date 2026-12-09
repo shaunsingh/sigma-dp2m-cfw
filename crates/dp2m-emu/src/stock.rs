@@ -75,6 +75,7 @@ pub const MENU_AEL_HOLD: u32 = 0x183;
 pub const MENU_POCKET_LOCK: u32 = 0x184;
 pub const MENU_SNAP_FOCUS: u32 = 0x185;
 pub const MENU_QS_CAPTION: u32 = 0x186;
+pub const MENU_OTHER: u32 = 0x187;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

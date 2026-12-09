@@ -601,10 +601,13 @@ fn doom_missing_applet_notice_and_clean_exit() {
     cam.press(Key::Menu);
     cam.press(Key::Left); // Setup page 4
     for _ in 0..6 {
-        cam.press(Key::Down); // Firmware Update, Camera Reset, Imager Temp, Shutter Count, AEL Screenshot, DOOM
+        cam.press(Key::Down); // Firmware Update, Camera Reset, Imager Temp, Shutter Count, AEL Screenshot, Other Settings
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 33, "Setup 4 must open SCREEN_DOOM");
+    assert_eq!(cam.screen_id(), 0x24, "Setup 4 must open Other Settings (Screen 0x24)");
+    cam.press(Key::Down); // QS Caption -> DOOM
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 33, "Other Settings must open SCREEN_DOOM");
     assert!(cam.cpu().last_error.is_none(), "DOOM open hit CPU error: {:?}", cam.cpu().last_error);
 
     let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];

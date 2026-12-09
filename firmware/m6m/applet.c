@@ -354,7 +354,7 @@ uint32_t doom_screen(uint32_t msg, uint32_t arg) {
     return 0u;
 }
 
-/* setup page 4 launcher: opens SCREEN_DOOM (0x21) */
+/* Other Settings (Setup P4 -> Screen 0x24) launcher row: opens SCREEN_DOOM (0x21) */
 uint32_t doom_open(void) {
     /* keep doom_screen alive under --gc-sections when DOOM is enabled */
     volatile uint32_t keep = (uint32_t)(uintptr_t)doom_screen;

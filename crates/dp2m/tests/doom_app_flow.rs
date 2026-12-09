@@ -14,6 +14,7 @@ const APP_ABI_VER: u32 = 1;
 const APP_LOAD_VA: u32 = 0xA1CC_0000;
 const SCREEN_LV: u32 = 0x15;
 const SCREEN_DOOM: u32 = 0x21;
+const SCREEN_OTHER: u32 = 0x24;
 
 fn pkg_bytes() -> &'static [u8] {
     static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -43,6 +44,22 @@ const K0_PLAY: u32 = key0_bit(11);
 const SIM_CALL_SP_OFF: usize = 0x0200_1000;
 const STACK_PROBE_LEN: usize = 0x0010_0000;
 const STACK_PROBE_FILL: u8 = 0xC5;
+
+// MENU -> Setup P4 row 5 Other Settings (Screen 0x24) -> row 1 DOOM; `remembered` = SCREEN_MENU still sits on
+// that row from an earlier open. Returns the instructions of the press that opens DOOM.
+fn open_doom(cam: &mut Camera, remembered: bool) -> u64 {
+    cam.press(Key::Menu);
+    cam.press(if remembered { Key::Ok } else { Key::Left });
+    if cam.screen_id() != SCREEN_OTHER {
+        for _ in 0..6 {
+            cam.press(Key::Down);
+        }
+        cam.press(Key::Ok);
+    }
+    assert_eq!(cam.screen_id(), SCREEN_OTHER, "Setup P4 must open Other Settings");
+    cam.press(Key::Down);
+    cam.press(Key::Ok)
+}
 
 fn stack_probe_arm(cam: &mut Camera) {
     cam.cpu_mut().sdram_mut()[SIM_CALL_SP_OFF - STACK_PROBE_LEN..SIM_CALL_SP_OFF].fill(STACK_PROBE_FILL);
@@ -280,12 +297,7 @@ fn synthetic_d2ap_applet_and_bad_header_notice_zero_leak() {
     bad[0..4].copy_from_slice(b"NOPE");
     cam.mount_sd_file("DOOM.BIN", bad);
 
-    cam.press(Key::Menu);
-    cam.press(Key::Left);
-    for _ in 0..6 {
-        cam.press(Key::Down);
-    }
-    cam.press(Key::Ok);
+    open_doom(&mut cam, false);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert_eq!(cam.live_heap_allocations(), heap_base, "rejected header must not leak heap");
     assert_eq!(cam.cpu().r16_be(0xA21D_8C00), 0x111F, "bad header must show the notice");
@@ -388,12 +400,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     // A) DOOM.BIN mounted WITHOUT DOOM1.WAD must fail INIT cleanly with zero leaked heap
     //    and show the missing/invalid-applet notice.
     cam.mount_sd_file("DOOM.BIN", doom_std.clone());
-    cam.press(Key::Menu);
-    cam.press(Key::Left);
-    for _ in 0..6 {
-        cam.press(Key::Down);
-    }
-    cam.press(Key::Ok);
+    open_doom(&mut cam, false);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert_eq!(
         cam.live_heap_allocations(),
@@ -411,14 +418,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
 
     // Re-open DOOM (SCREEN_MENU remembers Setup Page 4 from step A)
     stack_probe_arm(&mut cam);
-    cam.press(Key::Menu);
-    let mut boot_insns = cam.press(Key::Ok);
-    if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        boot_insns = cam.press(Key::Ok);
-    }
+    let boot_insns = open_doom(&mut cam, true);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert!(
         cam.live_heap_allocations() > heap_base + 5,
@@ -589,14 +589,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     big_wad.resize(6 * 1024 * 1024 + 4096, 0);
     cam.mount_sd_file("DOOM.BIN", doom_warp.clone());
     cam.mount_sd_file("DOOM1.WAD", big_wad);
-    cam.press(Key::Menu);
-    cam.press(Key::Ok);
-    if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        cam.press(Key::Ok);
-    }
+    open_doom(&mut cam, true);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert_eq!(
         cam.open_sd_fds(),
@@ -625,14 +618,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     bad_wad[dir_ofs + 4..dir_ofs + 8].copy_from_slice(&0x100u32.to_le_bytes());
     cam.mount_sd_file("DOOM.BIN", doom_warp);
     cam.mount_sd_file("DOOM1.WAD", bad_wad);
-    cam.press(Key::Menu);
-    cam.press(Key::Ok);
-    if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        cam.press(Key::Ok);
-    }
+    open_doom(&mut cam, true);
     assert_eq!(cam.screen_id(), SCREEN_DOOM, "bad WAD must leave the notice open");
     assert_eq!(cam.cpu().r16_be(0xA21D_8C00), 0x111F, "bad WAD must show the notice");
     assert_eq!(cam.open_sd_fds(), 0, "bad WAD must close all SD descriptors");

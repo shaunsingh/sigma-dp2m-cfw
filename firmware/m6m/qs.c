@@ -105,6 +105,49 @@ static __attribute__((noinline)) void qs_draw_slot_icon(uint32_t bank, uint32_t 
     if (ic) stock_osd_blit(ic->data, 12, 439, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
 }
 
+// copies whole UTF-8 sequences only, so a long localized label never ends in a split character
+static char *ael_append(char *p, char *end, const char *s) {
+    if (!s) return p;
+    while (*s) {
+        uint32_t c = (uint8_t)*s, n = c < 0xC0u ? 1u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
+        if (n > (uint32_t)(end - p)) break;
+        while (n-- && *s) *p++ = *s++;
+    }
+    return p;
+}
+
+// Simplified Chinese caption under the QS cross ("<item>: <value>" of the focused slot) between the
+// down-slot value (y <= 355) & the bank tabs (y >= 391), clear of stock's QS1 "Further Options" hint (x >= 500);
+// English label icons & every other language keep the stock icon-only QS
+#define QS_CAP_LANG 7u
+static const uint16_t qs_cap_box[4] = { 150u, 358u, 340u, 32u };
+static const uint16_t qs_cap_in[4]  = { 152u, 360u, 336u, 28u };
+static const uint16_t qs_cap_txt[4] = { 156u, 360u, 328u, 28u };
+
+static const char *qs_cur_str(const struct menu_row *t, uint32_t lang) {
+    int32_t i = t ? stock_menu_cur_idx(t) : -1;
+    uint32_t sid = i >= 0 ? t[i].sid >> 16 : 0u;
+    return sid ? stock_ui_string(sid, lang) : 0;
+}
+
+static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
+    uint32_t lang = stock_get_lang();
+    if (lang != QS_CAP_LANG || bank > 3u || slot > 3u) return;
+    const char *name = qs_cur_str(qs_slot_table(bank * 4u + qs_slot_to_k[slot]), lang);
+    const char *val = qs_cur_str(stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu), lang);
+    char buf[52];
+    char *p = ael_append(buf, buf + sizeof buf - 1u, name);
+    if (val && *val) {
+        if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
+        p = ael_append(p, buf + sizeof buf - 1u, val);
+    }
+    *p = 0;
+    if (p == buf) return;
+    stock_osd_rect(qs_cap_box, qs_accent[bank], qs_accent[bank], 0u);
+    stock_osd_rect(qs_cap_in, 0x98u, 0x98u, 0u);
+    stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, qs_cap_txt, 0x22u, 0u);
+}
+
 static uint32_t cm_effect_to_pos(uint32_t v) {
     return v <= 5u ? 5u + v : v <= 10u ? 10u - v : 5u;
 }
@@ -307,6 +350,7 @@ void qs_draw_open(void) {
     REG16(M_QS_STATE + 8u) = qs_ui.slot[bank];
     stock_qs_draw();
     if (qs_slot_menu_id(bank, qs_ui.slot[bank]) == MENU_CM_EFFECT) qs_draw_effect_slider(bank, qs_ui.slot[bank]);
+    qs_draw_caption(bank, qs_ui.slot[bank]);
 }
 HOOK_CALL(M_QS_DRAW_OPEN_HOOK, qs_draw_open, M_QS_DRAW_EXPECT);
 
@@ -351,6 +395,7 @@ void qs_draw_hook(void) {
     }
     stock_qs_draw();
     if (id == MENU_CM_EFFECT) qs_draw_effect_slider(bank, slot);
+    qs_draw_caption(bank, slot);
 }
 HOOK_CALL(M_QS_DRAW_HOOK, qs_draw_hook, M_QS_DRAW_EXPECT);
 
@@ -502,17 +547,6 @@ static const char *ael_item_name(uint32_t list_menu, uint32_t id, uint32_t lang)
     for (uint32_t i = 0u; t[i].id || t[i].flags || t[i].sid || t[i].get || t[i].set; i++)
         if (t[i].value == id) return stock_ui_string(t[i].sid >> 16, lang);
     return 0;
-}
-
-// copies whole UTF-8 sequences only, so a long localized label never ends in a split character
-static char *ael_append(char *p, char *end, const char *s) {
-    if (!s) return p;
-    while (*s) {
-        uint32_t c = (uint8_t)*s, n = c < 0xC0u ? 1u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
-        if (n > (uint32_t)(end - p)) break;
-        while (n-- && *s) *p++ = *s++;
-    }
-    return p;
 }
 
 static void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir, uint32_t commit) {

@@ -71,6 +71,8 @@ pub const ZH_HANS: &[(&str, &str)] = &[
     ("Highlight Diffusion", "高光柔化"),
     ("X3 Fill Light", "X3 补光"),
     ("Color Effect", "色彩效果"),
+    // "$" is the slider font's "±" (style 0x1004); menu, QS caption & AEL toast text need the real glyph
+    ("$0.0", "±0.0"),
     ("Slowest Shutter Limit", "最慢快门速度"),
     ("Auto (1/30s)", "自动 (1/30s)"),
     ("Low", "低"),
@@ -201,7 +203,7 @@ mod tests {
         for &(en, zh) in ZH_HANS {
             assert!(!zh.is_empty() && zh != en, "{en:?}: empty or untranslated");
             assert!(!zh.contains(['\\', '"', '\0']), "{en:?}: value needs C escaping");
-            assert!(zh.chars().any(|c| c as u32 >= 0x3000), "{en:?}: no CJK in {zh:?}");
+            assert!(zh.chars().any(|c| c as u32 >= 0x3000) || en.contains('$'), "{en:?}: no CJK in {zh:?}");
         }
     }
 

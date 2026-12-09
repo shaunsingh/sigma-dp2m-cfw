@@ -19,7 +19,7 @@ pub(super) fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), Stri
     }
     let s = b.img.stock();
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let io = Rc::new(RefCell::new(IoLog {
         create_rc: 7,
@@ -152,7 +152,7 @@ pub(super) fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), Stri
 }
 
 pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), String> {
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     m.call(b.sym("shoot_tools_boot_reset"), &[])?;
 
@@ -519,7 +519,7 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         "Auto-ETTR BL hooks: LV1/LV2 -> ettr_hw_hist_hook, AE meter -> ae_meter_ev_hook",
     );
 
-    let mut me = Machine::new(&b.img, 0);
+    let mut me = b.mach(0);
     me.load_nv_defaults();
     let s1_flag = Rc::new(std::cell::Cell::new(0u32));
     let expo_sub = Rc::new(std::cell::Cell::new(3u32)); // Aperture Priority (A)

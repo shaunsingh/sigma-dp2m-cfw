@@ -365,6 +365,7 @@ HOOK_CALL(M_BOOT_SD_SITE, boot_sd_hook, M_BOOT_SD_OLD);
 // boot init 0xA01689BC: SDRAM may keep decayed .bss across a short power cycle
 void labels_boot(void) {
     boot_mark(6u);
+    menus_unpack();
     reset();
     lv_boot_reset();
     duo_boot_reset();

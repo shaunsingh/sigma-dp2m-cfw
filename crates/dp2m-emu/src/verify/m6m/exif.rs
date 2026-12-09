@@ -13,7 +13,7 @@ pub(super) fn check_ipc(
     addrs: &BTreeMap<String, u32>,
 ) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let (cmd, meta) = (SCRATCH + 0x100, SCRATCH + 0x200);
     let mut regs_bad = Vec::new();
@@ -540,7 +540,7 @@ pub(super) fn check_ipc(
 
 pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let (sp, rec, txt) = (STACK.1 - 0x200, SCRATCH, SCRATCH + 0x100);
     let mut cms: Vec<u32> = vec![0, 1, 2, 3, 4];
     cms.extend(b.catalog.films.iter().map(|f| f.cm));
@@ -601,7 +601,7 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
 
 pub(super) fn check_exif_dims(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let sp = STACK.1 - 0x200;
     let job = SCRATCH;
     let buf = SCRATCH + 0x200;
@@ -793,7 +793,7 @@ pub(super) fn check_exif_metadata(
         "BL @ save1_pad32_site -> save1_pad32_hook",
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let sp = STACK.1 - 0x200;
     let eb = s.exif_base;
@@ -1305,7 +1305,7 @@ pub(super) fn check_qv_and_pb_crop(
         );
     }
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let sp = STACK.1 - 0x400;
 

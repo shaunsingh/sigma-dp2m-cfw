@@ -146,8 +146,10 @@ SECTIONS {
     *(.data .data.*)
   } > DATA
 
+  /* boot-only code (menus_unpack, nv_load_copy) and the .cube parser run from DATA, within BL reach of CODE */
   .data_text : {
     */lutfit.o(.text .text.*)
+    *(.data_text .data_text.*)
   } > DATA
 
   .bss (NOLOAD) : {

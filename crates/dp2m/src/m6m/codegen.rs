@@ -1303,7 +1303,7 @@ void ael_set_hold(uint32_t);").unwrap();
     let zh_stock: Vec<(u32, u16)> =
         super::i18n::ZH_HANS_STOCK.iter().map(|&(sid, _)| sid).zip(zh_text_offs).collect();
     let zh_count = zh_offs.iter().filter(|&&o| o != u16::MAX).count();
-    writeln!(c, "\nconst char __attribute__((section(\".mcas_rodata.zhpool\"))) dp2m_zh_pool[] =").unwrap();
+    writeln!(c, "\nconst char __attribute__((section(\".menu.zhpool\"))) dp2m_zh_pool[] =").unwrap();
     for t in &zh_pool {
         c.push_str("    \"");
         for b in t.bytes() {
@@ -1410,8 +1410,13 @@ void ael_set_hold(uint32_t);").unwrap();
     }
     writeln!(c, "}};").unwrap();
 
+    // menus are stored packed (`menu_pack`, decoded into the RAM tables m_* by menus_unpack at boot); the readable rows
+    // stay in a comment for Generated::parse and the codegen tests
     let mut rows_total = 0;
     let mut map_entries: Vec<(u32, String)> = Vec::new();
+    let mut menu_fns: Vec<String> = vec!["0".to_owned()];
+    let mut packs = String::new();
+    let mut ram = String::new();
     for (id, section, rows) in &menus {
         let name = if *id == 0 {
             section
@@ -1424,13 +1429,13 @@ void ael_set_hold(uint32_t);").unwrap();
         } else {
             format!("{id:x}")
         };
-        writeln!(c, "\nstruct menu_row m_{name}[] __attribute__((section(\"{section}.{name}\"))) = {{").unwrap();
+        let fp = |f: Fp, cast: &str| match f {
+            Fp::Null => "0".to_owned(),
+            Fp::Addr(a) => format!("{cast}({a:#010X})"),
+            Fp::Sym(s) => s.to_owned(),
+        };
+        writeln!(c, "\n/* struct menu_row m_{name}[] = {{").unwrap();
         for r in rows {
-            let fp = |f: Fp, cast: &str| match f {
-                Fp::Null => "0".to_owned(),
-                Fp::Addr(a) => format!("{cast}({a:#010X})"),
-                Fp::Sym(s) => s.to_owned(),
-            };
             writeln!(
                 c,
                 "    {{ {:#X}, {:#X}, {:#X}, {:#X}, {}, {}, {}, {} }},",
@@ -1438,12 +1443,34 @@ void ael_set_hold(uint32_t);").unwrap();
             )
             .unwrap();
         }
-        writeln!(c, "    {{ 0 }},\n}};").unwrap();
+        writeln!(c, "    {{ 0 }},\n}}; */").unwrap();
+        let bytes = pack_menu(rows, &mut menu_fns)?;
+        writeln!(c, "static const uint8_t mp_{name}[] __attribute__((section(\"{section}.{name}\"))) = {{").unwrap();
+        for chunk in bytes.chunks(16) {
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:#04X}")).collect();
+            writeln!(c, "    {},", hex.join(", ")).unwrap();
+        }
+        writeln!(c, "}};").unwrap();
+        writeln!(ram, "DP2M_MENU_RAM(m_{name}, {});", rows.len() + 1).unwrap();
+        writeln!(packs, "    {{ m_{name}, mp_{name} }},").unwrap();
         rows_total += rows.len() + 1;
         if *id != 0 {
             map_entries.push((*id, name));
         }
     }
+    if menu_fns.len() > 256 {
+        return Err(format!("menu_pack: {} menu functions exceed the 8-bit index", menu_fns.len()));
+    }
+    c.push('\n');
+    c.push_str(&ram);
+    writeln!(c, "\nconst void *const dp2m_menu_fn[] __attribute__((section(\".mbch1_rodata.menufn\"))) = {{").unwrap();
+    for f in &menu_fns {
+        writeln!(c, "    (const void *){f},").unwrap();
+    }
+    writeln!(c, "}};").unwrap();
+    writeln!(c, "\nconst struct menu_pack dp2m_menu_packs[] __attribute__((section(\".rec1_rodata.menupack\"))) = {{").unwrap();
+    c.push_str(&packs);
+    writeln!(c, "    {{ 0, 0 }},\n}};").unwrap();
     map_entries.sort_by_key(|(id, _)| *id);
     let mut map = String::from("\nconst struct menu_map dp2m_menus[] = {\n");
     for (id, name) in &map_entries {
@@ -1465,6 +1492,88 @@ void ael_set_hold(uint32_t);").unwrap();
         GRIDS.len()
     );
     Ok(Generated { header: h, source: c, stats })
+}
+
+/// Packs a menu for `menus_unpack` (ui.c): `[n rows][4 B: 8 field nibbles, MSB = field 0][shift16 mask]`, then one
+/// value per constant field, then the per-row fields row by row. Nibble bit 3 = per row, bits [2:0] = big-endian byte
+/// width 0..4 or 5 = 1-byte index into `dp2m_menu_fn` (fields 5..7 that hold a symbol; entry 0 is NULL)
+fn pack_menu(rows: &[Row], fns: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum V {
+        Num(u32),
+        Fn(usize),
+    }
+    let n = u8::try_from(rows.len()).map_err(|_| format!("menu_pack: {} rows exceed 255", rows.len()))?;
+    let mut fn_index = |e: String| -> usize {
+        fns.iter().position(|f| *f == e).unwrap_or_else(|| {
+            fns.push(e);
+            fns.len() - 1
+        })
+    };
+    let mut cols: Vec<Vec<V>> = vec![Vec::new(); 8];
+    for r in rows {
+        for (f, &w) in r.w.iter().enumerate() {
+            cols[f].push(V::Num(w));
+        }
+        for (f, p) in [r.get, r.set, r.extra].into_iter().enumerate() {
+            cols[5 + f].push(match p {
+                Fp::Null => V::Num(0),
+                Fp::Addr(a) => V::Num(a),
+                Fp::Sym(s) => V::Fn(fn_index(s.to_owned())),
+            });
+        }
+    }
+    // a column with any symbol indexes all its values through the function table
+    for (f, col) in cols.iter_mut().enumerate().skip(5) {
+        if col.iter().any(|v| matches!(v, V::Fn(_))) {
+            let cast = if f == 6 { "S" } else { "G" };
+            for v in col.iter_mut() {
+                if let V::Num(a) = *v {
+                    *v = V::Fn(if a == 0 { 0 } else { fn_index(format!("{cast}({a:#010X})")) });
+                }
+            }
+        }
+    }
+    let width = |v: u32| (0..4u8).find(|&w| u64::from(v) < 1u64 << (8 * u32::from(w))).unwrap_or(4);
+    let (mut desc, mut shm) = (0u32, 0u8);
+    let mut consts = Vec::new();
+    let mut fields: Vec<(u8, bool, Vec<V>)> = Vec::new();
+    for (f, col) in cols.iter().enumerate() {
+        let is_fn = matches!(col.first(), Some(V::Fn(_)));
+        let shift = !is_fn && col.iter().all(|v| matches!(v, V::Num(x) if x.trailing_zeros() >= 16)) && col.iter().any(|v| *v != V::Num(0));
+        let vals: Vec<V> = col.iter().map(|&v| match v {
+            V::Num(x) if shift => V::Num(x >> 16),
+            other => other,
+        }).collect();
+        let code = if is_fn { 5 } else { vals.iter().map(|v| if let V::Num(x) = v { width(*x) } else { 1 }).max().unwrap_or(0) };
+        let per_row = vals.windows(2).any(|w| w[0] != w[1]);
+        desc |= (u32::from(code) | if per_row { 8 } else { 0 }) << (28 - 4 * f);
+        if shift {
+            shm |= 1 << f;
+        }
+        if !per_row {
+            consts.push((code, vals.first().copied().unwrap_or(V::Num(0))));
+        }
+        fields.push((code, per_row, vals));
+    }
+    let put = |out: &mut Vec<u8>, code: u8, v: V| match v {
+        V::Fn(i) => out.push(i as u8),
+        V::Num(x) => out.extend_from_slice(&x.to_be_bytes()[4 - usize::from(code)..]),
+    };
+    let mut out = vec![n];
+    out.extend_from_slice(&desc.to_be_bytes());
+    out.push(shm);
+    for (code, v) in consts {
+        put(&mut out, code, v);
+    }
+    for k in 0..rows.len() {
+        for (code, per_row, vals) in &fields {
+            if *per_row {
+                put(&mut out, *code, vals[k]);
+            }
+        }
+    }
+    Ok(out)
 }
 
 const NV_SETTINGS: &[(&str, &str, &str)] = &[

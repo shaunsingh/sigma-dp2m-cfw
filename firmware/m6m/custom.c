@@ -574,7 +574,8 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
 // boot load: migrate legacy fx04/fx05/fx06 + iq01 records into fx07 + gl01 seamlessly
-void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+__attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+    menus_unpack(); /* first boot use of the menu tables (cm_fav_sanitize reads m_9) */
     boot_mark(0u);
     memcpy(dst, src, n);
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);

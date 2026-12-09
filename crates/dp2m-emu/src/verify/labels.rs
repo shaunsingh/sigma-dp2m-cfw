@@ -162,7 +162,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
     r.eq(b.img.u16(s.menu_sel_ret), 0xE001, "menu_sel_ret stays stock (menu_sel returns n on no-match)");
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let arena = b.sym_info("arena");
     let (a0, a1) = (arena.va(), arena.va() + arena.size);
     let bss_lo = b.sym("cache");
@@ -300,7 +300,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             && b.stock.u32(s.itcm_swi12_src + 0x1C) == 0xE8BD_0003,
         "stock SWI 12 cleans by address, drains the write buffer, and restores r0/r1",
     );
-    let mut cache_m = Machine::new(&b.img, 0);
+    let mut cache_m = b.mach(0);
     if b.syms.contains_key("labels_boot") {
         if let Some(orig) = b.stock.bl_target(labels_boot_site) {
             cache_m.stub(orig, None);
@@ -332,7 +332,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         Ok(mm.rd(stock::OSD, 640 * 480))
     };
     let after = onscreen(&mut m)?;
-    let mut fresh_m = Machine::new(&b.img, 0);
+    let mut fresh_m = b.mach(0);
     let fresh = onscreen(&mut fresh_m)?;
     r.check(after == fresh && after.iter().any(|&b| b != 0), "stock text drawn after label renders matches a fresh camera");
 

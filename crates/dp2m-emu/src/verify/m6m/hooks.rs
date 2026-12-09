@@ -2,7 +2,7 @@ use std::fs;
 use std::rc::Rc;
 
 use crate::image::elf_section;
-use crate::machine::{Machine, STACK};
+use crate::machine::STACK;
 
 use super::super::{Build, Report};
 
@@ -70,7 +70,7 @@ pub(super) fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             s.idle_wfi_site
         ),
     );
-    let mut wm = Machine::new(&b.img, 0);
+    let mut wm = b.mach(0);
     let saved = [
         0x1111_2222u32,
         0x3333_4444,
@@ -159,7 +159,7 @@ pub(super) fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
             ),
         "live screen vtable slots 0..32, 50 & 52..55 intact (S51 EOS cave -> dp2m_ret0)",
     );
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     r.eq(m.call(b.sym("dp2m_ret0"), &[])?, 0, "dp2m_ret0 returns 0");
 
     // sw28_guard_hook reports busy on SCREEN_DOOM (0x21) and delegates on LV (0x15)

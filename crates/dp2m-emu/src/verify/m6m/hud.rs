@@ -33,7 +33,7 @@ pub(super) fn check_hud(
         "AF box save call site BL -> af_box_save_hook",
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((
         0x15u32,
@@ -705,7 +705,7 @@ pub(super) fn check_hud(
                 thresh,
             ));
         }
-        let mut mp = Machine::new(&b.img, 0);
+        let mut mp = b.mach(0);
         let called: Rc<RefCell<BTreeSet<(usize, usize)>>> = Rc::new(RefCell::new(BTreeSet::new()));
         {
             let called_c = Rc::clone(&called);
@@ -1698,7 +1698,7 @@ pub(super) fn check_hud(
             }
             let mut torn_bad = Vec::new();
             for (tag, imm_op) in [("before-cb", 0x6840u16), ("before-cr", 0x6880u16)] {
-                let mut mt = Machine::new(&b.img, 0);
+                let mut mt = b.mach(0);
                 mt.load_nv_defaults();
                 mt.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
                 mt.stub_on(b.sym("stock_lv_active"), |_| Some(1));
@@ -2027,7 +2027,7 @@ pub(super) fn check_hud(
     // sparse row-band clearing leaves zero stale ghost pixels when highlights/edges move or vanish,
     // skips DMA on empty zebra frames, handles dirty .bss cleanly, and uses tight landscape level clear bands
     {
-        let mut ms = Machine::new(&b.img, 0);
+        let mut ms = b.mach(0);
         ms.load_nv_defaults();
         let fills: Rc<RefCell<Vec<[u16; 4]>>> = Rc::new(RefCell::new(Vec::new()));
         let flushes: Rc<RefCell<Vec<[i32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
@@ -2209,7 +2209,7 @@ pub(super) fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     };
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     m.stub_on(s.hw_ae_target, |_| Some(0)); // HW AE target register
     m.stub_on(s.timer_start, |_| Some(0)); // stock_timer_start
@@ -2350,7 +2350,7 @@ pub(super) fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     );
 
     // 7. End-to-end native AE solver (A mode, fixed ISO 100, BV 7.0): +-5.0 EV shifts Tv index by exact +-15 third-stops
-    let mut ae = Machine::new(&b.img, 0);
+    let mut ae = b.mach(0);
     ae.stub_on(s.ae_sensor_ev100, |_| Some((7 << 16) as u32));
     ae.stub_on(s.hw_ae_target, |_| Some(0));
     ae.load_nv_defaults();

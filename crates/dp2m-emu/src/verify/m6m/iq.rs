@@ -12,7 +12,7 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     let s = b.img.stock();
     let m_key0 = s.key0_word;
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let nor_buf = 0xA092_0000u32;
     let nv_dst = 0xA092_1000u32;
@@ -116,7 +116,7 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     }
 
     // 2. long exposure: long-exposure >60s timeout fix, lock-free countdown hud, [OK] early-close & race guard
-    let mut lm = Machine::new(&b.img, 0);
+    let mut lm = b.mach(0);
     lm.load_nv_defaults();
     let now_ms = Rc::new(std::cell::Cell::new(1000u64));
     let psave_in = Rc::new(std::cell::Cell::new(0u32));
@@ -363,7 +363,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
 
     // 1. dr_mode 0..=5 (Off, DR200, DR400, DR100+, DR200+, DR400+; clamped >=6), long_exp 0..=9 (clamped >9),
     //    and GL01 sanitization via nv_load_copy
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let mut dr_bad = Vec::new();
     for v in 0u32..=5 {
@@ -516,7 +516,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching
-    let mut gm = Machine::new(&b.img, 0);
+    let mut gm = b.mach(0);
     gm.load_nv_defaults();
     gm.call(b.sym("shutter_boot_reset"), &[])?;
     let job_va = 0xA093_0000u32;
@@ -734,7 +734,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     );
 
     // 3. extended timed long exposure (45s..600s) gating, shutter mode force, tv_to_sec f32 bits, exif_tv_rat_hook
-    let mut lm = Machine::new(&b.img, 0);
+    let mut lm = b.mach(0);
     lm.load_nv_defaults();
     let cur_emode = Rc::new(std::cell::Cell::new(0u32));
     let cur_esub = Rc::new(std::cell::Cell::new(1u32));

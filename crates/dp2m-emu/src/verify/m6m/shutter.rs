@@ -28,7 +28,7 @@ pub(super) fn check_shutter_mode_and_screen25(
         format!("CaptureExec shutter BL @ {site:#x}: stock {old_getter:#x} -> shutter_mode_hook"),
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
 
     // 2. Verify stock_flash_active() ROM helper semantics (0 iff flash_state == 1 detached; 1 for 0/2/3)
@@ -134,7 +134,7 @@ pub(super) fn check_shutter_mode_and_screen25(
     );
 
     // 5. Screen 0x25 (Lens & Shutter): verify menu labels, all 4 toggles, wrap, cancel, and persistence
-    let mut sm = Machine::new(&b.img, 0);
+    let mut sm = b.mach(0);
     sm.load_nv_defaults();
     let ls_ptr = sm.menu_table(MENU_LENS_SHUTTER)?;
     let ls_rows = read_rows_mach(&sm, ls_ptr, 8);
@@ -418,7 +418,7 @@ pub(super) fn check_fast_electronic_shutter(
     );
 
     // 2. Emulated tv_idx_to_code (0xA00016BA), tv_idx_to_q16 (0xA00017D2), q16_to_tv_idx, ae_tv_to_q16, exif_tv_rat_hook
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -544,7 +544,7 @@ pub(super) fn check_fast_electronic_shutter(
     );
 
     // Real ROM tv_dial_inc stepping through tv_dial_inc_hook + tv_float_tbl_ext
-    let mut dm = Machine::new(&b.img, 0);
+    let mut dm = b.mach(0);
     dm.load_nv_defaults();
     dm.stub_on(b.sym("stock_ae_solve_ui"), |_| Some(0));
     dm.w8(s.flash_state, 1);
@@ -601,7 +601,7 @@ pub(super) fn check_fast_electronic_shutter(
     );
 
     // Layer 2: mech_shutter_gate hard-clamps forged meta[0xF36] = 0xA0 before MechShutterExec
-    let mut gm = Machine::new(&b.img, 0);
+    let mut gm = b.mach(0);
     gm.load_nv_defaults();
     let job_va = SCRATCH + 0x1000;
     let meta_a = SCRATCH + 0x2000;

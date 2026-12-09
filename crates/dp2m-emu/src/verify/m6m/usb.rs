@@ -46,7 +46,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         format!("USB SCSI hooks wired: def BL @ {:#x} -> {usb_def_fn:#x}, 4x 0x1E vtable -> {usb_prev_fn:#x}", s.usb_scsi_def_bl),
     );
     {
-        let mut um = Machine::new(&b.img, 0);
+        let mut um = b.mach(0);
         let stalls: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
         let senses: Rc<RefCell<Vec<[u32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
         {
@@ -127,7 +127,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         );
 
         // end-to-end through the emulated stock CBW dispatcher with HLE sense and stall stubs (real stack frame, real stock_usb_set_sense, real EP1 OUT stall)
-        let mut dm = Machine::new(&b.img, 0);
+        let mut dm = b.mach(0);
         let dstalls: Rc<RefCell<Vec<u32>>> = Rc::new(RefCell::new(Vec::new()));
         {
             let st = Rc::clone(&dstalls);
@@ -251,7 +251,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         "USB PTP hooks wired across all 14 call sites (mode, 3x EP0, reset/disc, GNO, GOH, GOI, GOI send, GPO chunk, GDI, GSI, default bridge)",
     );
     {
-        let mut pm = Machine::new(&b.img, 0);
+        let mut pm = b.mach(0);
         // 1. usb_mode_hook: NVRAM 0=MSC, 1=PTP, factory stock mode 2 preserved
         let nv_set_usb = b.sym("nv_set_usb_mode");
         let stock_mode = Rc::new(RefCell::new(0u32));
@@ -1442,7 +1442,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let stock_rx = stock_tx - 0x50;
             let fast_tx = b.sym("usb_fifo_tx_fast");
             let fast_rx = b.sym("usb_fifo_rx_fast");
-            let mut fm = Machine::new(&b.img, 0);
+            let mut fm = b.mach(0);
             let src_base = 0xA1C8_0000u32;
             let dst_stock = 0xA1C8_1000u32;
             let dst_fast = 0xA1C8_2000u32;
@@ -1616,7 +1616,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         "USB/AV cable debouncer & VBUS latch hooks wired across all 5 call sites (usb_cable, av_cable, 3x mwusb_vbus)",
     );
     {
-        let mut cm = Machine::new(&b.img, 0);
+        let mut cm = b.mach(0);
         let raw_usb = Rc::new(RefCell::new(0u32));
         let raw_av = Rc::new(RefCell::new(0u32));
         let raw_vbus = Rc::new(RefCell::new(0u32));

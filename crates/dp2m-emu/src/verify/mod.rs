@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::image::{BASE, END, Image, Package, Sym, load_syms};
+use crate::image::{BASE, Image, Package, Sym, load_syms};
 use crate::machine::Machine;
 
 #[derive(Clone, Debug)]
@@ -328,6 +328,15 @@ impl Build {
         self.syms.get(name).unwrap_or_else(|| panic!("missing symbol {name}")).va()
     }
 
+    /// Machine over the dp2m image with the packed menu tables decoded into RAM, as `nv_load_copy` does at boot
+    pub fn mach(&self, lang: u32) -> Machine {
+        let mut m = Machine::new(&self.img, lang);
+        if let Some(s) = self.syms.get("menus_unpack") {
+            m.call(s.va(), &[]).expect("menus_unpack");
+        }
+        m
+    }
+
     pub fn sym_info(&self, name: &str) -> Sym {
         *self.syms.get(name).unwrap_or_else(|| panic!("missing symbol {name}"))
     }
@@ -439,8 +448,9 @@ pub fn read_rows_mach(m: &Machine, va: u32, limit: usize) -> Vec<MenuRow> {
 pub fn menu_tables(m: &mut Machine, ids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, u32> {
     let mut out = BTreeMap::new();
     for mid in ids {
+        // dp2m tables live in RAM (.bss, decoded by menus_unpack), stock ones in the image
         if let Ok(t) = m.menu_table(mid)
-            && (BASE..END).contains(&t)
+            && (BASE..crate::machine::RAM_END - 32).contains(&t)
             && m.rd(t, 32).iter().any(|&b| b != 0)
         {
             out.insert(mid, t);

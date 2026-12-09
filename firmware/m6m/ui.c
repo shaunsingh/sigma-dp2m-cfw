@@ -427,6 +427,40 @@ static __attribute__((noinline)) const struct menu_row *qs_copy_table(uint32_t i
     return 0;
 }
 
+// packed menu record (codegen pack_menu): [n][4 B field nibbles, field 0 first][shift16 mask], constant fields,
+// then per-row fields; nibble bit 3 = per row, [2:0] = big-endian byte width 0..4 or 5 = dp2m_menu_fn index.
+// Runs at boot from nv_load_copy and labels_boot: .bss may hold decayed tables after a short power cycle
+#define MENU_TEXT __attribute__((section(".data_text.menus"), noinline))
+static MENU_TEXT uint32_t mp_rd(const uint8_t **pp, uint32_t code) {
+    const uint8_t *p = *pp;
+    uint32_t v = 0u;
+    for (uint32_t k = code == 5u ? 1u : code; k; k--) v = (v << 8) | *p++;
+    *pp = p;
+    return code == 5u ? (uint32_t)dp2m_menu_fn[v] : v;
+}
+
+MENU_TEXT void menus_unpack(void) {
+    for (const struct menu_pack *e = dp2m_menu_packs; e->dst; e++) {
+        const uint8_t *p = e->src;
+        uint32_t n = *p++;
+        uint32_t desc = mp_rd(&p, 4u);
+        uint32_t shm = *p++;
+        uint32_t cst[8];
+        for (uint32_t f = 0u; f < 8u; f++) {
+            uint32_t d = (desc >> (28u - 4u * f)) & 15u;
+            if (!(d & 8u)) cst[f] = mp_rd(&p, d) << (((shm >> f) & 1u) << 4);
+        }
+        uint32_t *w = (uint32_t *)e->dst;
+        for (uint32_t r = 0u; r < n; r++) {
+            for (uint32_t f = 0u; f < 8u; f++) {
+                uint32_t d = (desc >> (28u - 4u * f)) & 15u;
+                *w++ = d & 8u ? mp_rd(&p, d & 7u) << (((shm >> f) & 1u) << 4) : cst[f];
+            }
+        }
+        memset(w, 0, sizeof(struct menu_row));
+    }
+}
+
 const struct menu_row *menu_lookup(uint32_t id) {
     if (id == 0x09u) return cm_filtered_table();
     if (id >= 0x2F0u && id <= 0x2FAu) id += 0x30u;

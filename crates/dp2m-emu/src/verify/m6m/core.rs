@@ -1,5 +1,5 @@
 use crate::image::{END, IPL_LEN};
-use crate::machine::{Machine, SCRATCH, STACK};
+use crate::machine::{SCRATCH, STACK};
 use crate::stock;
 
 use super::super::{Build, Report};
@@ -46,7 +46,7 @@ pub(super) fn check_invariants(b: &Build, r: &mut Report) {
         (0xE3A0_000C, 0xE380_0C06),
         "boot MPU Region 2 enables I-cache (c2=0xC) and Priv/User execute AP (c5.i R2=6)",
     );
-    let m_boot = Machine::new(&b.img, 0);
+    let m_boot = b.mach(0);
     let itcm_vma = b.sym("__itcm_vma") as usize;
     let itcm_end = b.sym("__itcm_end") as usize;
     let itcm_lma = (b.sym("__itcm_lma") - crate::arm9::SDRAM_BASE) as usize;
@@ -67,7 +67,7 @@ pub(super) fn check_invariants(b: &Build, r: &mut Report) {
 }
 
 pub(super) fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let memset_fn = b.sym("memset");
     let aeabi_memset = b.sym("__aeabi_memset");
     let aeabi_memclr = b.sym("__aeabi_memclr");

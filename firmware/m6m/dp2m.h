@@ -413,6 +413,12 @@ extern const uint16_t dp2m_zh_off[];
 extern const struct zh_stock dp2m_zh_stock[];
 extern const uint32_t dp2m_tv_min_q16[7];
 struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
+/* menu tables are stored packed and decoded at boot (menus_unpack) into RAM tables m_* (zero row appended) */
+struct menu_pack { struct menu_row *dst; const uint8_t *src; };
+#define DP2M_MENU_RAM(name, n) struct menu_row name[n]
+extern const struct menu_pack dp2m_menu_packs[];
+extern const void *const dp2m_menu_fn[];
+void menus_unpack(void);
 extern const struct menu_map dp2m_menus[];
 extern const uint32_t dp2m_menu_count;
 extern struct menu_row m_qs_slot_tmpl[];

@@ -41,6 +41,8 @@
     mov     r5, r1 ; and r6, r1 ; mov r3, r13 ; sub r1, r13 ; or r13, r2
     mov     r5, r1 ; lsr #8, r1 ; and r6, r1 ; sub r1, r3 ; or r3, r2
     lsl     #1, r2                             // scale Y [-7,+8] -> [-15,+16] mask (0xFFE0FFE0)
+    ld      @(r14, #-172), r1 ; and r2, r1     // E3: luma-only early-out (textured tiles skip Cb/Cr test)
+    bne.far \edge_lbl
     extub   r5 ; add r5, r4 ; lsr #1, r4       // r4 = Y_mid = (Y00 + Y13) >> 1
 
     ld      @(r14, #-188), r7
@@ -60,7 +62,7 @@
 
     ld      @(r14, #-172), r1
     and     r1, r2
-    bne     \edge_lbl
+    bne.far \edge_lbl
 .endm
 
 // 4 bytes += broadcast delta, saturating, in one word (|d| <= 127; r3 = 0x80808080, r4 = |d| x 0x01010101, r6 = sign mask)
@@ -1158,15 +1160,11 @@ pl_apply_val:
 pl_miss:
     st      r1, @r2
     st      r11, @(r14, #-144)
-    mov     r4, r0 ; lsl #8, r0 ; or r5, r0 ; lsl #8, r0 ; or r6, r0 ; lsl #8, r0 ; or r7, r0
-    st      r0, @(r14, #-28)
+    // E1: spill Y0/Y1/Cb/Cr to col-loop-free frame slots (-20/-28/-36/-40) instead of pack/unpack
+    st      r4, @(r14, #-20) ; st r5, @(r14, #-28) ; st r6, @(r14, #-36) ; st r7, @(r14, #-40)
     call.far sak_eval_slot
     ld      @(r14, #-144), r11
-    ld      @(r14, #-28), r0
-    mov     r0, r4 ; lsr2 #24, r4
-    mov     r0, r5 ; lsr2 #16, r5 ; extub r5
-    mov     r0, r6 ; lsr #8, r6 ; extub r6
-    mov     r0, r7 ; extub r7
+    ld      @(r14, #-20), r4 ; ld @(r14, #-28), r5 ; ld @(r14, #-36), r6 ; ld @(r14, #-40), r7
     bra     pl_apply_val
 
 after_3d:
@@ -1208,30 +1206,23 @@ after_halo:
     ldi:20  #SCRATCH_CLAMP_CENTER, r3 ; mov r4, r13 ; ldub @(r13, r3), r2
     ldi:20  #SCRATCH_GRAIN_SCALE, r3 ; mov r2, r13 ; ldub @(r13, r3), r3
 
-    ldi:8   #15, r13
-    mov     r0, r1 ; and r13, r1 ; lsr #4, r0
-    mov     r0, r2 ; and r13, r2 ; lsr #4, r0
-    add     r2, r1 ; sub r13, r1
-    mulh    r3, r1 ; mov MDL, r1 ; add r13, r1 ; add #1, r1 ; asr #5, r1
+    // E2: SWAR nibble-pair sums (byte k = nib(2k) + nib(2k+1), 0..30) + folded rounding:
+    // ((n - 15) * s + 16) >> 5 == (n * s + (16 - 15 s)) >> 5 ; chroma uses (64 - 15 s) >> 7
+    ld      @(r14, #-176), r13                 // 0x0F0F0F0F
+    mov     r0, r1 ; lsr #4, r1 ; and r13, r1 ; and r13, r0 ; add r1, r0
+    mov     r3, r12 ; lsl #4, r12 ; sub r3, r12
+    ldi:8   #16, r13 ; sub r12, r13            // r13 = 16 - 15 s
+    mov     r0, r1 ; extub r1 ; mulh r3, r1 ; mov MDL, r1 ; add r13, r1 ; asr #5, r1
     add     r1, r4
-
-    mov     r0, r1 ; and r13, r1 ; lsr #4, r0
-    mov     r0, r2 ; and r13, r2 ; lsr #4, r0
-    add     r2, r1 ; sub r13, r1
-    mulh    r3, r1 ; mov MDL, r1 ; add r13, r1 ; add #1, r1 ; asr #5, r1
+    mov     r0, r1 ; lsr #8, r1 ; extub r1 ; mulh r3, r1 ; mov MDL, r1 ; add r13, r1 ; asr #5, r1
     add     r1, r5
 
     ldi:8   #32, r2 ; and r11, r2 ; beq store_pix
-    mov     r0, r1 ; and r13, r1 ; lsr #4, r0
-    mov     r0, r2 ; and r13, r2 ; lsr #4, r0
-    add     r2, r1 ; sub r13, r1
-    mulh    r3, r1 ; mov MDL, r1 ; ldi:8 #64, r2 ; add r2, r1 ; asr #7, r1
+    ldi:8   #48, r2 ; add r2, r13              // r13 = 64 - 15 s
+    mov     r0, r1 ; lsr2 #16, r1 ; extub r1 ; mulh r3, r1 ; mov MDL, r1 ; add r13, r1 ; asr #7, r1
     add     r1, r6
-    mov     r0, r1 ; and r13, r1 ; lsr #4, r0
-    and     r13, r0
-    add     r0, r1 ; sub r13, r1
-    mulh    r3, r1 ; mov MDL, r1 ; add r2, r1 ; asr #7, r1
-    add     r1, r7
+    lsr2    #24, r0 ; mulh r3, r0 ; mov MDL, r0 ; add r13, r0 ; asr #7, r0
+    add     r0, r7
 
 store_pix:
     ldi:20  #SCRATCH_CLAMP_CENTER, r3

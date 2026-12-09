@@ -300,6 +300,36 @@ pub fn build_argb_std_lut(stock_std_lut: &[u8]) -> [u8; 4096] {
     out
 }
 
+/// display black-point compensation for B&W silver: rescales the encoded paper floor `lut[0]` to code 0
+/// in the srgb-encoded lightness domain, then re-encodes the same luminance in adobergb
+pub fn bw_display_bpc_luts(lut_srgb_raw: &[u8; 4096]) -> ([u8; 4096], [u8; 4096]) {
+    let inv_gamma = 256.0 / 563.0;
+    let (mut p0, mut p1) = (f64::from(lut_srgb_raw[0]) / 255.0, f64::from(lut_srgb_raw[4095]) / 255.0);
+    if p1 <= p0 {
+        (p0, p1) = (0.0, 1.0);
+    }
+    let mut srgb = [0u8; 4096];
+    let mut argb = [0u8; 4096];
+    for i in 0..4096 {
+        let p = ((f64::from(lut_srgb_raw[i]) / 255.0 - p0) / (p1 - p0)).clamp(0.0, 1.0);
+        srgb[i] = rint_even(p * 255.0).clamp(0.0, 255.0) as u8;
+        argb[i] = rint_even(srgb_eotf(p).clamp(0.0, 1.0).powf(inv_gamma) * 255.0).clamp(0.0, 255.0) as u8;
+        if i > 0 {
+            srgb[i] = srgb[i].max(srgb[i - 1]);
+            argb[i] = argb[i].max(argb[i - 1]);
+        }
+    }
+    (srgb, argb)
+}
+
+/// (srgb, adobergb) raw B&W tone luts: display bpc, or the pack's paper-floor luts untouched
+pub fn resolve_bw_luts(r: &BwRecipe, display_bpc: bool) -> ([u8; 4096], [u8; 4096]) {
+    if display_bpc {
+        bw_display_bpc_luts(&r.lut_srgb_raw)
+    } else {
+        (r.lut_srgb_raw, r.lut_argb_raw)
+    }
+}
 // normalize q10 cmcm so mean row sum == 1024 (preserves 10-bit lv snr); lut compensates at x_lin[i * gain]
 pub fn norm_lv_cmcm(mat: &[i16; 9]) -> ([i16; 9], f64) {
     let r0 = (mat[0] as f64) + (mat[1] as f64) + (mat[2] as f64);
@@ -658,6 +688,60 @@ mod tests {
         }
     }
 
+    fn argb_eotf(a: f64) -> f64 {
+        a.clamp(0.0, 1.0).powf(563.0 / 256.0)
+    }
+
+    #[test]
+    fn bw_display_bpc_maps_paper_floor_to_black_with_luminance_parity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("load film_pack");
+        assert_eq!(pack.bw_recipes.len(), 40);
+        let parity = |s: &[u8; 4096], a: &[u8; 4096]| {
+            (0..4096).map(|i| (srgb_eotf(f64::from(s[i]) / 255.0) - argb_eotf(f64::from(a[i]) / 255.0)).abs()).fold(0.0, f64::max)
+        };
+        let half_lsb = |y: f64, code: u8, eotf: &dyn Fn(f64) -> f64| {
+            let lo = eotf((f64::from(code) - 0.5).max(0.0) / 255.0);
+            let hi = eotf((f64::from(code) + 0.5).min(255.0) / 255.0);
+            (lo - 1e-9..=hi + 1e-9).contains(&y)
+        };
+        for (k, r) in pack.bw_recipes.iter().enumerate() {
+            let (s, a) = resolve_bw_luts(r, true);
+            assert_eq!((s, a), bw_display_bpc_luts(&r.lut_srgb_raw));
+            assert!(r.lut_srgb_raw[0] > 0, "bw_{k} pack floor already at 0");
+            assert_eq!((s[0], a[0]), (0, 0), "bw_{k} display black");
+            assert_eq!((s[4095], a[4095]), (255, 255), "bw_{k} display white");
+            assert!(s.windows(2).all(|w| w[0] <= w[1]), "bw_{k} srgb non-monotonic");
+            assert!(a.windows(2).all(|w| w[0] <= w[1]), "bw_{k} argb non-monotonic");
+            // both encodings round the same continuous luminance, so parity is bounded by 8-bit quantization
+            let (p0, p1) = (f64::from(r.lut_srgb_raw[0]) / 255.0, f64::from(r.lut_srgb_raw[4095]) / 255.0);
+            for i in 0..4096 {
+                let y = srgb_eotf(((f64::from(r.lut_srgb_raw[i]) / 255.0 - p0) / (p1 - p0)).clamp(0.0, 1.0));
+                assert!(half_lsb(y, s[i], &srgb_eotf), "bw_{k}[{i}] srgb {} off nearest code", s[i]);
+                assert!(half_lsb(y, a[i], &argb_eotf), "bw_{k}[{i}] argb {} off nearest code", a[i]);
+            }
+            let d = parity(&s, &a);
+            assert!(d <= 0.009 && d <= parity(&r.lut_srgb_raw, &r.lut_argb_raw) + 1e-3, "bw_{k} srgb/argb luminance parity {d}");
+        }
+
+        // tri-x 400 neutral fiber: shadows open from the 29 paper floor, upper mids barely move
+        let trix = &pack.bw_recipes[0];
+        let (s, a) = resolve_bw_luts(trix, true);
+        assert_eq!((trix.lut_srgb_raw[0], trix.lut_srgb_raw[20], trix.lut_srgb_raw[368]), (29, 62, 180));
+        assert_eq!((s[0], s[20], s[368]), (0, 37, 170));
+        assert_eq!(a[0], 0);
+
+        // :print keeps the pack luts bit-for-bit
+        for r in &pack.bw_recipes {
+            assert_eq!(resolve_bw_luts(r, false), (r.lut_srgb_raw, r.lut_argb_raw));
+        }
+        assert_eq!(resolve_bw_luts(&pack.bw_recipes[0], false).0[0], 29);
+        assert_eq!(resolve_bw_luts(&pack.bw_recipes[8], false).0[0], 47);
+
+        // degenerate flat lut passes through instead of dividing by zero
+        let (fs, fa) = bw_display_bpc_luts(&[90u8; 4096]);
+        assert!(fs.iter().all(|&v| v == 90) && fa.windows(2).all(|w| w[0] == w[1]));
+    }
     #[test]
     fn calibrate_lut_destaircases_and_recovers_highlight_headroom() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

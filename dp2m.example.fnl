@@ -27,6 +27,7 @@
       :grain-levels [18 32 52]   ;; low, medium (av1~14), high (1..64)
       :halo-levels  [44 96 180]  ;; low, medium, high (1..255)
       :neg-mask {:base [244 168 108] :dmax [16 12 8]} ;; c-41 raw negative mask
+      :bw-black-point :display ;; :display (true 0 black) | :print (physical paper Dmax floor)
       :sd-lut-defaults {:grain 24
                         :grain-profile :negative ;; :negative | :slide | :bw
                         :halo 64

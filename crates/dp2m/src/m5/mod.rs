@@ -15,11 +15,11 @@ use crate::catalog::{
     FILM_MODE0, MONO_FILTER_Q7, PACKED_BTOP, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
     PACKED_NEG_FLAT0, PACKED_SD0,
 };
-use crate::config::Config;
+use crate::config::{BwBlackPoint, Config};
 use crate::fp::fp_profiles;
 use crate::pack::{
     build_argb_std_lut, build_flat_neg_cmcm, build_flat_neg_lut_argb, build_flat_neg_lut_srgb, build_mcas_struct,
-    build_neg_affine_q8, calibrate_lut_dp2m, rint_even, FilmPack,
+    build_neg_affine_q8, calibrate_lut_dp2m, resolve_bw_luts, rint_even, FilmPack,
 };
 
 pub const S2_LEN: usize = 0x0088_4080;
@@ -1290,8 +1290,10 @@ pub fn build_m5_with_manifest(
         }
     }
 
+    let bw_bpc = cfg.m5.bw_black_point == BwBlackPoint::Display;
     let bw_cal = par_map(&pack.bw_recipes, |r| {
-        (calibrate_lut_dp2m(&r.lut_srgb_raw, stock_std_lut), calibrate_lut_dp2m(&r.lut_argb_raw, stock_std_lut))
+        let (s, a) = resolve_bw_luts(r, bw_bpc);
+        (calibrate_lut_dp2m(&s, stock_std_lut), calibrate_lut_dp2m(&a, stock_std_lut))
     });
     for ((bw_i, r), (ls, la)) in pack.bw_recipes.iter().enumerate().zip(&bw_cal) {
         write_mode(&mut s2, (PACKED_BW0 - FILM_MODE0) as usize + bw_i, &Mode { cmcm: r.cmcm_q10, lut_s: ls, lut_a: la, meta: r.meta });

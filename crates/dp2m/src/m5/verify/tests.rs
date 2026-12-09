@@ -2604,3 +2604,35 @@ fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
         assert!(res.call.is_none() && res.out.as_ref() == Some(&img), "cm={cm} must stay 0.00 s HW bypass");
     }
 }
+
+#[test]
+fn bw_black_point_display_and_print_floors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
+    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let mut cfg = Config::default();
+    cfg.m5.bw_black_point = crate::config::BwBlackPoint::Print;
+    let print = build_m5(&fw, &pack, &root.join("firmware/m5"), &cfg).unwrap();
+    let lut = |s2: &[u8], bank: u32, cm: u8| {
+        let va = bank + u32::from(cm - FILM_MODE0) * LUT1D_PACKED_STRIDE as u32;
+        unpack_lut1d_512(&s2[va_off(va)..va_off(va) + LUT1D_PACKED_STRIDE])
+    };
+    for k in 0..40u8 {
+        let cm = PACKED_BW0 + k;
+        for bank in [VA_LUTS_SRGB, VA_LUTS_ARGB] {
+            let (d, p) = (lut(&FIRM, bank, cm), lut(&print, bank, cm));
+            assert_eq!(d[0], 0, "cm={cm} bank={bank:#x} display black");
+            assert!(p[0] > 0, "cm={cm} bank={bank:#x} print floor lost");
+            assert_eq!(d[4095], p[4095], "cm={cm} bank={bank:#x} white moved");
+        }
+    }
+    // PACKED_BW0 = Tri-X 400 Neutral Fiber
+    assert_eq!((lut(&FIRM, VA_LUTS_SRGB, PACKED_BW0)[0], lut(&FIRM, VA_LUTS_ARGB, PACKED_BW0)[0]), (0, 0));
+    assert_eq!((lut(&print, VA_LUTS_SRGB, PACKED_BW0)[0], lut(&print, VA_LUTS_ARGB, PACKED_BW0)[0]), (29, 34));
+    // only the 40 B&W silver modes depend on the black point
+    for bank in [VA_LUTS_SRGB, VA_LUTS_ARGB] {
+        for cm in (FILM_MODE0..PACKED_NEG_FLAT0).filter(|cm| !(PACKED_BW0..PACKED_BW0 + 40).contains(cm)) {
+            assert_eq!(lut(&FIRM, bank, cm), lut(&print, bank, cm), "cm={cm} changed with bw-black-point");
+        }
+    }
+}

@@ -18,11 +18,11 @@ use crate::catalog::{
     self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BTOP, PACKED_BW0, PACKED_BW_FLAT0,
     PACKED_DUOTONE0, PACKED_DUOTONE_END, PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
 };
-use crate::config::Config;
+use crate::config::{BwBlackPoint, Config};
 use crate::fp::fp_profiles;
 use crate::pack::{
     build_flat_neg_cmcm, build_flat_neg_lut_srgb, bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots, pack_lv_mcas_q7,
-    FilmPack,
+    resolve_bw_luts, FilmPack,
 };
 
 use super::model::ModelSpec;
@@ -1027,7 +1027,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let sid_qs1 = st.add("QS1");
     let _ = [st.add("QS2"), st.add("QS3"), st.add("QS4")];
 
-    let LvLooks { looks, mcas, bw_tints } = lv_looks(s3, sm.lv_gamma, pack)?;
+    let LvLooks { looks, mcas, bw_tints } = lv_looks(s3, sm.lv_gamma, pack, cfg.m5.bw_black_point)?;
     let films = film_infos(pack, cfg);
 
     let mut h = String::new();
@@ -1399,7 +1399,7 @@ const LV_MCAS: u8 = 8;
 const LV_TINT: u8 = 16;
 
 /// one look per packed mode 9..=232, plus quantized 12-sector MCAS and B&W paper tints
-fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, String> {
+fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack, bw_black_point: BwBlackPoint) -> Result<LvLooks, String> {
     let stock_lv = super::read(s3, lv_gamma_va, 1024);
     let fp = fp_profiles();
     let with = |cmcm: &[i16; 9], curve: &[u8; 4096], extra_flags: u8, aux: u8| -> Look {
@@ -1451,12 +1451,15 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack) -> Result<LvLooks, Strin
             out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &r.lut_srgb_raw, LV_MCAS, mcas_idx);
         }
     }
+    // same srgb tone lut as the m5 capture so the lv black floor tracks :bw-black-point
+    let bw_bpc = bw_black_point == BwBlackPoint::Display;
     for (k, (fi, _)) in catalog::films_of(FilmKind::BwSilver).enumerate() {
         for p in 0..8u8 {
             let r = &pack.bw_recipes[k * 8 + p as usize];
             let has_tint = bw_tints[p as usize][0] != 0 || bw_tints[p as usize][1] != 0;
             let extra = if has_tint { LV_TINT } else { 0 };
-            out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &r.lut_srgb_raw, extra, if has_tint { p } else { 0 });
+            let (lut_s, _) = resolve_bw_luts(r, bw_bpc);
+            out[at(catalog::packed_mode(fi, p))] = with(&r.cmcm_q10, &lut_s, extra, if has_tint { p } else { 0 });
         }
     }
     // paperless flat viewfinder previews for Flat Scan (9) & Raw Negative (10): modes 199..=219
@@ -1572,4 +1575,30 @@ mod tests {
         assert!(!grids.contains(&11) && !grids.contains(&13));
         assert!(grids.contains(&12) && grids.contains(&14) && grids.contains(&20));
     }
-}
+
+    #[test]
+    fn lv_bw_black_point_matches_m5_capture_floor() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("stock DP2MV105.bin");
+        let model = dp2m_emu::image::CameraModel::Dp2m;
+        let spec = ModelSpec::for_model(model);
+        let s3 = &fw[model.s3_off() + super::super::S3_IN_C78..model.s3_off() + super::super::C78_LEN];
+        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
+        let display = lv_looks(s3, spec.menus.lv_gamma, &pack, BwBlackPoint::Display).unwrap();
+        let print = lv_looks(s3, spec.menus.lv_gamma, &pack, BwBlackPoint::Print).unwrap();
+        let at = |p: u8| (p - FILM_MODE0) as usize;
+        for (k, r) in pack.bw_recipes.iter().enumerate() {
+            let p = PACKED_BW0 + k as u8;
+            let (d, q) = (&display.looks[at(p)].1, &print.looks[at(p)].1);
+            assert_eq!(d[0], 0, "bw_{k} display lv black knot");
+            assert_eq!(q[0], r.lut_srgb_raw[0], "bw_{k} print lv black knot");
+            assert_eq!((d[17], q[17]), (q[17], r.lut_srgb_raw[4095].min(q[17])), "bw_{k} lv white knot moved");
+        }
+        assert_eq!(print.looks[at(PACKED_BW0)].1[0], 29, "Tri-X 400 Neutral Fiber print floor");
+        // only the 40 B&W silver looks depend on the black point
+        for (i, (d, q)) in display.looks.iter().zip(&print.looks).enumerate() {
+            if !(at(PACKED_BW0)..at(PACKED_BW0) + 40).contains(&i) {
+                assert_eq!(d, q, "packed {} changed with bw-black-point", i + FILM_MODE0 as usize);
+            }
+        }
+    }}

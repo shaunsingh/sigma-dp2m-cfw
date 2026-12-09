@@ -15,9 +15,10 @@ use super::{
     VA_GRAIN_FAST, VA_GRAIN_FAST_END, VA_SCATTER_FAST, VA_SCATTER_FAST_END, VA_YCC_END, VA_YCC_SUB,
 };
 use crate::catalog::{PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
+use crate::config::BwBlackPoint;
 use crate::fp::fp_profiles;
 use crate::pack::{
-    build_flat_neg_lut_argb, build_flat_neg_lut_srgb, calibrate_lut_dp2m, FilmPack,
+    build_flat_neg_lut_argb, build_flat_neg_lut_srgb, calibrate_lut_dp2m, resolve_bw_luts, FilmPack,
 };
 
 /// stock M5Slave updater "Overwrite Normal Camfile" (0x0049_580A) preserves VA 0x0010_0000..0x0048_0000
@@ -200,9 +201,11 @@ pub fn measure_lut1d_packing_error(stock_s2: &[u8], pack: &FilmPack) -> Lut1dErr
         check(format!("color_{i}_srgb"), &calibrate_lut_dp2m(&r.lut_srgb_raw, stock_std));
         check(format!("color_{i}_argb"), &calibrate_lut_dp2m(&r.lut_argb_raw, stock_std));
     }
+    let bw_bpc = BwBlackPoint::default() == BwBlackPoint::Display;
     for (i, r) in pack.bw_recipes.iter().enumerate() {
-        check(format!("bw_{i}_srgb"), &calibrate_lut_dp2m(&r.lut_srgb_raw, stock_std));
-        check(format!("bw_{i}_argb"), &calibrate_lut_dp2m(&r.lut_argb_raw, stock_std));
+        let (s, a) = resolve_bw_luts(r, bw_bpc);
+        check(format!("bw_{i}_srgb"), &calibrate_lut_dp2m(&s, stock_std));
+        check(format!("bw_{i}_argb"), &calibrate_lut_dp2m(&a, stock_std));
     }
     let flat_s = calibrate_lut_dp2m(&build_flat_neg_lut_srgb(), stock_std);
     let flat_a = calibrate_lut_dp2m(&build_flat_neg_lut_argb(), stock_std);

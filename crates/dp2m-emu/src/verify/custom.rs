@@ -21,6 +21,8 @@ const GL_MAGIC: u32 = 0x474C_3031;
 const AEL_MAGIC: u32 = 0x4145_3031;
 const CM_MAGIC: u32 = 0x434D_3031;
 const FV_MAGIC: u32 = 0x4656_3031;
+const DR_MAGIC: u32 = 0x4452_3031;
+const CM_FAV_MAX: usize = 32;
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -188,6 +190,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&FV_MAGIC.to_be_bytes());
+    cs_rom.resize(cs_rom.len() + CM_FAV_MAX, 0);
+    cs_rom.extend_from_slice(&DR_MAGIC.to_be_bytes()); // DR+ params: Auto knee / Moderate / 0 EV
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -222,6 +226,9 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&0xFFFF_FEFFu32.to_be_bytes());
     cs_test.extend_from_slice(&FV_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&[9, 3, 4]); // favorites: first film, Standard, Vivid (all visible under the mask)
+    cs_test.resize(cs_test.len() + CM_FAV_MAX - 3, 0);
+    cs_test.extend_from_slice(&DR_MAGIC.to_be_bytes());
+    cs_test.extend_from_slice(&[0x4B, 0, 0, 0]); // DR+ knee 50% / Even / -0.5 EV
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {

@@ -38,8 +38,9 @@ static uint32_t active_crop_mode(void) {
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs
 // cmd[0x0C] = (halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit
 // cmd[0x2E..0x30] 24-bit LE: [18:0]=quartz date, [20:19]=vignette (0..3), [21]=0, [22]=lens dist (1=On), [23]=0
-// cmd[0x31..0x32] 16-bit LE: [1:0]=chroma NR, [3:2]=luma NR, [5:4]=sharpness, [7:6]=dr_shift (0..2), [15:8]=0
-// cmd[0x33]: [5:0]=signed 6-bit latched auto-horizon roll_q (-31..+31), [7:6]=0; cmd[0x34]=0
+// cmd[0x31..0x32] 16-bit LE: [1:0]=chroma NR, [3:2]=luma NR, [5:4]=sharpness, [7:6]=dr_shift (0..2), [8]=DR+ fit (DR100+ when dr_shift is 0), [15:9]=0
+// cmd[0x33]: [5:0]=signed 6-bit latched auto-horizon roll_q (-31..+31), [7:6]=0
+// cmd[0x34]: [6:0]=DR+ shoulder params ([2:0] knee, [4:3] shape, [6:5] highlight limit), [7]=0
 void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t cm = meta[0x1E];
     uint32_t no_paper = neg_no_paper(cm);
@@ -81,9 +82,9 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t dr = cap_ring_get_dr(meta_base, iso);
     uint32_t iq = (iq_pipe_word() & 0x3Fu) | ((dr & 3u) << 6);
     cmd[0x31] = (uint8_t)(iq & 0xFFu);
-    cmd[0x32] = 0u;
+    cmd[0x32] = (uint8_t)((dr >> 2) & 1u);
     cmd[0x33] = (uint8_t)((uint32_t)(int32_t)cap_ring_get_roll(meta_base) & 0x3Fu);
-    cmd[0x34] = 0u;
+    cmd[0x34] = (uint8_t)iq_dr_params();
     exif_snap_record(meta, cm, eng | (g << 4) | (h << 8) | (fill << 12) | (efx << 16));
 }
 

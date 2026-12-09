@@ -207,7 +207,7 @@ void dark_pre_close_impl(uint32_t busy) {
     stock_cap_busy_set(busy);
 }
 
-// per-shot shutter-release latch ring: sub-row k_q16, dr_shift, and auto-horizon roll_q
+// per-shot shutter-release latch ring: sub-row k_q16, dr_shift ([1:0] shift, [2] DR+ fit; 4 = DR100+), and auto-horizon roll_q
 #define CAP_RING_N       8u
 #define CAP_RING_MAGIC   0x43415031u /* "CAP1" */
 #define ROLL_ACTIVE_MAGIC 0x52414354u /* "RACT" */
@@ -226,10 +226,10 @@ static volatile uint32_t roll_active_magic;
 static volatile const uint8_t *roll_active_meta;
 
 static uint32_t dr_shift_for_iso(uint32_t iso) {
-    uint32_t dr = iq_get_dr_mode();
-    if (dr == 1u) return iso >= 200u ? 1u : 0u;
-    if (dr == 2u) return iso >= 400u ? 2u : iso >= 200u ? 1u : 0u;
-    return 0u;
+    uint32_t dr = iq_get_dr_level();
+    uint32_t s = dr == 1u ? (iso >= 200u ? 1u : 0u) : dr == 2u ? (iso >= 400u ? 2u : iso >= 200u ? 1u : 0u) : 0u;
+    // DR100+ (fit at level 0) keeps the ISO gain; DR200+/DR400+ below their ISO floor fall back to Off
+    return s || !dr ? s | (iq_get_dr_fit() << 2) : 0u;
 }
 
 static void cap_ring_ensure(void) {
@@ -408,7 +408,7 @@ void dgain_comp_impl(uint16_t *rgb, uint32_t iso, const uint8_t *meta, uint32_t 
     stock_fpga_iso_to_dgain(rgb, iso);
     uint32_t k_q16 = cap_ring_get_k(meta);
     if (is_m5) {
-        uint32_t dr = cap_ring_get_dr(meta, iso);
+        uint32_t dr = cap_ring_get_dr(meta, iso) & 3u;
         if (dr == 1u) k_q16 = (k_q16 + 1u) >> 1;
         else if (dr == 2u) k_q16 = (k_q16 + 2u) >> 2;
     }

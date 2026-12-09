@@ -1810,7 +1810,54 @@ fn verify_iq_hooks(s2: &[u8]) -> Result<(), String> {
     }
 
     verify_iq_ipc_and_hn(s2)?;
-    verify_iq_dr_lut1d(s2, &dr_idx)
+    verify_iq_dr_lut1d(s2, &dr_idx)?;
+    verify_iq_dr_fit(s2)
+}
+
+/// DR100+/DR200+/DR400+ (`build_iq_dr_fit_lut`, bit-exact with FR80 `iq_dr_fit`): for every knee / shape / limit,
+/// the curve is kept up to the knee, stays monotonic and <= the curve's top, and reaches it at the 12-bit top with no
+/// limit; stock Standard (white index 2700) keeps visible headroom at its old white point with the default params
+fn verify_iq_dr_fit(s2: &[u8]) -> Result<(), String> {
+    const STOCK_STD_LUT: u32 = 0x0054_CC94;
+    let std: [u8; 4096] = s2[va_off(STOCK_STD_LUT)..][..4096].try_into().unwrap();
+    let ramp: [u8; 4096] = std::array::from_fn(|i| ((i * 255 + 2047) / 4095) as u8);
+    let flat = [0x80u8; 4096];
+    let w_std = std.iter().position(|&v| v == 255).unwrap_or(4095);
+    if w_std != 2700 {
+        return Err(format!("dr fit: stock Standard white index {w_std} != 2700"));
+    }
+    let tbl = build_iq_dr_tbl();
+    let rom: Vec<u16> = s2[va_off(VA_IQ_DR_TBL)..][..tbl.len() * 2].chunks(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
+    if rom != tbl || tbl[0x20 + 2] != 4096 || tbl[0x20 + 4095] != 49151 {
+        return Err("dr fit: VA_IQ_DR_TBL rom bytes or log2 table mismatch".into());
+    }
+    for level in [0u32, 1, 2] {
+        for (name, lut) in [("std", &std), ("ramp", &ramp), ("flat", &flat)] {
+            let w = lut.iter().position(|&v| v == lut[4095]).unwrap() as u32;
+            for params in 0..128u32 {
+                let out = build_iq_dr_fit_lut(lut, level, params);
+                let knee = params & 7;
+                let kq = u32::from(DR_KNEE_Q10[if knee == 0 { 8 + level as usize } else { knee as usize }]);
+                let k = (w * kq) >> 10;
+                let linear_ok = (0..4096u32).take_while(|&i| (i << level) <= k).all(|i| out[i as usize] == lut[(i << level) as usize]);
+                let top_ok = params >> 5 != 0 || out[4095] == lut[4095];
+                if !out.is_sorted() || out.iter().any(|&v| v > lut[4095]) || !linear_ok || !top_ok {
+                    return Err(format!("dr fit level={level} {name} params={params:#x}: reference shoulder shape"));
+                }
+            }
+        }
+    }
+    // stock Standard, default params: classic DR200 whitens at 1x index 1490; the output-space shoulders keep the
+    // old white point (2700 at 1x gain) <= 252 and reach 255 only past 3700
+    for (level, name) in [(0u32, "DR100+"), (1, "DR200+"), (2, "DR400+")] {
+        let fit = build_iq_dr_fit_lut(&std, level, 0);
+        let white_at = fit.iter().position(|&y| y == 255).unwrap_or(4096);
+        let old_white = fit[2700 >> level];
+        if white_at < 3700 || old_white > 252 {
+            return Err(format!("dr fit: Standard {name} reaches 255 at {white_at} (old white -> {old_white})"));
+        }
+    }
+    Ok(())
 }
 
 fn verify_iq_ipc_and_hn(s2: &[u8]) -> Result<(), String> {
@@ -1833,18 +1880,27 @@ fn verify_iq_ipc_and_hn(s2: &[u8]) -> Result<(), String> {
     e.w8(CMD + 0x33, 0xC0); // afn guard
 
     e.w32(JOB_IQ + 4, 0x1234_5678);
-    for (shift, cmd32, exp_shift) in [(0u32, 0u8, 0u32), (1, 0, 1), (2, 0, 2), (3, 0, 0), (1, 1, 0)] {
+    // cmd[0x32] bit 0 = DR+ fit (word bit 8, HN shift unchanged; with dr_shift 0 it selects DR100+); invalid dr_shift 3
+    // clears shift and fit; any other cmd[0x32] value zeroes the word. cmd[0x34] [6:0] = DR+ params -> word [15:9],
+    // dropped when its guard bit 7 is set
+    for (shift, cmd32, exp_shift, cmd34) in [
+        (0u32, 0u8, 0u32, 0u8), (1, 0, 1, 0), (2, 0, 2, 0), (3, 0, 0, 0), (0, 1, 0, 0x7F), (1, 1, 1, 0x35),
+        (2, 1, 2, 0x80), (3, 1, 0, 0x01), (1, 2, 0, 0x22), (0, 1, 0, 0xFF),
+    ] {
         let iq = IQ_BASE | (shift << 6);
-        let exp_iq = if cmd32 != 0 { 0 } else { IQ_BASE | (exp_shift << 6) };
+        let exp_fit = if shift == 3 { 0 } else { u32::from(cmd32) << 8 };
+        let exp_par = if cmd34 & 0x80 != 0 { 0 } else { u32::from(cmd34) << 9 };
+        let exp_iq = if cmd32 > 1 { 0 } else { IQ_BASE | (exp_shift << 6) | exp_fit | exp_par };
         let word = 0x4951_0000 | exp_iq;
         e.w32(EMU_FP + 8, CMD);
         e.w8(CMD + 0x30, 0);
         e.w8(CMD + 0x31, iq as u8);
         e.w8(CMD + 0x32, cmd32);
+        e.w8(CMD + 0x34, cmd34);
         e.r[4] = u32::from(SLOT);
         e.run(VA_IQ_IPC_EXT, 500)?;
         if e.r32(JOB_IQ) != word || e.r32(JOB_IQ + 4) != 0x1234_5678 {
-            return Err(format!("dr_shift={shift} cmd32={cmd32}: ipc iq word or slot mismatch"));
+            return Err(format!("dr_shift={shift} cmd32={cmd32} cmd34={cmd34:#x}: ipc iq word {:#x} != {word:#x} or slot mismatch", e.r32(JOB_IQ)));
         }
 
         // stage 2 HN hook latches SCRATCH_IQ_ACTIVE from @(r14, #8) preserving r4..r6
@@ -1880,17 +1936,52 @@ fn verify_iq_ipc_and_hn(s2: &[u8]) -> Result<(), String> {
 
 fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String> {
     use std::{cell::RefCell, rc::Rc};
+    type Run<'a> = (u32, &'a [u8; 4096], Option<[u8; 4096]>);
 
     const LUT: u32 = 0x8008_2000;
     const RGB: [u32; 3] = [0x8010_5000, 0x8010_6000, 0x8010_7000];
     const LOAD_RGB: [(u32, u32, u32); 4] = [
         (1, RGB[0], 0x0800), (2, RGB[1], 0x0800), (3, RGB[2], 0x0800), (0, RGB[1], 0x0800),
     ];
-    let lut: [u8; 4096] = std::array::from_fn(|i| (i ^ (i >> 4)) as u8);
+    const STOCK_STD_LUT: u32 = 0x0054_CC94;
+    let xor_lut: [u8; 4096] = std::array::from_fn(|i| (i ^ (i >> 4)) as u8);
+    let std_lut: [u8; 4096] = s2[va_off(STOCK_STD_LUT)..][..4096].try_into().unwrap();
+    let classic = |lut: &[u8; 4096], idx: &[u16; 4096]| -> Option<[u8; 4096]> { Some(std::array::from_fn(|i| lut[usize::from(idx[i])])) };
+    // bit 8 = DR+ fit at level dr_shift (0 = DR100+), ignored when dr_shift is 3; bits [15:9] = knee / shape / limit
+    let fit = |lut: &[u8; 4096], bits: u32| -> (u32, Option<[u8; 4096]>) {
+        (bits, Some(build_iq_dr_fit_lut(lut, (bits >> 6) & 3, bits >> 9)))
+    };
+    let par = |knee: u32, shape: u32, limit: u32| (knee | (shape << 3) | (limit << 5)) << 9;
     let duotone = u32::from(PACKED_DUOTONE0);
-    for (dr_shift, table) in [(0, None), (1, Some(&dr_idx[0])), (2, Some(&dr_idx[1])), (3, None)] {
+    // (iq word bits, source lut, expected 8-bit output); params are ignored without the fit bit
+    let mut runs: Vec<Run> = vec![
+        (0, &xor_lut, None),
+        (1 << 6, &xor_lut, classic(&xor_lut, &dr_idx[0])),
+        (2 << 6, &xor_lut, classic(&xor_lut, &dr_idx[1])),
+        ((1 << 6) | par(7, 2, 3), &xor_lut, classic(&xor_lut, &dr_idx[0])),
+        (3 << 6, &xor_lut, None),
+        (0x100 | (3 << 6) | par(3, 1, 1), &xor_lut, None),
+    ];
+    for (lut, bits) in [
+        (&std_lut, 0x100),
+        (&xor_lut, 0x100),
+        (&std_lut, 0x100 | (1 << 6)),
+        (&std_lut, 0x100 | (2 << 6)),
+        (&xor_lut, 0x100 | (1 << 6)),
+        (&std_lut, 0x100 | par(1, 1, 0)),
+        (&std_lut, 0x100 | (1 << 6) | par(5, 2, 1)),
+        (&std_lut, 0x100 | (2 << 6) | par(0, 3, 2)),
+        (&xor_lut, 0x100 | par(7, 3, 3)),
+        (&xor_lut, 0x100 | (2 << 6) | par(4, 1, 3)),
+    ] {
+        let (bits, out) = fit(lut, bits);
+        runs.push((bits, lut, out));
+    }
+    for (bits, lut, table) in runs {
+        let dr_shift = bits;
         let cases = [0u32, 158, duotone];
-        for &cm in if table.is_some() { &cases[..] } else { &cases[..1] } {
+        // toner routing after the remap: checked on the parameterless runs only
+        for &cm in if table.is_some() && bits >> 9 == 0 { &cases[..] } else { &cases[..1] } {
             let mut e = Emulator::new(s2, DELTA);
             e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
             e.r[15] = EMU_SP;
@@ -1899,7 +1990,7 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             for (i, &b) in lut.iter().enumerate() {
                 e.w8(LUT + i as u32, b);
             }
-            e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (dr_shift << 6));
+            e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | bits);
             e.r[4] = cm;
             e.r[5] = LUT;
 
@@ -1914,8 +2005,9 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
                 loads.borrow_mut().push((em.r[4], em.r[5], em.r[6]));
                 em.rp
             });
-            e.run(VA_IQ_LUT1D_COMMIT, 150_000)?;
-            let what = || format!("dr_shift={dr_shift} cm={cm}");
+            // fitted shoulder: ~1.2..1.4 M FR80 steps (32-step software divide per shoulder index)
+            e.run(VA_IQ_LUT1D_COMMIT, if table.is_some() && bits & 0x100 != 0 { 2_000_000 } else { 150_000 })?;
+            let what = || format!("iq bits={dr_shift:#x} cm={cm}");
             if e.r[15] != EMU_SP || e.r[6..12] != saved {
                 return Err(format!("{}: gamma hook did not restore registers", what()));
             }
@@ -1935,7 +2027,7 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             }
 
             for (i, &original) in lut.iter().enumerate() {
-                let y = table.map_or(original, |tbl| lut[usize::from(tbl[i])]);
+                let y = table.as_ref().map_or(original, |out| out[i]);
                 let i = i as u32;
                 if e.r8(remapped + i) != y || e.r8(LUT + i) != original {
                     return Err(format!("{}: incorrect gamma remap or source write at {i}", what()));

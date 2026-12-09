@@ -2135,7 +2135,7 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Film row 3 -> Highlight Diffusion must set NV_EXTRA_FX[1:0] = 3");
 
-    // tab bar (Up x 4) -> Shoot P4 (page 3: 0x10) -> row 5 Image Processing (Screen 0x26) -> row 5 Extended EXIF (0x12C)
+    // tab bar (Up x 4) -> Shoot P4 (page 3: 0x10) -> row 5 Image Processing (Screen 0x26) -> row 8 Extended EXIF (0x12C)
     for _ in 0..4 {
         cam.press(Key::Up);
     }
@@ -2145,8 +2145,8 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     }
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x26, "Shoot P4 row 5 must open Image Processing (Screen 0x26)");
-    for _ in 0..5 {
-        cam.press(Key::Down); // row 5 = Extended EXIF
+    for _ in 0..8 {
+        cam.press(Key::Down); // row 8 = Extended EXIF (below DR+ Knee / Shoulder / Highlight Limit, HL Protect)
     }
     cam.press(Key::Ok);
     cam.press(Key::Down); // Off (1)
@@ -2293,6 +2293,30 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x26);
+    // DR+ Knee (row 4): Auto -> 50% (3); DR+ Shoulder (row 5, rows Even/Moderate/Soft/Follow Curve, opens on
+    // Moderate): -> Soft (2); DR+ Highlight Limit (row 6): 0 EV -> -0.5 EV (2)
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26, "DR+ pickers must commit back to Screen 0x26");
+    cam.flush_nvram();
+    let nor = cam.nor_bytes();
+    let dr01 = nor.windows(4).position(|w| w == b"DR01").expect("DR01 record in NOR") + 4;
+    assert_eq!(nor[dr01..dr01 + 4], [3 | (2 << 3) | (2 << 5), 0, 0, 0], "DR+ knee 50% / Soft / -0.5 EV saved in DR01");
     let s26_lcd = cam.render_lcd();
     let s26_px = s26_lcd.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180).count();
     assert!(s26_px > 4_000, "Screen 0x26 must render title and Image Processing rows cleanly (s26_px={s26_px})");

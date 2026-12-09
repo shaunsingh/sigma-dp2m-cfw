@@ -76,6 +76,9 @@ pub const MENU_POCKET_LOCK: u32 = 0x184;
 pub const MENU_SNAP_FOCUS: u32 = 0x185;
 pub const MENU_QS_CAPTION: u32 = 0x186;
 pub const MENU_OTHER: u32 = 0x187;
+pub const MENU_DR_KNEE: u32 = 0x188;
+pub const MENU_DR_SHAPE: u32 = 0x189;
+pub const MENU_DR_LIMIT: u32 = 0x18A;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

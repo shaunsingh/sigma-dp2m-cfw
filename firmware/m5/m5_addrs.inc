@@ -175,7 +175,7 @@
 .equ SCRATCH_AFN_DESC,    0x80120040  // 64-aligned, at most 5550 x 64 B (ends 0x80176BC0)
 
 // hardware IQ pipeline scratch & Bank A ROM map
-.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[7:0]) active job IQ config
+.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[8:0]) active job IQ config
 .equ SCRATCH_JOB_IQ,      0x80104840  // 16 x u32 per-slot IQ words (ends 0x80104880)
 .equ SCRATCH_RGB_LUT_R,   0x80105000  // 4096 B R-channel 1D LUT (ends 0x80106000)
 .equ SCRATCH_RGB_LUT_G,   0x80106000  // 4096 B G-channel 1D LUT (ends 0x80107000)
@@ -198,3 +198,7 @@
 .equ VA_IQ_DR_IDX_END,    0x00768D00
 .equ VA_BTOP_Q7,          0x00768D00  // 20 B direct Q7 pure Foveon top-layer mono [0,0,128] bypassing CCMatrix
 .equ VA_MATRIX_BODY,      0x00768E00  // hook_matrix body (ends <= 0x00769100)
+.equ VA_IQ_DR_FIT,        0x00769100  // DR+ white-point fitted shoulder generator (ends <= 0x00769400)
+.equ VA_IQ_DR_TBL,        0x00769400  // u16 be: knee q10 [0..7] + auto [8..10], 0x18 limit log2 q12 [4],
+                                      // 0x20 limit 2^-x q10 [4], 0x28 shape c [4]
+.equ VA_IQ_LOG2,          0x00769440  // 4096 x u16 be round(log2(i) * 4096), [0] = 0 (ends 0x0076B440)

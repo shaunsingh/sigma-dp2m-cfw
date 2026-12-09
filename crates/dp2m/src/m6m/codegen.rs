@@ -4,7 +4,8 @@ use std::fmt::Write;
 
 use dp2m_emu::stock::{
     MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AF_PRIORITY, MENU_AUTO_HORIZON,
-    MENU_CENTER_MARK, MENU_CHROMA_NR, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META,
+    MENU_CENTER_MARK, MENU_CHROMA_NR, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_DR_KNEE, MENU_DR_LIMIT, MENU_DR_SHAPE,
+    MENU_ENGINE, MENU_EXIF_META,
     MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_FILL,
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
     MENU_LCD_WAKE, MENU_LONG_EXP, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
@@ -423,12 +424,40 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
         .collect();
     menus.push((MENU_SHARP_MODE, ".rec1_rodata.menu", sharp_mode_rows));
-    let dr_mode_rows: Vec<Row> = [SID_OFF, st.intern("DR200"), st.intern("DR400")]
+    let dr_mode_rows: Vec<Row> = [
+        SID_OFF,
+        st.intern("DR200"),
+        st.intern("DR400"),
+        st.intern("DR100+"),
+        st.intern("DR200+"),
+        st.intern("DR400+"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_dr_mode"), Fp::Sym("iq_set_dr_mode")))
+    .collect();
+    menus.push((MENU_DR_MODE, ".rec1_rodata.menu", dr_mode_rows));
+    // DR+ shoulder params (DR01): knee 0 Auto / 30..90% of the curve's white index, shape (stored 0 Moderate,
+    // 1 Even, 2 Soft, 3 Follow Curve), highlight limit 0 / -1/4 / -1/2 / -1 EV below the 12-bit top
+    let t_dr_knee = st.add("DR+ Knee");
+    let t_dr_shape = st.add("DR+ Shoulder");
+    let t_dr_limit = st.add("DR+ Highlight Limit");
+    let mut dr_knee_rows = vec![value_row(SID_AUTO, 0, Fp::Sym("iq_get_dr_knee"), Fp::Sym("iq_set_dr_knee"))];
+    for (v, pct) in (1u32..).zip(["30%", "40%", "50%", "60%", "70%", "80%", "90%"]) {
+        dr_knee_rows.push(value_row(st.intern(pct), v, Fp::Sym("iq_get_dr_knee"), Fp::Sym("iq_set_dr_knee")));
+    }
+    menus.push((MENU_DR_KNEE, ".mbch1_rodata.menu", dr_knee_rows)); // REC1 is full
+    let dr_shape_rows: Vec<Row> = [("Even", 1u32), ("Moderate", 0), ("Soft", 2), ("Follow Curve", 3)]
+        .into_iter()
+        .map(|(name, v)| value_row(st.intern(name), v, Fp::Sym("iq_get_dr_shape"), Fp::Sym("iq_set_dr_shape")))
+        .collect();
+    menus.push((MENU_DR_SHAPE, ".mbch1_rodata.menu", dr_shape_rows));
+    let dr_limit_rows: Vec<Row> = ["0 EV", "-0.25 EV", "-0.5 EV", "-1.0 EV"]
         .into_iter()
         .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_dr_mode"), Fp::Sym("iq_set_dr_mode")))
+        .map(|(v, name)| value_row(st.intern(name), v as u32, Fp::Sym("iq_get_dr_limit"), Fp::Sym("iq_set_dr_limit")))
         .collect();
-    menus.push((MENU_DR_MODE, ".rec1_rodata.menu", dr_mode_rows));
+    menus.push((MENU_DR_LIMIT, ".mbch1_rodata.menu", dr_limit_rows));
     let hl_protect_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
@@ -441,6 +470,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Row::page(MENU_LUMA_NR, t_luma_nr),
         Row::page(MENU_SHARP_MODE, t_sharp_mode),
         Row::page(MENU_DR_MODE, t_dr_mode),
+        Row::page(MENU_DR_KNEE, t_dr_knee),
+        Row::page(MENU_DR_SHAPE, t_dr_shape),
+        Row::page(MENU_DR_LIMIT, t_dr_limit),
         Row::page(MENU_HL_PROTECT, t_hl_protect),
         Row::page(MENU_EXIF_META, t_exif_meta),
     ];
@@ -1119,6 +1151,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_LUMA_NR", MENU_LUMA_NR),
         ("MENU_SHARP_MODE", MENU_SHARP_MODE),
         ("MENU_DR_MODE", MENU_DR_MODE),
+        ("MENU_DR_KNEE", MENU_DR_KNEE),
+        ("MENU_DR_SHAPE", MENU_DR_SHAPE),
+        ("MENU_DR_LIMIT", MENU_DR_LIMIT),
         ("MENU_IQ_PIPE", MENU_IQ_PIPE),
         ("MENU_AUTO_HORIZON", MENU_AUTO_HORIZON),
         ("MENU_NIGHT_LV", MENU_NIGHT_LV),
@@ -1686,7 +1721,7 @@ mod tests {
         assert_eq!(parsed_all.menus["m_11"][5][7], "lens_shutter_screen_open");
         assert_eq!(parsed_all.menus["m_14"].len(), 6, "Setup P1 must include Live View, Color Modes, USB Mode");
         assert_eq!(parsed_all.menus["m_14"][4][7], "cm_filter_screen_open");
-        assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
+        assert_eq!(parsed_all.menus["m_175"].len(), 9, "MENU_IQ_PIPE must have 9 rows (DR + DR+ Knee / Shoulder / Highlight Limit)");
         assert_eq!(parsed_all.menus["m_140"].len(), 6, "MENU_LENS_SHUTTER must have 6 rows");
         assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + Other Settings");

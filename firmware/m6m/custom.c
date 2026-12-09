@@ -24,6 +24,7 @@
 #define AEL_MAGIC  0x41453031u /* "AE01" */
 #define CM_MAGIC   0x434D3031u /* "CM01" */
 #define FV_MAGIC   0x46563031u /* "FV01" */
+#define DR_MAGIC   0x44523031u /* "DR01" DR+ shoulder params */
 #define AEL_TAP_DEF  MENU_SHUTTER_TYPE
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
@@ -78,6 +79,8 @@ static struct {
     uint32_t cm_mask_hi;
     volatile uint32_t fav_magic;  /* "FV01" */
     uint8_t fav[CM_FAV_MAX];      /* favorite color mode values in Color Mode menu order, 0-terminated */
+    volatile uint32_t dr_magic;   /* "DR01" */
+    uint8_t drp[4];               /* [0]: DR+ shoulder [2:0] knee, [4:3] shape, [6:5] highlight limit; [1..3] = 0 */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
@@ -85,10 +88,11 @@ static __attribute__((noinline)) uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
 }
 
+/* iq_cur[0][7:6] = 0 Off, 1 DR200, 2 DR400, 3 DR100+ (older firmware sanitizes 3 to Off);
+   iq_cur[1] bit 6 = DR200+/DR400+ white-point fit, kept only while iq_cur[0] holds DR200/DR400 */
 static void iq_pair_sanitize(uint8_t p[2]) {
-    if (((p[0] >> 6) & 3u) > 2u) p[0] &= 0x3Fu;
-    p[1] &= 0x3Fu;
-    if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x03u;
+    p[1] &= ((p[0] >> 6) - 1u) < 2u ? 0x7Fu : 0x3Fu;
+    if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x43u;
 }
 
 static void fx_reset(void) {
@@ -183,6 +187,11 @@ static __attribute__((noinline)) void fav_reset(void) {
     memset(cs.fav, 0, sizeof cs.fav);
 }
 
+static __attribute__((noinline)) void dr_reset(void) {
+    cs.dr_magic = DR_MAGIC;
+    memset(cs.drp, 0, sizeof cs.drp);
+}
+
 static void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
@@ -194,6 +203,7 @@ static void cs_reset(void) {
     ael_reset();
     cm_reset();
     fav_reset();
+    dr_reset();
 }
 
 // payload SDRAM .bss is not zeroed across resets and boot load can skip copy; re-init on magic mismatch
@@ -208,6 +218,7 @@ static void cs_ready(void) {
     if (cs.ael_magic != AEL_MAGIC) ael_reset();
     if (cs.cm_magic != CM_MAGIC) cm_reset();
     if (cs.fav_magic != FV_MAGIC) fav_reset();
+    if (cs.dr_magic != DR_MAGIC) dr_reset();
 }
 
 // per-slot shooting IQ bits [5:0]: chroma_nr[1:0] | luma_nr[3:2] | sharp[5:4]
@@ -242,8 +253,40 @@ uint32_t iq_get_luma_nr(void) { return iq_cur_get(0u, 2u, 3u); }
 void iq_set_luma_nr(uint32_t v) { iq_cur_set(0u, 2u, 3u, v); }
 uint32_t iq_get_sharp_mode(void) { return iq_cur_get(0u, 4u, 3u); }
 void iq_set_sharp_mode(uint32_t v) { iq_cur_set(0u, 4u, 3u, v); }
-uint32_t iq_get_dr_mode(void) { uint32_t v = iq_cur_get(0u, 6u, 3u); return v <= 2u ? v : 0u; }
-void iq_set_dr_mode(uint32_t v) { iq_cur_set(0u, 6u, 3u, v <= 2u ? v : 0u); }
+// Dynamic Range menu value 0 Off, 1 DR200, 2 DR400, 3 DR100+, 4 DR200+, 5 DR400+ (+ = shoulder fitted to the
+// curve's white point; DR100+ keeps the ISO gain, so it has no ISO gating)
+uint32_t iq_get_dr_level(void) { uint32_t v = iq_cur_get(0u, 6u, 3u); return v <= 2u ? v : 0u; }
+uint32_t iq_get_dr_mode(void) {
+    uint32_t v = iq_cur_get(0u, 6u, 3u);
+    return v - 1u < 2u && iq_cur_get(1u, 6u, 1u) ? v + 3u : v;
+}
+uint32_t iq_get_dr_fit(void) { return iq_get_dr_mode() >= 3u; }
+void iq_set_dr_mode(uint32_t v) {
+    if (v > 5u) v = 0u;
+    iq_cur_set(0u, 6u, 3u, v > 3u ? v - 3u : v);
+    iq_cur_set(1u, 6u, 1u, v > 3u);
+}
+
+// DR+ shoulder params (DR01, sent in ipc cmd[0x34]): knee 0 Auto, 1..7 = 30..90% of the curve's white index;
+// shape 0 Moderate, 1 Even, 2 Soft, 3 Follow Curve; highlight limit 0, -1/4, -1/2, -1 EV below the 12-bit top.
+// Placed in the X3F cave: CODE is full
+#define DRP_TEXT __attribute__((section(".x3f_text.drp")))
+static DRP_TEXT __attribute__((noinline)) uint32_t drp_get(uint32_t shift, uint32_t mask) {
+    if (cs.magic != CS_MAGIC || cs.dr_magic != DR_MAGIC) return 0u;
+    return ((uint32_t)cs.drp[0] >> shift) & mask;
+}
+static DRP_TEXT __attribute__((noinline)) void drp_set(uint32_t shift, uint32_t mask, uint32_t v) {
+    cs_ready();
+    if (v > mask) v = 0u;
+    cs.drp[0] = (uint8_t)((cs.drp[0] & ~(mask << shift)) | (v << shift));
+}
+DRP_TEXT uint32_t iq_dr_params(void) { return drp_get(0u, 0x7Fu); }
+DRP_TEXT uint32_t iq_get_dr_knee(void) { return drp_get(0u, 7u); }
+DRP_TEXT void iq_set_dr_knee(uint32_t v) { drp_set(0u, 7u, v); }
+DRP_TEXT uint32_t iq_get_dr_shape(void) { return drp_get(3u, 3u); }
+DRP_TEXT void iq_set_dr_shape(uint32_t v) { drp_set(3u, 3u, v); }
+DRP_TEXT uint32_t iq_get_dr_limit(void) { return drp_get(5u, 3u); }
+DRP_TEXT void iq_set_dr_limit(uint32_t v) { drp_set(5u, 3u, v); }
 uint32_t iq_get_auto_horizon(void) { return iq_cur_get(1u, 0u, 1u); }
 void iq_set_auto_horizon(uint32_t v) { iq_cur_set(1u, 0u, 1u, v); }
 uint32_t iq_get_hl_protect(void) { return iq_cur_get(1u, 1u, 1u); }
@@ -614,6 +657,8 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     ael_sanitize();
     cm_sanitize();
     cm_fav_sanitize();
+    cs.drp[0] &= 0x7Fu;
+    memset(&cs.drp[1], 0, 3u);
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

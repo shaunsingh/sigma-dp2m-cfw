@@ -225,10 +225,15 @@ const VA_IQ_DR_IDX_END: u32 = 0x0076_8D00;
 pub(super) const VA_BTOP_Q7: u32 = 0x0076_8D00;
 const VA_MATRIX_BODY: u32 = 0x0076_8E00;
 const VA_MATRIX_BODY_END: u32 = 0x0076_9100;
+pub(super) const VA_IQ_DR_FIT: u32 = 0x0076_9100;
+const VA_IQ_DR_FIT_END: u32 = 0x0076_9400;
+pub(super) const VA_IQ_DR_TBL: u32 = 0x0076_9400;
+pub(super) const VA_IQ_LOG2: u32 = VA_IQ_DR_TBL + 0x40;
+const VA_IQ_DR_TBL_END: u32 = VA_IQ_LOG2 + 4096 * 2;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = VA_MATRIX_BODY_END;
+const VA_BANK_A_USED_END: u32 = VA_IQ_DR_TBL_END;
 
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
@@ -285,6 +290,86 @@ pub(super) fn build_iq_dr_idx() -> [[u16; 4096]; 2] {
             *slot = q;
             prev = q;
         }
+    }
+    out
+}
+
+/// DR+ knee as a Q10 fraction of the white index: params 1..7 = 30..90%, entries 8..10 = Auto for DR100+ (50%),
+/// DR200+ (45%) and DR400+ (30%); entry 0 is unused (Auto)
+pub(super) const DR_KNEE_Q10: [u16; 12] = [0, 307, 410, 512, 614, 717, 819, 922, 512, 461, 307, 307];
+/// DR+ highlight limit 0, -1/4, -1/2, -1 EV below the 12-bit top: log2 in Q12 (output space) and 2^-x in Q10
+pub(super) const DR_LIMIT_LOG_Q12: [u16; 4] = [0, 1024, 2048, 4096];
+pub(super) const DR_LIMIT_MUL_Q10: [u16; 4] = [1024, 861, 724, 512];
+/// DR+ shoulder shape c for params 0 Moderate, 1 Even, 2 Soft (3 Follow Curve uses the index-space shoulder)
+pub(super) const DR_SHAPE_C: [u16; 4] = [1, 0, 3, 0];
+
+/// `VA_IQ_DR_TBL` image: the four tables above at 0x00/0x18/0x20/0x28, then round(log2(i) * 4096) for i in 0..4096
+pub(super) fn build_iq_dr_tbl() -> Vec<u16> {
+    let mut t = vec![0u16; 0x20 + 4096];
+    t[..12].copy_from_slice(&DR_KNEE_Q10);
+    t[12..16].copy_from_slice(&DR_LIMIT_LOG_Q12);
+    t[16..20].copy_from_slice(&DR_LIMIT_MUL_Q10);
+    t[20..24].copy_from_slice(&DR_SHAPE_C);
+    for i in 1..4096usize {
+        t[0x20 + i] = ((i as f64).log2() * 4096.0).round() as u16;
+    }
+    t
+}
+
+/// DR100+/DR200+/DR400+ (`level` 0/1/2) 8-bit output for each 12-bit index, bit-exact with FR80 `iq_dr_fit`.
+/// `params` = [2:0] knee, [4:3] shape, [6:5] highlight limit. W = first index reaching lut[4095] (Tv),
+/// K = (W * kq10) >> 10, x = i << level, X = (4095 << level) * 2^-limit.
+/// Output space (shape 0..2): lut[x] up to K, then lut[K] + (Tv - lut[K]) * g(u) with u = log2(x / K) / log2(X / K)
+/// (u Q16 via a ceil 2^24 / range so x = X lands on exactly 1.0) and g = u (1 + c) / (1 + c u) in Q12. Follow Curve (shape 3): index-space shoulder
+/// y = K + (d * A + den / 2) / den, den = A + ((d * R) >> 16), R = ((B - A) << 16) / B, clamped monotonic and <= W
+pub(super) fn build_iq_dr_fit_lut(lut: &[u8], level: u32, params: u32) -> [u8; 4096] {
+    let tbl = build_iq_dr_tbl();
+    let log2 = &tbl[0x20..];
+    let (knee, shape, limit) = (params & 7, (params >> 3) & 3, ((params >> 5) & 3) as usize);
+    let tv = lut[4095];
+    let w = lut[..4096].iter().position(|&v| v == tv).unwrap_or(4095) as u32;
+    let kq = u32::from(DR_KNEE_Q10[if knee == 0 { 8 + level as usize } else { knee as usize }]);
+    let k = (w * kq) >> 10;
+    let mut out = [0u8; 4096];
+    if shape == 3 {
+        let x_top = ((4095u32 << level) * u32::from(DR_LIMIT_MUL_Q10[limit])) >> 10;
+        let (a, b) = (w as i32 - k as i32, x_top as i32 - k as i32);
+        let r = if b > a { (((b - a) as u32) << 16) / b as u32 } else { 0 };
+        let mut prev = 0u32;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let x = (i as u32) << level;
+            let y = if x <= k {
+                x
+            } else {
+                let d = x - k;
+                let den = (a as u32).wrapping_add((d.wrapping_mul(r)) >> 16);
+                let n = d.wrapping_mul(a as u32).wrapping_add(den >> 1);
+                k.wrapping_add(n.checked_div(den).unwrap_or(u32::MAX))
+            };
+            prev = y.max(prev).min(w);
+            *slot = lut[prev as usize];
+        }
+        return out;
+    }
+    let k = k.max(1);
+    let lk = i32::from(lut[k as usize]);
+    let delta = i32::from(tv) - lk;
+    let log_k = i32::from(log2[k as usize]);
+    let log_x = i32::from(log2[4095]) + ((level as i32) << 12) - i32::from(DR_LIMIT_LOG_Q12[limit]);
+    let range = (log_x - log_k).max(256) as u32;
+    let inv = (1u32 << 24).div_ceil(range);
+    let c = u32::from(DR_SHAPE_C[shape as usize]);
+    let base = log_k - ((level as i32) << 12);
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = (i as u32) << level;
+        if x <= k {
+            *slot = lut[x as usize];
+            continue;
+        }
+        let num = (i32::from(log2[i]) - base).max(0) as u32;
+        let u = (num.wrapping_mul(inv) >> 8).min(0x10000);
+        let g = if c == 0 { u >> 4 } else { ((u * (1 + c)) << 12) / (0x10000 + c * u) };
+        *slot = (lk + ((delta * g as i32 + 2048) >> 12)) as u8;
     }
     out
 }
@@ -407,6 +492,8 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2),
         ("btop_q7", VA_BTOP_Q7, 20),
         ("matrix_body", VA_MATRIX_BODY, (VA_MATRIX_BODY_END - VA_MATRIX_BODY) as usize),
+        ("iq_dr_fit", VA_IQ_DR_FIT, (VA_IQ_DR_FIT_END - VA_IQ_DR_FIT) as usize),
+        ("iq_dr_tbl", VA_IQ_DR_TBL, (VA_IQ_DR_TBL_END - VA_IQ_DR_TBL) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
     Ok(())
@@ -663,6 +750,7 @@ fn bank_a_data_regions() -> Vec<M5DataRegion> {
         reg("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8, VA_IQ_DR_IDX),
         reg("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2, VA_IQ_DR_IDX_END),
         reg("btop_q7", VA_BTOP_Q7, 20, VA_MATRIX_BODY),
+        reg("iq_dr_tbl", VA_IQ_DR_TBL, VA_IQ_DR_TBL_END - VA_IQ_DR_TBL, VA_IQ_DR_TBL_END),
     ]
 }
 
@@ -847,6 +935,7 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("iq_contrast_hook".into(), VA_IQ_CONTRAST_HOOK),
         ("iq_lut1d_commit".into(), VA_IQ_LUT1D_COMMIT),
         ("iq_toner_lut1d".into(), VA_IQ_TONER_LUT1D),
+        ("iq_dr_fit".into(), VA_IQ_DR_FIT),
     ]);
     let mut iq_code = assemble_sections(&asm_dir.join("hook_iq.fr80"), &iq_vas, &empty)
         .map_err(|e| format!("hook_iq.fr80: {e}"))?;
@@ -912,6 +1001,7 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, take(&mut iq_code, "hook_iq.fr80", "iq_contrast_hook")?),
         ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, take(&mut iq_code, "hook_iq.fr80", "iq_lut1d_commit")?),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, take(&mut iq_code, "hook_iq.fr80", "iq_toner_lut1d")?),
+        ("iq_dr_fit", VA_IQ_DR_FIT, VA_IQ_DR_FIT_END, take(&mut iq_code, "hook_iq.fr80", "iq_dr_fit")?),
     ];
     let mut sections = Vec::with_capacity(raw.len());
     for (name, va, limit, code) in raw {
@@ -1172,6 +1262,10 @@ pub fn build_m5_with_manifest(
     let dr_end = va_off(VA_IQ_DR_IDX_END);
     for (dst, idx) in s2[dr_start..dr_end].as_chunks_mut::<2>().0.iter_mut().zip(build_iq_dr_idx().into_iter().flatten()) {
         *dst = idx.to_be_bytes();
+    }
+    let tbl_start = va_off(VA_IQ_DR_TBL);
+    for (dst, v) in s2[tbl_start..va_off(VA_IQ_DR_TBL_END)].as_chunks_mut::<2>().0.iter_mut().zip(build_iq_dr_tbl()) {
+        *dst = v.to_be_bytes();
     }
     // direct Q7 pure Foveon top-silicon photodiode matrix [0, 0, 128] (header 0x0200 + 9 x i16 BE)
     {
@@ -1435,7 +1529,7 @@ mod manifest_tests {
         assert_eq!(m_pkg.scratch_slots, m_raw.scratch_slots);
         assert_eq!(m_pkg.equ_symbols, m_raw.equ_symbols);
 
-        assert_eq!(m_pkg.code_regions.len(), 44);
+        assert_eq!(m_pkg.code_regions.len(), 45); // + iq_dr_fit (DR100+/DR200+/DR400+ shoulder)
         assert_eq!(m_pkg.bank_b_code_regions, []);
         assert_eq!(m_pkg.hook_sites.len(), 21);
         assert_eq!(m_pkg.entry_points.len(), 19);

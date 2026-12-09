@@ -14,7 +14,6 @@ const APP_ABI_VER: u32 = 1;
 const APP_LOAD_VA: u32 = 0xA1CC_0000;
 const SCREEN_LV: u32 = 0x15;
 const SCREEN_DOOM: u32 = 0x21;
-const SCREEN_OTHER: u32 = 0x24;
 
 fn pkg_bytes() -> &'static [u8] {
     static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -45,19 +44,16 @@ const SIM_CALL_SP_OFF: usize = 0x0200_1000;
 const STACK_PROBE_LEN: usize = 0x0010_0000;
 const STACK_PROBE_FILL: u8 = 0xC5;
 
-// MENU -> Setup P4 row 5 Other Settings (Screen 0x24) -> row 2 DOOM
+// MENU -> Setup P4 row 5 DOOM (Screen 0x21)
 fn open_doom(cam: &mut Camera, remembered: bool) -> u64 {
     cam.press(Key::Menu);
-    cam.press(if remembered { Key::Ok } else { Key::Left });
-    if cam.screen_id() != SCREEN_OTHER {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        cam.press(Key::Ok);
+    if remembered {
+        return cam.press(Key::Ok);
     }
-    assert_eq!(cam.screen_id(), SCREEN_OTHER, "Setup P4 must open Other Settings");
-    cam.press(Key::Down); // Favorite Color Modes -> Import .cube LUT
-    cam.press(Key::Down); // -> DOOM
+    cam.press(Key::Left);
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
     cam.press(Key::Ok)
 }
 
@@ -74,7 +70,7 @@ fn stack_probe_high_water(cam: &mut Camera) -> usize {
 
 const APP_STACK_LEN: usize = 8192;
 const APP_STACK_GUARD: u32 = 0x4432_5347;
-// offsets into struct dp2m_doom_telemetry (firmware/doom/dp2m_doom.h); inp starts at 248
+// offsets into struct dp2m_doom_telemetry (firmware/doom/doom.h); inp starts at 248
 const TELEMETRY_HUD_MODE_OFF: u32 = 52;
 const TELEMETRY_TILT_STRAFE_OFF: u32 = 56;
 const TELEMETRY_PEEK_IDX_OFF: u32 = 60;

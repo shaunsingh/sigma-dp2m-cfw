@@ -490,18 +490,8 @@ pub(super) fn check_ipc(
         let mut bad_crop = Vec::new();
         for sc in [0u8, 1u8] {
             m.w8(sc_addr, sc);
-            for (grid, exp_crop) in [
-                (0u32, 0u32),
-                (7, 0),
-                (8, 1),
-                (9, 2),
-                (10, 3),
-                (11, 0),
-                (15, 4),
-                (16, 5),
-                (18, 6),
-            ] {
-                m.call(s.set_grid | 1, &[grid])?;
+            for aspect in 0u32..=6 {
+                m.call(b.sym("iq_set_aspect"), &[aspect])?;
                 for cs in [1u32, 2u32] {
                     let adobe = u32::from(cs == 2);
                     m.wr(meta + 0x1D, &[cs as u8, f0.cm as u8]);
@@ -516,15 +506,15 @@ pub(super) fn check_ipc(
                         &[(0, 0x55), (1, 0x3F80_0000), (4, cmd)],
                     )?;
                     let got = m.u32(STACK.1 + 0x04);
-                    let exp = adobe | (if sc == 1 { exp_crop << 1 } else { 0 });
+                    let exp = adobe | (if sc == 1 { aspect << 1 } else { 0 });
                     if got != exp {
-                        bad_crop.push((sc, grid, cs, got, exp));
+                        bad_crop.push((sc, aspect, cs, got, exp));
                     }
                 }
             }
         }
         m.w8(sc_addr, 0);
-        m.call(s.set_grid | 1, &[0])?;
+        m.call(b.sym("iq_set_aspect"), &[0])?;
         r.eq(bad_crop, vec![], "cmd[0x0C] staging slot encodes (crop_mode << 1) | adobe_bit only when Saved Photo = Match LV Mask");
     }
     Ok(())
@@ -1341,7 +1331,7 @@ pub(super) fn check_qv_and_pb_crop(
     reset_qv(&mut m);
     qv_calls.borrow_mut().clear();
     m.w8(nv_saved_crop, 0);
-    *grid_val.borrow_mut() = 8;
+    m.call(b.sym("iq_set_aspect"), &[1])?;
     m.run_slice(
         qv_crop_site,
         qv_crop_site + 4,
@@ -1369,15 +1359,15 @@ pub(super) fn check_qv_and_pb_crop(
     // all 5 crop modes (21:9, 16:9, 1:1, 7:6, 4:3)
     m.w8(nv_saved_crop, 1);
     for (grid, vert, s, label) in [
-        (8u32, false, 74u32, "21:9"),
-        (9, false, 32, "16:9"),
-        (10, true, 108, "1:1"),
-        (15, true, 70, "7:6"),
-        (16, true, 38, "4:3"),
+        (1u32, false, 74u32, "21:9"),
+        (2, false, 32, "16:9"),
+        (3, true, 108, "1:1"),
+        (4, true, 70, "7:6"),
+        (5, true, 38, "4:3"),
     ] {
         reset_qv(&mut m);
         qv_calls.borrow_mut().clear();
-        *grid_val.borrow_mut() = grid;
+        m.call(b.sym("iq_set_aspect"), &[grid])?;
         m.run_slice(
             qv_crop_site,
             qv_crop_site + 4,
@@ -1522,7 +1512,7 @@ pub(super) fn check_qv_and_pb_crop(
 
         // 2. DuoTone #1 cropped (21:9): interior gets 2-color gradient, top/bottom bars stay Y=0, Cb=0x80, Cr=0x80
         m.w8(nv_saved_crop, 1);
-        *grid_val.borrow_mut() = 8; // 21:9 (74px top/bottom bars)
+        m.call(b.sym("iq_set_aspect"), &[1])?; // 21:9 (74px top/bottom bars)
         write_duo_y(&mut m);
         m.run_slice(
             qv_crop_site,
@@ -1544,7 +1534,7 @@ pub(super) fn check_qv_and_pb_crop(
 
         // 3. DuoTone #1 Effect Strength -5 (0.25x) and +5 (1.5x) scale chroma deltas around 128
         m.w8(nv_saved_crop, 0);
-        *grid_val.borrow_mut() = 0;
+        m.call(b.sym("iq_set_aspect"), &[0])?;
         for (str_nv, alpha, lbl) in [(10u8, 64i32, "-5"), (5u8, 384i32, "+5")] {
             m.w8(nv_ce, str_nv);
             write_duo_y(&mut m);

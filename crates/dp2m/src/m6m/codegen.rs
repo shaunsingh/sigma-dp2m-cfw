@@ -9,14 +9,14 @@ use dp2m_emu::stock::{
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
     MENU_LCD_WAKE, MENU_LONG_EXP, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
-    MENU_OTHER, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
     MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
-    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BTOP, PACKED_BW0, PACKED_BW_FLAT0,
-    PACKED_DUOTONE0, PACKED_DUOTONE_END, PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
+    self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BW0, PACKED_BW_FLAT0,
+    PACKED_DUOTONE0, PACKED_DUOTONE_END, PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0, PACKED_TRUE_MONO,
 };
 use crate::config::{BwBlackPoint, Config};
 use crate::fp::fp_profiles;
@@ -284,8 +284,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     setting(MENU_MINSHUTTER, "minshutter", &minsh);
     let peak = ["Red", "Yellow", "White", "Black"].map(|s| st.add(s));
     setting(MENU_PEAKCOL, "peakcol", &peak);
-    let peaksens = [st.intern("Medium"), st.intern("High"), st.intern("Low"), SID_AUTO];
-    setting(MENU_PEAKSENS, "peaksens", &peaksens);
     let zebralvl = ["95% IRE", "90% IRE", "100% IRE", "Dual", "70% IRE"].map(|s| st.add(s));
     setting(MENU_ZEBRALVL, "zebralvl", &zebralvl);
 
@@ -295,12 +293,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_fill = st.add("X3 Fill Light");
     let t_minsh = st.add("Slowest Shutter Limit");
     let t_peak = st.add("Focus Peaking Color");
-    let t_peaksens = st.add("Focus Peaking Level");
+    let t_peaksens = st.add("Focus Peaking");
     let t_zebralvl = st.add("Zebra Pattern Level");
     setting(MENU_SAVED_CROP, "saved_crop", &[SID_OFF, SID_ON]);
     setting(MENU_EXIF_META, "exif_meta", &[SID_ON, SID_OFF]);
     let t_exif_meta = st.add("Extended EXIF");
-    let t_cm_effect = st.add("Color Effect");
+    let t_cm_effect = st.add("Filter Strength");
     let eff_rows: Vec<Row> = [
         ("-1.0", 10u32), ("-0.8", 9), ("-0.6", 8), ("-0.4", 7), ("-0.2", 6), ("$0.0", 0),
         ("+0.2", 1), ("+0.4", 2), ("+0.6", 3), ("+0.8", 4), ("+1.0", 5),
@@ -309,6 +307,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .map(|(lbl, val)| value_row(st.intern(lbl), val, Fp::Sym(nv_get("cm_effect")), Fp::Sym(nv_set("cm_effect"))))
     .collect();
     menus.push((MENU_CM_EFFECT, ".qsmenu.menu", eff_rows));
+    let peaking_rows: Vec<Row> = [SID_OFF, st.intern("Low"), st.intern("Medium"), st.intern("High"), SID_AUTO]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_peaking"), Fp::Sym("iq_set_peaking")))
+        .collect();
+    menus.push((MENU_PEAKSENS, ".menu.extra", peaking_rows));
     let diff_rows: Vec<Row> = [SID_OFF, st.add("1/8"), st.add("1/4"), st.add("1/2")]
         .into_iter()
         .enumerate()
@@ -363,7 +367,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
-    let t_cfx_qs = st.intern("CFX");
+    let t_cfx_qs = st.intern("FFX");
     let t_auto_horizon = st.add("Auto Horizon");
     let t_long_exp = st.add("Long Exp Timer");
     let auto_horizon_rows: Vec<Row> = [SID_OFF, SID_ON]
@@ -459,6 +463,46 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ],
     ));
 
+    let t_aspect = st.add("Aspect Mask");
+    let aspect_rows: Vec<Row> = [
+        SID_OFF,
+        st.add("21:9 XPan"),
+        st.add("16:9 Cinema"),
+        st.add("1:1 Square"),
+        st.add("7:6"),
+        st.add("4:3"),
+        st.add("A Size"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_aspect"), Fp::Sym("iq_set_aspect")))
+    .collect();
+    menus.push((MENU_ASPECT, ".menu.extra", aspect_rows));
+    let t_level = st.add("Electronic Level");
+    let level_rows: Vec<Row> = [SID_OFF, SID_ON]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_level"), Fp::Sym("iq_set_level")))
+        .collect();
+    menus.push((MENU_LEVEL, ".menu.extra", level_rows));
+    let t_exp_hud = st.add("Exposure Assist");
+    let exp_hud_rows: Vec<Row> = [
+        SID_OFF,
+        st.add("Zebra Pattern"),
+        st.add("RGB Histogram"),
+        st.add("False Color (IRE)"),
+        st.add("Luma Waveform"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_meter"), Fp::Sym("iq_set_meter")))
+    .collect();
+    menus.push((MENU_EXPOSURE_HUD, ".menu.extra", exp_hud_rows));
+    let t_aspect_qs = st.intern("Aspect");
+    let t_level_qs = st.intern("Level");
+    let t_peak_qs = st.intern("Peaking");
+    let t_meter_qs = st.intern("Assist");
+
     let qs_items = [
         (MENU_CM_EFFECT, t_cm_effect, t_cfx_qs),
         (MENU_PAPER, paper_title, paper_title),
@@ -467,6 +511,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_HALATION, t_halation, t_halation),
         (MENU_FILL, t_fill, t_fill),
         (spec.menu_grid, SID_GRID, t_grid_qs),
+        (MENU_ASPECT, t_aspect, t_aspect_qs),
+        (MENU_LEVEL, t_level, t_level_qs),
+        (MENU_PEAKSENS, t_peaksens, t_peak_qs),
+        (MENU_EXPOSURE_HUD, t_exp_hud, t_meter_qs),
         (MENU_SAVED_CROP, t_saved_crop, t_mask_qs),
         (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
         (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
@@ -513,17 +561,17 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 other => return Err(format!("unexpected MENU_FILL value {other}")),
             }),
             MENU_CM_EFFECT => Some(match val {
-                10 => ("CFX -1.0", "-1.0"),
-                9 => ("CFX -0.8", "-0.8"),
-                8 => ("CFX -0.6", "-0.6"),
-                7 => ("CFX -0.4", "-0.4"),
-                6 => ("CFX -0.2", "-0.2"),
-                0 => ("CFX 0.0", "0.0"),
-                1 => ("CFX +0.2", "+0.2"),
-                2 => ("CFX +0.4", "+0.4"),
-                3 => ("CFX +0.6", "+0.6"),
-                4 => ("CFX +0.8", "+0.8"),
-                5 => ("CFX +1.0", "+1.0"),
+                10 => ("FFX -1.0", "-1.0"),
+                9 => ("FFX -0.8", "-0.8"),
+                8 => ("FFX -0.6", "-0.6"),
+                7 => ("FFX -0.4", "-0.4"),
+                6 => ("FFX -0.2", "-0.2"),
+                0 => ("FFX 0.0", "0.0"),
+                1 => ("FFX +0.2", "+0.2"),
+                2 => ("FFX +0.4", "+0.4"),
+                3 => ("FFX +0.6", "+0.6"),
+                4 => ("FFX +0.8", "+0.8"),
+                5 => ("FFX +1.0", "+1.0"),
                 other => return Err(format!("unexpected MENU_CM_EFFECT value {other}")),
             }),
             MENU_SAVED_CROP => Some(match val {
@@ -560,21 +608,39 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 4 => ("Grid B9", "B9"),
                 5 => ("Grid W16", "W16"),
                 6 => ("Grid B16", "B16"),
-                7 => ("Grid Level", "Level"),
-                8 => ("Grid 21:9", "21:9"),
-                9 => ("Grid 16:9", "16:9"),
-                10 => ("Grid 1:1", "1:1"),
-                11 => ("Grid Peak", "Peak"),
-                12 => ("Peak Level", "Pk+Lv"),
-                13 => ("Grid Zebra", "Zebra"),
-                14 => ("Grid Hist", "Hist"),
-                15 => ("Grid 7:6", "7:6"),
-                16 => ("Grid 4:3", "4:3"),
-                17 => ("Grid IRE", "IRE"),
-                18 => ("Grid A Size", "A Size"),
-                19 => ("Grid Diagonal", "Diag"),
-                20 => ("Waveform", "Wave"),
+                7 => ("Grid Diagonal", "Diag"),
                 other => return Err(format!("unexpected grid value {other}")),
+            }),
+            MENU_ASPECT => Some(match val {
+                0 => ("Aspect Off", "Off"),
+                1 => ("Aspect 21:9", "21:9"),
+                2 => ("Aspect 16:9", "16:9"),
+                3 => ("Aspect 1:1", "1:1"),
+                4 => ("Aspect 7:6", "7:6"),
+                5 => ("Aspect 4:3", "4:3"),
+                6 => ("Aspect A", "A Size"),
+                other => return Err(format!("unexpected MENU_ASPECT value {other}")),
+            }),
+            MENU_LEVEL => Some(match val {
+                0 => ("Level Off", "Off"),
+                1 => ("Level On", "On"),
+                other => return Err(format!("unexpected MENU_LEVEL value {other}")),
+            }),
+            MENU_PEAKSENS => Some(match val {
+                0 => ("Peak Off", "Off"),
+                1 => ("Peak Low", "Low"),
+                2 => ("Peak Med", "Med"),
+                3 => ("Peak High", "High"),
+                4 => ("Peak Auto", "Auto"),
+                other => return Err(format!("unexpected MENU_PEAKSENS value {other}")),
+            }),
+            MENU_EXPOSURE_HUD => Some(match val {
+                0 => ("Assist Off", "Off"),
+                1 => ("Zebra", "Zebra"),
+                2 => ("RGB Hist", "Hist"),
+                3 => ("False Color", "IRE"),
+                4 => ("Waveform", "Wave"),
+                other => return Err(format!("unexpected MENU_EXPOSURE_HUD value {other}")),
             }),
             _ => None,
         };
@@ -713,7 +779,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("af_priority")), Fp::Sym(nv_set("af_priority"))))
         .collect();
-    menus.push((MENU_AF_PRIORITY, ".mbch1_rodata.menu", af_priority_rows));
+    menus.push((MENU_AF_PRIORITY, ".data.menu", af_priority_rows));
     let snap_focus_rows: Vec<Row> = [
         SID_OFF,
         st.add("1.0m"),
@@ -729,7 +795,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .enumerate()
     .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("nv_get_snap_focus"), Fp::Sym("nv_set_snap_focus")))
     .collect();
-    menus.push((MENU_SNAP_FOCUS, ".mbch1_rodata.menu", snap_focus_rows));
+    menus.push((MENU_SNAP_FOCUS, ".data.menu", snap_focus_rows));
     let t_fbrk = st.add("Focus Bracketing");
     let t_fbrk_start = st.add("Start Stack");
     let t_fbrk_arm = st.add("Shutter Trigger");
@@ -741,25 +807,25 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("fbrk_get_armed"), Fp::Sym("fbrk_set_armed")))
         .collect();
-    menus.push((MENU_FBRK_ARM, ".mbch1_rodata.menu", fbrk_arm_rows));
+    menus.push((MENU_FBRK_ARM, ".data.menu", fbrk_arm_rows));
     let fbrk_step_rows: Vec<Row> = ["Fine (0.5x)", "Medium (1.0x)", "Wide (1.5x)", "Fixed 10p"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym("iq_get_fbrk_step"), Fp::Sym("iq_set_fbrk_step")))
         .collect();
-    menus.push((MENU_FBRK_STEP, ".mbch1_rodata.menu", fbrk_step_rows));
+    menus.push((MENU_FBRK_STEP, ".data.menu", fbrk_step_rows));
     let fbrk_count_rows: Vec<Row> = ["3", "5", "7", "10", "15"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_fbrk_count"), Fp::Sym("iq_set_fbrk_count")))
         .collect();
-    menus.push((MENU_FBRK_COUNT, ".mbch1_rodata.menu", fbrk_count_rows));
+    menus.push((MENU_FBRK_COUNT, ".menu", fbrk_count_rows));
     let fbrk_dir_rows: Vec<Row> = ["Far (+)", "Near (-)", "Both (+/-)"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym("iq_get_fbrk_dir"), Fp::Sym("iq_set_fbrk_dir")))
         .collect();
-    menus.push((MENU_FBRK_DIR, ".mbch1_rodata.menu", fbrk_dir_rows));
+    menus.push((MENU_FBRK_DIR, ".menu", fbrk_dir_rows));
     let fbrk_rows = vec![
         Row {
             w: [0x11B, 0x0100_0000, 0, t_fbrk_start << 16, 0],
@@ -773,7 +839,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Row::page(MENU_FBRK_DIR, t_fbrk_dir),
     ];
     let fbrk_row_count = fbrk_rows.len() as u32;
-    menus.push((MENU_FBRK, ".mbch1_rodata.menu", fbrk_rows));
+    menus.push((MENU_FBRK, ".menu", fbrk_rows));
     let focus_rows = vec![
         af_limit_row,
         speed_af_row,
@@ -803,13 +869,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("outer_frame")), Fp::Sym(nv_set("outer_frame"))))
         .collect();
-    menus.push((MENU_OUTER_FRAME, ".mbch1_rodata.menu", outer_frame_rows));
+    menus.push((MENU_OUTER_FRAME, ".qsmenu.menu", outer_frame_rows));
     let zebra_col_rows: Vec<Row> = ["Orange", "Red", "Yellow", "White"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("zebra_col")), Fp::Sym(nv_set("zebra_col"))))
         .collect();
-    menus.push((MENU_ZEBRA_COL, ".mbch1_rodata.menu", zebra_col_rows));
+    menus.push((MENU_ZEBRA_COL, ".qsmenu.menu", zebra_col_rows));
     let center_mark_rows: Vec<Row> = [SID_OFF, st.intern("Dot"), st.intern("Cross")]
         .into_iter()
         .enumerate()
@@ -837,12 +903,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .collect();
     menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
     let lv_overlay_rows = vec![
+        Row::page(MENU_ASPECT, t_aspect),
         Row::page(MENU_OUTER_FRAME, t_outer_frame),
         Row::page(MENU_SAVED_CROP, t_saved_crop),
-        Row::page(MENU_ZEBRALVL, t_zebralvl),
-        Row::page(MENU_ZEBRA_COL, t_zebra_col),
+        Row::page(MENU_LEVEL, t_level),
         Row::page(MENU_PEAKSENS, t_peaksens),
         Row::page(MENU_PEAKCOL, t_peak),
+        Row::page(MENU_EXPOSURE_HUD, t_exp_hud),
+        Row::page(MENU_ZEBRALVL, t_zebralvl),
+        Row::page(MENU_ZEBRA_COL, t_zebra_col),
         Row::page(MENU_CENTER_MARK, t_center_mark),
         Row::page(MENU_NIGHT_LV, t_night_lv),
         Row::page(MENU_LCD_WAKE, t_lcd_wake),
@@ -879,7 +948,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     menus.push((0x14, ".data.menu", setup_p1_rows));
     // Setup P2 (0x15): all 5 stock rows intact (File Name, File Numbering, LCD Brightness, LCD Off, Auto Power Off) + Pocket Lock
     let t_pocket_lock = st.add("Pocket Lock");
-    let pocket_lock_rows: Vec<Row> = [SID_OFF, st.add("AEL + Power")]
+    let pocket_lock_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_pocket_lock"), Fp::Sym("iq_set_pocket_lock")))
@@ -900,16 +969,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .ok_or("missing Date / Time row in Setup P3")?;
     setup_p3_rows.insert(dt_idx + 1, Row::page(MENU_QUARTZ_DATE, t_qdate));
     menus.push((0x16, ".data.menu", setup_p3_rows));
-    // Setup P4 (0x17): 2 stock rows + Imager Temp / Shutter Count / AEL Screenshot + Other Settings
-    // (Screen 0x24, MENU_OTHER: Favorite Color Modes -> 0x2B, Import .cube LUT -> 0x2A, DOOM -> 0x21)
-    let doom_entry = cfg.m6m.doom;
-    let t_other = st.add("Other Settings");
-    let t_favs = st.add("Favorite Color Modes");
+    // Color Modes screen strings (Import .cube LUT at row 0, Favorite badge)
     let sid_cm_fav = st.add("Favorite");
-    let sid_fav_move = st.add("Move");
-    let sid_fav_del = st.add("Remove");
-    let sid_fav_none = st.add("No favorite color modes");
-    let sid_fav_hint = st.add("Set Favorite in Color Modes");
     let t_lut_import = st.add("Import .cube LUT");
     let sid_li_msg0 = st.add("Saved to");
     for (k, m) in ["Not a valid 3D .cube file", "LUT too large (max 65^3)", "Out of memory", "SD card read error", "SD card write error"]
@@ -921,42 +982,22 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     let sid_li_none = st.add("No .cube files in the SD card root");
     let sid_li_busy = st.add("Converting...");
-    let mut other_rows = vec![
-        Row {
-            w: [0x11E, 0x0100_0000, 0, t_favs << 16, 0],
-            get: Fp::Null,
-            set: Fp::Null,
-            extra: Fp::Sym("cm_fav_open"),
-        },
-        Row {
-            w: [0x11D, 0x0100_0000, 0, t_lut_import << 16, 0],
-            get: Fp::Null,
-            set: Fp::Null,
-            extra: Fp::Sym("lutimp_open"),
-        },
+    // Setup P4 (0x17): 2 stock rows + Imager Temp / Shutter Count / AEL Screenshot (+ DOOM when enabled)
+    let doom_entry = cfg.m6m.doom;
+    let mut setup_p4_add = vec![
+        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
+        Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
+        Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
     ];
     if doom_entry {
         let t_doom = st.add("DOOM");
-        other_rows.push(Row {
+        setup_p4_add.push(Row {
             w: [0x114, 0x0100_0000, 0, t_doom << 16, 0],
             get: Fp::Null,
             set: Fp::Null,
             extra: Fp::Sym("doom_open"),
         });
     }
-    let other_row_count = other_rows.len() as u32;
-    menus.push((MENU_OTHER, ".menu", other_rows));
-    let setup_p4_add = [
-        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
-        Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
-        Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
-        Row {
-            w: [0x117, 0x0100_0000, 0, t_other << 16, 0],
-            get: Fp::Null,
-            set: Fp::Null,
-            extra: Fp::Sym("other_screen_open"),
-        },
-    ];
     menus.push((0x17, ".data.menu", page(sm.setup_p4, &setup_p4_add)?));
     menus.push((
         spec.menu_iso_auto,
@@ -992,6 +1033,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (0, SID_OFF),
         (MENU_SHUTTER_TYPE, t_shutter_type),
         (MENU_SAVED_CROP, t_saved_crop),
+        (MENU_LEVEL, t_level),
         (MENU_ENGINE, t_engine),
         (MENU_LENS_DIST, t_lens_dist),
         (MENU_AUTO_HORIZON, t_auto_horizon),
@@ -1027,6 +1069,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_HALATION, t_halation),
         (MENU_FILL, t_fill),
         (spec.menu_grid, SID_GRID),
+        (MENU_ASPECT, t_aspect),
+        (MENU_PEAKSENS, t_peaksens),
+        (MENU_EXPOSURE_HUD, t_exp_hud),
         (MENU_DIFFUSION, t_diffusion),
         (MENU_QUARTZ_DATE, t_qdate),
         (MENU_DR_MODE, t_dr_mode),
@@ -1123,7 +1168,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_AEL_TAP", MENU_AEL_TAP),
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
         ("MENU_POCKET_LOCK", MENU_POCKET_LOCK),
-        ("MENU_OTHER", MENU_OTHER),
+        ("MENU_ASPECT", MENU_ASPECT),
+        ("MENU_LEVEL", MENU_LEVEL),
+        ("MENU_PEAKSENS", MENU_PEAKSENS),
+        ("MENU_EXPOSURE_HUD", MENU_EXPOSURE_HUD),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -1132,18 +1180,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
         ("SID_AEL_CUSTOM", t_ael_custom),
-        ("SID_OTHER", t_other),
+        ("SID_CM_EFFECT", t_cm_effect),
         ("SID_LUT_IMPORT", t_lut_import),
         ("SID_LI_MSG0", sid_li_msg0),
         ("SID_LI_NONE", sid_li_none),
         ("SID_LI_BUSY", sid_li_busy),
         ("SID_CM_FILTER", t_cm_filter),
-        ("SID_FAVS", t_favs),
         ("SID_CM_FAV", sid_cm_fav),
-        ("SID_FAV_MOVE", sid_fav_move),
-        ("SID_FAV_DEL", sid_fav_del),
-        ("SID_FAV_NONE", sid_fav_none),
-        ("SID_FAV_HINT", sid_fav_hint),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -1162,7 +1205,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PACKED_FP0", PACKED_FP0 as u32),
         ("PACKED_DUOTONE0", PACKED_DUOTONE0 as u32),
         ("PACKED_DUOTONE_END", PACKED_DUOTONE_END as u32),
-        ("PACKED_BTOP", PACKED_BTOP as u32),
+        ("PACKED_TRUE_MONO", PACKED_TRUE_MONO as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
         ("DP2M_VALUE_ROW_ID", gt[0]),
@@ -1178,7 +1221,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("DP2M_IQ_ROWS", iq_row_count),
         ("DP2M_FBRK_ROWS", fbrk_row_count),
         ("DP2M_AEL_ROWS", ael_row_count),
-        ("DP2M_OTHER_ROWS", other_row_count),
         ("DP2M_QS_COPY_COUNT", qs_copy_descs.len() as u32),
         ("DP2M_QS_COPY_MAX_ROWS", qs_copy_max_rows as u32),
         ("EXIF_STR_COLOR_PAPER0", paper_str0[0]),
@@ -1207,9 +1249,7 @@ uint32_t fbrk_get_armed(void);
 void fbrk_set_armed(uint32_t);
 uint32_t ael_custom_screen_open(void);
 uint32_t cm_filter_screen_open(void);
-uint32_t other_screen_open(void);
 uint32_t lutimp_open(void);
-uint32_t cm_fav_open(void);
 uint32_t ael_get_tap(void);
 void ael_set_tap(uint32_t);
 uint32_t ael_get_hold(void);
@@ -1238,6 +1278,63 @@ void ael_set_hold(uint32_t);").unwrap();
         c.push('\n');
     }
     writeln!(c, "}};\nconst uint32_t dp2m_string_count = {};", strs.len()).unwrap();
+    // Simplified Chinese (lang 7) suffix-shared pool & offset table loaded from data/zh.tsv
+    let (zh_map, zh_stock_src) = parse_zh_tsv();
+    let zh_resolved: Vec<Option<String>> = strs
+        .iter()
+        .map(|s| {
+            if let Some(&zh) = zh_map.get(s.as_str()) {
+                return Some(zh.to_owned());
+            }
+            if let Some(rest) = s.strip_prefix("Auto: ") {
+                let inner = zh_map.get(rest).copied().unwrap_or(rest);
+                return Some(format!("自动: {inner}"));
+            }
+            None
+        })
+        .collect();
+    let zh_all_iter = zh_resolved
+        .iter()
+        .filter_map(|o| o.as_deref())
+        .chain(zh_stock_src.iter().map(|&(_, v)| v));
+    let (zh_pool, zh_flat_offs) = suffix_pool(zh_all_iter, "dp2m_zh_pool", 0xFFFE)?;
+    let mut zh_idx = 0usize;
+    let mut zh_offs: Vec<u16> = Vec::with_capacity(strs.len());
+    for o in &zh_resolved {
+        if o.is_some() {
+            zh_offs.push(zh_flat_offs[zh_idx]);
+            zh_idx += 1;
+        } else {
+            zh_offs.push(0xFFFF);
+        }
+    }
+    let zh_stock_offs: Vec<(u16, u16)> = zh_stock_src
+        .iter()
+        .map(|&(sid, _)| {
+            let off = zh_flat_offs[zh_idx];
+            zh_idx += 1;
+            (sid, off)
+        })
+        .collect();
+    writeln!(c, "\nconst char __attribute__((section(\".mbch1_rodata.zhpool\"))) dp2m_zh_pool[] =").unwrap();
+    for s in &zh_pool {
+        writeln!(c, "    \"{}\\0\"", c_octal_escape(s)).unwrap();
+    }
+    writeln!(c, ";").unwrap();
+    writeln!(c, "const uint16_t dp2m_zh_off[] __attribute__((section(\".lv2.zhoff\"))) = {{").unwrap();
+    for chunk in zh_offs.chunks(16) {
+        c.push_str("    ");
+        for &o in chunk {
+            write!(c, "{o}, ").unwrap();
+        }
+        c.push('\n');
+    }
+    writeln!(c, "}};").unwrap();
+    writeln!(c, "const struct zh_stock dp2m_zh_stock[] __attribute__((section(\".mbch2a_rodata.zhstock\"))) = {{").unwrap();
+    for &(sid, off) in &zh_stock_offs {
+        writeln!(c, "    {{ {sid}, {off} }},").unwrap();
+    }
+    writeln!(c, "}};\nconst uint32_t dp2m_zh_stock_count = {};", zh_stock_offs.len()).unwrap();
 
     writeln!(c, "\nconst struct film_info dp2m_films[] = {{").unwrap();
     for (f, info) in FILMS.iter().zip(&films) {
@@ -1406,6 +1503,43 @@ const NV_SETTINGS: &[(&str, &str, &str)] = &[
 ];
 
 /// String pool with suffix sharing: longest strings placed first, any string ending an already-placed string shares its tail
+fn parse_zh_tsv() -> (std::collections::BTreeMap<&'static str, &'static str>, Vec<(u16, &'static str)>) {
+    let mut map = std::collections::BTreeMap::new();
+    let mut stock = Vec::new();
+    let mut in_stock = false;
+    for raw in include_str!("../../../../data/zh.tsv").lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[stock]" {
+            in_stock = true;
+            continue;
+        }
+        let Some((k, v)) = line.split_once('\t') else {
+            panic!("malformed data/zh.tsv line: {line}");
+        };
+        if in_stock {
+            stock.push((k.parse::<u16>().expect("stock sid u16"), v));
+        } else {
+            map.insert(k, v);
+        }
+    }
+    (map, stock)
+}
+
+fn c_octal_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            0x20..=0x7E => out.push(char::from(b)),
+            _ => write!(out, "\\{b:03o}").unwrap(),
+        }
+    }
+    out
+}
 fn suffix_pool<'a>(
     strs: impl Iterator<Item = &'a str>,
     what: &str,
@@ -1570,8 +1704,8 @@ fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack, bw_black_point: BwBlackP
     for (k, d) in fp.duotone.iter().enumerate() {
         out[at(PACKED_DUOTONE0 + k as u8)] = with(&d.cmcm_q10, &d.lut_srgb_raw, 0, 0);
     }
-    // BTOP (233): pure top-layer Foveon photodiode B&W (direct Q7 [0, 0, 128])
-    out[at(PACKED_BTOP)] = ([0, 0, 128, 0, 0, 128, 0, 0, 128], [0; 18], LV_MONO_Q7, 0);
+    // True Mono (233): pure top-layer Foveon photodiode B&W (direct Q7 [0, 0, 128])
+    out[at(PACKED_TRUE_MONO)] = ([0, 0, 128, 0, 0, 128, 0, 0, 128], [0; 18], LV_MONO_Q7, 0);
     for (i, l) in out.iter().enumerate() {
         if l.2 & LV_KNOTS != 0 && !l.1.windows(2).all(|w| w[0] <= w[1]) {
             return Err(format!("non-monotonic LV knots for packed mode {}", i + FILM_MODE0 as usize));
@@ -1607,11 +1741,11 @@ mod tests {
         let model = dp2m_emu::image::CameraModel::Dp2m;
         let spec = ModelSpec::for_model(model);
         let s3 = &fw[model.s3_off() + super::super::S3_IN_C78..model.s3_off() + super::super::C78_LEN];
-        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
+        let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("filmpack.bin");
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
         let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 43 films");
-        assert!(gen_all.stats.contains("films=43/43 grids=14/14"), "stats={}", gen_all.stats);
+        assert!(gen_all.stats.contains("films=43/43 grids=1/1"), "stats={}", gen_all.stats);
         assert!(cfg_all.m6m.eos_tether, "example config must enable eos-tether by default");
         let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
         assert_eq!(parsed_all.menus["m_15"].len(), 6, "Setup P2 must have 5 stock rows + Pocket Lock");
@@ -1625,13 +1759,12 @@ mod tests {
         assert_eq!(parsed_all.menus["m_14"][4][7], "cm_filter_screen_open");
         assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
         assert_eq!(parsed_all.menus["m_140"].len(), 6, "MENU_LENS_SHUTTER must have 6 rows");
-        assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
-        assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + Other Settings");
-        assert_eq!(parsed_all.menus["m_17"][5][7], "other_screen_open");
-        assert_eq!(parsed_all.menus["m_187"].len(), 3, "Other Settings must hold Favorite Color Modes + Import .cube LUT + DOOM");
-        assert_eq!(parsed_all.menus["m_187"][0][7], "cm_fav_open");
-        assert_eq!(parsed_all.menus["m_187"][1][7], "lutimp_open");
-        assert_eq!(parsed_all.menus["m_187"][2][7], "doom_open");
+        assert_eq!(parsed_all.menus["m_135"].len(), 12, "MENU_LV_OVERLAYS must have 12 orthogonal overlay rows");
+        assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + DOOM");
+        assert_eq!(parsed_all.menus["m_17"][5][7], "doom_open");
+        assert_eq!(parsed_all.menus["m_186"].len(), 7, "MENU_ASPECT must hold Off + 6 aspect masks");
+        assert_eq!(parsed_all.menus["m_187"].len(), 2, "MENU_LEVEL must hold Off/On");
+        assert_eq!(parsed_all.menus["m_188"].len(), 5, "MENU_EXPOSURE_HUD must hold Off + 4 exposure assists");
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "default USB Mode must include MSC/PTP/EOS");
         assert!(!parsed_all.menus.contains_key("m_180"), "MENU_BW_FILTER must be retired");
         assert!(!parsed_all.menus.contains_key("m_174"), "MENU_RGB_LUT must be retired");
@@ -1655,16 +1788,15 @@ mod tests {
 
         let cfg_sub = load_cfg(
             "sub",
-            "{:films {:mono-red-25 false :rollei-retro-80s {:enabled false}}
-              :m6m {:grids {:peaking false :zebras false}}}",
+            "{:films {:mono-red false :rollei-retro-80s {:enabled false}}
+              :m6m {:grids {:diagonal false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=41/43 grids=12/14"), "stats={}", gen_sub.stats);
-        all_values.retain(|v| !matches!(v, 23 | 49));
+        assert!(gen_sub.stats.contains("films=41/43 grids=0/1"), "stats={}", gen_sub.stats);
+        all_values.retain(|v| !matches!(v, 24 | 50));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");
-        assert!(!grids.contains(&11) && !grids.contains(&13));
-        assert!(grids.contains(&12) && grids.contains(&14) && grids.contains(&20));
+        assert!(!grids.contains(&7));
     }
 
     #[test]
@@ -1674,7 +1806,7 @@ mod tests {
         let model = dp2m_emu::image::CameraModel::Dp2m;
         let spec = ModelSpec::for_model(model);
         let s3 = &fw[model.s3_off() + super::super::S3_IN_C78..model.s3_off() + super::super::C78_LEN];
-        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("film_pack.bin");
+        let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("filmpack.bin");
         let display = lv_looks(s3, spec.menus.lv_gamma, &pack, BwBlackPoint::Display).unwrap();
         let print = lv_looks(s3, spec.menus.lv_gamma, &pack, BwBlackPoint::Print).unwrap();
         let at = |p: u8| (p - FILM_MODE0) as usize;

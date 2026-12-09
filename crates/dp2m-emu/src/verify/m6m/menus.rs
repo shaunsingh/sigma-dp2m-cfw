@@ -431,30 +431,13 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Color Effect (0x12B) rows map -5..0..+5 to NVRAM [10..6, 0, 1..5]",
     );
     let p4_ids = page_ids(&mut m, 0x17)?;
-    let other_ids = page_ids(&mut m, stock::MENU_OTHER)?;
-    let other_tbl = m.menu_table(stock::MENU_OTHER)?;
-    let other_rows = read_rows_mach(&m, other_tbl, 16);
-    let fav_row = other_rows.iter().find(|row| row.id() == 0x11E);
-    let import_row = other_rows.iter().find(|row| row.id() == 0x11D);
-    let sentinel = m.menu_table(0x114)?;
-    let has_doom_ok = !b.syms.contains_key("doom_open") || other_ids.get(2) == Some(&0x114);
-    let other_ok = other_ids.starts_with(&[0x11E, 0x11D])
-        && fav_row.is_some_and(|row| row.extra() == (b.sym("cm_fav_open") | 1))
-        && import_row.is_some_and(|row| row.extra() == (b.sym("lutimp_open") | 1))
-        && m.menu_table(0x11E)? == sentinel
-        && m.menu_table(0x11D)? == sentinel
-        && has_doom_ok;
+    let mut want_p4 = vec![s.menu_imager_temp, s.menu_shutter_count, s.menu_screenshot_ael];
+    if b.syms.contains_key("doom_open") {
+        want_p4.push(0x114);
+    }
     r.check(
-        !p4_ids.contains(&0x23)
-            && !p4_ids.contains(&0x114)
-            && p4_ids.ends_with(&[
-                s.menu_imager_temp,
-                s.menu_shutter_count,
-                s.menu_screenshot_ael,
-                0x117,
-            ])
-            && other_ok,
-        "Setup P4 (0x17) ends with [Imager Temp, Shutter Count, AEL Screenshot, Other Settings]; Other Settings (0x187) holds [Favorite Color Modes, Import .cube LUT, DOOM]",
+        !p4_ids.contains(&0x23) && p4_ids.ends_with(&want_p4),
+        "Setup P4 (0x17) ends with [Imager Temp, Shutter Count, AEL Screenshot, DOOM]",
     );
 
     for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {
@@ -471,11 +454,13 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 11
+        let mut ok = items.len() == 15
             && items.iter().any(|row| row.value() == (stock::MENU_QUARTZ_DATE | qs))
             && items
                 .iter()
-                .any(|row| row.value() == (MENU_SHUTTER_TYPE | qs));
+                .any(|row| row.value() == (MENU_SHUTTER_TYPE | qs))
+            && items.iter().any(|row| row.value() == (stock::MENU_ASPECT | qs))
+            && items.iter().any(|row| row.value() == (stock::MENU_EXPOSURE_HUD | qs));
         for row in &items {
             m.call(row.set() & !1, &[row.value()])?;
             let got_slot = m.call(s.qs_slot_rows, &[page, slot])?;
@@ -652,18 +637,34 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
             ),
         );
     }
-    // languages 2..16 leave factory sids as " " (Setup P4 Imager Temp / Shutter Count / AEL Screenshot): show English
-    for (sid, exp) in [
-        (463, "Imager Temperature Display"),
-        (508, "Display Shutter Count"),
-        (507, "Save screenshot(AEL Key)"),
-    ] {
+    // Simplified Chinese (lang 7) overrides for 5 untranslated/missing stock sids + custom zh pool;
+    // languages 2..16 (except the 5 zh-Hans overrides) fall back to English for blank " " factory sids
+    let zh_stock = [
+        (319u32, "USB 模式"),
+        (463, "传感器温度"),
+        (465, "快门模式"),
+        (507, "保存截屏 (AEL 键)"),
+        (508, "快门次数"),
+    ];
+    for &(sid, exp) in &zh_stock {
         r.eq(
             m.ui_string(sid, 7)?.as_deref(),
             Some(exp),
-            format!("Chinese sid {sid} falls back to English {exp:?}"),
+            format!("Simplified Chinese stock override sid {sid} -> {exp:?}"),
         );
     }
+    // non-Chinese languages still fall back to English for factory sids
+    r.eq(
+        m.ui_string(463, 2)?.as_deref(),
+        Some("Imager Temperature Display"),
+        "German sid 463 falls back to English",
+    );
+    // custom strings translate in Simplified Chinese (lang 7)
+    r.eq(
+        m.ui_string(b.cat("SID_CM_EFFECT"), 7)?.as_deref(),
+        Some("滤镜强度"),
+        "Simplified Chinese custom string SID_CM_EFFECT -> 滤镜强度",
+    );
     let mut diff = Vec::new();
     let mut fallback = 0usize;
     for sid in 0..sid0 {
@@ -674,6 +675,9 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         for lang in 0..stock::UI_LANGS {
+            if lang == 7 && zh_stock.iter().any(|&(zs, _)| zs == sid) {
+                continue;
+            }
             let Ok(mut exp) = ms.ui_string(sid, lang) else {
                 continue;
             };
@@ -688,19 +692,19 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     r.eq(
         fallback,
-        84 * 15,
-        "84 untranslated factory sids fall back to English in languages 2..16",
+        84 * 15 - 4,
+        "untranslated factory sids fall back to English in languages 2..16 (minus 4 zh-Hans overrides)",
     );
     r.eq(
         diff,
         vec![],
         if s.af_limit.is_some() {
             format!(
-                "stock sids 0..{} (except 658) unchanged in all 17 languages, except the English fallback",
+                "stock sids 0..{} (except 658 & 5 zh-Hans overrides) unchanged in all 17 languages",
                 sid0 - 1
             )
         } else {
-            format!("stock sids 0..{} unchanged in all 17 languages, except the English fallback", sid0 - 1)
+            format!("stock sids 0..{} (except 5 zh-Hans overrides) unchanged in all 17 languages", sid0 - 1)
         },
     );
     Ok(())
@@ -735,9 +739,13 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
     for name in &names {
         let get = b.sym(&format!("nv_get_{name}"));
         let put = b.sym(&format!("nv_set_{name}"));
-        let vs: Vec<u32> = values
-            .get(&get)
-            .map_or_default(|s| s.iter().copied().collect());
+        let vs: Vec<u32> = if name == "peaksens" {
+            vec![0, 1, 2, 3]
+        } else {
+            values
+                .get(&get)
+                .map_or_default(|s| s.iter().copied().collect())
+        };
         if !r.check(vs.len() > 1, format!("nv {name}: menu values {vs:?}")) {
             continue;
         }
@@ -1595,8 +1603,10 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
         "hud_qs_preview renders stock B4 shadow grid into ARGB_FB",
     );
 
-    m.w8(s.nv_grid, 8); // 21:9 aspect mask
-    m.w32(qs1_up, grid_qs);
+    m.w8(s.nv_grid, 0);
+    m.call(b.sym("iq_set_aspect"), &[1])?; // 21:9 aspect mask
+    let aspect_qs = stock::MENU_ASPECT | stock::MENU_QS_COPY;
+    m.w32(qs1_up, aspect_qs);
     *st.borrow_mut() = (0, 0, 0, 0, 0, 0, 0);
     m.call(qkey, &[2])?;
     m.call(qdraw, &[])?;
@@ -1609,8 +1619,9 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
     m.call(qdraw, &[])?;
     r.check(
         px(&m, 10, 10) == 10 && px(&m, 10, 74) == 0xFFFC,
-        format!("qs_draw_hook on Grid ({grid_qs:#X}) renders 21:9 mask in ARGB_FB"),
+        format!("qs_draw_hook on Aspect Mask ({aspect_qs:#X}) renders 21:9 mask in ARGB_FB"),
     );
+    m.call(b.sym("iq_set_aspect"), &[0])?;
 
     m.call(qclose, &[0])?;
     r.check(

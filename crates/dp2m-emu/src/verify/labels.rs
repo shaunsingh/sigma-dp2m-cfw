@@ -27,10 +27,10 @@ const DIMS: &[(&str, usize, usize, &[u32])] = &[
 
 const NAMES: &[&str] = &[
     "Velvia 100", "FOV Classic Yellow", "Kodak Tri-X 400", "Teal & Orange", "Cinema", "Portra 800 +2",
-    "Mono Orange #21", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebra Pattern",
-    "Grain Auto", "Grain High", "Halo Off", "Flat Scan", "Raw Neg", "Mask On", "Grid 21:9", "Fill +0.5",
+    "Mono Orange", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebra Pattern",
+    "Grain Auto", "Grain High", "Halo Off", "Flat Scan", "Raw Neg", "Mask On", "Aspect 21:9", "Fill +0.5",
 ];
-const QS_ITEMS: &[&str] = &["CFX", "Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
+const QS_ITEMS: &[&str] = &["FFX", "Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];
 const TOKENS: &[(&str, &str)] = &[("Red", "F1"), ("Yellow", "F2"), ("White", "M2"), ("Black", "P")];
 
 struct RenderedIcon {
@@ -679,10 +679,10 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             Ok(m.u16(s.qs_state + 6))
         };
 
-        // grid (0x200 | menu_grid, 19 rows)
+        // grid (0x200 | menu_grid, 8 rows: 0..6 stock + 7 Diagonal)
         let qs_grid = 0x200 | s.menu_grid;
         m.call(slot0_set, &[qs_grid])?;
-        for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (18, 11, 7)] {
+        for (val, exp_scroll, exp_tile) in [(0u8, 0u16, 0usize), (7, 0, 7)] {
             m.w8(s.nv_grid, val);
             m.w16(s.qs_state + 6, 0);
             let scroll = draw_slot0(&mut m)?;
@@ -695,7 +695,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                     && null_calls.get() == 0
                     && hl.len() == 1
                     && hl[0][0] as u32 + 2 == tiles[exp_tile][1],
-                format!("QS Grid ({qs_grid:#x}, 19 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
+                format!("QS Grid ({qs_grid:#x}, 8 rows) val={val}: scroll {scroll}, {} tiles, exact highlight", tiles.len()),
             );
         }
 

@@ -82,9 +82,14 @@ static uint32_t qs_slot_menu_id(uint32_t bank, uint32_t slot) {
     return qs_slot_get_raw(bank, slot) & ~MENU_QS_COPY;
 }
 
+static uint32_t qs_is_hud_item(uint32_t id) {
+    return id == M_MENU_GRID || id == MENU_ASPECT || id == MENU_LEVEL ||
+           id == MENU_PEAKSENS || id == MENU_EXPOSURE_HUD;
+}
+
 static uint32_t qs_is_preview_item(uint32_t id) {
     return id == 0x06u || id == 0x09u || id == 0x0Au || id == 0x0Bu ||
-           id == 0x0Cu || id == M_MENU_GRID || id == MENU_PAPER || id == MENU_CM_EFFECT;
+           id == 0x0Cu || id == MENU_PAPER || id == MENU_CM_EFFECT || qs_is_hud_item(id);
 }
 
 static const struct icon *qs_slot_icon(uint32_t bank, uint32_t slot) {
@@ -293,6 +298,41 @@ void qs_close_hook(uint32_t arg) {
 }
 HOOK_CALL(M_QS_CLOSE_HOOK, qs_close_hook, M_QS_CLOSE_EXPECT);
 
+#define QS_CAP_LANG 7u
+
+static const char *qs_cur_str(const struct menu_row *t, uint32_t lang) {
+    if (!t) return 0;
+    int32_t idx = stock_menu_cur_idx(t);
+    if (idx < 0 || !t[idx].id) return 0;
+    uint32_t sid = t[idx].sid >> 16;
+    return sid ? stock_ui_string(sid, lang) : 0;
+}
+
+static char *ael_append(char *p, char *end, const char *s);
+
+// Simplified Chinese caption of focused QS slot below the cross (other languages keep stock QS pixel-exact)
+static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
+    uint32_t lang = stock_get_lang();
+    if (lang != QS_CAP_LANG || bank > 3u || slot > 3u) return;
+    const char *name = qs_cur_str(qs_slot_table(bank * 4u + qs_slot_to_k[slot]), lang);
+    const char *val = qs_cur_str(stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu), lang);
+    static char buf[64];
+    char *p = ael_append(buf, buf + sizeof buf - 1u, name);
+    if (val && *val) {
+        if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
+        p = ael_append(p, buf + sizeof buf - 1u, val);
+    }
+    *p = 0;
+    if (p == buf) return;
+    uint16_t box[4] = { 150u, 358u, 340u, 32u };
+    uint16_t inn[4] = { 152u, 360u, 336u, 28u };
+    uint16_t tr[4]  = { 158u, 360u, 324u, 28u };
+    uint32_t acc = qs_accent[bank & 3u];
+    stock_osd_rect(box, acc, acc, 0u);
+    stock_osd_rect(inn, 0x98u, 0x98u, 0u);
+    stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, tr, 0x22u, 0u);
+}
+
 void qs_draw_open(void) {
     qs_ui_ensure();
     qs_ui.restore_armed = 0u;
@@ -307,6 +347,7 @@ void qs_draw_open(void) {
     REG16(M_QS_STATE + 8u) = qs_ui.slot[bank];
     stock_qs_draw();
     if (qs_slot_menu_id(bank, qs_ui.slot[bank]) == MENU_CM_EFFECT) qs_draw_effect_slider(bank, qs_ui.slot[bank]);
+    qs_draw_caption(bank, qs_ui.slot[bank]);
 }
 HOOK_CALL(M_QS_DRAW_OPEN_HOOK, qs_draw_open, M_QS_DRAW_EXPECT);
 
@@ -332,7 +373,8 @@ void qs_draw_hook(void) {
             if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(bank, slot);
         }
         qs_draw_mini_cross(bank, slot);
-        if (id == M_MENU_GRID) {
+        qs_draw_caption(bank, slot);
+        if (qs_is_hud_item(id)) {
             hud_qs_preview();
             qs_ui.hud_active = 1u;
         } else if (qs_ui.hud_active) {
@@ -351,6 +393,7 @@ void qs_draw_hook(void) {
     }
     stock_qs_draw();
     if (id == MENU_CM_EFFECT) qs_draw_effect_slider(bank, slot);
+    qs_draw_caption(bank, slot);
 }
 HOOK_CALL(M_QS_DRAW_HOOK, qs_draw_hook, M_QS_DRAW_EXPECT);
 
@@ -423,7 +466,8 @@ void pic_draw_hook(void) {
     else
         stock_osd_rect(box, 0x16u, 0x16u, 0u);
     uint16_t tr[4] = { 36u, 306u, 208u, 40u };
-    stock_text(0u, "Color Effect", 12, 40u, 5u, 0u, 1u, tr, 0x21u, 0u);
+    uint32_t lang = stock_get_lang();
+    stock_text(lang, stock_ui_string(SID_CM_EFFECT, lang), -1, 40u, 5u, 0u, 1u, tr, 0x21u, 0u);
     const struct icon *ic = stock_icon(0x9Bu);
     if (ic) {
         int32_t ix = 247 + ((32 - (int32_t)ic->w) >> 1);
@@ -526,7 +570,7 @@ static void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir, uin
     if (!tbl[next].set) return;
     tbl[next].set(tbl[next].value);
     stock_menu_refresh_flags();
-    if (menu_id == M_MENU_GRID) stock_grid_draw(0u);
+    if (qs_is_hud_item(menu_id)) stock_grid_draw(0u);
 
     uint32_t lang = stock_get_lang();
     const char *name = ael_item_name(list_menu, menu_id, lang);

@@ -6,7 +6,7 @@
 //   - b2y sharpness: std / off (true-zero + gain restore) / anti-halo / clarity (r=2 kernel)
 //   - b2y linear-light dr200/dr400 shoulder remap + 0.00 s hw r/g/b 1d lut toners (GMACTL=0)
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
 // tail-jumped from ipc_unpack_ext (r4 = slot_id, r5 = slot_ptr, r1 = slot[+0x14C], @(r14,#8) = cmd_ptr)
 .section iq_ipc_ext

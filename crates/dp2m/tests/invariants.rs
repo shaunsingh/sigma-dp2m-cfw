@@ -19,7 +19,7 @@ const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 100_000_000;
 const M6M_CMD_VA: u32 = 0xA2B0_0100;
 
-// m5 fr80 firmware addresses (synced with firmware/m5/m5_addrs.inc)
+// m5 fr80 firmware addresses (synced with firmware/m5/addrs.inc)
 const M5_DELTA: u32 = 0x0003_BF80;
 const M5_IPC_UNPK_HOOK: u32 = 0x005D_0340;
 const M5_CS_SET_HOOK: u32 = 0x005D_0300;
@@ -328,7 +328,8 @@ fn quartz_date_4x6_crop_matrix_and_boundary_dates() {
         let mut fmt_y_hashes = Vec::with_capacity(4);
 
         // negative control: quartz date off must stamp zero pixels in both camera & m5 1632x1088
-        cam.set_grid_mode(grid);
+        let _ = grid;
+        cam.set_aspect_mode(crop_mode);
         cam.cpu_mut().w8(nv_extra_fx, 0);
         cam.set_rtc_date(2024, 2, 29);
         cam.press(Key::Shutter);

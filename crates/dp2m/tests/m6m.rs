@@ -145,15 +145,15 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x15);
 
-            // Film mode (Velvia 100 = cm 25) + 3D spectral + grain + halation + X3 fill -> full dual-CPU FR80 capture
+            // Film mode (Velvia 100 = cm 26) + 3D spectral + grain + halation + X3 fill -> full dual-CPU FR80 capture
             let s = cam.stock();
             let (nv_engine, nv_grain, nv_halation, nv_fill) = (s.nv_engine, s.nv_grain, s.nv_halation, s.nv_fill);
             cam.cpu_mut().w8(nv_engine, 1);
             cam.cpu_mut().w8(nv_grain, 1);
             cam.cpu_mut().w8(nv_halation, 1);
             cam.cpu_mut().w8(nv_fill, 1);
-            cam.set_color_mode(25);
-            cam.set_grid_mode(14);
+            cam.set_color_mode(26);
+            cam.set_meter_mode(2);
             let _ = cam.render_lcd();
             let insns = cam.press(Key::Shutter);
             assert!(insns > 500_000, "{} expected FR80 capture insns, got {insns}", model.name());

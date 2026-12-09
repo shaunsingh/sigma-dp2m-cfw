@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "dp2m_doom.h"
+#include "doom.h"
 
 int errno = 0;
 

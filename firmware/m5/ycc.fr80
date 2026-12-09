@@ -3,7 +3,7 @@
 //   +36 lut3d, +40 toner, +44 grain_env, +48 grain_amp, +52 color_dye, +56 halo_gain,
 //   +60 halo_tint, +64 gw, +68 gh, +76 halo_grid, +80 fill_grid, +84 y_mean
 
-.include "m5_addrs.inc"
+.include "addrs.inc"
 
 .equ SCRATCH_HALO_1D, SCRATCH_BLUR_LINE
 .equ SCRATCH_FILL_1D, SCRATCH_BLUR_LINE + 0x80

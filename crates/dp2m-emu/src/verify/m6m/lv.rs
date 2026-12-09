@@ -738,11 +738,12 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         );
 
         // 4. Optical mono (14..18): Q7 weights blend toward BT.601 [38, 75, 15] with exact row sum 128
+        // (True Mono packed=233 intentionally keeps pure top-layer [0,0,128] unblended)
         if let Some(mf) = b
             .catalog
             .films
             .iter()
-            .find(|f| look(f).flags & LV_MONO_Q7 != 0)
+            .find(|f| look(f).flags & LV_MONO_Q7 != 0 && f.packed != 233)
         {
             m.w8(nv_ce, 10);
             let a = ALPHA_Q8[10];

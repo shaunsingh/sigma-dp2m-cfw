@@ -2,7 +2,7 @@
 // in: r4 = &ctx (+0 Y, +4 Cb, +8 Cr, +12 W, +16 H, +20 y_str, +24 c_str), r5 = packed 19-bit quartz word
 // packed: [2:0]=fmt (1='YY MM DD, 2=YYYY MM DD, 3=MM DD 'YY, 4=DD MM 'YY), [9:3]=yy_off (0..127), [13:10]=mm (1..12), [18:14]=dd (1..31)
 
-.include "m5_addrs.inc"
+.include "addrs.inc"
 
     st      r8, @-r15
     st      r9, @-r15

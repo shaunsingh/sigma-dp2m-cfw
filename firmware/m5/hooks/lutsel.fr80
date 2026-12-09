@@ -1,6 +1,6 @@
 // 4096-entry hw lut selector @ 0x4E6414 (sRGB / AdobeRGB via 0x80001B88, expanded & blended in Bank A)
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
     cmp     #9, r5
     blt     stock

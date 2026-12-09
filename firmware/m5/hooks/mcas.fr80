@@ -1,6 +1,6 @@
 // 12-sector mcas hook @ 0x4E6424: copies live 18B primary mat from sdram shadow 0x80012E46
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
     st      r8, @-r15
     st      r9, @-r15

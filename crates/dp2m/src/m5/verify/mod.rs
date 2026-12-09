@@ -1,6 +1,6 @@
 #[cfg_attr(not(test), expect(clippy::wildcard_imports, reason = "m5::verify tests internal m5 constants and builders"))]
 use super::*;
-use crate::{catalog::{PACKED_BTOP, PACKED_DUOTONE_END, PACKED_MAX, PACKED_NEG0}, lut::D2ML_LEN};
+use crate::{catalog::{PACKED_TRUE_MONO, PACKED_DUOTONE_END, PACKED_MAX, PACKED_NEG0}, lut::D2ML_LEN};
 use dp2m_emu::fr80::Emulator;
 
 #[cfg(test)]
@@ -437,8 +437,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
             let hs = std::rc::Rc::clone(&hit_stock);
             e.set_handler(0x0049_50E0, move |em| { hs.set(em.r[5] + 1); em.rp });
             e.run(VA_LUTSEL_HOOK, 200_000)?;
-            if cm <= 8 || cm == u32::from(PACKED_BTOP) {
-                let want_r5 = if cm == u32::from(PACKED_BTOP) { 2 } else { cm };
+            if cm <= 8 || cm == u32::from(PACKED_TRUE_MONO) {
+                let want_r5 = if cm == u32::from(PACKED_TRUE_MONO) { 2 } else { cm };
                 if hit_stock.get() != want_r5 + 1 {
                     return Err(format!("lutsel mode {cm} expected stock r5={want_r5}, got {}", hit_stock.get().saturating_sub(1)));
                 }
@@ -1717,7 +1717,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
     // BTOP (233): pure top-layer Foveon photodiode B&W: direct Q7 [0, 0, 128] bypassing CCMatrix,
     // shared monochrome bank-0 LUT (not DuoTone toner), and 0.00 s spatial fast_stock bypass
     {
-        let btop_cm = u32::from(PACKED_BTOP);
+        let btop_cm = u32::from(PACKED_TRUE_MONO);
         let bfast = run_driver_with_scratch(s2, btop_cm, 1, img, None, true, Some(&scratch_with_str(0)))?;
         if bfast.call.is_some() || bfast.out.as_ref() != Some(img) {
             return Err("BTOP (233) with fx=0/fill=0 must hit 0.00 s spatial fast_stock bypass".into());
@@ -1965,7 +1965,7 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
 fn iq_hardware_dr_hooks() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fw = std::fs::read(root.join("data/DP2MV105.bin")).unwrap();
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
     let s2 = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap();
     verify_iq_hooks(&s2).unwrap();
 }

@@ -14,7 +14,7 @@
 #include "v_video.h"
 #include "z_zone.h"
 #include "doomgeneric.h"
-#include "dp2m_doom.h"
+#include "doom.h"
 
 extern void I_InitInput(void);
 extern void I_GetEvent(void);

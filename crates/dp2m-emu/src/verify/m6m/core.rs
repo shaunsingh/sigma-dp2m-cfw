@@ -281,7 +281,7 @@ pub(super) fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         fa_bad,
         vec![],
-        "hud_arm.S fill_argb: odd/even x x widths 0..=107 with dirty stack high halfword",
+        "arm/hud.S fill_argb: odd/even x x widths 0..=107 with dirty stack high halfword",
     );
     Ok(())
 }

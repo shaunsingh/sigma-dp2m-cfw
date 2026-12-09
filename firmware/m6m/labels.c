@@ -53,7 +53,7 @@ static struct {
     uint32_t w1, h1, w2, h2, tot, split, bold, r;
 } lay;
 
-/* labels_arm.S */
+/* arm/labels.S */
 void labels_scan_box_arm(uint32_t rows, uint32_t *cols, uint32_t out[4]);
 void labels_outline_r2_row_arm(uint8_t *tr, uint32_t len, const uint8_t *m0, const uint8_t *m1,
                                const uint8_t *m2, const uint8_t *m3, const uint8_t *m4);

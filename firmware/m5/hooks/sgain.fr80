@@ -3,7 +3,7 @@
 //   0x004E94BA: call SpatialGain_Build (0x0053DDE4) -> sgain_build_hook
 //   0x00546D06: call f32_to_u32        (0x005307D6) -> sgain_mod_hook
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
 // hook 1 @ 0x004E94BA: read job vig_mode = slot[+0x14C][22:21] (0..3 positive lift only),
 // invalidate stock SpatialGain cache on mode change, then cap effective Q10 lift coeff

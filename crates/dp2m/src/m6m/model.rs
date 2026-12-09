@@ -1,4 +1,4 @@
-//! per-camera M6M address specs and generated `model.h`, `model_stock.S`, `regions.ld`
+//! per-camera M6M address specs and generated `model.h`, `stock.S`, `regions.ld`
 
 use std::fmt::Write;
 

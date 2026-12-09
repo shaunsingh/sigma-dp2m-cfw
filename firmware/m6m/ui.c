@@ -23,16 +23,7 @@ uint32_t packed_cm(uint32_t cm) {
 
 // active aspect mask -> M5 crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3, 6=A Size)
 static uint32_t active_crop_mode(void) {
-    if (REG8(NV_SAVED_CROP) != 1u) return 0u;
-    switch (stock_get_grid()) {
-    case 8u:  return 1u;
-    case 9u:  return 2u;
-    case 10u: return 3u;
-    case 15u: return 4u;
-    case 16u: return 5u;
-    case 18u: return 6u;
-    default:  return 0u;
-    }
+    return REG8(NV_SAVED_CROP) == 1u ? iq_get_aspect() : 0u;
 }
 
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs
@@ -449,14 +440,20 @@ const struct menu_row *menu_lookup(uint32_t id) {
     return 0;
 }
 
-// stock leaves 84 factory sids (e.g. Setup P4 rows 463/507/508) as " " in languages 2..16; show English instead
-#define UI_LANGS 17u
+// stock leaves 84 factory sids (e.g. Setup P4 rows 463/507/508) as " " in languages 2..16; show English instead;
+// language 7 (Simplified Chinese) uses dp2m_zh_pool for dp2m menus and the 5 stock overrides
+#define UI_LANGS  17u
+#define UI_ZH_CN  7u
 
 const char *dp2m_str(uint32_t sid, uint32_t lang) {
 #ifdef M_AF_LIMIT_UNLOCK
     if (sid == 658u) return M_AF_MFD_STR;
 #endif
     if (sid < DP2M_SID0) {
+        if (lang == UI_ZH_CN) {
+            for (uint32_t k = 0u; k < dp2m_zh_stock_count; k++)
+                if (dp2m_zh_stock[k].sid == sid) return dp2m_zh_pool + dp2m_zh_stock[k].off;
+        }
         if (lang - 1u >= UI_LANGS - 1u) return 0;
         const char *const *row = (const char *const *)(M_UI_STR_TBL + sid * (UI_LANGS * 4u));
         const char *s = row[lang];
@@ -465,7 +462,12 @@ const char *dp2m_str(uint32_t sid, uint32_t lang) {
     if (sid == SID_PAPER_TITLE) sid += paper_cls();
     else if (sid == SID_PAPER_AUTO) sid += paper_auto_off();
     uint32_t i = sid - DP2M_SID0;
-    return i < dp2m_string_count ? dp2m_str_at(i) : 0;
+    if (i >= dp2m_string_count) return 0;
+    if (lang == UI_ZH_CN) {
+        uint32_t off = dp2m_zh_off[i];
+        if (off != 0xFFFFu) return dp2m_zh_pool + off;
+    }
+    return dp2m_str_at(i);
 }
 
 // ael screenshot (menu 0xca): add "I:\" and always close fd

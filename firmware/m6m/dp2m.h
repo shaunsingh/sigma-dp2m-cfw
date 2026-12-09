@@ -435,6 +435,11 @@ extern const uint8_t dp2m_lv_std_knots[18];
 extern const char dp2m_string_pool[];
 extern const uint16_t dp2m_string_off[];
 extern const uint32_t dp2m_string_count;
+struct zh_stock { uint16_t sid, off; };
+extern const char dp2m_zh_pool[];
+extern const uint16_t dp2m_zh_off[];
+extern const struct zh_stock dp2m_zh_stock[];
+extern const uint32_t dp2m_zh_stock_count;
 static inline const char *dp2m_str_at(uint32_t i) {
     return dp2m_string_pool + dp2m_string_off[i];
 }
@@ -475,7 +480,7 @@ struct dp2m_hook {
 #define HOOK_HALF(site, val, stock) DP2M_HOOK(HK_HALF, site, val, stock)
 #define HOOK_ARM_CALL(site, fn, old) DP2M_HOOK(HK_ARM_CALL, site, fn, old)
 
-/* hud_arm.S */
+/* hud-arm.S */
 void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
 void duotone_yuv420_arm(const uint8_t *y, uint8_t *cb, uint8_t *cr, const uint32_t *lut);
 
@@ -530,6 +535,10 @@ void df_nr_sync(void);
 uint32_t qs_slot_valid(uint32_t v);
 void qs_sanitize_nv(uint8_t *nv_base);
 uint32_t nv_get_peak_mf_only(void);
+uint32_t nv_get_peakcol(void);
+uint32_t nv_get_peaksens(void);
+void nv_set_peaksens(uint32_t v);
+uint32_t nv_get_zebralvl(void);
 uint32_t nv_get_outer_frame(void);
 uint32_t nv_get_zebra_col(void);
 uint32_t nv_get_center_mark(void);
@@ -573,8 +582,6 @@ uint32_t focus_screen_open(void);
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
 uint32_t overlay_screen_open(void);
 uint32_t overlay_screen(uint32_t msg, uint32_t arg);
-uint32_t other_screen_open(void);
-uint32_t other_screen(uint32_t msg, uint32_t arg);
 uint32_t lens_shutter_screen_open(void);
 uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg);
 uint32_t iq_screen_open(void);
@@ -583,8 +590,6 @@ uint32_t fbrk_screen_open(void);
 uint32_t fbrk_screen(uint32_t msg, uint32_t arg);
 uint32_t ael_custom_screen_open(void);
 uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
-uint32_t cm_filter_screen_open(void);
-uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
 
 /* lutimp.c & cmfav.c */
 void li_text(uint32_t lang, const char *s, uint32_t y);
@@ -592,15 +597,16 @@ void li_frame(uint32_t lang, uint32_t title, uint32_t guide);
 void li_ok_guide(uint32_t lang);
 uint32_t lutimp_open(void);
 uint32_t lutimp_screen(uint32_t msg, uint32_t arg);
+void cm_boot_reset(void);
 void cm_cache_drop(void);
 const struct menu_row *cm_filtered_table(void);
 void cm_fav_sanitize(void);
 uint32_t cm_row_state(uint32_t idx);
 uint32_t cm_row_cycle(uint32_t idx);
-uint32_t cm_fav_open(void);
-uint32_t cm_fav_screen(uint32_t msg, uint32_t arg);
+uint32_t cm_filter_screen_open(void);
+uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
 
-/* shutter.c & long_exp.c */
+/* shutter.c & longexp.c */
 void shutter_boot_reset(void);
 uint32_t es_fast_active(void);
 uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso);
@@ -617,7 +623,7 @@ uint32_t long_exp_f32_for(uint32_t idx);
 uint16_t long_exp_secs_for(uint32_t idx);
 void lexp_save_exif_rat(uint8_t *out);
 
-/* shoot_tools.c */
+/* tools.c */
 void shoot_tools_boot_reset(void);
 int8_t auto_horizon_sample_roll_q(void);
 void ettr_reset(void);
@@ -660,6 +666,15 @@ uint32_t iq_get_fbrk_dir(void);
 void iq_set_fbrk_dir(uint32_t v);
 uint32_t iq_get_pocket_lock(void);
 void iq_set_pocket_lock(uint32_t v);
+uint32_t iq_get_aspect(void);
+void iq_set_aspect(uint32_t v);
+uint32_t iq_get_level(void);
+void iq_set_level(uint32_t v);
+uint32_t iq_peaking_on(void);
+uint32_t iq_get_peaking(void);
+void iq_set_peaking(uint32_t v);
+uint32_t iq_get_meter(void);
+void iq_set_meter(uint32_t v);
 uint32_t ael_get_tap(void);
 void ael_set_tap(uint32_t v);
 uint32_t ael_get_hold(void);
@@ -670,7 +685,7 @@ void cm_mask_get(uint32_t *lo, uint32_t *hi);
 const uint8_t *cm_fav_list(void);
 uint8_t *cm_fav_buf(void);
 
-/* usb_ptp.c & usb_eos.c */
+/* ptp.c & eos.c */
 void usb_boot_reset(void);
 void fw_upd_cable_flags_impl(uint32_t *out);
 void eos_reset_session(uint32_t full);

@@ -5,7 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "dp2m_app.h"
+#include "applet.h"
 
 /* ARMv5 setjmp/longjmp buffer: r4..r11, sp, lr (10 x 32-bit words) */
 typedef uint32_t dp2m_jmp_buf[10];

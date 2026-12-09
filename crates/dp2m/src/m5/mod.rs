@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+pub mod audit;
 pub mod bench;
 pub mod quartz;
 mod verify;
@@ -12,7 +13,7 @@ use dp2m_emu::fr80::{assemble_file, assemble_sections};
 use dp2m_emu::image::CameraModel;
 
 use crate::catalog::{
-    FILM_MODE0, MONO_FILTER_Q7, PACKED_BTOP, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
+    FILM_MODE0, MONO_FILTER_Q7, PACKED_TRUE_MONO, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
     PACKED_NEG_FLAT0, PACKED_SD0,
 };
 use crate::config::{BwBlackPoint, Config};
@@ -513,7 +514,7 @@ pub struct M5ScratchSlot {
     pub phases: u8,
 }
 
-/// `.equ` symbol parsed from `firmware/m5/m5_addrs.inc`
+/// `.equ` symbol parsed from `firmware/m5/addrs.inc`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct M5EquSymbol {
     pub name: String,
@@ -727,7 +728,7 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
 }
 
 fn parse_m5_addrs_equs(asm_dir: &Path) -> Result<Vec<M5EquSymbol>, String> {
-    let path = asm_dir.join("m5_addrs.inc");
+    let path = asm_dir.join("addrs.inc");
     let src = std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut out = Vec::new();
     for (idx, raw) in src.lines().enumerate() {
@@ -736,7 +737,7 @@ fn parse_m5_addrs_equs(asm_dir: &Path) -> Result<Vec<M5EquSymbol>, String> {
             continue;
         };
         let Some((name, val_str)) = rest.trim().split_once(',') else {
-            return Err(format!("m5_addrs.inc:{}: malformed .equ '{code}'", idx + 1));
+            return Err(format!("addrs.inc:{}: malformed .equ '{code}'", idx + 1));
         };
         let val_str = val_str.trim();
         let va = if let Some(hex) = val_str.strip_prefix("0x").or_else(|| val_str.strip_prefix("0X")) {
@@ -744,7 +745,7 @@ fn parse_m5_addrs_equs(asm_dir: &Path) -> Result<Vec<M5EquSymbol>, String> {
         } else {
             val_str.parse::<u32>()
         }
-        .map_err(|_| format!("m5_addrs.inc:{}: bad .equ value '{val_str}'", idx + 1))?;
+        .map_err(|_| format!("addrs.inc:{}: bad .equ value '{val_str}'", idx + 1))?;
         out.push(M5EquSymbol { name: name.trim().to_owned(), va });
     }
     Ok(out)
@@ -772,12 +773,12 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("matrix_stub".into(), VA_MATRIX_HOOK),
         ("matrix_body".into(), VA_MATRIX_BODY),
     ]);
-    let mut mat_secs = assemble_sections(&asm_dir.join("hook_matrix.fr80"), &mat_vas, &empty)
-        .map_err(|e| format!("hook_matrix.fr80: {e}"))?;
-    let lut_code = assemble_file(&asm_dir.join("hook_lutsel.fr80"), VA_LUTSEL_HOOK, &empty)
-        .map_err(|e| format!("hook_lutsel.fr80: {e}"))?;
-    let mcas_code = assemble_file(&asm_dir.join("hook_mcas.fr80"), VA_MCAS_HOOK, &empty)
-        .map_err(|e| format!("hook_mcas.fr80: {e}"))?;
+    let mut mat_secs = assemble_sections(&asm_dir.join("hooks/matrix.fr80"), &mat_vas, &empty)
+        .map_err(|e| format!("hooks/matrix.fr80: {e}"))?;
+    let lut_code = assemble_file(&asm_dir.join("hooks/lutsel.fr80"), VA_LUTSEL_HOOK, &empty)
+        .map_err(|e| format!("hooks/lutsel.fr80: {e}"))?;
+    let mcas_code = assemble_file(&asm_dir.join("hooks/mcas.fr80"), VA_MCAS_HOOK, &empty)
+        .map_err(|e| format!("hooks/mcas.fr80: {e}"))?;
     let misc_vas = HashMap::from([
         ("cs_set".into(), VA_CS_SET_HOOK),
         ("cs_exf".into(), VA_CS_EXF_HOOK),
@@ -785,21 +786,21 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("ipc_unpack_ext".into(), VA_IPC_UNPK_EXT),
         ("exif_cs".into(), VA_EXIF_CS_HOOK),
     ]);
-    let mut misc = assemble_sections(&asm_dir.join("hook_ipc_exif.fr80"), &misc_vas, &empty)
-        .map_err(|e| format!("hook_ipc_exif.fr80: {e}"))?;
+    let mut misc = assemble_sections(&asm_dir.join("hooks/exif.fr80"), &misc_vas, &empty)
+        .map_err(|e| format!("hooks/exif.fr80: {e}"))?;
     let crop_vas = HashMap::from([
         ("crop_lookup".into(), VA_CROP_LOOKUP),
         ("crop_enc".into(), VA_CROP_ENC_HOOK),
         ("crop_prev".into(), VA_CROP_PREV_HOOK),
     ]);
-    let mut crop = assemble_sections(&asm_dir.join("hook_crop.fr80"), &crop_vas, &empty)
-        .map_err(|e| format!("hook_crop.fr80: {e}"))?;
+    let mut crop = assemble_sections(&asm_dir.join("hooks/crop.fr80"), &crop_vas, &empty)
+        .map_err(|e| format!("hooks/crop.fr80: {e}"))?;
     let ycc_code = assemble_file(&asm_dir.join("ycc.fr80"), VA_YCC_SUB, &empty)
         .map_err(|e| format!("ycc.fr80: {e}"))?;
     let drv_code = assemble_file(&asm_dir.join("spatial.fr80"), VA_SPATIAL_DRV, &empty)
         .map_err(|e| format!("spatial.fr80: {e}"))?;
-    let afn_code = assemble_file(&asm_dir.join("hook_afn.fr80"), VA_AFN_HOOK, &empty)
-        .map_err(|e| format!("hook_afn.fr80: {e}"))?;
+    let afn_code = assemble_file(&asm_dir.join("hooks/afn.fr80"), VA_AFN_HOOK, &empty)
+        .map_err(|e| format!("hooks/afn.fr80: {e}"))?;
     let neg_vas = HashMap::from([
         ("neg_meta".into(), VA_NEG_META_SUB),
         ("neg_inv".into(), VA_NEG_INV_SUB),
@@ -834,8 +835,8 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("sgain_build_hook".into(), VA_SGAIN_BUILD_HOOK),
         ("sgain_mod_hook".into(), VA_SGAIN_MOD_HOOK),
     ]);
-    let mut sgain = assemble_sections(&asm_dir.join("hook_sgain.fr80"), &sgain_vas, &empty)
-        .map_err(|e| format!("hook_sgain.fr80: {e}"))?;
+    let mut sgain = assemble_sections(&asm_dir.join("hooks/sgain.fr80"), &sgain_vas, &empty)
+        .map_err(|e| format!("hooks/sgain.fr80: {e}"))?;
     let iq_vas = HashMap::from([
         ("iq_ipc_ext".into(), VA_IQ_IPC_EXT),
         ("iq_hn_stage".into(), VA_IQ_HN_STAGE),
@@ -848,8 +849,8 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("iq_lut1d_commit".into(), VA_IQ_LUT1D_COMMIT),
         ("iq_toner_lut1d".into(), VA_IQ_TONER_LUT1D),
     ]);
-    let mut iq_code = assemble_sections(&asm_dir.join("hook_iq.fr80"), &iq_vas, &empty)
-        .map_err(|e| format!("hook_iq.fr80: {e}"))?;
+    let mut iq_code = assemble_sections(&asm_dir.join("hooks/iq.fr80"), &iq_vas, &empty)
+        .map_err(|e| format!("hooks/iq.fr80: {e}"))?;
 
     let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
         map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
@@ -868,20 +869,20 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
     let quartz_bytes = quartz_code.len();
 
     let raw: Vec<(&'static str, u32, u32, Vec<u8>)> = vec![
-        ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, take(&mut mat_secs, "hook_matrix.fr80", "matrix_stub")?),
-        ("matrix_body", VA_MATRIX_BODY, VA_MATRIX_BODY_END, take(&mut mat_secs, "hook_matrix.fr80", "matrix_body")?),
+        ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, take(&mut mat_secs, "hooks/matrix.fr80", "matrix_stub")?),
+        ("matrix_body", VA_MATRIX_BODY, VA_MATRIX_BODY_END, take(&mut mat_secs, "hooks/matrix.fr80", "matrix_body")?),
         ("hook_lutsel", VA_LUTSEL_HOOK, VA_MCAS_HOOK, lut_code),
         ("hook_mcas", VA_MCAS_HOOK, VA_CS_SET_HOOK, mcas_code),
-        ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, take(&mut misc, "hook_ipc_exif.fr80", "cs_set")?),
-        ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, take(&mut misc, "hook_ipc_exif.fr80", "cs_exf")?),
-        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, take(&mut misc, "hook_ipc_exif.fr80", "ipc_unpack")?),
+        ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, take(&mut misc, "hooks/exif.fr80", "cs_set")?),
+        ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, take(&mut misc, "hooks/exif.fr80", "cs_exf")?),
+        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, take(&mut misc, "hooks/exif.fr80", "ipc_unpack")?),
         ("ycc", VA_YCC_SUB, VA_YCC_END, ycc_code),
         ("spatial", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, drv_code),
         ("afn", VA_AFN_HOOK, VA_AFN_SIZES, afn_code),
-        ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, take(&mut crop, "hook_crop.fr80", "crop_lookup")?),
-        ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, take(&mut crop, "hook_crop.fr80", "crop_enc")?),
-        ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, take(&mut crop, "hook_crop.fr80", "crop_prev")?),
-        ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, take(&mut misc, "hook_ipc_exif.fr80", "exif_cs")?),
+        ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, take(&mut crop, "hooks/crop.fr80", "crop_lookup")?),
+        ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, take(&mut crop, "hooks/crop.fr80", "crop_enc")?),
+        ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, take(&mut crop, "hooks/crop.fr80", "crop_prev")?),
+        ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, take(&mut misc, "hooks/exif.fr80", "exif_cs")?),
         ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, take(&mut neg, "neg.fr80", "neg_meta")?),
         ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, take(&mut neg, "neg.fr80", "neg_inv")?),
         ("str_cs_set", VA_STR_CS_SET, VA_STR_BLEND_CMCM, take(&mut str_code, "strength.fr80", "str_cs_set")?),
@@ -893,25 +894,25 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, take(&mut str_code, "strength.fr80", "str_blend_toner")?),
         ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, take(&mut str_code, "strength.fr80", "str_sepia_scale")?),
         ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, take(&mut str_code, "strength.fr80", "str_fp_spatial")?),
-        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, take(&mut misc, "hook_ipc_exif.fr80", "ipc_unpack_ext")?),
+        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, take(&mut misc, "hooks/exif.fr80", "ipc_unpack_ext")?),
         ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, take(&mut scatter_code, "scatter.fr80", "blur_121")?),
         ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, take(&mut scatter_code, "scatter.fr80", "blur_5tap_sym")?),
         ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, take(&mut scatter_code, "scatter.fr80", "hdf_pyr")?),
         ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, quartz_code),
         ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, take(&mut scatter_code, "scatter.fr80", "grain_fast")?),
         ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, take(&mut scatter_code, "scatter.fr80", "scatter_fast")?),
-        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, take(&mut sgain, "hook_sgain.fr80", "sgain_build_hook")?),
-        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, take(&mut sgain, "hook_sgain.fr80", "sgain_mod_hook")?),
-        ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, take(&mut iq_code, "hook_iq.fr80", "iq_ipc_ext")?),
-        ("iq_hn_stage", VA_IQ_HN_STAGE, VA_IQ_HN_GET0, take(&mut iq_code, "hook_iq.fr80", "iq_hn_stage")?),
-        ("iq_hn_get0", VA_IQ_HN_GET0, VA_IQ_HN_GET1, take(&mut iq_code, "hook_iq.fr80", "iq_hn_get0")?),
-        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_YNR_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_hn_get1")?),
-        ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SPR_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_ynr_hook")?),
-        ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SHARP_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_spr_hook")?),
-        ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_IQ_CONTRAST_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_sharp_hook")?),
-        ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, take(&mut iq_code, "hook_iq.fr80", "iq_contrast_hook")?),
-        ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, take(&mut iq_code, "hook_iq.fr80", "iq_lut1d_commit")?),
-        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, take(&mut iq_code, "hook_iq.fr80", "iq_toner_lut1d")?),
+        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, take(&mut sgain, "hooks/sgain.fr80", "sgain_build_hook")?),
+        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, take(&mut sgain, "hooks/sgain.fr80", "sgain_mod_hook")?),
+        ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, take(&mut iq_code, "hooks/iq.fr80", "iq_ipc_ext")?),
+        ("iq_hn_stage", VA_IQ_HN_STAGE, VA_IQ_HN_GET0, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_stage")?),
+        ("iq_hn_get0", VA_IQ_HN_GET0, VA_IQ_HN_GET1, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_get0")?),
+        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_YNR_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_get1")?),
+        ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SPR_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_ynr_hook")?),
+        ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SHARP_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_spr_hook")?),
+        ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_IQ_CONTRAST_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_sharp_hook")?),
+        ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, take(&mut iq_code, "hooks/iq.fr80", "iq_contrast_hook")?),
+        ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, take(&mut iq_code, "hooks/iq.fr80", "iq_lut1d_commit")?),
+        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, take(&mut iq_code, "hooks/iq.fr80", "iq_toner_lut1d")?),
     ];
     let mut sections = Vec::with_capacity(raw.len());
     for (name, va, limit, code) in raw {
@@ -987,7 +988,7 @@ fn manifest_from_parts(
 #[cfg(test)]
 fn default_m5_asm_dir() -> std::path::PathBuf {
     let local = Path::new("firmware/m5");
-    if local.join("m5_addrs.inc").is_file() {
+    if local.join("addrs.inc").is_file() {
         return local.to_path_buf();
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/m5")
@@ -1372,7 +1373,7 @@ pub fn build_m5_with_manifest(
     }
     // BTOP (top-layer Foveon photodiode B&W, packed 233) spatial grain/halo defaults (B&W profile)
     {
-        let mo = va_off(VA_MODE_META + ((PACKED_BTOP - FILM_MODE0) as u32) * 4);
+        let mo = va_off(VA_MODE_META + ((PACKED_TRUE_MONO - FILM_MODE0) as u32) * 4);
         s2[mo..mo + 4].copy_from_slice(&scale_meta([38, 2, 56, 1], cfg));
     }
 

@@ -1,7 +1,7 @@
 // matrix hook @ 0x4D3770 & 0x4D3782: 1..3/191..198 stock (0x53BEF0), 4..8 stock (0x53C178, or CC @ CMCM when strength!=0),
 // 14..18 mono q7, 199..219 flat neg CMCM, 233 pure top-layer q7, else q10 CMCM @ q7 CCMatrix
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
 .section matrix_stub
     ldi:32  #VA_MATRIX_BODY, r12

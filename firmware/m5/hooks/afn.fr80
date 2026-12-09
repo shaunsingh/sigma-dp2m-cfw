@@ -3,7 +3,7 @@
 //   - bits [31:26] of slot[+0x14C]: signed 6-bit roll_q (-31..+31 -> +-5 deg auto-horizon leveling)
 // cache holds plane-relative addresses except while hardware is running
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
 .macro stage_load off, dst
     mov     r8, r13

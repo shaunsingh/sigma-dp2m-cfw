@@ -1,6 +1,6 @@
 // saved-photo aspect crop hooks: table lookup, HW JPEG jcfg crop (0x4D4120), 640x480 preview matte (0x4D73D2)
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
 // r0 = orig_w, r1 = orig_h, r2 = crop_mode (1..6) -> r0 = ptr to {u16 x, u16 y, u16 w, u16 h} or 0
 .section crop_lookup

@@ -1,6 +1,6 @@
 // ipc unpack & colorspace bit-mask hooks
 
-.include "m5_addrs.inc"
+.include "../addrs.inc"
 
 .section cs_set
     ldi:32  #VA_STR_CS_SET, r12

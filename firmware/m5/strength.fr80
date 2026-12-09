@@ -1,6 +1,6 @@
 // bank A color mode effect strength & 1D LUT expansion helpers (-5..+5 via Q8 alpha table)
 
-.include "m5_addrs.inc"
+.include "addrs.inc"
 
 // extract & clamp slot[+0x14C][18:15] -> SCRATCH_STRENGTH, mask cs to [1:0], jump SYM_CS_SET_ORIG
 .section str_cs_set

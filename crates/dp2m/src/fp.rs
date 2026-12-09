@@ -2,8 +2,107 @@
 
 use std::sync::OnceLock;
 
-mod data;
-use data as raw;
+struct DuotoneRaw {
+    luma_q10: [i16; 3],
+    lut_257: [u8; 257],
+    toner_cb: [i8; 256],
+    toner_cr: [i8; 256],
+}
+
+struct FpData {
+    fp_std_mat: [[f64; 3]; 3],
+    fp_pb_mat: [[f64; 3]; 3],
+    fp_wg_mat: [[f64; 3]; 3],
+    fp_hsv_std: [[f64; 3]; 24],
+    fp_hsv_pb: [[f64; 3]; 24],
+    fp_hsv_wg: [[f64; 3]; 24],
+    fp_curve_std_65: [f64; 65],
+    fp_curve_pb_65: [f64; 65],
+    fp_curve_wg_r_65: [f64; 65],
+    fp_curve_wg_g_65: [f64; 65],
+    fp_curve_wg_b_65: [f64; 65],
+    powder_blue_cmcm_q10: [i16; 9],
+    powder_blue_lut_srgb_257: [u8; 257],
+    warm_gold_cmcm_q10: [i16; 9],
+    warm_gold_lut_srgb_257: [u8; 257],
+    look_709_cmcm_q10: [i16; 9],
+    look_709_lut_srgb_257: [u8; 257],
+    duotone_raw: [DuotoneRaw; 8],
+    bf_curve_std_raw_65: [u16; 65],
+    bf_curve_rich_raw_65: [u16; 65],
+    bf_curve_calm_raw_65: [u16; 65],
+    bf_std_cc0_q8: [i16; 9],
+    bf_rich_cc0_q8: [i16; 9],
+    bf_calm_cc0_q8: [i16; 9],
+    bf_std_mac_lv1_q10: [[i16; 9]; 12],
+    bf_rich_mac_lv1_q10: [[i16; 9]; 12],
+    bf_calm_mac_lv1_q10: [[i16; 9]; 12],
+}
+
+fn fp_data() -> &'static FpData {
+    static CELL: OnceLock<FpData> = OnceLock::new();
+    CELL.get_or_init(load_fp_data)
+}
+
+struct Bin<'a>(&'a [u8]);
+
+impl Bin<'_> {
+    fn take<const N: usize>(&mut self) -> [u8; N] {
+        let (head, rest) = self.0.split_at(N);
+        self.0 = rest;
+        head.try_into().unwrap()
+    }
+    fn f64(&mut self) -> f64 { f64::from_le_bytes(self.take()) }
+    fn i16(&mut self) -> i16 { i16::from_le_bytes(self.take()) }
+    fn u16(&mut self) -> u16 { u16::from_le_bytes(self.take()) }
+    fn f64_arr<const N: usize>(&mut self) -> [f64; N] { std::array::from_fn(|_| self.f64()) }
+    fn f64_mat<const R: usize, const C: usize>(&mut self) -> [[f64; C]; R] { std::array::from_fn(|_| self.f64_arr()) }
+    fn i16_arr<const N: usize>(&mut self) -> [i16; N] { std::array::from_fn(|_| self.i16()) }
+    fn i16_mat<const R: usize, const C: usize>(&mut self) -> [[i16; C]; R] { std::array::from_fn(|_| self.i16_arr()) }
+    fn u16_arr<const N: usize>(&mut self) -> [u16; N] { std::array::from_fn(|_| self.u16()) }
+    fn i8_arr<const N: usize>(&mut self) -> [i8; N] { self.take::<N>().map(|b| b as i8) }
+}
+
+fn load_fp_data() -> FpData {
+    let mut b = Bin(include_bytes!("../../../data/fp.bin"));
+    assert_eq!(&b.take::<8>(), b"D2FP\x01\x00\x00\x00", "bad data/fp.bin header");
+    let data = FpData {
+        fp_std_mat: b.f64_mat(),
+        fp_pb_mat: b.f64_mat(),
+        fp_wg_mat: b.f64_mat(),
+        fp_hsv_std: b.f64_mat(),
+        fp_hsv_pb: b.f64_mat(),
+        fp_hsv_wg: b.f64_mat(),
+        fp_curve_std_65: b.f64_arr(),
+        fp_curve_pb_65: b.f64_arr(),
+        fp_curve_wg_r_65: b.f64_arr(),
+        fp_curve_wg_g_65: b.f64_arr(),
+        fp_curve_wg_b_65: b.f64_arr(),
+        powder_blue_cmcm_q10: b.i16_arr(),
+        powder_blue_lut_srgb_257: b.take(),
+        warm_gold_cmcm_q10: b.i16_arr(),
+        warm_gold_lut_srgb_257: b.take(),
+        look_709_cmcm_q10: b.i16_arr(),
+        look_709_lut_srgb_257: b.take(),
+        duotone_raw: std::array::from_fn(|_| DuotoneRaw {
+            luma_q10: b.i16_arr(),
+            lut_257: b.take(),
+            toner_cb: b.i8_arr(),
+            toner_cr: b.i8_arr(),
+        }),
+        bf_curve_std_raw_65: b.u16_arr(),
+        bf_curve_rich_raw_65: b.u16_arr(),
+        bf_curve_calm_raw_65: b.u16_arr(),
+        bf_std_cc0_q8: b.i16_arr(),
+        bf_rich_cc0_q8: b.i16_arr(),
+        bf_calm_cc0_q8: b.i16_arr(),
+        bf_std_mac_lv1_q10: b.i16_mat(),
+        bf_rich_mac_lv1_q10: b.i16_mat(),
+        bf_calm_mac_lv1_q10: b.i16_mat(),
+    };
+    assert!(b.0.is_empty(), "trailing bytes in data/fp.bin");
+    data
+}
 use crate::pack::rint_even;
 
 pub struct FpColorProfile {
@@ -203,11 +302,11 @@ fn eval_fp_rel_srgb(
     curves: [&[f64; 65]; 3],
     hsv_m: &[[f64; 3]; 24],
 ) -> [f64; 3] {
-    let u = apply_hsv_lut(rgb, &raw::FP_HSV_STD, true);
+    let u = apply_hsv_lut(rgb, &fp_data().fp_hsv_std, true);
     let lin = [
-        inv_curve65(&raw::FP_CURVE_STD_65, u[0]),
-        inv_curve65(&raw::FP_CURVE_STD_65, u[1]),
-        inv_curve65(&raw::FP_CURVE_STD_65, u[2]),
+        inv_curve65(&fp_data().fp_curve_std_65, u[0]),
+        inv_curve65(&fp_data().fp_curve_std_65, u[1]),
+        inv_curve65(&fp_data().fp_curve_std_65, u[2]),
     ];
     let lin2 = mat_vec(m_rel, lin);
     let g = [
@@ -336,10 +435,10 @@ struct BfModeCtx {
 
 impl BfModeCtx {
     fn new() -> Self {
-        let std_cc0 = norm_mat3_i16(&raw::BF_STD_CC0_Q8);
-        let std_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_STD_MAC_LV1_Q10[s]));
+        let std_cc0 = norm_mat3_i16(&fp_data().bf_std_cc0_q8);
+        let std_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&fp_data().bf_std_mac_lv1_q10[s]));
         Self {
-            curve: norm_bf_curve(&raw::BF_CURVE_STD_RAW_65),
+            curve: norm_bf_curve(&fp_data().bf_curve_std_raw_65),
             cc0_inv: mat_inv3(std_cc0),
             mac_inv: std::array::from_fn(|s| mat_inv3(std_mac[s])),
         }
@@ -677,20 +776,20 @@ pub fn fp_profiles() -> &'static FpProfiles {
 }
 
 fn build_profiles() -> FpProfiles {
-    let m_std_inv = mat_inv3(raw::FP_STD_MAT);
-    let m_rel_pb = mat_mul3(raw::FP_PB_MAT, m_std_inv);
-    let m_rel_wg = mat_mul3(raw::FP_WG_MAT, m_std_inv);
+    let m_std_inv = mat_inv3(fp_data().fp_std_mat);
+    let m_rel_pb = mat_mul3(fp_data().fp_pb_mat, m_std_inv);
+    let m_rel_wg = mat_mul3(fp_data().fp_wg_mat, m_std_inv);
 
-    let pb_curves = [&raw::FP_CURVE_PB_65, &raw::FP_CURVE_PB_65, &raw::FP_CURVE_PB_65];
-    let wg_curves = [&raw::FP_CURVE_WG_R_65, &raw::FP_CURVE_WG_G_65, &raw::FP_CURVE_WG_B_65];
+    let pb_curves = [&fp_data().fp_curve_pb_65, &fp_data().fp_curve_pb_65, &fp_data().fp_curve_pb_65];
+    let wg_curves = [&fp_data().fp_curve_wg_r_65, &fp_data().fp_curve_wg_g_65, &fp_data().fp_curve_wg_b_65];
 
     let bf_ctx = BfModeCtx::new();
-    let bf_rich_c = norm_bf_curve(&raw::BF_CURVE_RICH_RAW_65);
-    let bf_calm_c = norm_bf_curve(&raw::BF_CURVE_CALM_RAW_65);
-    let bf_rich_cc0 = norm_mat3_i16(&raw::BF_RICH_CC0_Q8);
-    let bf_calm_cc0 = norm_mat3_i16(&raw::BF_CALM_CC0_Q8);
-    let bf_rich_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_RICH_MAC_LV1_Q10[s]));
-    let bf_calm_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_CALM_MAC_LV1_Q10[s]));
+    let bf_rich_c = norm_bf_curve(&fp_data().bf_curve_rich_raw_65);
+    let bf_calm_c = norm_bf_curve(&fp_data().bf_curve_calm_raw_65);
+    let bf_rich_cc0 = norm_mat3_i16(&fp_data().bf_rich_cc0_q8);
+    let bf_calm_cc0 = norm_mat3_i16(&fp_data().bf_calm_cc0_q8);
+    let bf_rich_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&fp_data().bf_rich_mac_lv1_q10[s]));
+    let bf_calm_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&fp_data().bf_calm_mac_lv1_q10[s]));
     let bf_rich_rel = bf_ctx.rel_sectors(bf_rich_cc0, &bf_rich_mac);
     let bf_calm_rel = bf_ctx.rel_sectors(bf_calm_cc0, &bf_calm_mac);
 
@@ -700,29 +799,29 @@ fn build_profiles() -> FpProfiles {
     let rich_lut_257 = bf_lut_srgb_257(&bf_ctx.curve, &bf_rich_c);
     let calm_lut_257 = bf_lut_srgb_257(&bf_ctx.curve, &bf_calm_c);
 
-    let pb_lut_s = upsample_257_to_4096(&raw::POWDER_BLUE_LUT_SRGB_257);
-    let pb_lut_a = upsample_257_to_4096_argb(&raw::POWDER_BLUE_LUT_SRGB_257);
-    let wg_lut_s = upsample_257_to_4096(&raw::WARM_GOLD_LUT_SRGB_257);
-    let wg_lut_a = upsample_257_to_4096_argb(&raw::WARM_GOLD_LUT_SRGB_257);
+    let pb_lut_s = upsample_257_to_4096(&fp_data().powder_blue_lut_srgb_257);
+    let pb_lut_a = upsample_257_to_4096_argb(&fp_data().powder_blue_lut_srgb_257);
+    let wg_lut_s = upsample_257_to_4096(&fp_data().warm_gold_lut_srgb_257);
+    let wg_lut_a = upsample_257_to_4096_argb(&fp_data().warm_gold_lut_srgb_257);
     let rich_lut_s = upsample_257_to_4096(&rich_lut_257);
     let rich_lut_a = upsample_257_to_4096_argb(&rich_lut_257);
     let calm_lut_s = upsample_257_to_4096(&calm_lut_257);
     let calm_lut_a = upsample_257_to_4096_argb(&calm_lut_257);
-    let l709_lut_s = upsample_257_to_4096(&raw::LOOK_709_LUT_SRGB_257);
+    let l709_lut_s = upsample_257_to_4096(&fp_data().look_709_lut_srgb_257);
 
-    let pb_mck_s = fit_fp_mcas_dp2m(&raw::POWDER_BLUE_CMCM_Q10, &pb_lut_s, |rgb| {
-        eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB)
+    let pb_mck_s = fit_fp_mcas_dp2m(&fp_data().powder_blue_cmcm_q10, &pb_lut_s, |rgb| {
+        eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &fp_data().fp_hsv_pb)
     });
     let pb_mck_a = mcas_srgb_to_argb(&pb_mck_s);
-    let wg_mck_s = fit_fp_mcas_dp2m(&raw::WARM_GOLD_CMCM_Q10, &wg_lut_s, |rgb| {
-        eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG)
+    let wg_mck_s = fit_fp_mcas_dp2m(&fp_data().warm_gold_cmcm_q10, &wg_lut_s, |rgb| {
+        eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &fp_data().fp_hsv_wg)
     });
     let wg_mck_a = mcas_srgb_to_argb(&wg_mck_s);
     let rich_mck_a = mcas_srgb_to_argb(&rich_mck_s);
     let calm_mck_a = mcas_srgb_to_argb(&calm_mck_s);
 
-    let pb_cmcm_f = mat3_from_q10(&raw::POWDER_BLUE_CMCM_Q10);
-    let wg_cmcm_f = mat3_from_q10(&raw::WARM_GOLD_CMCM_Q10);
+    let pb_cmcm_f = mat3_from_q10(&fp_data().powder_blue_cmcm_q10);
+    let wg_cmcm_f = mat3_from_q10(&fp_data().warm_gold_cmcm_q10);
     let rich_cmcm_f = mat3_from_q10(&rich_cmcm);
     let calm_cmcm_f = mat3_from_q10(&calm_cmcm);
     let pb_mck_sf = mck_from_q10(&pb_mck_s);
@@ -739,25 +838,25 @@ fn build_profiles() -> FpProfiles {
         let h0 = s.spawn(|| {
             crate::lut::fit_ycc_residual_3dlut_q1(
                 |rgb| eval_hw_stage(rgb, false, &pb_cmcm_f, &pb_mck_sf, &pb_lut_s),
-                |rgb| eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB),
+                |rgb| eval_fp_rel_srgb(rgb, m_rel_pb, pb_curves, &fp_data().fp_hsv_pb),
             )
         });
         let h1 = s.spawn(|| {
             crate::lut::fit_ycc_residual_3dlut_q1(
                 |rgb| eval_hw_stage(rgb, true, &pb_cmcm_f, &pb_mck_af, &pb_lut_a),
-                |rgb| eval_fp_rel_argb(rgb, m_rel_pb, pb_curves, &raw::FP_HSV_PB),
+                |rgb| eval_fp_rel_argb(rgb, m_rel_pb, pb_curves, &fp_data().fp_hsv_pb),
             )
         });
         let h2 = s.spawn(|| {
             crate::lut::fit_ycc_residual_3dlut_q1(
                 |rgb| eval_hw_stage(rgb, false, &wg_cmcm_f, &wg_mck_sf, &wg_lut_s),
-                |rgb| eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG),
+                |rgb| eval_fp_rel_srgb(rgb, m_rel_wg, wg_curves, &fp_data().fp_hsv_wg),
             )
         });
         let h3 = s.spawn(|| {
             crate::lut::fit_ycc_residual_3dlut_q1(
                 |rgb| eval_hw_stage(rgb, true, &wg_cmcm_f, &wg_mck_af, &wg_lut_a),
-                |rgb| eval_fp_rel_argb(rgb, m_rel_wg, wg_curves, &raw::FP_HSV_WG),
+                |rgb| eval_fp_rel_argb(rgb, m_rel_wg, wg_curves, &fp_data().fp_hsv_wg),
             )
         });
         let h4 = s.spawn(|| {
@@ -798,7 +897,7 @@ fn build_profiles() -> FpProfiles {
 
     let color = vec![
         FpColorProfile {
-            cmcm_q10: raw::POWDER_BLUE_CMCM_Q10,
+            cmcm_q10: fp_data().powder_blue_cmcm_q10,
             mck_srgb_q10: Some(pb_mck_s),
             mck_argb_q10: Some(pb_mck_a),
             lut_srgb_raw: pb_lut_s,
@@ -808,7 +907,7 @@ fn build_profiles() -> FpProfiles {
             meta: [22, 0, 56, 1],
         },
         FpColorProfile {
-            cmcm_q10: raw::WARM_GOLD_CMCM_Q10,
+            cmcm_q10: fp_data().warm_gold_cmcm_q10,
             mck_srgb_q10: Some(wg_mck_s),
             mck_argb_q10: Some(wg_mck_a),
             lut_srgb_raw: wg_lut_s,
@@ -838,11 +937,11 @@ fn build_profiles() -> FpProfiles {
             meta: [22, 0, 48, 1],
         },
         FpColorProfile {
-            cmcm_q10: raw::LOOK_709_CMCM_Q10,
+            cmcm_q10: fp_data().look_709_cmcm_q10,
             mck_srgb_q10: None,
             mck_argb_q10: None,
             lut_srgb_raw: l709_lut_s,
-            lut_argb_raw: upsample_257_to_4096_argb(&raw::LOOK_709_LUT_SRGB_257),
+            lut_argb_raw: upsample_257_to_4096_argb(&fp_data().look_709_lut_srgb_257),
             lut3d_srgb_q1: None,
             lut3d_argb_q1: None,
             meta: [20, 1, 40, 1],
@@ -850,7 +949,7 @@ fn build_profiles() -> FpProfiles {
     ];
 
     let duotone = std::array::from_fn(|k| {
-        let p = &raw::DUOTONE_RAW[k];
+        let p = &fp_data().duotone_raw[k];
         let [wr, wg, wb] = p.luma_q10;
         let cmcm_q10 = [wr, wg, wb, wr, wg, wb, wr, wg, wb];
         let lut_srgb_raw = upsample_257_to_4096(&p.lut_257);
@@ -945,11 +1044,11 @@ mod tests {
     #[test]
     fn fp_profiles_color_science_and_invariants() {
         let p = fp_profiles();
-        let m_std_inv = mat_inv3(raw::FP_STD_MAT);
-        let m_rel_pb = mat_mul3(raw::FP_PB_MAT, m_std_inv);
-        let m_rel_wg = mat_mul3(raw::FP_WG_MAT, m_std_inv);
-        let pb_c = [&raw::FP_CURVE_PB_65; 3];
-        let wg_c = [&raw::FP_CURVE_WG_R_65, &raw::FP_CURVE_WG_G_65, &raw::FP_CURVE_WG_B_65];
+        let m_std_inv = mat_inv3(fp_data().fp_std_mat);
+        let m_rel_pb = mat_mul3(fp_data().fp_pb_mat, m_std_inv);
+        let m_rel_wg = mat_mul3(fp_data().fp_wg_mat, m_std_inv);
+        let pb_c = [&fp_data().fp_curve_pb_65; 3];
+        let wg_c = [&fp_data().fp_curve_wg_r_65, &fp_data().fp_curve_wg_g_65, &fp_data().fp_curve_wg_b_65];
 
         let eval_prof_hw = |prof: &FpColorProfile, rgb: [f64; 3], is_argb: bool| -> [f64; 3] {
             let cmcm = mat3_from_q10(&prof.cmcm_q10);
@@ -975,10 +1074,10 @@ mod tests {
         let (mut pb_s, mut pb_a, mut wg_s, mut wg_a) = (0.0, 0.0, 0.0, 0.0);
         for c in CC24 {
             let rgb = [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0];
-            pb_s += delta_e(eval_prof_3d(&p.color[0], rgb, false), eval_fp_rel_srgb(rgb, m_rel_pb, pb_c, &raw::FP_HSV_PB));
-            pb_a += delta_e(eval_prof_3d(&p.color[0], rgb, true), eval_fp_rel_argb(rgb, m_rel_pb, pb_c, &raw::FP_HSV_PB));
-            wg_s += delta_e(eval_prof_3d(&p.color[1], rgb, false), eval_fp_rel_srgb(rgb, m_rel_wg, wg_c, &raw::FP_HSV_WG));
-            wg_a += delta_e(eval_prof_3d(&p.color[1], rgb, true), eval_fp_rel_argb(rgb, m_rel_wg, wg_c, &raw::FP_HSV_WG));
+            pb_s += delta_e(eval_prof_3d(&p.color[0], rgb, false), eval_fp_rel_srgb(rgb, m_rel_pb, pb_c, &fp_data().fp_hsv_pb));
+            pb_a += delta_e(eval_prof_3d(&p.color[0], rgb, true), eval_fp_rel_argb(rgb, m_rel_pb, pb_c, &fp_data().fp_hsv_pb));
+            wg_s += delta_e(eval_prof_3d(&p.color[1], rgb, false), eval_fp_rel_srgb(rgb, m_rel_wg, wg_c, &fp_data().fp_hsv_wg));
+            wg_a += delta_e(eval_prof_3d(&p.color[1], rgb, true), eval_fp_rel_argb(rgb, m_rel_wg, wg_c, &fp_data().fp_hsv_wg));
         }
         assert!(pb_s / 24.0 < 4.5, "Powder Blue sRGB HW+3D mean dE = {:.2}", pb_s / 24.0);
         assert!(pb_a / 24.0 < 4.5, "Powder Blue ARGB HW+3D mean dE = {:.2}", pb_a / 24.0);
@@ -986,10 +1085,10 @@ mod tests {
         assert!(wg_a / 24.0 < 5.2, "Warm Gold ARGB HW+3D mean dE = {:.2}", wg_a / 24.0);
 
         // mid-gray double-application guard (PB luma lift & WG warm chroma must not double)
-        let pb_mid_ref = crate::lut::rgb_to_ycbcr(eval_fp_rel_srgb([0.5; 3], m_rel_pb, pb_c, &raw::FP_HSV_PB));
+        let pb_mid_ref = crate::lut::rgb_to_ycbcr(eval_fp_rel_srgb([0.5; 3], m_rel_pb, pb_c, &fp_data().fp_hsv_pb));
         let pb_mid_got = crate::lut::rgb_to_ycbcr(eval_prof_3d(&p.color[0], [0.5; 3], false));
         assert!((pb_mid_got[0] - pb_mid_ref[0]).abs() < 4.0, "PB mid-gray Y double-applied: got={} ref={}", pb_mid_got[0], pb_mid_ref[0]);
-        let wg_mid_ref = crate::lut::rgb_to_ycbcr(eval_fp_rel_srgb([0.5; 3], m_rel_wg, wg_c, &raw::FP_HSV_WG));
+        let wg_mid_ref = crate::lut::rgb_to_ycbcr(eval_fp_rel_srgb([0.5; 3], m_rel_wg, wg_c, &fp_data().fp_hsv_wg));
         let wg_mid_got = crate::lut::rgb_to_ycbcr(eval_prof_3d(&p.color[1], [0.5; 3], false));
         assert!(
             (wg_mid_got[1] - wg_mid_ref[1]).abs() < 4.0 && (wg_mid_got[2] - wg_mid_ref[2]).abs() < 4.0,
@@ -997,9 +1096,9 @@ mod tests {
         );
 
         // sigma bf Rich & Calm: neutral-gray invariance, curve anchors, DP2M MCAS sector parity, and HW+3D CC24 accuracy
-        let bf_std_c = norm_bf_curve(&raw::BF_CURVE_STD_RAW_65);
-        let bf_rich_c = norm_bf_curve(&raw::BF_CURVE_RICH_RAW_65);
-        let bf_calm_c = norm_bf_curve(&raw::BF_CURVE_CALM_RAW_65);
+        let bf_std_c = norm_bf_curve(&fp_data().bf_curve_std_raw_65);
+        let bf_rich_c = norm_bf_curve(&fp_data().bf_curve_rich_raw_65);
+        let bf_calm_c = norm_bf_curve(&fp_data().bf_curve_calm_raw_65);
         for (name, c) in [("Std", &bf_std_c), ("Rich", &bf_rich_c), ("Calm", &bf_calm_c)] {
             assert!(c.iter().all(|&v| (0.0..=1.0).contains(&v)), "BF {name} curve out of [0, 1]");
             assert!(c.windows(2).all(|w| w[0] <= w[1]), "BF {name} curve non-monotonic");
@@ -1012,10 +1111,10 @@ mod tests {
         assert!((calm_mid - 0.5534).abs() < 0.002, "Calm c_rel(0.50) = {calm_mid:.4}");
 
         let bf_ctx = BfModeCtx::new();
-        let bf_rich_cc0 = norm_mat3_i16(&raw::BF_RICH_CC0_Q8);
-        let bf_calm_cc0 = norm_mat3_i16(&raw::BF_CALM_CC0_Q8);
-        let bf_rich_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_RICH_MAC_LV1_Q10[s]));
-        let bf_calm_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&raw::BF_CALM_MAC_LV1_Q10[s]));
+        let bf_rich_cc0 = norm_mat3_i16(&fp_data().bf_rich_cc0_q8);
+        let bf_calm_cc0 = norm_mat3_i16(&fp_data().bf_calm_cc0_q8);
+        let bf_rich_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&fp_data().bf_rich_mac_lv1_q10[s]));
+        let bf_calm_mac: [[[f64; 3]; 3]; 12] = std::array::from_fn(|s| norm_mat3_i16(&fp_data().bf_calm_mac_lv1_q10[s]));
 
         // bright orange (186, 110, 16) in Calm HW must stay warm muted orange (never B > G pink)
         let chair = [186.0 / 255.0, 110.0 / 255.0, 16.0 / 255.0];

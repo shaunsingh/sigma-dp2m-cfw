@@ -24,6 +24,7 @@
 #define AEL_MAGIC  0x41453031u /* "AE01" */
 #define CM_MAGIC   0x434D3031u /* "CM01" */
 #define FV_MAGIC   0x46563031u /* "FV01" */
+#define OV_MAGIC   0x4F563031u /* "OV01" */
 #define AEL_TAP_DEF  MENU_SHUTTER_TYPE
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
@@ -78,6 +79,9 @@ static struct {
     uint32_t cm_mask_hi;
     volatile uint32_t fav_magic;  /* "FV01" */
     uint8_t fav[CM_FAV_MAX];      /* favorite color modes in display order, 0-terminated */
+    volatile uint32_t ov_magic;   /* "OV01" */
+    uint16_t ov;                  /* [2:0]=aspect(0..6), [3]=level, [4]=peaking, [7:5]=meter(0..4) */
+    uint16_t ov_pad;
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
@@ -182,6 +186,24 @@ static __attribute__((noinline)) void fav_reset(void) {
     memset(cs.fav, 0, sizeof cs.fav);
 }
 
+static __attribute__((noinline)) void ov_reset(void) {
+    cs.ov_magic = OV_MAGIC;
+    cs.ov = 0u;
+    cs.ov_pad = 0u;
+}
+
+static void ov_sanitize(void) {
+    if (cs.ov_magic != OV_MAGIC) {
+        ov_reset();
+        return;
+    }
+    uint32_t v = cs.ov & 0xFFu;
+    if ((v & 7u) > 6u) v &= ~7u;
+    if (((v >> 5) & 7u) > 4u) v &= ~(7u << 5);
+    cs.ov = (uint16_t)v;
+    cs.ov_pad = 0u;
+}
+
 static void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
@@ -193,6 +215,7 @@ static void cs_reset(void) {
     ael_reset();
     cm_reset();
     fav_reset();
+    ov_reset();
 }
 
 // payload SDRAM .bss is not zeroed across resets and boot load can skip copy; re-init on magic mismatch
@@ -207,6 +230,7 @@ static void cs_ready(void) {
     if (cs.ael_magic != AEL_MAGIC) ael_reset();
     if (cs.cm_magic != CM_MAGIC) cm_reset();
     if (cs.fav_magic != FV_MAGIC) fav_reset();
+    if (cs.ov_magic != OV_MAGIC) ov_reset();
 }
 
 // per-slot shooting IQ bits [5:0]: chroma_nr[1:0] | luma_nr[3:2] | sharp[5:4]
@@ -260,6 +284,36 @@ uint32_t iq_get_fbrk_dir(void) { uint32_t v = gl_pref_get(7u, 3u); return v <= 2
 void iq_set_fbrk_dir(uint32_t v) { gl_pref_set(7u, 3u, v <= 2u ? v : 0u); }
 uint32_t iq_get_pocket_lock(void) { return gl_pref_get(9u, 1u); }
 void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
+
+static __attribute__((noinline)) uint32_t ov_bits_get(uint32_t shift, uint32_t mask) {
+    if (cs.magic != CS_MAGIC || cs.ov_magic != OV_MAGIC) return 0u;
+    return ((uint32_t)cs.ov >> shift) & mask;
+}
+static __attribute__((noinline)) void ov_bits_set(uint32_t shift, uint32_t mask, uint32_t v) {
+    cs_ready();
+    cs.ov = (uint16_t)(((cs.ov & ~(mask << shift)) | ((v & mask) << shift)) & 0xFFu);
+}
+
+uint32_t iq_get_aspect(void) { uint32_t v = ov_bits_get(0u, 7u); return v <= 6u ? v : 0u; }
+void iq_set_aspect(uint32_t v) { ov_bits_set(0u, 7u, v <= 6u ? v : 0u); }
+uint32_t iq_get_level(void) { return ov_bits_get(3u, 1u); }
+void iq_set_level(uint32_t v) { ov_bits_set(3u, 1u, v ? 1u : 0u); }
+uint32_t iq_peaking_on(void) { return ov_bits_get(4u, 1u); }
+uint32_t iq_get_peaking(void) {
+    if (!iq_peaking_on()) return 0u;
+    uint32_t s = nv_get_peaksens();
+    return s == 2u ? 1u : s == 0u ? 2u : s == 1u ? 3u : 4u;
+}
+void iq_set_peaking(uint32_t v) {
+    if (!v || v > 4u) {
+        ov_bits_set(4u, 1u, 0u);
+        return;
+    }
+    ov_bits_set(4u, 1u, 1u);
+    nv_set_peaksens(v == 1u ? 2u : v == 2u ? 0u : v == 3u ? 1u : 3u);
+}
+uint32_t iq_get_meter(void) { uint32_t v = ov_bits_get(5u, 7u); return v <= 4u ? v : 0u; }
+void iq_set_meter(uint32_t v) { ov_bits_set(5u, 7u, v <= 4u ? v : 0u); }
 
 __attribute__((noinline)) void cm_mask_get(uint32_t *lo, uint32_t *hi) {
     uint32_t ok = (cs.magic == CS_MAGIC && cs.cm_magic == CM_MAGIC);
@@ -608,13 +662,29 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
             cm_reset();
         }
     }
+    uint32_t ov_new = (cs.magic != CS_MAGIC || cs.ov_magic != OV_MAGIC);
     cs_ready();
+    if (n > 0x77u) {
+        uint8_t *gp = (uint8_t *)dst + 0x77u;
+        uint32_t g = *gp;
+        if (g >= 8u) {
+            if (ov_new) {
+                if (g <= 13u) cs.ov = (uint16_t)(g - 7u);
+                else if (g == 14u) cs.ov = 1u << 3;
+                else if (g == 15u) cs.ov = 1u << 4;
+                else if (g <= 19u) cs.ov = (uint16_t)((g - 15u) << 5);
+                else if (g == 20u) cs.ov = (1u << 4) | (1u << 5);
+            }
+            *gp = 0u;
+        }
+    }
     fx_sanitize();
     qs_ext_sanitize();
     gl_sanitize();
     ael_sanitize();
     cm_sanitize();
     cm_fav_sanitize();
+    ov_sanitize();
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

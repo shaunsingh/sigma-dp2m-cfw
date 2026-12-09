@@ -368,7 +368,7 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t is_mono_cmcm = 0u;
     uint32_t is_stock = 0u;
     uint32_t is_stock_blend = 0u;
-    uint32_t is_top_mono = (packed == PACKED_BTOP);
+    uint32_t is_top_mono = (packed == PACKED_TRUE_MONO);
     if (is_top_mono) {
         /* direct Q7 pure Foveon top-layer luminance (bypasses CCMatrix) */
     } else if (!l || !(l->flags & (LV_CMCM | LV_MONO_Q7))) {

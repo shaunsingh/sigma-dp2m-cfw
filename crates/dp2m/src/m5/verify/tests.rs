@@ -5,7 +5,7 @@ use dp2m_emu::fr80;
 static FIRM: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
     build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap()
 });
 
@@ -818,7 +818,7 @@ fn prop_duotone_invariants() {
 #[test]
 fn prop_m5_nor_and_bank_b_invariants_all_models() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
     check_nor_tables(&pack).expect("NOR table layout check");
 
     let mut fw_paths: Vec<(&str, std::path::PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
@@ -860,7 +860,7 @@ fn prop_m5_nor_and_bank_b_invariants_all_models() {
 #[test]
 fn m5_stock_updater_flash_pass_all_models() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
     let mut fw_paths: Vec<(&str, std::path::PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
     for (name, env_key, rel) in [
         ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
@@ -892,7 +892,7 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
     let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
     let model = CameraModel::from_pkg_bytes(&fw).expect("DP2M");
     let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
 
     let lut_err = bench::measure_lut1d_packing_error(stock_s2, &pack);
     assert!(lut_err.lut_count >= 350, "expected full recipe coverage, got {}", lut_err.lut_count);
@@ -1570,13 +1570,13 @@ fn hw_iq_pipeline_hooks_end_to_end() {
         assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000 | (2 << 6));
     }
 
-    // 7. Pure Foveon Top-Layer Blue Monochrome (PACKED_BTOP = 233): direct Q7 [0, 0, 128] bypassing CCMatrix
+    // 7. Pure Foveon Top-Layer Blue Monochrome (PACKED_TRUE_MONO = 233): direct Q7 [0, 0, 128] bypassing CCMatrix
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         e.r[14] = 0x8008_0800;
         e.r[15] = 0x8008_0400;
-        e.w32(0x8008_0800 + 12, u32::from(PACKED_BTOP));
+        e.w32(0x8008_0800 + 12, u32::from(PACKED_TRUE_MONO));
         let committed_va = std::rc::Rc::new(std::cell::Cell::new(0u32));
         let cv = std::rc::Rc::clone(&committed_va);
         e.set_handler(0x004B_1F20, move |em| {
@@ -2128,7 +2128,7 @@ fn afn_golden(shot: &AfnShot, model: CameraModel) -> (f64, i32, f64) {
 #[test]
 fn afn_golden_all_models_sizes_and_two_pass_rotation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
     // DP2M is vendored; DP1M/DP3M are optional (env override or data/ref), as in the other multi-model tests
     for (model, env_key, rel) in [
         (CameraModel::Dp1m, Some("DP1M_FW"), "data/ref/DP1MV104.bin"),
@@ -2609,7 +2609,7 @@ fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
     }
 
     // 3. DuoTone and B&W Silver Toner must stay 0.00 s SW pass (spatial fast_stock bypass)
-    for cm in [BW_TEST_MODE, u32::from(PACKED_DUOTONE0), u32::from(PACKED_BTOP)] {
+    for cm in [BW_TEST_MODE, u32::from(PACKED_DUOTONE0), u32::from(PACKED_TRUE_MONO)] {
         let res = run_driver(&FIRM, cm, 1, &img, None, true).unwrap();
         assert!(res.call.is_none() && res.out.as_ref() == Some(&img), "cm={cm} must stay 0.00 s HW bypass");
     }
@@ -2619,7 +2619,7 @@ fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
 fn bw_black_point_display_and_print_floors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
-    let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
+    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
     let mut cfg = Config::default();
     cfg.m5.bw_black_point = crate::config::BwBlackPoint::Print;
     let print = build_m5(&fw, &pack, &root.join("firmware/m5"), &cfg).unwrap();

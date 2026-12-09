@@ -2,7 +2,7 @@
 /* Freestanding ARMv5TE Big-Endian Runtime: setjmp/longjmp, mem*, CLZ div & soft-float */
 #include <stddef.h>
 #include <stdint.h>
-#include "dp2m_doom.h"
+#include "doom.h"
 
 __attribute__((naked))
 int dp2m_setjmp(dp2m_jmp_buf env __attribute__((unused))) {

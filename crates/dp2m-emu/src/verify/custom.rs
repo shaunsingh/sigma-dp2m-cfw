@@ -21,6 +21,7 @@ const GL_MAGIC: u32 = 0x474C_3031;
 const AEL_MAGIC: u32 = 0x4145_3031;
 const CM_MAGIC: u32 = 0x434D_3031;
 const FV_MAGIC: u32 = 0x4656_3031;
+const OV_MAGIC: u32 = 0x4F56_3031;
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -189,6 +190,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&FV_MAGIC.to_be_bytes());
+    cs_rom.extend_from_slice(&[0u8; 32]);
+    cs_rom.extend_from_slice(&OV_MAGIC.to_be_bytes());
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -222,7 +225,11 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&0xFFFF_FFFBu32.to_be_bytes());
     cs_test.extend_from_slice(&0xFFFF_FEFFu32.to_be_bytes());
     cs_test.extend_from_slice(&FV_MAGIC.to_be_bytes());
-    cs_test.extend_from_slice(&[9, 3, 4]);
+    let mut fav = [0u8; 32];
+    fav[..3].copy_from_slice(&[9, 3, 4]);
+    cs_test.extend_from_slice(&fav);
+    cs_test.extend_from_slice(&OV_MAGIC.to_be_bytes());
+    cs_test.extend_from_slice(&0x0019u16.to_be_bytes()); // aspect=1 (21:9), level=1, peak=1
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {
@@ -281,6 +288,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     // NOR load (boot) with and without record
     let mut nv_img = b.img.rd(s.nv_defaults, stock::NV_PERSIST).to_vec();
     nv_img[0x3C..0x3C + SZ].copy_from_slice(&pat(0x10, 2));
+    nv_img[0x77] = 2; // keep stock grid valid (0..7) so nv_load_copy preserves exact bytes
     {
         let mut d = nor.data.borrow_mut();
         d[0..4].copy_from_slice(&NV_MAGIC.to_be_bytes());
@@ -295,6 +303,14 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     nor.data.borrow_mut()[0x400..0x404].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing magic -> ROM defaults");
+    // legacy grid 8..20 upgrade migration (no OV01 magic yet -> migrate into OV01 and reset NV+0x77 = 0)
+    nor.data.borrow_mut()[0x20 + 0x77] = 15; // legacy Focus Peaking
+    call(&mut m, s.nv_load, &[s.nv_block])?;
+    r.check(
+        m.u8(s.nv_block + 0x77) == 0 && m.call(b.sym("iq_peaking_on"), &[])? == 1,
+        "load: legacy grid 15 migrates into OV01 peaking=1 and clears NV_GRID to 0",
+    );
+    nor.data.borrow_mut()[0x20 + 0x77] = 2;
     // legacy NOR record (valid C4C5 magic, missing FX01 magic): preserves F1/F2 and zero-inits FX
     nor.data.borrow_mut()[0x400..0x404].copy_from_slice(&CS_MAGIC.to_be_bytes());
     nor.data.borrow_mut()[0x51C..0x520].fill(0xFF);

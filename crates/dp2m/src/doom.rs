@@ -31,19 +31,19 @@ const DOOMGENERIC_CORE: &[&str] = &[
 ];
 
 const DP2M_DOOM_SRCS: &[&str] = &[
-    "rt_dp2m.c",
-    "m_fixed_dp2m.c",
-    "libc_dp2m.c",
-    "w_file_dp2m.c",
-    "i_video_dp2m.c",
-    "dp2m_doom_main.c",
+    "rt.c",
+    "fixed.c",
+    "libc.c",
+    "wfile.c",
+    "video.c",
+    "main.c",
 ];
 
 const HOT_ARM_UNITS: &[&str] = &[
-    "rt_dp2m.c",
-    "m_fixed_dp2m.c",
-    "i_video_dp2m.c",
-    "dp2m_doom_main.c",
+    "rt.c",
+    "fixed.c",
+    "video.c",
+    "main.c",
     "r_bsp.c",
     "r_data.c",
     "r_draw.c",

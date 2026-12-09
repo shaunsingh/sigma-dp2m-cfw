@@ -1,6 +1,6 @@
 // spatial driver @ 0x4D7222 (runs before async HW resizer 0x4D7DE2)
 
-.include "m5_addrs.inc"
+.include "addrs.inc"
 
 .macro st_ctx off, src
     st      \src, @(r14, #-160 + \off)

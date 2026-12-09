@@ -9,7 +9,7 @@
 #include "i_system.h"
 #include "w_file.h"
 #include "z_zone.h"
-#include "dp2m_doom.h"
+#include "doom.h"
 
 #define WAD_PRELOAD_MAX (6u * 1024u * 1024u)
 #define WAD_CACHE_SIZE  16384u

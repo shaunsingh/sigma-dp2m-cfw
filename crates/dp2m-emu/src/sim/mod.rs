@@ -653,8 +653,7 @@ impl Camera {
         if self.last_screen_id != 0x15 {
             return false;
         }
-        let grid = self.grid_mode();
-        if grid == 13 {
+        if self.meter_mode() == 1 {
             // advance by 4 frames so grid_widget_get's (fcnt >> 2) dirty key triggers redraw
             for _ in 0..4 {
                 self.step_lv_ycap();
@@ -786,6 +785,51 @@ impl Camera {
     pub fn set_grid_mode(&mut self, grid: u32) {
         self.call_thumb(self.model.stock().set_grid, &[grid]);
         self.refresh_lv_pipeline();
+    }
+
+    fn call_menu_set(&mut self, menu_id: u32, val: u32) {
+        let tbl = self.call_thumb(self.model.stock().get_menu_table, &[menu_id]);
+        if tbl != 0 {
+            let set_fn = self.cpu.r32(tbl + 24) & !1;
+            if set_fn != 0 {
+                self.call_thumb(set_fn, &[val]);
+            }
+        }
+        self.refresh_lv_pipeline();
+    }
+
+    pub fn set_aspect_mode(&mut self, aspect: u32) {
+        self.call_menu_set(crate::stock::MENU_ASPECT, aspect);
+    }
+
+    pub fn set_level_mode(&mut self, on: u32) {
+        self.call_menu_set(crate::stock::MENU_LEVEL, on);
+    }
+
+    pub fn set_peaking_mode(&mut self, level: u32) {
+        self.call_menu_set(crate::stock::MENU_PEAKSENS, level);
+    }
+
+    pub fn set_meter_mode(&mut self, meter: u32) {
+        self.call_menu_set(crate::stock::MENU_EXPOSURE_HUD, meter);
+    }
+
+    pub fn aspect_mode(&mut self) -> u32 {
+        let tbl = self.call_thumb(self.model.stock().get_menu_table, &[crate::stock::MENU_ASPECT]);
+        if tbl == 0 {
+            return 0;
+        }
+        let get_fn = self.cpu.r32(tbl + 20) & !1;
+        if get_fn == 0 { 0 } else { self.call_thumb(get_fn, &[]) }
+    }
+
+    pub fn meter_mode(&mut self) -> u32 {
+        let tbl = self.call_thumb(self.model.stock().get_menu_table, &[crate::stock::MENU_EXPOSURE_HUD]);
+        if tbl == 0 {
+            return 0;
+        }
+        let get_fn = self.cpu.r32(tbl + 20) & !1;
+        if get_fn == 0 { 0 } else { self.call_thumb(get_fn, &[]) }
     }
 
     /// Mounts a 4160-byte `D2ML` binary into `D:\LUT{slot}.BIN` (`slot = 1..=8`), sets

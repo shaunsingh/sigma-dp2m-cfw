@@ -12,19 +12,20 @@ SECTIONS {
   /* executable caves (per-module placement, zero code in data-only caves) */
   .applet : {
     */applet.o(.text .text.*)
-    */long_exp.o(.text .text.*)
+    */longexp.o(.text .text.*)
     *(.applet.text .applet.text.*)
   } > APPLET
 
   .lv_text : {
     */submenu.o(.text .text.*)
+    */rt.o(.text .text.*)
     *(.lv_text .lv_text.*)
   } > LVCODE
 
   .lv_mcas : {
     */lv.o(.text .text.*)
+    */arm/hud.o(.text .text.* .lv_mcas .lv_mcas.*)
     */hud.o(.text .text.*)
-    */hud_arm.o(.text .text.* .lv_mcas .lv_mcas.*)
     */qs.o(.text .text.*)
     */lutfit.o(.text .text.*)
     */lutimp.o(.text .text.*)
@@ -40,7 +41,7 @@ SECTIONS {
   PROVIDE(__itcm_lma = LOADADDR(.itcm));
 
   .focus : {
-    */shoot_tools.o(.text .text.*)
+    */tools.o(.text .text.*)
     */exif.o(.text .text.* .exif_text .exif_text.*)
     *(.focus.text .focus.text.*)
   } > FOCUS
@@ -51,8 +52,8 @@ SECTIONS {
   } > EOS
 
   .x3f : {
-    */usb_ptp.o(.text .text.*)
-    */usb_eos.o(.text .text.*)
+    */ptp.o(.text .text.*)
+    */eos.o(.text .text.*)
     */focus.o(.text .text.*)
     *(.x3f_text .x3f_text.*)
   } > X3F
@@ -62,10 +63,9 @@ SECTIONS {
     */hooks.o(.text .text.* .code_text .code_text.*)
     */ui.o(.text .text.*)
     */custom.o(.text .text.*)
+    */arm/labels.o(.text .text.*)
     */labels.o(.text .text.*)
-    */labels_arm.o(.text .text.*)
     */shutter.o(.text .text.*)
-    */rt.o(.text .text.*)
     *(.code_text .code_text.*)
     *(.text .text.*)
   } > CODE
@@ -96,14 +96,14 @@ SECTIONS {
     */focus.o(.rodata .rodata.*)
     */applet.o(.rodata .rodata.*)
     */custom.o(.rodata .rodata.*)
-    */shoot_tools.o(.rodata .rodata.*)
+    */tools.o(.rodata .rodata.*)
   } > MBCH2A
 
   .mbch2b : {
     *(.mbch2b_rodata .mbch2b_rodata.*)
-    */usb_ptp.o(.rodata .rodata.*)
-    */usb_eos.o(.rodata .rodata.*)
-    */long_exp.o(.rodata .rodata.*)
+    */ptp.o(.rodata .rodata.*)
+    */eos.o(.rodata .rodata.*)
+    */longexp.o(.rodata .rodata.*)
     */exif.o(.rodata .rodata.*)
     */labels.o(.rodata .rodata.*)
     */lv.o(.rodata .rodata.*)
@@ -113,8 +113,8 @@ SECTIONS {
     *(.rec1_rodata .rec1_rodata.*)
     */qs.o(.rodata .rodata.*)
     */ui.o(.rodata .rodata.*)
+    */arm/hud.o(.rodata .rodata.*)
     */hud.o(.rodata .rodata.*)
-    */hud_arm.o(.rodata .rodata.*)
     */catalog.o(.rodata .rodata.*)
   } > REC1
 

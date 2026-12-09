@@ -1,6 +1,6 @@
 // isotropic highlight scatter & grain fast paths (blur, GR HDF pyramid, halation/HDF 8x1, grain 8x2)
 
-.include "m5_addrs.inc"
+.include "addrs.inc"
 .equ SCRATCH_HALO_1D_R0, SCRATCH_BLUR_LINE
 .equ SCRATCH_HALO_1D_R1, SCRATCH_BLUR_LINE + 164
 .equ SCRATCH_C41_TAB,    SCRATCH_C41_WORK

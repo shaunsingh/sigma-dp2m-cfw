@@ -71,22 +71,38 @@ fn m6m_bench() {
     ];
     println!("boot: {boot_ms:.1} ms");
     println!("overlay cost in emulated M6M instructions (host DMA fills/flushes excluded)");
-    println!("{:<8} {:>4} {:>12} {:>12} {:>12}", "scene", "grid", "idle", "new frame", "draw only");
+    println!("{:<8} {:>10} {:>12} {:>12} {:>12}", "scene", "overlay", "idle", "new frame", "draw only");
     let t_ov = Instant::now();
     let mut ov_insns = 0u64;
+    let modes = [
+        ("off", 0u32, 0u32, 0u32, 0u32, 0u32),
+        ("grid1", 1, 0, 0, 0, 0),
+        ("level", 0, 0, 1, 0, 0),
+        ("21:9", 0, 1, 0, 0, 0),
+        ("1:1", 0, 3, 0, 0, 0),
+        ("peak", 0, 0, 0, 2, 0),
+        ("peak+lvl", 0, 0, 1, 2, 0),
+        ("zebra", 0, 0, 0, 0, 1),
+        ("hist", 0, 0, 0, 0, 2),
+        ("false-col", 0, 0, 0, 0, 3),
+    ];
     for (name, rgba) in &scenes {
         if let Some(rgba) = rgba {
             cam.set_scene_rgba(rgba, LCD_W, LV_H);
         }
-        for grid in [0u32, 1, 7, 8, 10, 11, 12, 13, 14, 17] {
+        for &(tag, grid, aspect, level, peak, meter) in &modes {
             cam.set_grid_mode(grid);
-            assert_eq!(cam.grid_mode(), grid);
+            cam.set_aspect_mode(aspect);
+            cam.set_level_mode(level);
+            cam.set_peaking_mode(peak);
+            cam.set_meter_mode(meter);
             let idle = refresh(&mut cam);
             let per_frame = frame(&mut cam, fcnt);
-            let only = if grid >= 7 { cam.cpu_mut().call(draw, &[0], &[], CALL_SP, MAX_STEPS).expect("grid_draw_hook").1 } else { 0 };
+            let custom = grid == 7 || aspect != 0 || level != 0 || peak != 0 || meter != 0;
+            let only = if custom { cam.cpu_mut().call(draw, &[0], &[], CALL_SP, MAX_STEPS).expect("grid_draw_hook").1 } else { 0 };
             assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
             ov_insns += idle + per_frame + only;
-            println!("{name:<8} {grid:>4} {idle:>12} {per_frame:>12} {only:>12}");
+            println!("{name:<8} {tag:>10} {idle:>12} {per_frame:>12} {only:>12}");
         }
         let y = cam.cpu().r32_be(va("lv_planes"));
         let cb = cam.cpu().r32_be(va("lv_planes") + 4);
@@ -146,10 +162,14 @@ fn m6m_bench() {
         println!("  {label:<12}: {:>6.1} us/frame", t.elapsed().as_secs_f64() * 1e6 / 200.0);
     };
     cam.set_grid_mode(0);
+    cam.set_aspect_mode(0);
+    cam.set_level_mode(0);
+    cam.set_peaking_mode(0);
+    cam.set_meter_mode(0);
     time_lcd(&mut cam, "lv");
-    cam.set_grid_mode(17);
+    cam.set_meter_mode(3);
     time_lcd(&mut cam, "lv-hud");
-    cam.set_grid_mode(0);
+    cam.set_meter_mode(0);
     cam.press(Key::Menu);
     time_lcd(&mut cam, "menu");
     cam.press(Key::Menu);

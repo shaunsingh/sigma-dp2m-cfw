@@ -1,12 +1,11 @@
-// favorite color modes: Setup P1 > Color Modes (0x29) cycles On -> Favorite -> Off per mode; favorites lead the
-// Color Mode menu in their saved order, and while at least one exists QS & AEL Hold + Dial cycle only them
-// (+ the current mode); Setup P4 > Other Settings > Favorite Color Modes (screen 0x2B) reorders or removes them
+// unified Color Modes screen (Setup P1 > Color Modes, screen 0x29):
+// row 0 opens Import .cube LUT (0x2A); remaining rows pin Favorites in saved order above other modes;
+// OK cycles On -> Favorite -> Off (Standard On <-> Favorite); Left/Right reorder a Favorite in place
 #include "dp2m.h"
 #include "catalog.h"
 
 #define CM_CACHE_MAGIC 0x434D4332u /* "CMC2" */
-
-enum { FV_LIST, FV_PICK, FV_MOVE };
+#define CM_ORD_IMPORT  0xFFu
 
 static struct {
     volatile uint32_t magic;
@@ -15,21 +14,17 @@ static struct {
 } cm_cache;
 
 static struct {
-    uint16_t sel, prev, top, full, mode, pick;
-} fv;
-
-/* stock picker needs a stock row id & reads the current value through row.get: none is "current" */
-static uint32_t fv_act_get(void) {
-    return 0xFFu;
-}
-
-static const struct menu_row fv_act[3] = {
-    { DP2M_VALUE_ROW_ID, DP2M_VALUE_ROW_FLAGS, 0u, (uint32_t)SID_FAV_MOVE << 16, 0u, fv_act_get, 0, 0 },
-    { DP2M_VALUE_ROW_ID, DP2M_VALUE_ROW_FLAGS, 0u, (uint32_t)SID_FAV_DEL << 16, 1u, fv_act_get, 0, 0 },
-};
+    uint16_t full, sel, prev, top, n_rows;
+    uint8_t ord[64]; /* 0 = CM_ORD_IMPORT, 1..n_rows-1 = m_9 indices */
+} cm_scr;
 
 void cm_cache_drop(void) {
     cm_cache.magic = 0u;
+}
+
+void cm_boot_reset(void) {
+    cm_cache.magic = 0u;
+    memset(&cm_scr, 0, sizeof cm_scr);
 }
 
 static uint32_t cm_rows(void) {
@@ -62,9 +57,8 @@ static void fav_del(uint8_t *f, uint32_t k) {
     cm_cache_drop();
 }
 
-// Color Mode menu 0x09: favorites in saved order, then the visible rows (Standard & the current mode always);
-// on QS & LV (AEL Hold + Dial) with favorites: only them + the current mode, appended last so a step off it
-// keeps the favorites' indices
+// color mode menu 0x09: favorites in saved order, then visible rows (Standard & current mode always);
+// on QS & LV (AEL Hold + Dial) with favorites: only favorites + current mode appended last
 const struct menu_row *cm_filtered_table(void) {
     uint32_t key[4];
     cm_mask_get(&key[0], &key[1]);
@@ -93,7 +87,7 @@ const struct menu_row *cm_filtered_table(void) {
     return cm_cache.rows;
 }
 
-// boot (NOR load; ui_boot_reset drops the menu cache): keep visible, distinct color modes of m_9 in order
+// boot (NOR load): keep visible, distinct color modes of m_9 in saved order
 void cm_fav_sanitize(void) {
     uint8_t *f = cm_fav_buf();
     uint32_t n = 0u;
@@ -104,14 +98,13 @@ void cm_fav_sanitize(void) {
     memset(f + n, 0, CM_FAV_MAX - n);
 }
 
-// Color Modes value: 0 Off (hidden), 1 On, 2 Favorite
+// color mode row state: 0 Off, 1 On, 2 Favorite
 uint32_t cm_row_state(uint32_t idx) {
     if (!cm_row_enabled(idx)) return 0u;
     return fav_pos(cm_fav_list(), m_9[idx].value) >= 0 ? 2u : 1u;
 }
 
-// OK on a Color Modes row: On -> Favorite -> Off -> On (Standard On <-> Favorite; full list skips Favorite);
-// returns 1 when the mode just got hidden
+// OK on a color mode row: On -> Favorite -> Off -> On (Standard On <-> Favorite); returns 1 if just hidden
 uint32_t cm_row_cycle(uint32_t idx) {
     uint8_t *f = cm_fav_buf();
     uint32_t v = m_9[idx].value;
@@ -134,101 +127,122 @@ uint32_t cm_row_cycle(uint32_t idx) {
     return 1u;
 }
 
-static void fv_draw(void) {
-    uint32_t lang = stock_get_lang();
+// build display order: row 0 = Import .cube LUT, then Favorites in saved order, then remaining modes
+static void cm_build_order(void) {
     const uint8_t *f = cm_fav_list();
-    uint32_t n = fav_count(f);
-    if (fv.sel >= n) fv.sel = (uint16_t)(n ? n - 1u : 0u);
-    uint32_t top = fv.top;
-    if (fv.sel < top) top = fv.sel;
-    else if (fv.sel >= top + 6u) top = fv.sel - 5u;
-    uint32_t full = fv.full || top != fv.top || !n;
-    fv.top = (uint16_t)top;
+    uint32_t n = cm_rows(), out = 0u;
+    cm_scr.ord[out++] = CM_ORD_IMPORT;
+    for (uint32_t k = 0u; k < CM_FAV_MAX && f[k] && out < 64u; k++) {
+        int32_t r = cm_row_of(f[k]);
+        if (r >= 0) cm_scr.ord[out++] = (uint8_t)r;
+    }
+    for (uint32_t i = 0u; i < n && out < 64u; i++) {
+        if (fav_pos(f, m_9[i].value) < 0) cm_scr.ord[out++] = (uint8_t)i;
+    }
+    cm_scr.n_rows = (uint16_t)out;
+}
+
+static void cm_filter_draw(uint32_t force_cur) {
+    uint32_t n = cm_scr.n_rows;
+    if (!n) return;
+    if (cm_scr.sel >= n) cm_scr.sel = 0u;
+    uint32_t top = cm_scr.top;
+    if (cm_scr.sel < top) top = cm_scr.sel;
+    else if (cm_scr.sel >= top + 6u) top = cm_scr.sel - 5u;
+    if (n <= 6u) top = 0u;
+    else if (top > n - 6u) top = n - 6u;
+    uint32_t full = cm_scr.full || top != cm_scr.top;
+    cm_scr.top = (uint16_t)top;
+    uint32_t lang = stock_get_lang();
     if (full) {
-        li_frame(lang, SID_FAVS, n && fv.mode != FV_MOVE ? 6u : 0u);
-        if (!n || fv.mode == FV_MOVE) li_ok_guide(lang);
-        fv.full = 0u;
+        li_frame(lang, SID_CM_FILTER, 6u);
+        cm_scr.full = 0u;
     }
-    if (!n) {
-        li_text(lang, stock_ui_string(SID_FAV_NONE, lang), 200u);
-        li_text(lang, stock_ui_string(SID_FAV_HINT, lang), 240u);
-    } else {
-        for (uint32_t slot = 0u, i = top; slot < 6u && i < n; slot++, i++) {
-            if (!full && i != fv.sel && i != fv.prev) continue;
-            int32_t r = cm_row_of(f[i]);
-            uint32_t on = fv.mode != FV_LIST && i == fv.sel;
-            const char *val = on && fv.mode == FV_MOVE ? stock_ui_string(SID_FAV_MOVE, lang) : "";
-            stock_draw_menu_row(slot, i == fv.sel, 1u, 1u, r < 0 ? "" : stock_ui_string(m_9[r].sid >> 16, lang),
-                                val, 0u, 4u, on);
+    uint32_t vis = n - top;
+    if (vis > 6u) vis = 6u;
+    for (uint32_t slot = 0u; slot < vis; slot++) {
+        uint32_t i = top + slot;
+        if (!full && !(force_cur && i == cm_scr.sel) && i != cm_scr.sel && i != cm_scr.prev) continue;
+        uint32_t idx = cm_scr.ord[i];
+        const char *lbl, *val;
+        if (idx == CM_ORD_IMPORT) {
+            lbl = stock_ui_string(SID_LUT_IMPORT, lang);
+            val = ">";
+        } else {
+            lbl = stock_ui_string(m_9[idx].sid >> 16, lang);
+            uint32_t st = cm_row_state(idx);
+            val = stock_ui_string(st == 2u ? SID_CM_FAV : st ? 0x06u : 0x05u, lang);
         }
-        fv.prev = fv.sel;
-        if (fv.mode == FV_PICK) stock_draw_picker(fv_act, fv.sel - top, fv.pick, 4u);
+        stock_draw_menu_row(slot, i == cm_scr.sel ? 1u : 0u, 1u, 1u, lbl, val, 0u, 4u, 0u);
     }
+    cm_scr.prev = cm_scr.sel;
     stock_osd_commit();
 }
 
-// list: OK -> [Move, Remove]; Move: Up/Down carry the mode, any other D-pad key / OK / MENU drops it
-static void fv_key(uint32_t ev) {
-    uint8_t *f = cm_fav_buf();
-    uint32_t n = fav_count(f), s = fv.sel;
-    if (!n) {
-        sub_nav_exit(ev <= 6u ? 6u : ev);
-        return;
-    }
-    if (fv.mode == FV_MOVE && (ev == 2u || ev == 3u)) {
-        uint32_t t = ev == 2u ? s - 1u : s + 1u;
-        if (t >= n) return;
-        uint8_t v = f[s];
-        f[s] = f[t];
-        f[t] = v;
-        fv.sel = (uint16_t)t;
-        cm_cache_drop();
-    } else if (fv.mode == FV_MOVE && ev <= 6u) {
-        fv.mode = FV_LIST;
-        fv.full = 1u;
-    } else if (ev == 1u || ev == 5u) {
-        if (fv.mode == FV_LIST) {
-            fv.mode = FV_PICK;
-            fv.pick = 0u;
-        } else {
-            if (fv.pick) fav_del(f, s);
-            fv.mode = fv.pick ? FV_LIST : FV_MOVE;
-            fv.full = 1u;
-        }
-    } else if (ev == 2u || ev == 3u) {
-        if (fv.mode == FV_PICK) fv.pick ^= 1u;
-        else fv.sel = (uint16_t)(ev == 2u ? (s ? s - 1u : n - 1u) : (s + 1u < n ? s + 1u : 0u));
-    } else if (ev == 4u || ev == 6u) {
-        if (fv.mode == FV_LIST) {
-            if (ev == 6u) sub_nav_exit(ev);
-            return;
-        }
-        fv.mode = FV_LIST;
-        fv.full = 1u;
-    } else {
-        sub_nav_exit(ev);
-        return;
-    }
-    fv_draw();
-}
-
-uint32_t cm_fav_open(void) {
-    volatile uint32_t keep = (uint32_t)(uintptr_t)cm_fav_screen;
+uint32_t cm_filter_screen_open(void) {
+    volatile uint32_t keep = (uint32_t)(uintptr_t)cm_filter_screen;
     (void)keep;
-    stock_screen_post(1u, SCREEN_CM_FAV);
+    stock_screen_post(1u, SCREEN_CM_FILTER);
     return 0u;
 }
 
-uint32_t cm_fav_screen(uint32_t msg, uint32_t arg) {
-    if (msg == 5u) {
-        fv_key(arg);
-    } else if (msg == 4u && arg <= 3u) {
-        if (arg <= 1u) {
-            fv.sel = fv.prev = fv.top = 0u;
-            fv.mode = FV_LIST;
+uint32_t cm_filter_screen(uint32_t msg, uint32_t arg) {
+    if (!cm_scr.n_rows) cm_build_order();
+    uint32_t n = cm_scr.n_rows;
+    if (msg == 5u && n) {
+        if (cm_scr.sel >= n) cm_scr.sel = 0u;
+        uint32_t idx = cm_scr.ord[cm_scr.sel];
+        if (arg == 1u) {
+            if (idx == CM_ORD_IMPORT) {
+                lutimp_open();
+                return 0u;
+            }
+            if (cm_row_cycle(idx) && stock_get_cm() == m_9[idx].value && m_9[idx].set)
+                m_9[idx].set(3u);
+            cm_filter_draw(1u);
+        } else if (arg == 2u) {
+            cm_scr.sel = cm_scr.sel ? (uint16_t)(cm_scr.sel - 1u) : (uint16_t)(n - 1u);
+            cm_filter_draw(0u);
+        } else if (arg == 3u) {
+            cm_scr.sel = (uint16_t)(cm_scr.sel + 1u);
+            if (cm_scr.sel >= n) cm_scr.sel = 0u;
+            cm_filter_draw(0u);
+        } else if (arg == 4u || arg == 5u) {
+            if (idx == CM_ORD_IMPORT) {
+                if (arg == 5u) lutimp_open();
+                return 0u;
+            }
+            uint8_t *f = cm_fav_buf();
+            int32_t pos = fav_pos(f, m_9[idx].value);
+            uint32_t nf = fav_count(f);
+            if (pos >= 0 && nf > 1u) {
+                uint32_t k = (uint32_t)pos;
+                uint32_t t = arg == 4u ? (k ? k - 1u : 0u) : (k + 1u < nf ? k + 1u : nf - 1u);
+                if (t != k) {
+                    uint8_t tmp = f[k];
+                    f[k] = f[t];
+                    f[t] = tmp;
+                    cm_cache_drop();
+                }
+                cm_build_order();
+                cm_scr.sel = (uint16_t)(1u + t);
+                cm_scr.full = 1u;
+                cm_filter_draw(0u);
+            } else if (arg == 4u) {
+                cm_scr.sel = cm_scr.sel >= 6u ? (uint16_t)(cm_scr.sel - 6u) : 0u;
+                cm_filter_draw(0u);
+            } else {
+                cm_scr.sel = cm_scr.sel + 6u < n ? (uint16_t)(cm_scr.sel + 6u) : (uint16_t)(n - 1u);
+                cm_filter_draw(0u);
+            }
+        } else {
+            sub_nav_exit(arg);
         }
-        fv.full = 1u;
-        fv_draw();
+    } else if (msg == 4u && arg <= 3u) {
+        cm_build_order();
+        if (arg <= 1u) cm_scr.sel = cm_scr.prev = cm_scr.top = 0u;
+        cm_scr.full = 1u;
+        cm_filter_draw(0u);
     }
     return 0u;
 }

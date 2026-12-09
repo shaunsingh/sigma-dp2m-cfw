@@ -16,7 +16,7 @@
 #include "i_timer.h"
 #include "i_video.h"
 #include "m_argv.h"
-#include "dp2m_doom.h"
+#include "doom.h"
 
 extern uint8_t __image_end[];
 extern uint8_t __bss_end[];

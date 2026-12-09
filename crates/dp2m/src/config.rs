@@ -370,7 +370,7 @@ mod tests {
         }
 
         let cfg = load_str(
-            "{:films {:mono-red-25 false
+            "{:films {:mono-red false
                       :portra-160 {:enabled false :paper :portra-endura}
                       :kodak-trix-400 {:paper :selenium-tone}}}",
         )
@@ -380,7 +380,7 @@ mod tests {
             .filter(|f| !cfg.film_enabled(f.slug))
             .map(|f| f.slug)
             .collect();
-        assert_eq!(hidden, ["mono-red-25", "portra-160"]);
+        assert_eq!(hidden, ["mono-red", "portra-160"]);
         assert_eq!(cfg.film_paper("portra-160"), Some(3));
         assert_eq!(cfg.film_paper("kodak-trix-400"), Some(1));
     }
@@ -392,7 +392,7 @@ mod tests {
                 :m5 {:grain-scale (/ 1 2)}}",
         )
         .unwrap();
-        assert!(!cfg.film_enabled("mono-red-25") && cfg.film_enabled("velvia-100"));
+        assert!(!cfg.film_enabled("mono-red") && cfg.film_enabled("velvia-100"));
         assert!((cfg.m5.grain_scale - 0.5).abs() < 1e-12);
     }
 

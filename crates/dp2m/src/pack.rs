@@ -1,4 +1,4 @@
-//! zero-dep reader for `data/film_pack.bin` (D2MP v1) + dp2m lut calibration, lv 18-knot packing, mcas structs
+//! zero-dep reader for `data/filmpack.bin` (D2MP v1) + dp2m lut calibration, lv 18-knot packing, mcas structs
 
 use std::fs;
 use std::path::Path;
@@ -73,7 +73,7 @@ impl FilmPack {
         let buf = fs::read(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
         let mut c = Cursor { buf: &buf, pos: 0 };
         if c.read_bytes(4)? != b"D2MP" {
-            return Err("bad D2MP magic in film_pack.bin".into());
+            return Err("bad D2MP magic in filmpack.bin".into());
         }
         let version = c.read_u32()?;
         let n_color = c.read_u32()? as usize;
@@ -128,7 +128,7 @@ impl FilmPack {
         }
 
         if c.pos != buf.len() {
-            return Err(format!("trailing {} bytes in film_pack.bin", buf.len() - c.pos));
+            return Err(format!("trailing {} bytes in filmpack.bin", buf.len() - c.pos));
         }
 
         Ok(Self {
@@ -695,7 +695,7 @@ mod tests {
     #[test]
     fn bw_display_bpc_maps_paper_floor_to_black_with_luminance_parity() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("load film_pack");
+        let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("load film_pack");
         assert_eq!(pack.bw_recipes.len(), 40);
         let parity = |s: &[u8; 4096], a: &[u8; 4096]| {
             (0..4096).map(|i| (srgb_eotf(f64::from(s[i]) / 255.0) - argb_eotf(f64::from(a[i]) / 255.0)).abs()).fold(0.0, f64::max)
@@ -749,7 +749,7 @@ mod tests {
         let pkg = Package::from_bytes(fw).expect("parse DP2MV105.bin");
         let s2 = pkg.segment("m5");
         let stock_std = &s2[0x0051_0D14..0x0051_0D14 + 4096];
-        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("load film_pack");
+        let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("load film_pack");
 
         // de-staircased x_lin is strictly non-decreasing and reaches full 2.0 domain
         let x_lin = destaircase_stock_lut(stock_std);
@@ -807,7 +807,7 @@ mod tests {
         let c78 = pkg.segment("m6m");
         let s3 = &c78[IPL_LEN..IPL_LEN + S3_LEN];
         let stock_lv = &s3[0x0026_8A14..0x0026_8A14 + 1024];
-        let pack = FilmPack::load(&root.join("data/film_pack.bin")).expect("load film_pack");
+        let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("load film_pack");
 
         let x_lin = destaircase_stock_lut(stock_lv);
         let mut worst_err = 0u8;

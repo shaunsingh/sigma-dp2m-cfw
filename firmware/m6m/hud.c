@@ -1,18 +1,18 @@
-// LV HUD for grid modes 7..20: level, aspect masks, focus peaking, zebras, RGB histogram, false color (IRE), diagonal, luma waveform, & center mark
+// composable LV overlays: framing grid (0..6 + diagonal 7), aspect mask (1..6), electronic level,
+// 30 Hz HW Im_REC0 focus peaking (w/ SW Sobel fallback), exposure assist (zebras / RGB hist / false color / waveform), & center mark
 #include "dp2m.h"
 #include "catalog.h"
 
 #define FB_W 640u
 #define LV_H 424u
-#define GRID_LEVEL       7u
-#define GRID_PEAK        11u
-#define GRID_PEAK_LVL    12u
-#define GRID_ZEBRA       13u
-#define GRID_HIST        14u
-#define GRID_FALSE_COLOR 17u
-#define GRID_DIAGONAL    19u
-#define GRID_WAVEFORM    20u
-#define GRID_LAST        20u
+#define GRID_DIAGONAL 7u
+#define GRID_LAST     7u
+
+#define METER_NONE        0u
+#define METER_ZEBRA       1u
+#define METER_HIST        2u
+#define METER_FALSE_COLOR 3u
+#define METER_WAVEFORM    4u
 
 #define RGBA4(r, g, b, a) ((uint16_t)(((r) << 12) | ((g) << 8) | ((b) << 4) | (a)))
 #define MCAS_TEXT
@@ -21,7 +21,7 @@
 #define APPLET_TEXT
 #define HUD_CTRL    __attribute__((noinline, minsize))
 
-/* hud_arm.S */
+/* arm/hud.S */
 void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
 uint32_t *hist_fill_col_arm(uint32_t *col, uint32_t n, uint32_t px);
 void hud_hist_accum(uint32_t *hist_buf, const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr);
@@ -34,13 +34,14 @@ uint32_t draw_zebras_band_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
 uint32_t draw_false_color_arm(const uint8_t *Y);
 uint32_t hud_wave_draw_arm(uint8_t *wave_buf, const uint8_t *Yp);
 
-static int is_frame_grid(uint32_t m) {
-    return (m >= GRID_PEAK && m <= GRID_HIST) || m == GRID_FALSE_COLOR || m == GRID_WAVEFORM;
-}
-
-static int is_full_frame_grid(uint32_t m) {
-    return m == GRID_PEAK || m == GRID_PEAK_LVL || m == GRID_ZEBRA || m == GRID_FALSE_COLOR;
-}
+struct hud_cfg {
+    uint8_t grid;
+    uint8_t aspect;
+    uint8_t level;
+    uint8_t peak;
+    uint8_t meter;
+    uint8_t cm;
+};
 
 static int plane_ok(uint32_t a) {
     return !(a & 3u) && (a - SDRAM_LV_MIN <= SDRAM_LV_SPAN - FB_W * LV_H);
@@ -48,6 +49,38 @@ static int plane_ok(uint32_t a) {
 
 static MCAS_TEXT HUD_CTRL uint32_t peak_suppressed(void) {
     return nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE);
+}
+
+static MCAS_TEXT HUD_CTRL struct hud_cfg read_hud_cfg(void) {
+    uint32_t g = stock_get_grid();
+    if (g > GRID_LAST) g = 0u;
+    struct hud_cfg c = {
+        .grid   = (uint8_t)g,
+        .aspect = (uint8_t)iq_get_aspect(),
+        .level  = (uint8_t)iq_get_level(),
+        .peak   = (uint8_t)iq_peaking_on(),
+        .meter  = (uint8_t)iq_get_meter(),
+        .cm     = (uint8_t)nv_get_center_mark(),
+    };
+    return c;
+}
+
+static uint32_t hud_cfg_sig(const struct hud_cfg *c) {
+    return (uint32_t)c->grid |
+           ((uint32_t)c->aspect << 3) |
+           ((uint32_t)c->level << 6) |
+           ((uint32_t)c->peak << 7) |
+           ((uint32_t)c->meter << 8) |
+           ((uint32_t)c->cm << 11) |
+           (nv_get_outer_frame() << 13) |
+           (nv_get_peakcol() << 14) |
+           (nv_get_peaksens() << 16) |
+           (nv_get_zebralvl() << 18) |
+           (nv_get_zebra_col() << 21);
+}
+
+static uint32_t hud_is_custom(const struct hud_cfg *c) {
+    return c->grid == GRID_DIAGONAL || c->aspect || c->level || c->peak || c->meter;
 }
 
 // clean ARGB_FB sub-box via SWI 12 when < 384 cache lines (~12 KB), else SWI 9
@@ -77,26 +110,28 @@ static LV_TEXT __attribute__((noinline)) void clear_dma(uint16_t x, uint16_t y, 
 
 struct tilt { uint32_t portrait; int32_t slope; }; /* slope q6, |slope| <= 38; |slope| <= 2 snapped to 0 */
 
-#define HUD_TILT_MAGIC 0x48554431u
+#define HUD_TILT_MAGIC 0x48554432u
 #define TILT_POLL_MS   60u
 
-static uint8_t prev_grid __attribute__((section(".data.prev_grid"))) = 0xFFu;
 static struct {
     volatile uint32_t magic; /* HUD_TILT_MAGIC once initialized on this boot */
+    uint32_t prev_sig;       /* last drawn hud_cfg_sig (0xFFFFFFFF = uninitialized) */
     uint32_t tilt_ms;        /* app_get_ms() of last I2C accel sample */
-    uint8_t  tilt_valid;     /* 1 once cached_port/cached_slope are valid */
+    uint8_t  tilt_valid;
     uint8_t  cached_port;
     int8_t   cached_slope;
     uint8_t  lvl_port;       /* 0xFF = none, 0 = landscape, 1 = portrait */
-    int8_t   lvl_slope;      /* last drawn slope */
-    uint16_t lvl_y0;         /* landscape clear/flush top row */
-    uint16_t lvl_y1;         /* landscape clear/flush bottom row */
-    uint16_t ov_y0;          /* full-frame overlay active top row */
-    uint16_t ov_y1;          /* full-frame overlay active bottom row */
-    uint8_t  prev_cm;        /* last drawn center mark (0..2, 0xFF = uninitialized) */
+    int8_t   lvl_slope;
+    uint16_t lvl_y0;
+    uint16_t lvl_y1;
+    uint16_t ov_y0;
+    uint16_t ov_y1;
+    uint8_t  prev_cm;
+    uint8_t  was_custom;
 } hud;
 
 static APPLET_TEXT HUD_CTRL void hud_reset_state(void) {
+    hud.prev_sig = 0xFFFFFFFFu;
     hud.tilt_valid = 0u;
     hud.tilt_ms = 0u;
     hud.cached_port = 0u;
@@ -108,6 +143,7 @@ static APPLET_TEXT HUD_CTRL void hud_reset_state(void) {
     hud.ov_y0 = 0u;
     hud.ov_y1 = LV_H;
     hud.prev_cm = 0xFFu;
+    hud.was_custom = 0u;
     hud.magic = HUD_TILT_MAGIC;
 }
 
@@ -153,27 +189,28 @@ static MCAS_TEXT HUD_CTRL struct tilt read_tilt(void) {
     return (struct tilt){ portrait, slope };
 }
 
-// widget 0x14 dirty key: tilt for level, 30 Hz peaking, 15 Hz false color, 7.5 Hz zebra/hist/waveform, 0 Hz suppressed MF-only peaking, static diagonal
+// widget 0x14 dirty key: 30 Hz peaking, 15 Hz false color, 7.5 Hz zebra/hist/waveform, tilt for level, 0 Hz static
 MCAS_TEXT __attribute__((minsize))
 uint32_t grid_widget_get(void) {
-    uint32_t m = stock_get_grid();
+    struct hud_cfg c = read_hud_cfg();
     if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u)
-        return m;
-    uint32_t cm = nv_get_center_mark();
-    if (m - GRID_LEVEL > GRID_LAST - GRID_LEVEL)
-        return cm ? ((cm << 24) | m) : m;
-    if (m == GRID_DIAGONAL)
-        return (cm << 24) | (m << 16);
-    if (is_frame_grid(m)) {
-        if ((m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed()) {
-            if (m == GRID_PEAK) return (cm << 24) | (m << 16) | 0x8000u;
-        } else {
-            uint32_t sh = (m == GRID_ZEBRA || m == GRID_HIST || m == GRID_WAVEFORM) ? 2u : m == GRID_FALSE_COLOR ? 1u : 0u;
-            return (cm << 24) | (m << 16) | ((lv_planes.fcnt >> sh) & 0x7FFFu);
-        }
+        return c.grid;
+    if (!hud_is_custom(&c))
+        return c.cm ? ((uint32_t)c.cm << 24) | c.grid : c.grid;
+    uint32_t sig = hud_cfg_sig(&c);
+    uint32_t pk_act = c.peak && !peak_suppressed();
+    uint32_t dyn = 0u;
+    if (pk_act) {
+        dyn = (lv_planes.fcnt & 0x7FFFu) | 0x8000u;
+    } else if (c.meter == METER_FALSE_COLOR) {
+        dyn = ((lv_planes.fcnt >> 1) & 0x7FFFu) | 0x8000u;
+    } else if (c.meter == METER_ZEBRA || c.meter == METER_HIST || c.meter == METER_WAVEFORM) {
+        dyn = ((lv_planes.fcnt >> 2) & 0x7FFFu) | 0x8000u;
+    } else if (c.level) {
+        struct tilt t = read_tilt();
+        dyn = (t.portrait << 8) | (uint32_t)((t.slope + 64) & 0xFF);
     }
-    struct tilt t = read_tilt();
-    return (cm << 24) | (m << 16) | (t.portrait << 8) | (uint32_t)((t.slope + 64) & 0xFF);
+    return ((sig ^ (sig >> 16)) << 16) ^ dyn;
 }
 HOOK_WORD(M_GRID_WIDGET_SITE, grid_widget_get, M_GET_GRID_OLD);
 
@@ -252,12 +289,6 @@ static HUD_CTRL uint32_t draw_level(uint32_t clear, uint32_t force) {
     return 1u;
 }
 
-/* static non-reentrant histogram scratch in .bss (528 words, 8-word aligned for stmia zeroing)
- * exact BT.601 unclipped bin ranges for Y,Cb,Cr in 0..255 (cb,cr in -128..127, >>8 then >>2):
- *   R: Y + ((cr*359)>>8) in [-180..433] -> [-45..108] (pad 45 below/above 0..63)
- *   G: Y - ((cb*88+cr*183)>>8) in [-134..391] -> [-34..97] (pad 34 below/above 0..63)
- *   B: Y + ((cb*454)>>8) in [-227..480] -> [-57..120] (pad 57 below/above 0..63)
- */
 enum {
     HIST_BINS  = 64u,
     HIST_PAD_R = 45u,
@@ -320,7 +351,6 @@ static void draw_histogram_body(uint32_t has_chroma) {
         }
     }
 
-    /* exact reciprocal for min(48, (v * 48) / peak) over peak in [24, 4108], v < peak */
     uint32_t inv = ((48u << 24) + peak - 1u) / peak;
 
     enum { HX = 492, HY = 354, HW = 136, HH = 58 };
@@ -372,8 +402,7 @@ void draw_histogram_arm(const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr)
     __asm__ volatile("" ::: "memory");
 }
 
-static CODE_TEXT HUD_CTRL void draw_histogram(void) {
-    /* lv_ycap_hook (hooks.S) writes y, cb, cr then bumps fcnt */
+static CODE_TEXT HUD_CTRL void draw_histogram(uint32_t sync_and_flush) {
     uint32_t y, cb, cr, f;
     do {
         f = lv_planes.fcnt;
@@ -387,17 +416,18 @@ static CODE_TEXT HUD_CTRL void draw_histogram(void) {
     if (!busy) hud_buf_free = 0u;
     hw_irq_restore(irq);
     if (busy) return;
-    /* drop stale cached B2Y Y/Cb/Cr lines before reading DMA planes */
-    hw_dcache_sync();
+    if (sync_and_flush) hw_dcache_sync();
     draw_histogram_arm((const uint8_t *)y,
                        plane_ok(cb) ? (const uint8_t *)cb : 0,
                        plane_ok(cr) ? (const uint8_t *)cr : 0);
     hud_buf_free = 1u;
-    hw_dcache_clean();
-    stock_flush_rect(492, 354, 492 + 136, 354 + 58);
+    if (sync_and_flush) {
+        hw_dcache_clean();
+        stock_flush_rect(492, 354, 492 + 136, 354 + 58);
+    }
 }
 
-static CODE_TEXT HUD_CTRL void draw_waveform(void) {
+static CODE_TEXT HUD_CTRL void draw_waveform(uint32_t sync_and_flush) {
     uint32_t y, f;
     do {
         f = lv_planes.fcnt;
@@ -409,7 +439,7 @@ static CODE_TEXT HUD_CTRL void draw_waveform(void) {
     if (!busy) hud_buf_free = 0u;
     hw_irq_restore(irq);
     if (busy) return;
-    hw_dcache_sync();
+    if (sync_and_flush) hw_dcache_sync();
     enum { WX = 368, WY = 342, WW = 260, WH = 70 };
     fill_argb(WX + 1u, WY + 1u, WW - 2u, 2u, 0x000Bu);
     fill_argb(WX + 1u, WY + WH - 3u, WW - 2u, 2u, 0x000Bu);
@@ -425,36 +455,27 @@ static CODE_TEXT HUD_CTRL void draw_waveform(void) {
         row[0] = bdr;
         row[WW - 1u] = bdr;
     }
-    clean_argb_box(WX, WY, WW, WY + WH);
-    stock_flush_rect(WX, WY, WX + WW, WY + WH);
+    if (sync_and_flush) {
+        clean_argb_box(WX, WY, WW, WY + WH);
+        stock_flush_rect(WX, WY, WX + WW, WY + WH);
+    }
 }
 
-static const struct mask { uint8_t grid, vertical, alpha, size; } masks[] = {
-    { 8, 0, 10, 74 }, { 9, 0, 10, 31 }, { 10, 1, 10, 107 }, { 15, 1, 9, 70 }, { 16, 1, 9, 37 }, { 18, 1, 9, 20 },
+// aspect mask geometry indexed by aspect 1..6 (21:9, 16:9, 1:1, 7:6, 4:3, A Size)
+static const struct mask { uint8_t vertical, alpha, size; } masks[6] = {
+    { 0, 10, 74 }, { 0, 10, 31 }, { 1, 10, 107 }, { 1, 9, 70 }, { 1, 9, 37 }, { 1, 9, 20 },
 };
 
-static HUD_CTRL uint32_t draw_mask(uint32_t m, uint32_t force) {
-    for (uint32_t i = 0; i < sizeof masks / sizeof *masks; i++) {
-        const struct mask *k = &masks[i];
-        if (k->grid != m) continue;
-        uint32_t s = k->size;
-        uint16_t bg = nv_get_outer_frame() ? 0x000Fu : k->alpha, line = RGBA4(15, 15, 15, 12);
-        uint32_t lidx = k->vertical ? s : s * FB_W;
-        /* mask never overlaps the center level clear box; skip 190 KB refill on tilt jitter when intact */
-        if (!force && ARGB_FB[0] == bg && ARGB_FB[FB_W * LV_H - 1u] == bg && ARGB_FB[lidx] == line)
-            return 0u;
-        uint32_t v = k->vertical;
-        uint32_t w0 = v ? s : FB_W, h0 = v ? LV_H : s;
-        fill_argb(0, 0, w0, h0, bg);
-        fill_argb(v ? FB_W - s : 0, v ? 0 : LV_H - s, w0, h0, bg);
-        fill_argb(v ? s : 0, v ? 0 : s, v ? 1u : FB_W, v ? LV_H : 1u, line);
-        fill_argb(v ? FB_W - s - 1u : 0, v ? 0 : LV_H - s - 1u, v ? 1u : FB_W, v ? LV_H : 1u, line);
-        hw_dcache_clean();
-        stock_flush_rect(0, 0, (int32_t)(v ? s + 1u : FB_W), (int32_t)(v ? LV_H : s + 1u));
-        stock_flush_rect((int32_t)(v ? FB_W - s - 1u : 0), (int32_t)(v ? 0 : LV_H - s - 1u), FB_W, LV_H);
-        return 1u;
-    }
-    return 0u;
+static HUD_CTRL void draw_mask_lines(uint32_t aspect) {
+    if (aspect - 1u >= 6u) return;
+    const struct mask *k = &masks[aspect - 1u];
+    uint32_t s = k->size, v = k->vertical;
+    uint16_t bg = nv_get_outer_frame() ? 0x000Fu : k->alpha, line = RGBA4(15, 15, 15, 12);
+    uint32_t w0 = v ? s : FB_W, h0 = v ? LV_H : s;
+    fill_argb(0, 0, w0, h0, bg);
+    fill_argb(v ? FB_W - s : 0, v ? 0 : LV_H - s, w0, h0, bg);
+    fill_argb(v ? s : 0, v ? 0 : s, v ? 1u : FB_W, v ? LV_H : 1u, line);
+    fill_argb(v ? FB_W - s - 1u : 0, v ? 0 : LV_H - s - 1u, v ? 1u : FB_W, v ? LV_H : 1u, line);
 }
 
 static uint32_t peak_state[6]; /* rewritten completely on every draw_peaking_arm entry */
@@ -548,18 +569,15 @@ static LV_TEXT HUD_CTRL uint32_t draw_peaking_hw(const uint8_t *Y, uint32_t on_p
     hw_dcache_sync();
     return peaking_blit_mask_arm(hw_peak_mask, (uint32_t *)(void *)ARGB_FB, on_pair);
 }
-
 static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
-    if (peak_suppressed())
-        return 0u;
-    static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E }; /* red, yellow, white, black */
+    if (peak_suppressed()) return 0u;
+    static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E };
     uint32_t pcol_raw = REG8(NV_PEAKCOL);
     uint32_t pcol = pcol_raw <= 0xBFu ? (pcol_raw & 3u) : 0u;
     uint32_t on = color[pcol];
     uint32_t sens_raw = REG8(NV_PEAKSENS);
     uint32_t sens = sens_raw <= 0x7Fu ? (sens_raw & 3u) : 0u;
-    if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* auto: high in 4x/8x MF magnify, med at 1x */
-    /* hw thresholds are |Laplacian| in Edge_Out LSBs (calibrated on DP2M LV silicon: 44 -> 10/15/22), sw are |gx| + |gy| */
+    if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u;
     uint32_t hw_thr = (PEAKING_THRESH * (sens == 1u ? 10u : sens == 2u ? 22u : 15u) + 22u) / 44u;
     if (hw_thr < 2u) hw_thr = 2u;
     else if (hw_thr > 120u) hw_thr = 120u;
@@ -582,14 +600,7 @@ static MCAS_TEXT HUD_CTRL uint32_t draw_zebras(const uint8_t *Y) {
     return draw_zebras_arm(Y, phase, thresh, col);
 }
 
-/* 6 Sigma fp calibrated IRE zones (pre-doubled RGBA4444 pairs in .lv2.fc, 256 B):
- *   0..1   (0..3.1%)    Violet 0x61FD (crushed shadow)
- *   2..6   (3.1..10.9%) Blue   0x17FB (deep shadow detail)
- *   25..28 (39.2..45.1%) Green 0x1E3C (18% middle gray)
- *   35..40 (54.9..63.9%) Pink  0xF7BC (+1 stop / skin tone)
- *   57..61 (89.4..96.9%) Yellow 0xFE1C (highlight knee)
- *   62..63 (97.3..100%)  Red   0xF11E (clipped highlight)
- */
+/* 6 Sigma fp calibrated IRE zones (pre-doubled RGBA4444 pairs in .lv2.fc, 256 B) */
 __attribute__((section(".lv2.fc")))
 const uint32_t fc_lut32[64] = {
     0x61FD61FDu, 0x61FD61FDu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0x17FB17FBu, 0u,
@@ -606,7 +617,6 @@ __attribute__((noinline, minsize))
 static uint32_t draw_false_color(const uint8_t *Y) {
     static const uint16_t scale[6] = { 0xF11F, 0xFE1F, 0xF7BF, 0x1E3F, 0x17FF, 0x61FF };
     uint32_t band = draw_false_color_arm(Y);
-    /* compact 6-zone IRE scale bar on the right edge (Red top -> Violet bottom) */
     fill_argb(622, 114, 12, 196, 0x000Du);
     fill_argb(622, 114, 12, 1, 0xBBBCu);
     fill_argb(622, 309, 12, 1, 0xBBBCu);
@@ -627,10 +637,24 @@ static MCAS_TEXT HUD_CTRL void draw_center_mark(uint32_t cm) {
     }
 }
 
-static MCAS_TEXT HUD_CTRL void draw_diagonal(uint32_t cm, uint32_t force) {
+static MCAS_TEXT HUD_CTRL void draw_stock_grid_lines(uint32_t m) {
+    if (!m || m > 6u) return;
+    uint32_t n = (m + 1u) >> 1;
+    uint32_t dx = 636u / (n + 1u), dy = LV_H / (n + 1u);
+    uint32_t thick = (m & 1u) ? 4u : 2u;
+    for (uint32_t i = 1u; i <= n; i++) {
+        uint32_t x = i * dx, y = i * dy;
+        fill_argb(0, y, FB_W, thick, 0xFFF8u);
+        fill_argb(x, 0, thick, LV_H, 0xFFF8u);
+        if (!(m & 1u)) {
+            fill_argb(0, y + 2u, FB_W, 2u, 0x0008u);
+            fill_argb(x + 2u, 0, 2u, LV_H, 0x0008u);
+        }
+    }
+}
+
+static MCAS_TEXT HUD_CTRL void draw_diagonal_lines(void) {
     const uint16_t line = RGBA4(15, 15, 15, 12), shad = RGBA4(0, 0, 0, 8);
-    if (!force && ARGB_FB[0] == line && ARGB_FB[FB_W * (LV_H - 1u)] == line)
-        return;
     for (uint32_t x = 0u; x < FB_W; x++) {
         uint32_t y0 = (x * (LV_H - 1u) + (FB_W - 1u) / 2u) / (FB_W - 1u);
         uint32_t y1 = (LV_H - 1u) - y0;
@@ -639,9 +663,12 @@ static MCAS_TEXT HUD_CTRL void draw_diagonal(uint32_t cm, uint32_t force) {
         ARGB_FB[y0 * FB_W + x] = line;
         ARGB_FB[y1 * FB_W + x] = line;
     }
-    draw_center_mark(cm);
-    hw_dcache_clean();
-    stock_flush_rect(0, 0, FB_W, LV_H);
+}
+
+static MCAS_TEXT HUD_CTRL void draw_static_layers(const struct hud_cfg *c) {
+    if (c->grid == GRID_DIAGONAL) draw_diagonal_lines();
+    else if (c->grid) draw_stock_grid_lines(c->grid);
+    if (c->aspect) draw_mask_lines(c->aspect);
 }
 
 static MCAS_TEXT HUD_CTRL void flush_center_mark(uint32_t cm) {
@@ -657,85 +684,78 @@ static MCAS_TEXT __attribute__((noinline)) void clear_dma_band(uint16_t y, uint1
     stock_fill_rect(rect, zero);
 }
 
-static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t cm) {
+static MCAS_TEXT HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t changed) {
     hud_ensure();
-    if (m == GRID_DIAGONAL) {
-        draw_diagonal(cm, changed);
-        return;
-    }
-    if (!is_full_frame_grid(m)) {
-        (void)draw_mask(m, changed);
-        uint32_t lvl_dirty = draw_level(!changed, changed);
-        if (cm && (lvl_dirty || changed))
-            flush_center_mark(cm);
-        if (m == GRID_HIST)
-            draw_histogram();
-        else if (m == GRID_WAVEFORM)
-            draw_waveform();
-        return;
-    }
-    uint32_t sup = (m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed();
-    uint32_t py0 = changed ? 0u : hud.ov_y0;
-    uint32_t py1 = changed ? LV_H : hud.ov_y1;
-    if (sup) {
-        if (m == GRID_PEAK_LVL && !changed && py0 >= py1) {
-            uint32_t lvl_dirty = draw_level(1u, 0u);
-            if (cm && lvl_dirty) flush_center_mark(cm);
-            return;
-        }
-        uint32_t band = 0u;
-        if (py0 < py1)
-            clear_dma(0u, (uint16_t)py0, FB_W, (uint16_t)(py1 - py0));
-        if (m == GRID_PEAK_LVL) {
-            draw_level(0u, 1u);
-            uint32_t ly0 = hud.lvl_port ? 108u : hud.lvl_y0;
-            uint32_t ly1 = hud.lvl_port ? 316u : hud.lvl_y1;
-            band = (ly0 << 16) | ly1;
-        }
-        hud.ov_y0 = 0u;
-        hud.ov_y1 = 0u;
-        if (cm) {
-            draw_center_mark(cm);
-            band = union_band(band, (204u << 16) | 222u);
-        }
-        uint32_t u = union_band((py0 << 16) | py1, band);
-        uint32_t uy0 = u >> 16, uy1 = u & 0xFFFFu;
-        if (uy0 < uy1) {
-            if (band && py0 >= py1 && m == GRID_PEAK)
-                clean_argb_box(312u, 204u, 20u, 222u);
-            else if (band)
+    uint32_t pk_act = c->peak && !peak_suppressed();
+    uint32_t full_frame = pk_act || c->meter == METER_ZEBRA || c->meter == METER_FALSE_COLOR;
+    if (!full_frame) {
+        uint32_t clear_all = changed || (c->peak && hud.ov_y0 < hud.ov_y1) ||
+                             ((c->aspect || c->grid == GRID_DIAGONAL) && ARGB_FB[0] == 0u);
+        if (clear_all) {
+            clear_dma(0u, 0u, FB_W, LV_H);
+            hud.lvl_port = 0xFFu;
+            hud.ov_y0 = 0u;
+            hud.ov_y1 = 0u;
+            draw_static_layers(c);
+            if (c->level) draw_level(0u, 1u);
+            if (c->cm) draw_center_mark(c->cm);
+            hw_dcache_clean();
+            stock_flush_rect(0, 0, FB_W, LV_H);
+        } else {
+            uint32_t lvl_dirty = c->level ? draw_level(1u, 0u) : 0u;
+            if (lvl_dirty && (c->grid || c->aspect)) {
+                draw_static_layers(c);
+                if (c->level) draw_level(0u, 1u);
+                if (c->cm) draw_center_mark(c->cm);
                 hw_dcache_clean();
-            stock_flush_rect(0, (int32_t)uy0, FB_W, (int32_t)uy1);
+                stock_flush_rect(0, 0, FB_W, LV_H);
+            } else if (c->cm && lvl_dirty) {
+                flush_center_mark(c->cm);
+            }
         }
+        if (c->meter == METER_HIST) draw_histogram(1u);
+        else if (c->meter == METER_WAVEFORM) draw_waveform(1u);
         return;
     }
+
     uint32_t y = lv_planes.y;
     if (!plane_ok(y)) return;
     const uint8_t *Yp = (const uint8_t *)y;
-    if (m == GRID_PEAK_LVL && py0 >= py1 && hud.lvl_port != 0xFFu) {
+    uint32_t has_static = c->grid || c->aspect;
+    uint32_t py0 = (changed || has_static) ? 0u : hud.ov_y0;
+    uint32_t py1 = (changed || has_static) ? LV_H : hud.ov_y1;
+    if (c->level && py0 >= py1 && hud.lvl_port != 0xFFu) {
         py0 = hud.lvl_port ? 108u : hud.lvl_y0;
         py1 = hud.lvl_port ? 316u : hud.lvl_y1;
     }
-    // clean & invalidate full D-cache so both ARGB DMA clear and DMA-written Yp read are coherent
     hw_dcache_sync();
     if (py0 < py1) clear_dma_band((uint16_t)py0, (uint16_t)(py1 - py0));
-    uint32_t band;
-    if (m == GRID_ZEBRA) {
-        band = draw_zebras(Yp);
-    } else if (m == GRID_FALSE_COLOR) {
-        band = draw_false_color(Yp);
-    } else {
-        band = draw_peaking(Yp);
-        if (m == GRID_PEAK_LVL) {
-            draw_level(0u, 1u);
-            uint32_t ly0 = hud.lvl_port ? 108u : hud.lvl_y0;
-            uint32_t ly1 = hud.lvl_port ? 316u : hud.lvl_y1;
-            band = union_band(band, (ly0 << 16) | ly1);
-        }
+
+    uint32_t band = 0u;
+    if (c->meter == METER_FALSE_COLOR) band = draw_false_color(Yp);
+    else if (c->meter == METER_ZEBRA) band = draw_zebras(Yp);
+    if (pk_act) band = union_band(band, draw_peaking(Yp));
+
+    if (has_static) {
+        draw_static_layers(c);
+        band = (0u << 16) | LV_H;
     }
-    if (cm) {
-        draw_center_mark(cm);
+    if (c->level) {
+        draw_level(0u, 1u);
+        uint32_t ly0 = hud.lvl_port ? 108u : hud.lvl_y0;
+        uint32_t ly1 = hud.lvl_port ? 316u : hud.lvl_y1;
+        band = union_band(band, (ly0 << 16) | ly1);
+    }
+    if (c->cm) {
+        draw_center_mark(c->cm);
         band = union_band(band, (204u << 16) | 222u);
+    }
+    if (c->meter == METER_HIST) {
+        draw_histogram(0u);
+        band = union_band(band, (354u << 16) | (354u + 58u));
+    } else if (c->meter == METER_WAVEFORM) {
+        draw_waveform(0u);
+        band = union_band(band, (342u << 16) | (342u + 70u));
     }
     hud.ov_y0 = (uint16_t)(band >> 16);
     hud.ov_y1 = (uint16_t)(band & 0xFFFFu);
@@ -749,103 +769,79 @@ static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t 
 
 APPLET_TEXT __attribute__((minsize))
 void hud_boot_reset(void) {
-    prev_grid = 0xFFu;
     hw_peak_lut_thr = 0u;
     hud_reset_state();
-}
-
-static MCAS_TEXT HUD_CTRL void draw_stock_grid(uint32_t m, uint32_t cm) {
-    uint32_t n = (m + 1u) >> 1;
-    uint32_t dx = 636u / (n + 1u), dy = LV_H / (n + 1u);
-    uint32_t thick = (m & 1u) ? 4u : 2u;
-    clear_dma(0, 0, FB_W, LV_H);
-    for (uint32_t i = 1u; i <= n; i++) {
-        uint32_t x = i * dx, y = i * dy;
-        fill_argb(0, y, FB_W, thick, 0xFFF8u);
-        fill_argb(x, 0, thick, LV_H, 0xFFF8u);
-        if (!(m & 1u)) {
-            fill_argb(0, y + 2u, FB_W, 2u, 0x0008u);
-            fill_argb(x + 2u, 0, 2u, LV_H, 0x0008u);
-        }
-    }
-    if (cm) draw_center_mark(cm);
-    hw_dcache_clean();
 }
 
 MCAS_TEXT __attribute__((minsize)) void hud_qs_preview(void) {
     if (stock_lv_active() != 1u) return;
     hud_ensure();
-    uint32_t m = stock_get_grid();
-    uint32_t cm = nv_get_center_mark();
-    if (m == 0u) {
-        clear_dma(0, 0, FB_W, LV_H);
-        if (cm) {
-            draw_center_mark(cm);
-            clean_argb_box(312u, 204u, 20u, 222u);
-        }
-    } else if (m < GRID_LEVEL) {
-        draw_stock_grid(m, cm);
-    } else if (m <= GRID_LAST) {
-        if (!is_full_frame_grid(m))
-            clear_dma(0, 0, FB_W, LV_H);
+    struct hud_cfg c = read_hud_cfg();
+    if (!hud_is_custom(&c)) {
+        clear_dma(0u, 0u, FB_W, LV_H);
+        if (c.grid) draw_stock_grid_lines(c.grid);
+        if (c.cm) draw_center_mark(c.cm);
+        hw_dcache_clean();
+        stock_flush_rect(0, 0, FB_W, LV_H);
+    } else {
         hud.lvl_port = 0xFFu;
         hud.ov_y0 = 0u;
         hud.ov_y1 = LV_H;
-        grid_draw(m, 1u, cm);
+        hud_composite(&c, 1u);
     }
-    prev_grid = 0xFFu;
+    hud.prev_sig = 0xFFFFFFFFu;
     hud.prev_cm = 0xFFu;
+    hud.was_custom = 1u;
 }
 
 APPLET_TEXT __attribute__((minsize)) void hud_qs_clear(void) {
-    clear_dma(0, 0, FB_W, LV_H);
-    prev_grid = 0xFFu;
+    clear_dma(0u, 0u, FB_W, LV_H);
     hud_reset_state();
 }
 
 MCAS_TEXT __attribute__((minsize))
 void grid_draw_hook(uint32_t arg) {
     boot_mark(10u);
-    uint32_t m = stock_get_grid();
-    uint32_t cm = nv_get_center_mark();
-    if (m - GRID_LEVEL > GRID_LAST - GRID_LEVEL) {
+    struct hud_cfg c = read_hud_cfg();
+    if (!hud_is_custom(&c)) {
         if (stock_ui_screen_id() == SCREEN_LV && stock_lv_active() == 1u) {
             hud_ensure();
-            uint32_t m_chg = (m != prev_grid);
-            uint32_t cm_chg = (cm != hud.prev_cm);
-            if (m_chg) {
-                if (prev_grid >= GRID_LEVEL && prev_grid <= GRID_LAST)
-                    clear_dma(0, 0, FB_W, LV_H);
-                prev_grid = (uint8_t)m;
+            uint32_t sig = hud_cfg_sig(&c);
+            uint32_t changed = (sig != hud.prev_sig) || hud.was_custom;
+            if (changed) {
+                if (hud.was_custom) {
+                    clear_dma(0u, 0u, FB_W, LV_H);
+                } else if (c.cm != hud.prev_cm && hud.prev_cm != 0u && hud.prev_cm != 0xFFu) {
+                    clear_dma(312u, 204u, 32u, 18u);
+                    stock_flush_rect(312, 204, 344, 222);
+                }
+                hud.prev_sig = sig;
+                hud.was_custom = 0u;
                 hud.lvl_port = 0xFFu;
                 hud.ov_y0 = 0u;
                 hud.ov_y1 = LV_H;
-            } else if (cm_chg && hud.prev_cm != 0u && hud.prev_cm != 0xFFu) {
-                clear_dma(312u, 204u, 32u, 18u);
-                stock_flush_rect(312, 204, 344, 222);
             }
-            hud.prev_cm = (uint8_t)cm;
+            hud.prev_cm = c.cm;
             stock_grid_draw(arg);
-            if (cm) flush_center_mark(cm);
+            if (c.cm) flush_center_mark(c.cm);
             return;
         }
         stock_grid_draw(arg);
         return;
     }
     if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u) return;
-    if (is_full_frame_grid(m) && !((m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed()) && !plane_ok(lv_planes.y)) return;
     hud_ensure();
-    uint32_t changed = (m != prev_grid || cm != hud.prev_cm);
+    uint32_t sig = hud_cfg_sig(&c);
+    uint32_t changed = (sig != hud.prev_sig) || !hud.was_custom;
     if (changed) {
-        if (!is_full_frame_grid(m))
-            clear_dma(0, 0, FB_W, LV_H);
-        prev_grid = (uint8_t)m;
-        hud.prev_cm = (uint8_t)cm;
+        hud.prev_sig = sig;
+        hud.prev_cm = c.cm;
+        hud.was_custom = 1u;
         hud.lvl_port = 0xFFu;
         hud.ov_y0 = 0u;
         hud.ov_y1 = LV_H;
     }
-    grid_draw(m, changed, cm);
+    hud_composite(&c, changed);
 }
 HOOK_CALL(M_GRID_DRAW1_SITE, grid_draw_hook, M_GRID_DRAW_OLD);
 HOOK_CALL(M_GRID_DRAW2_SITE, grid_draw_hook, M_GRID_DRAW_OLD);

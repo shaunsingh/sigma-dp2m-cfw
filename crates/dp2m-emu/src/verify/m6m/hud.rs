@@ -108,7 +108,45 @@ pub(super) fn check_hud(
         "grid_draw_hook steady-state stock grid fast path still delegates to stock_grid_draw",
     );
 
-    m.w8(s.nv_grid, 7);
+    let set_ov = |m: &mut Machine, mode: u8| -> Result<(), String> {
+        m.w8(s.nv_grid, if mode <= 6 { mode } else if mode == 19 { 7 } else { 0 });
+        let aspect = match mode {
+            8 => 1,
+            9 => 2,
+            10 => 3,
+            15 => 4,
+            16 => 5,
+            18 => 6,
+            _ => 0,
+        };
+        let level = u32::from(matches!(mode, 7 | 12 | 20));
+        let peak = matches!(mode, 11 | 12);
+        let meter = match mode {
+            13 => 1,
+            14 => 2,
+            17 => 3,
+            20 => 4,
+            _ => 0,
+        };
+        m.call(b.sym("iq_set_aspect"), &[aspect])?;
+        m.call(b.sym("iq_set_level"), &[level])?;
+        if peak {
+            let ps = m.call(b.sym("nv_get_peaksens"), &[])?;
+            let pv = match ps {
+                2 => 1,
+                0 => 2,
+                1 => 3,
+                _ => 4,
+            };
+            m.call(b.sym("iq_set_peaking"), &[pv])?;
+        } else {
+            m.call(b.sym("iq_set_peaking"), &[0])?;
+        }
+        m.call(b.sym("iq_set_meter"), &[meter])?;
+        Ok(())
+    };
+
+    set_ov(&mut m, 7)?;
     for (scr, lv) in [(0x1Bu32, 1u32), (0x15, 0)] {
         {
             let mut s = st.borrow_mut();
@@ -120,8 +158,8 @@ pub(super) fn check_hud(
         m.call(gdraw, &[SCRATCH])?;
         let log = m.cpu.stop_write_log();
         r.check(
-            k == 7 && log.is_empty(),
-            format!("HUD inactive when screen={scr:#x} lv_active={lv}: key=m, zero ARGB writes"),
+            k == 0 && log.is_empty(),
+            format!("HUD inactive when screen={scr:#x} lv_active={lv}: key=grid, zero ARGB writes"),
         );
     }
     {
@@ -167,43 +205,43 @@ pub(super) fn check_hud(
 
     let mut fkeys = Vec::new();
     let mut fexp = Vec::new();
-    for mode in [11u32, 12, 13, 14, 17, 20] {
+    for mode in [11u8, 12, 13, 14, 17, 20] {
         let sh = match mode {
             13 | 14 | 20 => 2u32,
             17 => 1,
             _ => 0,
         };
-        m.w8(s.nv_grid, mode as u8);
+        set_ov(&mut m, mode)?;
         for fc in [4u32, 5, 6, 8] {
             m.w32(lp + 12, fc);
-            fkeys.push(m.call(wget, &[])?);
-            fexp.push((mode << 16) | (fc >> sh));
+            fkeys.push(m.call(wget, &[])? & 0xFFFF);
+            fexp.push((fc >> sh) | 0x8000);
         }
     }
     r.eq(
         fkeys,
         fexp,
-        "grid_widget_get: 11/12 key on fcnt (30 Hz), 17 on fcnt >> 1 (15 Hz), 13/14/20 on fcnt >> 2 (7.5 Hz)",
+        "grid_widget_get: peaking keys on fcnt (30 Hz), false color on fcnt >> 1 (15 Hz), zebra/hist/wave on fcnt >> 2 (7.5 Hz)",
     );
 
-    // DISP == 3 (LCD Off): widget returns raw mode m and grid_draw_hook writes zero ARGB
+    // DISP == 3 (LCD Off): widget returns grid (0) and grid_draw_hook writes zero ARGB
     let nv_disp = s.nv_display_mode;
     m.w8(nv_disp, 3);
-    m.w8(s.nv_grid, 13);
+    set_ov(&mut m, 13)?;
     m.cpu.start_write_log(&[STACK]);
     let k_disp3 = m.call(wget, &[])?;
     m.call(gdraw, &[SCRATCH])?;
     let disp3_log = m.cpu.stop_write_log();
     r.check(
-        k_disp3 == 13 && disp3_log.is_empty(),
-        "HUD gated off in DISP 3 (LCD Off): key=m, zero ARGB writes",
+        k_disp3 == 0 && disp3_log.is_empty(),
+        "HUD gated off in DISP 3 (LCD Off): key=grid, zero ARGB writes",
     );
     m.w8(nv_disp, 0);
 
-    // MF-Only peaking in AF mode: GRID_PEAK returns static key (0 Hz) and executes 0 SWI 10 wipes
+    // MF-Only peaking in AF mode: returns static key (0 Hz) and executes 0 SWI 10 wipes
     m.w8(peakcol_addr, 0x10); // peak_mf_only = 1
     m.w8(s.nv_block + 0x3CF, 0); // MF_SPOT_ACTIVE = 0
-    m.w8(s.nv_grid, 11);
+    set_ov(&mut m, 11)?;
     m.w32(lp + 12, 4);
     let k_mf0 = m.call(wget, &[])?;
     m.w32(lp + 12, 8);
@@ -218,7 +256,7 @@ pub(super) fn check_hud(
         .filter(|&(n, _, _)| n == 10)
         .count();
     r.check(
-        k_mf0 == ((11 << 16) | 0x8000) && k_mf1 == k_mf0 && af_swi10 == 0,
+        k_mf0.trailing_zeros() >= 16 && k_mf1 == k_mf0 && af_swi10 == 0,
         format!(
             "MF-Only peaking in AF: static 0 Hz key ({k_mf0:#x}) & zero SWI 10 wipes ({af_swi10})"
         ),
@@ -226,7 +264,7 @@ pub(super) fn check_hud(
     m.w8(peakcol_addr, 0);
 
     m.wr(lp, &[0u8; 16]);
-    m.w8(s.nv_grid, 11);
+    set_ov(&mut m, 11)?;
     m.cpu.start_write_log(&[STACK]);
     m.call(gdraw, &[SCRATCH])?;
     let log = m.cpu.stop_write_log();
@@ -255,7 +293,7 @@ pub(super) fn check_hud(
 
     let px = |m: &Machine, x: usize, y: usize| m.u16(stock::ARGB_FB + ((y * 640 + x) * 2) as u32);
     let draw = |m: &mut Machine, mode: u8| -> Result<(), String> {
-        m.w8(s.nv_grid, mode);
+        set_ov(m, mode)?;
         m.call(gdraw, &[SCRATCH])?;
         Ok(())
     };
@@ -885,7 +923,7 @@ pub(super) fn check_hud(
             Ok(m.cpu.call(gdraw | 1, &[SCRATCH], &[], STACK.1, 200_000_000)?.1)
         };
         let mask_va = b.sym_info("hw_peak_mask").va();
-        m.w8(s.nv_grid, 11);
+        set_ov(&mut m, 11)?;
         let mut counts = Vec::new();
         for (name, frame) in [("flat bars", &y_plane), ("texture", &texture), ("dense PRNG", &dense_y)] {
             m.wr(yv, frame);
@@ -1929,7 +1967,7 @@ pub(super) fn check_hud(
                 mt.stub_on(b.sym("stock_lv_active"), |_| Some(1));
                 mt.stub_on(b.sym("stock_accel_x"), |_| Some(0));
                 mt.stub_on(b.sym("stock_accel_y"), |_| Some(64));
-                mt.w8(s.nv_grid, 14);
+                mt.call(b.sym("iq_set_meter"), &[2])?;
                 mt.wr(ya, &y_a);
                 mt.wr(cba, &cb_a);
                 mt.wr(cra, &cr_a);
@@ -1974,13 +2012,13 @@ pub(super) fn check_hud(
         m.wr(crv, &vec![160u8; 320 * 424]);
     }
 
-    // Grid 19 (Diagonal): static widget key (no accel poll), crisp corner-to-corner white + 1px shadow, clean off-diagonal
+    // Grid 7 (Diagonal): static widget key (no accel poll), crisp corner-to-corner white + 1px shadow, clean off-diagonal
     {
         st.borrow_mut().5 = 0;
-        m.w8(s.nv_grid, 19);
+        set_ov(&mut m, 19)?;
         let k_diag = m.call(wget, &[])?;
         draw(&mut m, 19)?;
-        let diag_ok = k_diag == (19 << 16)
+        let diag_ok = k_diag.trailing_zeros() >= 16
             && st.borrow().5 == 0
             && px(&m, 0, 0) == 0xFFFC
             && px(&m, 639, 0) == 0xFFFC
@@ -2238,15 +2276,15 @@ pub(super) fn check_hud(
         "HUD transition 7 -> 0 clears entire 640x424 RGBA4444 plane",
     );
 
-    // warm boot: labels_boot() resets prev_grid so stale grid state does not skip cleanup on next draw
-    let prev_grid_addr = b.sym_info("prev_grid").addr;
-    m.w8(prev_grid_addr, 7);
+    // warm boot: labels_boot() resets hud.prev_sig so stale overlay state does not skip cleanup on next draw
+    let prev_sig_addr = b.sym_info("hud").addr + 4;
+    m.w32(prev_sig_addr, 7);
     m.stub_on(b.sym("stock_disp_init"), |_| None);
     m.call(b.sym("labels_boot"), &[])?;
     r.eq(
-        m.cpu.r8(prev_grid_addr),
-        0xFF,
-        "labels_boot resets HUD prev_grid to 0xFF",
+        m.cpu.r32(prev_sig_addr),
+        0xFFFF_FFFF,
+        "labels_boot resets HUD prev_sig to 0xFFFFFFFF",
     );
 
     // sparse row-band clearing leaves zero stale ghost pixels when highlights/edges move or vanish,
@@ -2305,7 +2343,7 @@ pub(super) fn check_hud(
         }
         let z_empty = vec![80u8; 640 * 424];
 
-        ms.w8(s.nv_grid, 13);
+        set_ov(&mut ms, 13)?;
         ms.wr(yv, &z_top);
         ms.call(gdraw, &[SCRATCH])?;
         fills.borrow_mut().clear();
@@ -2351,7 +2389,7 @@ pub(super) fn check_hud(
         for y in 280..316usize {
             p_lo[y * 640 + 320..y * 640 + 360].fill(220);
         }
-        ms.w8(s.nv_grid, 11);
+        set_ov(&mut ms, 11)?;
         ms.wr(yv, &p_hi);
         ms.call(gdraw, &[SCRATCH])?;
         fills.borrow_mut().clear();
@@ -2383,7 +2421,7 @@ pub(super) fn check_hud(
         for y in 360..384usize {
             fc_bot[y * 640 + 40..y * 640 + 120].fill(252);
         }
-        ms.w8(s.nv_grid, 17);
+        set_ov(&mut ms, 17)?;
         ms.wr(yv, &fc_top);
         ms.call(gdraw, &[SCRATCH])?;
         ms.wr(yv, &fc_bot);
@@ -2409,7 +2447,7 @@ pub(super) fn check_hud(
         );
 
         // 4. Landscape level (mode 7): tight [lvl_y0, lvl_y1) flush band near level (11 rows vs 114)
-        ms.w8(s.nv_grid, 7);
+        set_ov(&mut ms, 7)?;
         ms.w32(s.tick_fallback, 500);
         ax.set(0);
         ms.call(gdraw, &[SCRATCH])?;
@@ -2423,6 +2461,26 @@ pub(super) fn check_hud(
                 "Landscape level tight clear/flush band near level: got {:?}",
                 flushes.borrow()
             ),
+        );
+
+        // 5. Orthogonal composition: 21:9 aspect + level + peaking + RGB histogram simultaneously
+        ms.w8(s.nv_grid, 0);
+        ms.call(b.sym("iq_set_aspect"), &[1])?;
+        ms.call(b.sym("iq_set_level"), &[1])?;
+        ms.call(b.sym("iq_set_peaking"), &[2])?;
+        ms.call(b.sym("iq_set_meter"), &[2])?;
+        ms.wr(yv, &p_hi);
+        ms.w32(s.tick_fallback, 800);
+        ax.set(0);
+        ms.call(gdraw, &[SCRATCH])?;
+        let mpx = |x: usize, y: usize| ms.u16(stock::ARGB_FB + ((y * 640 + x) * 2) as u32);
+        let mask_ok = mpx(10, 10) == 10 && mpx(10, 74) == 0xFFFC;
+        let level_ok = mpx(319, 211) == 0x1F3E;
+        let peak_ok = (60..96usize).any(|y| mpx(160, y) != 0);
+        let hist_ok = mpx(494, 358) != 0;
+        r.check(
+            mask_ok && level_ok && peak_ok && hist_ok,
+            format!("Orthogonal HUD composition (21:9 + level + peaking + RGB hist): mask={mask_ok} level={level_ok} peak={peak_ok} hist={hist_ok}"),
         );
     }
     Ok(())

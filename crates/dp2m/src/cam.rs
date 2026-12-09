@@ -36,7 +36,7 @@ const PTP_BRIDGE_MAGIC: u32 = 0x314D_3244; // "D2M1"
 const PTP_READ_CHUNK: u32 = 0xFFF0; // 65,520 B (<= 0xFFF4 max PTP Data payload, 16B aligned)
 
 /// macOS ImageCaptureCore persistent PTP session bridge (compiled once with swiftc -O and cached)
-const SWIFT_HELPER_SRC: &str = include_str!("ptp_bridge.swift");
+const SWIFT_HELPER_SRC: &str = include_str!("ptp.swift");
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

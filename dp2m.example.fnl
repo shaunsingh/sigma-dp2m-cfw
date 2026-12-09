@@ -15,7 +15,7 @@
 
 {:firmware "data/DP2MV105.bin" ;; also supports DP1MV104.bin (DP1M) and DP3MV102.bin (DP3M)
  :out-dir  "out"
- :pack     "data/film_pack.bin"
+ :pack     "data/filmpack.bin"
  :verify   true
  :version  "2.00"
 

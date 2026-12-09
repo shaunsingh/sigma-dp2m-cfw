@@ -16,7 +16,7 @@ Foveon F20 3-Layer Sensor (12-bit nonlinear companded ADC, 33-segment sqrt(2) ra
   │
   ├─► 14-bit Linearization (`LinLUTs_RR/GR/BR`, 0..16383)
   │
-  ├─► Hardware RAW `SpatialGain` (`0x4E94BA` / `0x546D06` -> `hook_sgain.fr80`)
+  ├─► Hardware RAW `SpatialGain` (`0x4E94BA` / `0x546D06` -> `hooks/sgain.fr80`)
   │     Circular radial vignette gain in 14-bit linear RAW (`VA_VIG_COEFFS`, Q10)
   │
   ├─► `Im_MBch` RAW WB Pre-Gain (`0x40061000/5000`, `Im_MBch_Start` @ `0x4D562C`)
@@ -24,17 +24,17 @@ Foveon F20 3-Layer Sensor (12-bit nonlinear companded ADC, 33-segment sqrt(2) ra
   │     latched into `SCRATCH_IQ_ACTIVE` (`0x80104800`) by `iq_hn_stage` (`0x4D6EE0`).
   │
   ├─► `CCMatrix` (3×3 signed 12-bit Q7, `0x8000CC44`, commit `0x4B1F20`)
-  │     Hooked at `0x4D3770` (stock `cm=4..8`) and `0x4D3782` (other modes) (`hook_matrix.fr80` @ `VA_MATRIX_BODY`):
-  │       • BTOP (`packed 233`): direct Q7 `[0, 0, 128]` bypass of `CCMatrix`
+  │     Hooked at `0x4D3770` (stock `cm=4..8`) and `0x4D3782` (other modes) (`hooks/matrix.fr80` @ `VA_MATRIX_BODY`):
+  │       • True Mono (`packed 233`): direct Q7 `[0, 0, 128]` bypass of `CCMatrix`
   │       • Film / FP / Stock+Strength: `CMCM_Q10 @ CCMatrix` (or mono Q7 for modes 14..18)
   │
   ├─► B2Y 1D Gamma & Per-Channel RGB LUTs (`0x4010C000/D000/E000/F000`, `GMACTL` `0x40100A00`)
-  │     Hooked via `hook_mcas.fr80` -> `iq_lut1d_commit` (`VA_IQ_LUT1D_COMMIT`):
+  │     Hooked via `hooks/mcas.fr80` -> `iq_lut1d_commit` (`VA_IQ_LUT1D_COMMIT`):
   │       • Optional 12-bit linear-light DR200/DR400 shoulder remap (`VA_IQ_DR_IDX`)
   │       • Independent R/G/B 1D LUTs (`GMACTL[15] = 0`) for 0.00 s HW B&W
   │         Toners (`151..190`) and 0.00 s HW DuoTone (`225..232`)
   │
-  ├─► B2Y 12-Sector `MCAS` (`0x4B2088`, Q10 hue-sector chroma matrix, `hook_mcas.fr80`)
+  ├─► B2Y 12-Sector `MCAS` (`0x4B2088`, Q10 hue-sector chroma matrix, `hooks/mcas.fr80`)
   │
   ├─► B2Y YCC Post-Processing (`0x40100000..0x4010BFFF`)
   │     • **Luma NR (`B2Y_YNR`)**: `Im_B2Y_Ctrl_Ynr` (`0x4B28C4`, hooked `0x497810` ->
@@ -46,7 +46,7 @@ Foveon F20 3-Layer Sensor (12-bit nonlinear companded ADC, 33-segment sqrt(2) ra
   │
   ├─► `Im_SPR` Chroma NR (`0x400A0000`, `Im_SPR_GetProfile` hooked `0x4E5C42` -> `VA_IQ_SPR_HOOK`)
   │
-  ├─► `Im_AFN` FREE-Mode Radial & Affine Warp (`0x40160000`, `hook_afn.fr80` @ `VA_AFN_HOOK`)
+  ├─► `Im_AFN` FREE-Mode Radial & Affine Warp (`0x40160000`, `hooks/afn.fr80` @ `VA_AFN_HOOK`)
   │     Optional Distortion Correction (`k1, k2, k3, zoom`) and Auto-Horizon roll
   │     (`roll_q in -31..+31`, ±5.0°); plane-relative cached descriptors
   │
@@ -126,7 +126,7 @@ Stock firmware sets `GMACTL[15] = 1` (`0x40100A00`) to share a single 1D gamma b
 
 ## 6. Highlight Protect (`Im_Xch` Hardware Y Histogram)
 
-Implemented in `firmware/m6m/shoot_tools.c`, `Highlight Protect` (`iq_cur[1][1]`) closes a real-time metering feedback loop directly over the Milbeaut M6M `Im_Xch` hardware 256-bin luminance histogram (`stock_hw_hist_sync`):
+Implemented in `firmware/m6m/tools.c`, `Highlight Protect` (`iq_cur[1][1]`) closes a real-time metering feedback loop directly over the Milbeaut M6M `Im_Xch` hardware 256-bin luminance histogram (`stock_hw_hist_sync`):
 - **Measurement**: computes the 99.5th percentile luma bin `p995` from the live 256-bin Y histogram.
 - **Target & Deadband**: target `ETTR_TARGET = 240` (`94.1% IRE`), hysteresis deadband `[234, 244]` (`ETTR_DB_LO..ETTR_DB_HI`) to eliminate flicker.
 - **Control Law**: proportional integral trim `trim_q16` with gain `200` Q16 EV/bin (loop gain `~0.23` at `Y = 240`, unconditionally stable under the 3-frame LV pipeline latency) and slew cap `0x2800` (`0.156 EV/frame`):

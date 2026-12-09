@@ -18,16 +18,17 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 </p>
 
 - Support for the full Merrill lineup
-- 40+ built-in color & film modes w/ physically accurate emulation
-  - Custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled on-camera or via CLI from `.cube`)
-  - Favorite Color Modes (pin/reorder favorite looks in `Setup > Color Modes` & `Other Settings`)
+- 40+ built-in color & film modes
+  - Custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, from `.cube`, importable on-camera)
+  - Kodak/Fuji/etc. Film Sims
+  - Unified Color Modes manager (hide/pin/reorder favorites + on-camera `.cube` import) & Filter Strength slider (`FFX`)
   - Print/Darkroom Papers + `Flat Scan` & `Raw Negative`
   - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
-  - Backported Quattro & Sigma fp/BF modes, DuoTone, etc.
+  - Backported Quattro & Sigma fp/BF modes, True Mono (top-layer Foveon), DuoTone, etc.
   - Quartz Date Back Sim
 - Live Preview & Focusing enhancements
-  - 20 Grid/HUD/Aspect modes (XPan, zebras, RGB histogram, false color, etc.) & "Night Vision"
-  - HW-accelerated 30 fps focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
+  - Composable Live View overlays (framing grids, aspect masks, electronic level, zebras, RGB histogram, false color, luma waveform) & "Night Vision"
+  - HW-accelerated focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
   - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400`), & Highlight Protect
   - Distortion correction, vignetting, & auto-horizon
@@ -39,7 +40,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - Live debug/flash & control bridge
   - Emulated Canon EOS tethering (live view, remote capture, etc.)
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Service Menus (Imager temp readout, real shutter count, & screenshot capture)
+- Service Menus (Imager temp readout, real shutter count, & screenshot capture) & Simplified Chinese UI
 - DOOM
 - Wasm emulator
 
@@ -101,7 +102,7 @@ e.x.
  :m5 {:grain-scale 0.5}
  :m6m {:iso50 true
        :bkt5 true
-       :grids {:zebras false}}}
+       :grids {:diagonal false}}}
 ```
 
 Full example is in `dp2m.example.fnl`
@@ -111,7 +112,7 @@ As this is a full fennel program you can use it interactively if you so prefer e
 ```clojure
 ;; show only negative and B&W films
 ;; use Kodak 2383 as the "Auto" paper for every negative
-;; hide the zebra overlay.
+;; hide the diagonal grid overlay.
 (local keep {:negative true :bw true})
 
 {:firmware "data/DP2MV105.bin"
@@ -119,7 +120,7 @@ As this is a full fennel program you can use it interactively if you so prefer e
  :films (collect [_ f (ipairs dp2m.films)]
           (values f.slug {:enabled (or (. keep f.kind) false)
                           :paper (if (= f.kind :negative) :kodak-2383)}))
- :m6m {:grids {:zebras false}}}
+ :m6m {:grids {:diagonal false}}}
 ```
 
 ## Install
@@ -143,7 +144,7 @@ Hold **PLAY** while powering on to boot straight into Playback, then **MENU > Se
 
 ## DOOM
 
-Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > Other Settings > DOOM**.
+Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > DOOM**.
 
 ```sh
 git clone https://github.com/ozkl/doomgeneric vendor/doomgeneric
@@ -202,7 +203,7 @@ cargo run --release -- bench
 - Sigma for the DP2 Merrill firmware & DP2 Quattro colour calibration
 - spektrafilm for early film & paper profiles
 - [vkdt](https://jo.dreggn.org/vkdt/src/pipe/modules/filmsim/readme.html) for LUT & spectral upsampling reference
-- Darrodi, Finlayson, Goodman & Mackiewicz for the [NPL Merrill spectral sensitivity measurements](data/npl_sigma_merrill.json)
+- Darrodi, Finlayson, Goodman & Mackiewicz for the [NPL Merrill spectral sensitivity measurements](data/merrill-npl.json)
 - [Kalpanika/x3f](https://github.com/Kalpanika/x3f) for the X3F CAMF decoding reference
 - Calvin Rose & contributors for [Fennel](https://fennel-lang.org/); Mike Pall & contributors for [LuaJIT](https://luajit.org/)
 - id Software for DOOM & ozkl & contributors for [doomgeneric](https://github.com/ozkl/doomgeneric)

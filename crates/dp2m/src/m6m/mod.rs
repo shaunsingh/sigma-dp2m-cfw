@@ -1,5 +1,6 @@
 //! m6m (arm946e-s BE, `C77/C78/C79FRM.bin`): link the C/asm payload into reclaimed S3 regions & apply its hooks
 
+pub mod audit;
 #[cfg(test)]
 mod bench;
 mod codegen;
@@ -111,7 +112,11 @@ impl Toolchain<'_> {
 
     fn compile(&self, file: &Path) -> Result<std::path::PathBuf, String> {
         let opt = "-Oz";
-        let obj = self.work.join(file.file_name().unwrap()).with_extension("o");
+        let rel = file.strip_prefix(self.src).unwrap_or_else(|_| Path::new(file.file_name().unwrap()));
+        let obj = self.work.join(rel).with_extension("o");
+        if let Some(parent) = obj.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let mut cmd = Command::new("clang");
         cmd.args(["--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mthumb", opt, "-std=c11"])
             .args(["-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common", "-fomit-frame-pointer"])
@@ -194,18 +199,25 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let g = codegen::generate(stock_s3, spec, pack, cfg)?;
     fs::create_dir_all(work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
     fs::write(work.join("model.h"), spec.emit_model_h()).map_err(|e| e.to_string())?;
-    fs::write(work.join("model_stock.S"), spec.emit_stock_s()).map_err(|e| e.to_string())?;
+    fs::write(work.join("stock.S"), spec.emit_stock_s()).map_err(|e| e.to_string())?;
     fs::write(work.join("catalog.h"), &g.header).map_err(|e| e.to_string())?;
     fs::write(work.join("catalog.c"), &g.source).map_err(|e| e.to_string())?;
 
     let tc = Toolchain { src, work, boot_trace: cfg.m6m.boot_trace, eos_tether: cfg.m6m.eos_tether };
-    let mut sources: Vec<_> = fs::read_dir(src)
-        .map_err(|e| format!("{}: {e}", src.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "S")))
-        .collect();
+    let mut sources = Vec::new();
+    for dir in [src.to_path_buf(), src.join("arm")] {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let p = entry.map_err(|e| e.to_string())?.path();
+            if matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "S")) {
+                sources.push(p);
+            }
+        }
+    }
     sources.sort();
-    sources.push(work.join("model_stock.S"));
+    sources.push(work.join("stock.S"));
     sources.push(work.join("catalog.c"));
     let objs = compile_parallel(&tc, &sources)?;
     let image = tc.link(spec, &objs)?;
@@ -255,9 +267,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let fbrk_scr = elf.symbol("fbrk_screen").ok_or("payload lacks fbrk_screen")?.value;
     let ael_scr = elf.symbol("ael_custom_screen").ok_or("payload lacks ael_custom_screen")?.value;
     let cm_filter_scr = elf.symbol("cm_filter_screen").ok_or("payload lacks cm_filter_screen")?.value;
-    let other_scr = elf.symbol("other_screen").ok_or("payload lacks other_screen")?.value;
     let lutimp_scr = elf.symbol("lutimp_screen").ok_or("payload lacks lutimp_screen")?.value;
-    let cm_fav_scr = elf.symbol("cm_fav_screen").ok_or("payload lacks cm_fav_screen")?.value;
     for slot in (spec.dead_screen_slots.0..spec.dead_screen_slots.1).step_by(4) {
         let old = be32(stock_s3, slot);
         if !(spec.regions[0].1..spec.regions[0].2).contains(&(old & !1)) {
@@ -269,8 +279,6 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             focus_scr
         } else if slot == spec.dead_screen_slots.0 + 8 {
             overlay_scr
-        } else if slot == spec.dead_screen_slots.0 + 12 {
-            other_scr
         } else if slot == spec.dead_screen_slots.0 + 16 {
             lens_shutter_scr
         } else if slot == spec.dead_screen_slots.0 + 20 {
@@ -283,8 +291,6 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             cm_filter_scr
         } else if slot == spec.dead_screen_slots.0 + 36 {
             lutimp_scr
-        } else if slot == spec.dead_screen_slots.0 + 40 {
-            cm_fav_scr
         } else {
             ret0
         };

@@ -209,34 +209,28 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Ok(read_rows_mach(&m, ptr, 16).len())
         })
         .collect::<Result<_, String>>()?;
+    let ov_names: Vec<Option<&str>> = ov_sids.iter().map(|s| s.as_deref()).collect();
     r.eq(
+        (ov.len(), ov_names, ov_lens),
         (
-            ov.len(),
-            ov_sids[0].as_deref(),
-            ov_sids[1].as_deref(),
-            ov_sids[2].as_deref(),
-            ov_sids[3].as_deref(),
-            ov_sids[4].as_deref(),
-            ov_sids.get(5).and_then(|s| s.as_deref()),
-            ov_sids.get(6).and_then(|s| s.as_deref()),
-            ov_sids.get(7).and_then(|s| s.as_deref()),
-            ov_sids.get(8).and_then(|s| s.as_deref()),
-            ov_lens,
+            12,
+            vec![
+                Some("Aspect Mask"),
+                Some("Outer Frame"),
+                Some("Match LV Mask"),
+                Some("Electronic Level"),
+                Some("Focus Peaking"),
+                Some("Focus Peaking Color"),
+                Some("Exposure Assist"),
+                Some("Zebra Pattern Level"),
+                Some("Zebra Pattern Color"),
+                Some("Center Mark"),
+                Some("Night Vision LV"),
+                Some("LCD Wake Delay"),
+            ],
+            vec![7, 2, 2, 2, 5, 4, 5, 5, 4, 3, 4, 2],
         ),
-        (
-            9,
-            Some("Outer Frame"),
-            Some("Match LV Mask"),
-            Some("Zebra Pattern Level"),
-            Some("Zebra Pattern Color"),
-            Some("Focus Peaking Level"),
-            Some("Focus Peaking Color"),
-            Some("Center Mark"),
-            Some("Night Vision LV"),
-            Some("LCD Wake Delay"),
-            vec![2, 2, 5, 4, 4, 4, 3, 4, 2],
-        ),
-        "MENU_LV_OVERLAYS (0x135) has 9 rows with option counts [2, 2, 5, 4, 4, 4, 3, 4, 2]",
+        "MENU_LV_OVERLAYS (0x135) has 12 orthogonal overlay rows",
     );
 
     // 1c. OK Shortcut factory default -> Magnify (0x0006)
@@ -735,7 +729,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.stub_on(b.sym("stock_flush_rect"), |_| Some(0));
     m.stub_on(b.sym("stock_grid_draw"), |_| Some(0));
     m.call(b.sym("hud_boot_reset"), &[])?;
-    m.call(s.set_grid | 1, &[11])?; // Focus Peaking
+    m.call(b.sym("iq_set_peaking"), &[2])?; // Focus Peaking Medium
 
     let count_argb_nz = |m: &Machine| -> usize {
         m.rd(stock::ARGB_FB, 640 * 424 * 2)

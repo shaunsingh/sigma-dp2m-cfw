@@ -78,11 +78,12 @@ pub const FILMS: &[Film] = films! {
     FpColor "calm" "Calm";
     FpColor "709-look" "709 Look";
     Duotone "duotone" "DuoTone";
-    OpticalMono "true-mono" "True Mono";
-    OpticalMono "mono-yellow-8" "Mono Yellow #8";
-    OpticalMono "mono-orange-21" "Mono Orange #21";
-    OpticalMono "mono-red-25" "Mono Red #25";
-    OpticalMono "mono-green-11" "Mono Green #11";
+    TopMono "true-mono" "True Mono";
+    OpticalMono "mono-ortho" "Mono Ortho";
+    OpticalMono "mono-yellow" "Mono Yellow";
+    OpticalMono "mono-orange" "Mono Orange";
+    OpticalMono "mono-red" "Mono Red";
+    OpticalMono "mono-green" "Mono Green";
     Reversal "velvia-100" "Velvia 100";
     Reversal "provia-100f" "Provia 100F";
     Reversal "ektachrome-100" "Ektachrome 100";
@@ -109,7 +110,6 @@ pub const FILMS: &[Film] = films! {
     BwSilver "kodak-tmax-100" "Kodak T-Max 100";
     BwSilver "rollei-retro-80s" "Rollei Retro 80S";
     SdLut "sd-custom-lut" "SD Custom LUT";
-    TopMono "btop" "BTOP";
 };
 
 macro_rules! papers {
@@ -163,23 +163,10 @@ pub struct Grid {
     pub label: &'static str,
 }
 
-/// defines on-camera grid ids (stock is 0..6)
+/// defines on-camera framing grid ids above stock 0..6
 pub const GRID_MODE0: u8 = 7;
 pub const GRIDS: &[Grid] = &[
-    Grid { slug: "level", label: "Electronic Level" },
-    Grid { slug: "xpan-21x9", label: "21:9 XPan + Level" },
-    Grid { slug: "cinema-16x9", label: "16:9 Cinema + Level" },
-    Grid { slug: "square-1x1", label: "1:1 Square + Level" },
-    Grid { slug: "peaking", label: "Focus Peaking" },
-    Grid { slug: "peaking-level", label: "Peaking + Level" },
-    Grid { slug: "zebras", label: "Zebra Pattern" },
-    Grid { slug: "rgb-hist", label: "RGB Hist + Level" },
-    Grid { slug: "frame-7x6", label: "7:6 + Level" },
-    Grid { slug: "frame-4x3", label: "4:3 + Level" },
-    Grid { slug: "false-color", label: "False Color (IRE)" },
-    Grid { slug: "a-size", label: "A Size + Level" },
     Grid { slug: "diagonal", label: "Diagonal" },
-    Grid { slug: "waveform", label: "Luma Waveform + Level" },
 ];
 
 pub fn film(slug: &str) -> Option<(usize, &'static Film)> {
@@ -207,7 +194,7 @@ pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
         FilmKind::SdLut => PACKED_SD0 + paper,
         FilmKind::FpColor => PACKED_FP0 + k,
         FilmKind::Duotone => PACKED_DUOTONE0 + paper,
-        FilmKind::TopMono => PACKED_BTOP,
+        FilmKind::TopMono => PACKED_TRUE_MONO,
     }
 }
 
@@ -222,7 +209,7 @@ pub const PACKED_BW_FLAT0: u8 = 215;
 pub const PACKED_FP0: u8 = 220;
 pub const PACKED_DUOTONE0: u8 = 225;
 pub const PACKED_DUOTONE_END: u8 = 232;
-pub const PACKED_BTOP: u8 = 233;
+pub const PACKED_TRUE_MONO: u8 = 233;
 pub const PACKED_MAX: u8 = 233;
 
 /// packed mode for paperless negative output (Flat Scan / Raw Negative)
@@ -236,7 +223,7 @@ pub fn packed_flat_mode(film_idx: usize) -> Option<u8> {
     }
 }
 
-/// q7 r/g/b luma weights for optical-filter mono (true, #8, #21, #25, #11)
+/// q7 r/g/b luma weights for monochrome filters (ortho, yellow, orange, red, green)
 pub const MONO_FILTER_Q7: [(i16, i16, i16); 5] = [(26, 51, 51), (46, 58, 24), (60, 52, 16), (72, 46, 10), (22, 82, 24)];
 
 #[cfg(test)]
@@ -255,8 +242,10 @@ mod tests {
         assert_eq!(film("709-look").unwrap().0, 9);
         assert_eq!(film("duotone").unwrap().0, 10);
         assert_eq!(film("true-mono").unwrap().0, 11);
-        assert_eq!(film("sd-custom-lut").unwrap().0, 41);
-        assert_eq!(packed_mode(film("true-mono").unwrap().0, 0), PACKED_MONO0);
+        assert_eq!(film("mono-ortho").unwrap().0, 12);
+        assert_eq!(film("sd-custom-lut").unwrap().0, 42);
+        assert_eq!(packed_mode(film("true-mono").unwrap().0, 0), PACKED_TRUE_MONO);
+        assert_eq!(packed_mode(film("mono-ortho").unwrap().0, 0), PACKED_MONO0);
         assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), PACKED_REV0);
         assert_eq!(packed_mode(film("portra-160").unwrap().0, 0), PACKED_NEG0);
         assert_eq!(packed_mode(film("fujicolor-c200").unwrap().0, 7), PACKED_BW0 - 1);
@@ -276,9 +265,7 @@ mod tests {
         assert_eq!(packed_mode(film("duotone").unwrap().0, 0), PACKED_DUOTONE0);
         assert_eq!(packed_mode(film("duotone").unwrap().0, 7), PACKED_DUOTONE_END);
         assert_eq!(packed_flat_mode(film("duotone").unwrap().0), None);
-        assert_eq!(film("btop").unwrap().0, 42);
-        assert_eq!(packed_mode(film("btop").unwrap().0, 0), PACKED_BTOP);
-        assert_eq!(PACKED_BTOP, PACKED_MAX);
-        assert_eq!(packed_flat_mode(film("btop").unwrap().0), None);
+        assert_eq!(PACKED_TRUE_MONO, PACKED_MAX);
+        assert_eq!(packed_flat_mode(film("true-mono").unwrap().0), None);
     }
 }

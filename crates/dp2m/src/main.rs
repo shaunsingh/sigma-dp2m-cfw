@@ -1,6 +1,5 @@
 //! dp2m dual-chip fw toolkit (m6m arm946e-s BE + m5slave fr80 BE)
 
-mod audit;
 mod bench;
 mod cam;
 mod catalog;
@@ -29,7 +28,7 @@ use config::Config;
 use pack::FilmPack;
 
 const USAGE: &str = "usage:
-  dp2m build [DP2MV105.bin] [--config dp2m.fnl] [--out <dir>] [--pack <film_pack.bin>] [--skip-verify] [--boot-trace]
+  dp2m build [DP2MV105.bin] [--config dp2m.fnl] [--out <dir>] [--pack <filmpack.bin>] [--skip-verify] [--boot-trace]
   dp2m build-doom [--doomgeneric <dir>] [--config dp2m.fnl] [--out <dir>] [--warp]
   dp2m verify [out_dir|Firm.bin] [--fw <DP2MV105.bin>] [--suite m6m|custom|labels|m5] [--artifacts <dir>] [--quiet]
   dp2m re [--fw <DP2MV105.bin>] [--image <C78FRM.bin>] [--syms <m6m.syms>] <package|dis|xrefs|callers|sid|strings|menus|screens|icons|nvram|liveness|text> ...
@@ -137,7 +136,7 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let raw = a.positional.first().map(PathBuf::from).or_else(|| cfg.firmware.as_deref().map(|p| rel(root, p))).ok_or("provide <DP2MV105.bin> or set :firmware")?;
     let out = output_dir(root, a.path("--out"), &cfg);
-    let pack_path = a.path("--pack").or_else(|| cfg.pack.as_deref().map(|p| rel(root, p))).unwrap_or_else(|| root.join("data/film_pack.bin"));
+    let pack_path = a.path("--pack").or_else(|| cfg.pack.as_deref().map(|p| rel(root, p))).unwrap_or_else(|| root.join("data/filmpack.bin"));
 
     let fw = read(&raw)?;
     let model = CameraModel::from_pkg_bytes(&fw)
@@ -151,9 +150,9 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
         let m5_job = s.spawn(|| -> Result<Vec<u8>, String> {
             let (firm, manifest) = m5::build_m5_with_manifest(&fw, &pack, &m5_src, &cfg)?;
             let (_, stock_s2) = m5::extract_stock_s2(&fw)?;
-            let report = audit::audit_m5_image(model.name(), &firm, stock_s2, &manifest)?;
-            audit::print_m5_summary(&report);
-            audit::enforce_m5_audit(&report)?;
+            let report = m5::audit::audit_m5_image(model.name(), &firm, stock_s2, &manifest)?;
+            m5::audit::print_m5_summary(&report);
+            m5::audit::enforce_m5_audit(&report)?;
             if do_verify {
                 m5::bench::verify_m5_post_stock_updater(&firm, stock_s2)?;
             }
@@ -161,8 +160,8 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
         });
         let c78 = m6m::build_m6m(&fw, &pack, &m6m_src, &m6m_work, &cfg)?;
         let elf_bytes = read(&m6m_work.join("m6m.elf"))?;
-        let rep = audit::audit_m6m_elf(&elf_bytes, m6m::model::ModelSpec::for_model(model))?;
-        audit::enforce_m6m_audit(&rep)?;
+        let rep = m6m::audit::audit_m6m_elf(&elf_bytes, m6m::model::ModelSpec::for_model(model))?;
+        m6m::audit::enforce_m6m_audit(&rep)?;
         let firm = m5_job.join().unwrap()?;
         Ok((firm, c78))
     })?;
@@ -858,7 +857,7 @@ fn run() -> Result<(), CliError> {
         Some("stage") => stage(&root, &args[1..]),
         Some("sim") => sim(&root, &args[1..]),
         Some("sim-trace") => sim_trace(&root, &args[1..]),
-        Some("audit") => audit::run(&root, &args[1..]),
+        Some("audit") => m6m::audit::run(&root, &args[1..]),
         Some("bench") => bench::run(&root, &args[1..]),
         Some("cam") => return cam::run(&root, &args[1..]),
         Some("disasm-fr80") if args.len() == 4 => {

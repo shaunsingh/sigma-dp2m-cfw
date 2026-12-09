@@ -8,7 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dp2m_emu::image::{load_syms, CameraModel};
 use dp2m_emu::sim::{Camera, Key};
 
-use crate::audit::{audit_m5_addrs, audit_m6m_elf, enforce_m6m_audit, M6mAuditReport};
+use crate::m5::audit::audit_m5_addrs;
+use crate::m6m::audit::{M6mAuditReport, audit_m6m_elf, enforce_m6m_audit};
 use crate::m5::bench::{
     bench_m5_captures, measure_halation_mcu_discontinuity, measure_hdf_mcu_discontinuity,
     measure_lut1d_packing_error, verify_m5_post_stock_updater, M5FlashStats, FULL_RES_PAIRS,
@@ -261,12 +262,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let pack_path = a
         .path("--pack")
         .or_else(|| cfg.pack.as_deref().map(|p| crate::rel(root, p)))
-        .unwrap_or_else(|| root.join("data/film_pack.bin"));
+        .unwrap_or_else(|| root.join("data/filmpack.bin"));
     let pack = FilmPack::load(&pack_path)?;
     let m5_src = root.join("firmware/m5");
     let m6m_src = root.join("firmware/m6m");
-    let m5_addrs_src = fs::read_to_string(m5_src.join("m5_addrs.inc"))
-        .map_err(|e| format!("read m5_addrs.inc: {e}"))?;
+    let m5_addrs_src = fs::read_to_string(m5_src.join("addrs.inc"))
+        .map_err(|e| format!("read addrs.inc: {e}"))?;
     audit_m5_addrs(&m5_addrs_src)?;
 
     let fw_list: Vec<(CameraModel, PathBuf)> = [

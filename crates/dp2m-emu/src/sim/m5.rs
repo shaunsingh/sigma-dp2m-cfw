@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::fr80::Emulator as Fr80Emu;
-use crate::ipc_contract::CMD20_LEN;
+use crate::ipc::CMD20_LEN;
 
 use super::isp::{apply_contrast_u8, apply_luma_sharpness, hue_sector_12, sensor_noise_rgb, ycbcr_to_rgb};
 use super::{Camera, ExposureParams, LCD_W, LV_H};

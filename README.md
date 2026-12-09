@@ -34,6 +34,10 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - Electronic shutter (up to `1/8000s`), long(er) exposures, focus bracketing, interval timer
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
+  - 12 extra assignable QS items: Color Effect, Paper, Film Engine, Film Grain, Halation, X3 Fill Light, Grid, LV Mask, Highlight Diffusion, Quartz Date, Shutter Mode, & Dynamic Range
+- Simplified Chinese menus when the camera language is set to 简体中文
+  - QS draws a `<item>: <value>` caption for the focused slot; place it in **Setup page 4 > Other Settings > QS Caption** (Below Cross / Lower Left / Upper Left)
+  - Other languages show the added menus in English, & stock labels a language leaves blank fall back to English
 - Revised USB stack
   - Native PTP photo transfer
   - Live debug/flash & control bridge
@@ -59,7 +63,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 </p>
 </details>
 
-See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md) ([ISP pipeline](docs/isp-pipeline.md)) for internals.
+See [docs/settings.md](docs/settings.md) for every added setting on the camera (English / 简体中文), `dp2m.example.fnl` for configuration, and [docs/hardware.md](docs/hardware.md) ([ISP pipeline](docs/isp-pipeline.md)) for internals.
 
 ## Requirements
 

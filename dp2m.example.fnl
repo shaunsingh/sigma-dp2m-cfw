@@ -35,8 +35,7 @@
  :m6m {:iso50 true
        :bkt5  true
        :doom  true
-       :bw-filters false      ;; show Image Processing > B&W Filter (Wratten #8..#29, Blue Top) menu
-                              ;; I honestly did this by accident thinking it would be cool & now its a sunk cost so I keep it around for my wellbeing even though its entirely useless & you shuold likely leave it disabled unless you like the idea of printing portra 400 in black & white for some masochistic reason
+       :eos-tether true       ;; Canon EOS USB live tethering (set false to reclaim ~20 KB flash)
        :peaking-threshold 44  ;; sobel thresh (lower = more sensitive)
        :zebra-threshold   242 ;; ~95% ire
        ;; apex q16 slowest shutter limit: Auto(1/50.8), 1/15, 1/30, 1/60, 1/125, 1/250, 1/500

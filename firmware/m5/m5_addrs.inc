@@ -40,8 +40,10 @@
 .equ SYM_STRIDE_5,        0x00490CA4
 .equ SYM_SGAIN_BUILD,     0x0053DDE4
 .equ SYM_SGAIN_CACHE_AP,  0x80001614
+.equ SYM_SGAIN_TBLS,      0x8000D4D0
 .equ SYM_F32_TO_U32,      0x005307D6
-.equ SYM_MBCH_START,      0x004D562C
+.equ SYM_HN_STAGE,        0x005419BC
+.equ SYM_HN_TABLE,        0x005728B0
 .equ SYM_B2Y_YNR,         0x004B28C4
 .equ SYM_SPR_MEMCPY,      0x00531CFC
 .equ SYM_SHARP_TAIL,      0x00497F24
@@ -49,8 +51,6 @@
 .equ SYM_SHARP_RESTORE,   0x00497CD4
 .equ SYM_SHARP_GAIN_SET,  0x004B42DE
 .equ SYM_CONTRAST_UPD,    0x004979A0
-.equ SYM_TONE_DIRTY,      0x80001BA8
-.equ SYM_SET_TONE_LUT,    0x004B34B8
 .equ SYM_SET_GMACTL,      0x004B2BC6
 
 // verified 1-cycle CPU-local SRAM: dead T01 boot stack 0x00008F3C..0x000096EB (1,968 B; identical DP1M/DP2M/DP3M)
@@ -88,9 +88,10 @@
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
 .equ SCRATCH_SD_PATH,     0x80104550
-.equ SCRATCH_VIG_MODE,    0x801047E0  // active lens vignette mode (0..6) for SpatialGain_Fill
+.equ SCRATCH_VIG_MODE,    0x801047E0  // active lens vignette lift mode (0..3) for SpatialGain_Fill
 .equ SCRATCH_VIG_MAGIC,   0x801047E4  // "VIG1" (0x56494731) guarding unzeroed SDRAM on cold boot
 .equ SCRATCH_VIG_CACHED,  0x801047E8  // last vignette mode baked into hardware SpatialGain LUT
+.equ SCRATCH_VIG_EFF,     0x801047EC  // headroom-capped Q10 radial lift coeff shared across ch0/ch1/ch2
 .equ SCRATCH_SAK_STR,     0x801047F4  // cached strength for SCRATCH_SAK_VERTS
 .equ SCRATCH_SAK_MAGIC,   0x801047F8  // +0 magic 'SAK2', +4 cached lut3d VA
 .equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 x 4 B Y:Cb words (5,508 B, ends 0x8010DD84)
@@ -150,9 +151,9 @@
 .equ VA_FP_LUTS_ARGB,     0x0075FE00  // 13 x 512 B packed 1D LUT AdobeRGB (220..=232)
 .equ VA_FP_TONER,         0x00761800  // 8 x 512 B DuoTone (dCb, dCr) toner (225..=232)
 .equ VA_CMCM_INVG_Q10,    0x00762800  // 256 x u16 Q10 inverse mean CMCM row gain for gain-aligned 1D LUT strength blend
-.equ VA_SGAIN_BUILD_HOOK, 0x00762A00  // SpatialGain_Build (0x4E94BA) hook: job vig_mode + cache invalidation
-.equ VA_SGAIN_MOD_HOOK,   0x00762B00  // SpatialGain_Fill  (0x546D06) hook: circular 14-bit RAW vignette
-.equ VA_VIG_COEFFS,       0x00762C00  // 7 x i16 Q10 radial coefficients [0, +102, +205, +307, -154, -307, -461]
+.equ VA_SGAIN_BUILD_HOOK, 0x00762A00  // SpatialGain_Build (0x4E94BA) hook: job vig_mode + headroom cap + cache invalidation
+.equ VA_SGAIN_MOD_HOOK,   0x00762BE0  // SpatialGain_Fill  (0x546D06) hook: circular 14-bit RAW vignette lift
+.equ VA_VIG_COEFFS,       0x00762CE0  // 4 x i16 Q10 radial lift coefficients [0, +102, +205, +307]
 .equ VA_HDF_OPT_LUT,      0x0074AC00  // 256 B GR HDF highlight energy curve
 .equ VA_HDF_LEVELS,       0x0074AD00  // 4 B: [0, 72, 148, 255]
 .equ VA_IPC_UNPK_EXT,     0x0074AD20  // ipc_unpack extension: HDF [20:19] + validated quartz date
@@ -166,7 +167,7 @@
 .equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x1 Q7/Q1 GR HDF fast path
 .equ VA_AFN_HOOK,         0x00762D00  // Im_AFN radial mesh, cache, guards, and two-pass plane rotation
 .equ VA_AFN_SIZES,        0x00764000  // 4 x 48 B fixed-point geometry and tiling constants
-.equ VA_AFN_PROFILE,      0x00764100  // "AFN2" + signed Q30 k1/k2/k3/zoom/s_cb/s_cr (28 B)
+.equ VA_AFN_PROFILE,      0x00764100  // "AFN2" + signed Q30 k1/k2/k3/zoom (20 B)
 
 .equ AFN_MMIO,            0x40160000
 .equ AFN_CLKSTOP,         0x5000000A
@@ -174,9 +175,7 @@
 .equ SCRATCH_AFN_DESC,    0x80120040  // 64-aligned, at most 5550 x 64 B (ends 0x80176BC0)
 
 // hardware IQ pipeline scratch & Bank A ROM map
-.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[14:0]) active job IQ config
-.equ SCRATCH_TONE_MAGIC,  0x80104804  // "TN01" (0x544E3031) cache guard for 12-bit Tone LUT
-.equ SCRATCH_TONE_CACHED, 0x80104808  // last effective tone mode (0..3) committed to 0x4010A000
+.equ SCRATCH_IQ_ACTIVE,   0x80104800  // u32 (0x49510000 | iq_bits[7:0]) active job IQ config
 .equ SCRATCH_JOB_IQ,      0x80104840  // 16 x u32 per-slot IQ words (ends 0x80104880)
 .equ SCRATCH_RGB_LUT_R,   0x80105000  // 4096 B R-channel 1D LUT (ends 0x80106000)
 .equ SCRATCH_RGB_LUT_G,   0x80106000  // 4096 B G-channel 1D LUT (ends 0x80107000)
@@ -185,19 +184,17 @@
 .equ SCRATCH_DR_LUT1D,    0x80109000  // 4096 B remapped gamma lut (ends 0x8010A000)
 
 .equ VA_IQ_IPC_EXT,       0x00764200
-.equ VA_IQ_MBCH_START,    0x00764280
-.equ VA_IQ_YNR_HOOK,      0x00764300
-.equ VA_IQ_SPR_HOOK,      0x00764400
-.equ VA_IQ_SHARP_HOOK,    0x00764500
-.equ VA_IQ_CONTRAST_HOOK, 0x00764700
-.equ VA_IQ_TONE_LUT_HOOK, 0x007647A0
-.equ VA_IQ_LUT1D_COMMIT,  0x007648C0
-.equ VA_IQ_RGB_XFORM,     0x00764B00  // 3 modes x 3 ch x 256 B = 2,304 B (ends 0x00765400)
-.equ VA_IQ_TONE_CURVES,   0x00765400  // 3 modes x 4096 x u16 BE = 24,576 B (ends 0x0076B400)
-.equ VA_AFN_ROT_LUT,      0x0076B400  // 32 x (i32 c_q30, i32 s_q30) = 256 B (ends 0x0076B500)
-.equ VA_IQ_TONER_LUT1D,   0x0076B500  // 0.00 s HW per-channel RGB 1D LUT engine for B&W Toners (151..190) & DuoTone (225..232)
-.equ VA_IQ_DR_IDX,        0x0076B800  // 2 x 4096 x u16 be linear shoulder indices
-.equ VA_IQ_DR_IDX_END,    0x0076F800
-.equ VA_BW_FLT_CMCM,      0x0076F800  // 5 x 32 B Q10 wratten b&w optical filter matrices (ends 0x0076F8A0)
-.equ VA_BW_FLT_TOP_Q7,    0x0076F8A0  // 20 B direct Q7 pure Foveon top-layer mono [0,0,128] bypassing CCMatrix (ends 0x0076F8B4)
-.equ VA_MATRIX_BODY,      0x0076F900  // hook_matrix body (ends <= 0x0076FC00)
+.equ VA_IQ_HN_STAGE,      0x00764280
+.equ VA_IQ_HN_GET0,       0x007642C0
+.equ VA_IQ_HN_GET1,       0x00764320
+.equ VA_IQ_YNR_HOOK,      0x00764400
+.equ VA_IQ_SPR_HOOK,      0x00764500
+.equ VA_IQ_SHARP_HOOK,    0x00764600
+.equ VA_IQ_CONTRAST_HOOK, 0x00764800
+.equ VA_IQ_LUT1D_COMMIT,  0x00764860
+.equ VA_IQ_TONER_LUT1D,   0x00764980  // 0.00 s HW per-channel RGB 1D LUT engine for B&W Toners (151..190) & DuoTone (225..232)
+.equ VA_AFN_ROT_LUT,      0x00764C00  // 32 x (i32 c_q30, i32 s_q30) = 256 B (ends 0x00764D00)
+.equ VA_IQ_DR_IDX,        0x00764D00  // 2 x 4096 x u16 be linear shoulder indices (ends 0x00768D00)
+.equ VA_IQ_DR_IDX_END,    0x00768D00
+.equ VA_BTOP_Q7,          0x00768D00  // 20 B direct Q7 pure Foveon top-layer mono [0,0,128] bypassing CCMatrix
+.equ VA_MATRIX_BODY,      0x00768E00  // hook_matrix body (ends <= 0x00769100)

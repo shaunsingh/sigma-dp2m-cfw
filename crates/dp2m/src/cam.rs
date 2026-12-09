@@ -25,7 +25,6 @@ const CAM_USAGE: &str = "usage:
   dp2m cam nvram [--out <file>] [--diff <base.bin>] [--device <name>]
   dp2m cam screen <out.png|out.ppm> [--osd-only] [--device <name>]
   dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--confirm] [--force-battery] [--device <name>]
-  dp2m cam tether <caps|poll|snap|info> [--device <name>]
   dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>] [--device <name>]";
 
 const PTP_OK: u16 = 0x2001;
@@ -55,7 +54,7 @@ fn ensure_helper_bin() -> Result<PathBuf, String> {
     if bin.is_file() {
         return Ok(bin);
     }
-    let src = std::env::temp_dir().join(format!("dp2m-ptp-helper-{tag}.swift"));
+    let src = std::env::temp_dir().join(format!("dp2m-ptp-helper-{tag}.{}.swift", std::process::id()));
     let tmp_bin = std::env::temp_dir().join(format!("dp2m-ptp-helper-{tag}.{}.tmp", std::process::id()));
     fs::write(&src, SWIFT_HELPER_SRC).map_err(|e| format!("write helper swift: {e}"))?;
     let swiftc = if Path::new("/usr/bin/swiftc").is_file() { "/usr/bin/swiftc" } else { "swiftc" };
@@ -895,6 +894,21 @@ fn validate_fw_package(bytes: &[u8]) -> Result<FwPkgMeta, String> {
     if bytes[0x70] != 0x31 {
         return Err(format!("unexpected stage flags {:#04x} at +0x70 (expected 0x31)", bytes[0x70]));
     }
+    let pkg = dp2m_emu::image::Package::from_bytes(bytes.to_vec())?;
+    if bytes.len() != pkg.model.pkg_len() {
+        return Err(format!(
+            "invalid {} package size {} B (expected {} B including all segments)",
+            pkg.model.name(),
+            bytes.len(),
+            pkg.model.pkg_len()
+        ));
+    }
+    let firm = pkg.segment("m5");
+    let (stored, computed) = (crate::m5::stored_checksum(firm), crate::m5::m5_checksum(firm));
+    if stored != computed {
+        return Err(format!("M5 checksum mismatch: header {stored:#010x}, computed {computed:#010x}"));
+    }
+
     let model_digit = bytes[10];
     let maj = bytes[0x10];
     let dot = bytes[0x11];
@@ -927,6 +941,68 @@ fn validate_fw_package(bytes: &[u8]) -> Result<FwPkgMeta, String> {
     })
 }
 
+fn fw_upd_state_addr(model_digit: u8) -> u32 {
+    match model_digit {
+        b'1' => 0xA07F_2F3A,
+        b'2' => 0xA07F_27EA,
+        b'3' => 0xA07F_331A,
+        _ => unreachable!(),
+    }
+}
+
+fn decode_fw_upd_err(err_code: u16) -> String {
+    let mut parts = Vec::new();
+    for (bit, label) in [
+        (0x01u16, "no card"),
+        (0x04, "low battery"),
+        (0x08, "USB cable"),
+        (0x10, "AV cable"),
+        (0x20, "remote cable"),
+        (0x40, "bad version"),
+        (0x80, "flash"),
+    ] {
+        if err_code & bit != 0 {
+            parts.push(label);
+        }
+    }
+    if parts.is_empty() {
+        format!("err {err_code:#06x}")
+    } else {
+        format!("{} ({err_code:#06x})", parts.join(", "))
+    }
+}
+
+fn parse_fw_upd_state(data: &[u8]) -> Result<(u16, u16), String> {
+    if data.len() < 0x16 {
+        return Err(format!("short UPD_STATE read ({} B < 22 B)", data.len()));
+    }
+    let can_update = u16::from_be_bytes([data[6], data[7]]);
+    let err_code = u16::from_be_bytes([data[0x14], data[0x15]]);
+    Ok((can_update, err_code))
+}
+
+fn wait_for_fw_can_update(cam: &mut CamSession, model_digit: u8) -> Result<(), String> {
+    let base = fw_upd_state_addr(model_digit);
+    let deadline = Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let data = cam.read_mem(base, 24, false)?;
+        let (can_update, err_code) = parse_fw_upd_state(&data)?;
+        if can_update != 0 {
+            return Ok(());
+        }
+        if err_code != 0 {
+            return Err(format!(
+                "stock Firmware Update pre-flight refused update: {}; NOT sending --confirm",
+                decode_fw_upd_err(err_code)
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err("stock Firmware Update pre-flight did not set can_update within 15s; NOT sending --confirm".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// choose next USB Data-OUT chunk length <= FW_STAGE_CHUNK such that (12 + len) is never a multiple of 64 or 512 B
 fn next_fw_chunk_len(remaining: usize) -> usize {
     let mut n = remaining.min(FW_STAGE_CHUNK);
@@ -951,15 +1027,19 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
             char::from(info.model_digit)
         ));
     }
-    if let Some(mv) = info.bat_mv
-        && mv != 0
-        && mv < 3650
-        && !opts.force_battery
-    {
-        return Err(format!(
-            "REFUSING flash on low battery ({:.2} V < 3.65 V); charge battery or pass --force-battery",
-            f64::from(mv) / 1000.0
-        ));
+    if !opts.force_battery {
+        match info.bat_mv {
+            Some(mv) if mv >= 3650 => {}
+            Some(mv) => {
+                return Err(format!(
+                    "REFUSING flash on low battery ({:.2} V < 3.65 V); charge battery or pass --force-battery",
+                    f64::from(mv) / 1000.0
+                ));
+            }
+            None => {
+                return Err("REFUSING flash without valid battery telemetry; charge battery or pass --force-battery".into());
+            }
+        }
     }
 
     let sd_name = format!("I:\\DP{}MV{:03}.bin", char::from(meta.model_digit), meta.ver_num);
@@ -1087,9 +1167,8 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     if !on_updater {
         return Err("camera did not enter Firmware Update screen (0x3B) within 5s; NOT sending --confirm".into());
     }
-    // Allow stock screen 0x3B pre-flight (SD package header scan + battery + cable check) to complete;
-    // on real silicon scanning a 26 MB package on SD takes ~500-900 ms before UPD_STATE.can_update flips to 1.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // poll the actual stock pre-flight result instead of guessing an SD header-scan duration
+    wait_for_fw_can_update(cam, info.model_digit)?;
 
     let rc = cam.send(0x9504, &[2, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM], &[])?;
     if rc.code != PTP_OK {
@@ -1205,12 +1284,11 @@ fn cmd_reg_io(
             }
             if let Some(base_path) = diff_opt {
                 let base = read(&base_path)?;
-                let n = base.len().min(r.data.len());
                 let mut diffs = 0usize;
                 println!("\nDiff vs {}:", base_path.display());
-                for i in 0..n {
-                    if base[i] != r.data[i] {
-                        println!("  reg {i:#04x}: {:#04x} -> {:#04x}", base[i], r.data[i]);
+                for (i, (&before, &after)) in base.iter().zip(&r.data).enumerate() {
+                    if before != after {
+                        println!("  reg {i:#04x}: {before:#04x} -> {after:#04x}");
                         diffs += 1;
                     }
                 }
@@ -1267,35 +1345,6 @@ fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -
         dest.display(),
         bytes.len() as f64 / 1e6 / dt_pull
     );
-    Ok(())
-}
-
-fn cmd_tether(cam: &mut CamSession, sub: &str) -> Result<(), String> {
-    match sub {
-        "caps" => {
-            let r = cam.send(0x1085, &[], &[])?;
-            println!("0x1085 GetCamCanSetInfo -> {:#06x} ({}), {} B", r.code, ptp_resp_name(r.code), r.data.len());
-            print_hexdump(0, &r.data);
-        }
-        "poll" => {
-            let r = cam.send(0x1086, &[0], &[])?;
-            println!("0x1086 PollCamStatus -> {:#06x} ({}), {} B", r.code, ptp_resp_name(r.code), r.data.len());
-            print_hexdump(0, &r.data);
-        }
-        "snap" => {
-            let r = cam.send(0x1084, &[0], &[])?;
-            println!("0x1084 SnapCommand -> {:#06x} ({}), {} B", r.code, ptp_resp_name(r.code), r.data.len());
-            if !r.data.is_empty() {
-                print_hexdump(0, &r.data);
-            }
-        }
-        "info" => {
-            let r = cam.send(0x1089, &[0], &[])?;
-            println!("0x1089 GetPictFileInfo -> {:#06x} ({}), {} B", r.code, ptp_resp_name(r.code), r.data.len());
-            print_hexdump(0, &r.data);
-        }
-        _ => return Err(format!("unknown tether subcommand '{sub}' (expected caps|poll|snap|info)")),
-    }
     Ok(())
 }
 
@@ -1430,12 +1479,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
             cmd_flash(&mut cam, &fw, opts)
         }
-        "tether" => {
-            let a = Args::parse(rest, &["--device"], &[])?;
-            let tsub = a.positional.first().copied().ok_or("usage: dp2m cam tether <caps|poll|snap|info>")?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_tether(&mut cam, tsub)
-        }
         "raw" => {
             let a = Args::parse(rest, &["--device", "--out"], &[])?;
             let op_s = a.positional.first().ok_or("usage: dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>]")?;
@@ -1505,23 +1548,38 @@ mod tests {
     #[test]
     fn fw_flash_crc_validate_and_chunking() {
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
-        let mut hdr = vec![0u8; 0x200];
-        hdr[0..8].copy_from_slice(b"SIGMA.CO");
-        hdr[8..12].copy_from_slice(b"DP2M");
-        hdr[0x10..0x14].copy_from_slice(b"2.00");
-        hdr[0x70] = 0x31;
-        hdr[0x80..0x88].copy_from_slice(b"FUJITSU!");
-        let meta = validate_fw_package(&hdr).expect("valid DP2M 2.00 header");
-        assert_eq!(meta, FwPkgMeta { model_digit: b'2', ver_num: 200, ver_str: "2.00".into() });
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DP2MV105.bin"))
+            .expect("read stock DP2M package");
+        let meta = validate_fw_package(&bytes).expect("valid DP2M 1.05 package");
+        assert_eq!(meta, FwPkgMeta { model_digit: b'2', ver_num: 105, ver_str: "1.05".into() });
 
         // reject version below stock DP2M 1.05 floor
-        hdr[0x10..0x14].copy_from_slice(b"1.04");
-        assert!(validate_fw_package(&hdr).is_err());
+        let mut bad = bytes.clone();
+        bad[0x10..0x14].copy_from_slice(b"1.04");
+        assert!(validate_fw_package(&bad).is_err());
 
         // reject bad stage flags
-        hdr[0x10..0x14].copy_from_slice(b"2.00");
-        hdr[0x70] = 0x33;
-        assert!(validate_fw_package(&hdr).is_err());
+        let mut bad = bytes.clone();
+        bad[0x70] = 0x33;
+        assert!(validate_fw_package(&bad).is_err());
+
+        // reject truncated packages and M5 checksum corruption before any USB transfer
+        assert!(validate_fw_package(&bytes[..bytes.len() - 1]).is_err());
+        let mut bad = bytes;
+        let m5_flip = dp2m_emu::image::CameraModel::Dp2m.s2_off() + 0x100;
+        bad[m5_flip] ^= 1;
+        assert!(validate_fw_package(&bad).is_err());
+
+        // big-endian UPD_STATE parsing and fast-fail error decoding
+        let mut upd = [0u8; 24];
+        upd[6..8].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(parse_fw_upd_state(&upd).unwrap(), (1, 0));
+        upd[6..8].copy_from_slice(&0u16.to_be_bytes());
+        upd[0x14..0x16].copy_from_slice(&0x0014u16.to_be_bytes());
+        assert_eq!(parse_fw_upd_state(&upd).unwrap(), (0, 0x0014));
+        let msg = decode_fw_upd_err(0x0014);
+        assert!(msg.contains("low battery") && msg.contains("AV cable"), "unexpected err decode: {msg}");
+        assert!(parse_fw_upd_state(&upd[..10]).is_err());
 
         // chunking stays strictly inside the 64 KiB stock tx buffer (with 512 B USB packet guard) and avoids % 64 ZLP
         for rem in [52usize, 116, 500, 1012, 64512, 65524, 65536, 25_968_896] {

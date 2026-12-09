@@ -97,7 +97,8 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
 
     // 3. lv_cmcm_hook (Thumb)
     let cmcm_hook = va("lv_cmcm_hook")? | 1;
-    let (_, insns_cmcm) = cam.cpu_mut().call(cmcm_hook, &[], &[], CALL_SP, MAX_STEPS)?;
+    let lv_args = [1, cam.color_mode()];
+    let (_, insns_cmcm) = cam.cpu_mut().call(cmcm_hook, &lv_args, &[], CALL_SP, MAX_STEPS)?;
     rows.push(ArmHookRow { label: "lv_cmcm_hook() [std]", insns: insns_cmcm, notes: "LV color matrix hook" });
 
     // 4. lv_gamma_hook (Thumb, warm LV)

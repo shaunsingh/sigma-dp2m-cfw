@@ -203,61 +203,41 @@ const VA_FP_LUTS_ARGB: u32 = 0x0075_FE00;
 const VA_FP_TONER: u32 = 0x0076_1800;
 pub(super) const VA_CMCM_INVG_Q10: u32 = 0x0076_2800;
 pub(super) const VA_SGAIN_BUILD_HOOK: u32 = 0x0076_2A00;
-pub(super) const VA_SGAIN_MOD_HOOK: u32 = 0x0076_2B00;
-pub(super) const VA_VIG_COEFFS: u32 = 0x0076_2C00;
+pub(super) const VA_SGAIN_MOD_HOOK: u32 = 0x0076_2BE0;
+pub(super) const VA_VIG_COEFFS: u32 = 0x0076_2CE0;
 pub(super) const VA_AFN_HOOK: u32 = 0x0076_2D00;
 pub(super) const VA_AFN_SIZES: u32 = 0x0076_4000;
 pub(super) const VA_AFN_PROFILE: u32 = 0x0076_4100;
 pub(super) const VA_IQ_IPC_EXT: u32 = 0x0076_4200;
-pub(super) const VA_IQ_MBCH_START: u32 = 0x0076_4280;
-pub(super) const VA_IQ_YNR_HOOK: u32 = 0x0076_4300;
-pub(super) const VA_IQ_SPR_HOOK: u32 = 0x0076_4400;
-pub(super) const VA_IQ_SHARP_HOOK: u32 = 0x0076_4500;
-pub(super) const VA_IQ_CONTRAST_HOOK: u32 = 0x0076_4700;
-pub(super) const VA_IQ_TONE_LUT_HOOK: u32 = 0x0076_47A0;
-pub(super) const VA_IQ_LUT1D_COMMIT: u32 = 0x0076_48C0;
-pub(super) const VA_IQ_RGB_XFORM: u32 = 0x0076_4B00;
-pub(super) const VA_IQ_TONE_CURVES: u32 = 0x0076_5400;
-pub(super) const VA_AFN_ROT_LUT: u32 = 0x0076_B400;
-pub(super) const VA_IQ_TONER_LUT1D: u32 = 0x0076_B500;
-const VA_IQ_TONER_LUT1D_END: u32 = 0x0076_B800;
-pub(super) const VA_IQ_DR_IDX: u32 = 0x0076_B800;
-const VA_IQ_DR_IDX_END: u32 = 0x0076_F800;
-pub(super) const VA_BW_FLT_CMCM: u32 = 0x0076_F800;
-pub(super) const VA_BW_FLT_TOP_Q7: u32 = 0x0076_F8A0;
-const VA_MATRIX_BODY: u32 = 0x0076_F900;
-const VA_MATRIX_BODY_END: u32 = 0x0076_FC00;
+pub(super) const VA_IQ_HN_STAGE: u32 = 0x0076_4280;
+pub(super) const VA_IQ_HN_GET0: u32 = 0x0076_42C0;
+pub(super) const VA_IQ_HN_GET1: u32 = 0x0076_4320;
+pub(super) const VA_IQ_YNR_HOOK: u32 = 0x0076_4400;
+pub(super) const VA_IQ_SPR_HOOK: u32 = 0x0076_4500;
+pub(super) const VA_IQ_SHARP_HOOK: u32 = 0x0076_4600;
+pub(super) const VA_IQ_CONTRAST_HOOK: u32 = 0x0076_4800;
+pub(super) const VA_IQ_LUT1D_COMMIT: u32 = 0x0076_4860;
+pub(super) const VA_IQ_TONER_LUT1D: u32 = 0x0076_4980;
+const VA_IQ_TONER_LUT1D_END: u32 = 0x0076_4C00;
+pub(super) const VA_AFN_ROT_LUT: u32 = 0x0076_4C00;
+pub(super) const VA_IQ_DR_IDX: u32 = 0x0076_4D00;
+const VA_IQ_DR_IDX_END: u32 = 0x0076_8D00;
+pub(super) const VA_BTOP_Q7: u32 = 0x0076_8D00;
+const VA_MATRIX_BODY: u32 = 0x0076_8E00;
+const VA_MATRIX_BODY_END: u32 = 0x0076_9100;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
 const VA_BANK_A_USED_END: u32 = VA_MATRIX_BODY_END;
 
-/// wave 3b: normalized q10 wratten b&w optical filter rows (sum == 1024 -> 0.00 ev neutral gray)
-pub(super) const BW_FLT_CMCM_Q10: [[i16; 9]; 5] = [
-    [430, 563, 31, 430, 563, 31, 430, 563, 31],       // 1: Yellow #8
-    [666, 358, 0, 666, 358, 0, 666, 358, 0],          // 2: Orange #21
-    [901, 143, -20, 901, 143, -20, 901, 143, -20],    // 3: Red #25
-    [143, 819, 62, 143, 819, 62, 143, 819, 62],       // 4: Green #11
-    [1147, -61, -62, 1147, -61, -62, 1147, -61, -62], // 5: Deep Red #29
-];
-
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
-/// afn2 lens profiles: [k1, k2, k3, zoom, s_cb, s_cr] in signed Q30 (normalized to active-format half diagonal)
-pub(super) fn afn_profile(model: CameraModel) -> [u32; 6] {
+/// afn2 lens distortion profiles: [k1, k2, k3, zoom] in signed Q30 (normalized to active-format half diagonal)
+pub(super) fn afn_profile(model: CameraModel) -> [u32; 4] {
     match model {
-        CameraModel::Dp1m => [
-            (-47_115_620i32) as u32, 45_217_277, (-18_785_337i32) as u32, 0x4000_0000,
-            0x4000_0000u32.wrapping_sub(322_123), 0x4000_0000u32.wrapping_add(429_497),
-        ],
-        CameraModel::Dp2m => [
-            (-7_662_921i32) as u32, (-20_131_855i32) as u32, 10_359_623, 0x4000_0000,
-            0x4000_0000u32.wrapping_sub(214_748), 0x4000_0000u32.wrapping_add(268_435),
-        ],
-        CameraModel::Dp3m => [
-            12_112_139, (-15_754_459i32) as u32, 16_509_207, 0x3F3D_FDE3,
-            0x4000_0000u32.wrapping_sub(161_061), 0x4000_0000u32.wrapping_add(161_061),
-        ],
+        CameraModel::Dp1m => [(-47_115_620i32) as u32, 45_217_277, (-18_785_337i32) as u32, 0x4000_0000],
+        CameraModel::Dp2m => [(-7_662_921i32) as u32, (-20_131_855i32) as u32, 10_359_623, 0x4000_0000],
+        CameraModel::Dp3m => [12_112_139, (-15_754_459i32) as u32, 16_509_207, 0x3F3D_FDE3],
     }
 }
 
@@ -284,50 +264,8 @@ pub(super) fn afn_size_record(index: usize) -> [u32; 12] {
     [w, h, cx, cy, rn2, w * h, (w / 2) * h, (w / 2) * h, tpp, cols, rows, tpp * 64]
 }
 
-/// Q10 radial gain coefficients for hardware SpatialGain vignette:
-/// 0=Off (stock), 1..=3=Lift +1..+3 (+10%/+20%/+30%), 4..=6=Vig -1..-3 (-15%/-30%/-45%)
-pub(super) const VIG_COEFFS_Q10: [i16; 7] = [0, 102, 205, 307, -154, -307, -461];
-
-/// 12-bit (0..=4095) monotonic tone LUT curves: [0] soft (k=0.62, max=0.96), [1] filmic (k=0.48, max=0.91), [2] dr200 (a=0.85, max=0.96)
-pub(super) fn build_iq_tone_curves() -> Vec<[u16; 4096]> {
-    let mut out = vec![[0u16; 4096]; 3];
-    for (mode, curve) in out.iter_mut().enumerate() {
-        let mut prev = 0u16;
-        for (i, slot) in curve.iter_mut().enumerate() {
-            let t = i as f64 / 4095.0;
-            let y = match mode {
-                0 => {
-                    let (k, ymax) = (0.62, 0.96);
-                    if t <= k {
-                        t
-                    } else {
-                        let u = (t - k) / (1.0 - k);
-                        let s = (1.0 - k) / (ymax - k);
-                        k + (ymax - k) * (s * u) / (1.0 + (s - 1.0) * u)
-                    }
-                }
-                1 => {
-                    let (k, ymax) = (0.48, 0.91);
-                    if t <= k {
-                        t
-                    } else {
-                        let u = (t - k) / (1.0 - k);
-                        let s = (1.0 - k) / (ymax - k);
-                        k + (ymax - k) * (s * u) / (1.0 + (s - 1.0) * u)
-                    }
-                }
-                _ => {
-                    let (a, ymax) = (0.85, 0.96);
-                    ((1.0 + a) * t / (1.0 + a * t)) * ymax
-                }
-            };
-            let q = (y * 4095.0).round().clamp(prev as f64, 4095.0) as u16;
-            *slot = q;
-            prev = q;
-        }
-    }
-    out
-}
+/// Q10 positive radial optical lift coefficients for hardware SpatialGain: 0=Off, 1..=3=+10%/+20%/+30%
+pub(super) const VIG_COEFFS_Q10: [i16; 4] = [0, 102, 205, 307];
 
 /// 12-bit linear-light gamma lut indices for dr200 and dr400, with a c1 shoulder
 pub(super) fn build_iq_dr_idx() -> [[u16; 4096]; 2] {
@@ -349,40 +287,6 @@ pub(super) fn build_iq_dr_idx() -> [[u16; 4096]; 2] {
         }
     }
     out
-}
-
-/// monotonic 8-bit R/G/B 1D LUT xforms for GMACTL=0: [0] split, [1] matte (floor 14, ceil 244), [2] matte+split
-pub(super) fn build_iq_rgb_xforms() -> [[[u8; 256]; 3]; 3] {
-    let mut split = [[0u8; 256]; 3];
-    let params = [(-10.0f64, 9.0f64), (1.5, 2.5), (11.0, -10.0)];
-    for (ch, &(d_sh, d_hi)) in params.iter().enumerate() {
-        let mut prev = 0u8;
-        for (v, slot) in split[ch].iter_mut().enumerate() {
-            let x = v as f64 / 255.0;
-            let w_sh = 4.0 * x * (1.0 - x) * (1.0 - x);
-            let w_hi = 4.0 * x * x * (1.0 - x);
-            let y = (v as f64 + d_sh * w_sh + d_hi * w_hi).round().clamp(prev as f64, 255.0) as u8;
-            *slot = y;
-            prev = y;
-        }
-    }
-    let mut matte_1d = [0u8; 256];
-    let mut prev = 0u8;
-    for (v, slot) in matte_1d.iter_mut().enumerate() {
-        let x = v as f64 / 255.0;
-        let smooth = 0.88 * x + 0.12 * (3.0 * x * x - 2.0 * x * x * x);
-        let y = (14.0 + 230.0 * smooth).round().clamp(prev as f64, 255.0) as u8;
-        *slot = y;
-        prev = y;
-    }
-    let matte = [matte_1d, matte_1d, matte_1d];
-    let mut both = [[0u8; 256]; 3];
-    for ch in 0..3 {
-        for v in 0..256usize {
-            both[ch][v] = split[ch][matte_1d[v] as usize];
-        }
-    }
-    [split, matte, both]
 }
 
 /// 3-row mean CMCM row sum in Q10 (matching FR80 str_blend_cmcm), fallback 1024 outside [256, 4096]
@@ -496,15 +400,12 @@ fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
         ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, (VA_VIG_COEFFS - VA_SGAIN_MOD_HOOK) as usize),
         ("vig_coeffs", VA_VIG_COEFFS, VIG_COEFFS_Q10.len() * 2),
         ("afn_sizes", VA_AFN_SIZES, AFN_SIZES.len() * 48),
-        ("afn_profile", VA_AFN_PROFILE, 28),
-        ("iq_hooks", VA_IQ_IPC_EXT, (VA_IQ_RGB_XFORM - VA_IQ_IPC_EXT) as usize),
-        ("iq_rgb_xform", VA_IQ_RGB_XFORM, 3 * 3 * 256),
-        ("iq_tone_curves", VA_IQ_TONE_CURVES, 3 * 4096 * 2),
-        ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
+        ("afn_profile", VA_AFN_PROFILE, 20),
+        ("iq_hooks", VA_IQ_IPC_EXT, (VA_IQ_TONER_LUT1D - VA_IQ_IPC_EXT) as usize),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, (VA_IQ_TONER_LUT1D_END - VA_IQ_TONER_LUT1D) as usize),
+        ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
         ("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2),
-        ("bw_flt_cmcm", VA_BW_FLT_CMCM, BW_FLT_CMCM_Q10.len() * 32),
-        ("bw_flt_top_q7", VA_BW_FLT_TOP_Q7, 20),
+        ("btop_q7", VA_BTOP_Q7, 20),
         ("matrix_body", VA_MATRIX_BODY, (VA_MATRIX_BODY_END - VA_MATRIX_BODY) as usize),
     ];
     check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
@@ -584,13 +485,11 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         (0x004D_73D2, [0x9F, 0x8C, 0x00, 0x4D, 0x38, 0xAA], VA_CROP_PREV_HOOK),
         (0x004E_94BA, [0x9F, 0x8C, 0x00, 0x53, 0xDD, 0xE4], VA_SGAIN_BUILD_HOOK),
         (0x0054_6D06, [0x9F, 0x8C, 0x00, 0x53, 0x07, 0xD6], VA_SGAIN_MOD_HOOK),
-        (0x004D_6D1E, [0x9F, 0x8C, 0x00, 0x4D, 0x56, 0x2C], VA_IQ_MBCH_START),
-        (0x004D_6D40, [0x9F, 0x8C, 0x00, 0x4D, 0x56, 0x2C], VA_IQ_MBCH_START),
+        (0x004D_6EE0, [0x9F, 0x8C, 0x00, 0x54, 0x19, 0xBC], VA_IQ_HN_STAGE),
         (0x0049_7810, [0x9F, 0x8C, 0x00, 0x4B, 0x28, 0xC4], VA_IQ_YNR_HOOK),
         (0x004E_5C42, [0x9F, 0x8C, 0x00, 0x53, 0x1C, 0xFC], VA_IQ_SPR_HOOK),
         (0x004E_60B2, [0x9F, 0x8C, 0x00, 0x49, 0x7F, 0x24], VA_IQ_SHARP_HOOK),
         (0x004D_C884, [0x9F, 0x8C, 0x00, 0x49, 0x79, 0xA0], VA_IQ_CONTRAST_HOOK),
-        (0x0049_7966, [0x9F, 0x8C, 0x00, 0x4B, 0x34, 0xB8], VA_IQ_TONE_LUT_HOOK),
     ];
     for &(va, expected, dst) in sites {
         let o = va_off(va);
@@ -598,6 +497,16 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
             return Err(format!("hook site mismatch @ 0x{va:06X}"));
         }
         s2[o..o + 6].copy_from_slice(&ldi32_r12(dst));
+    }
+    // inline 8 B jump patches at HN threshold getters (0x540A70 & 0x540A90, single caller 0x540E28 across all 3 models)
+    let hn_get_orig: [u8; 8] = [0xCA, 0x00, 0xAF, 0x07, 0x9F, 0x81, 0x00, 0x57];
+    for (va, dst) in [(0x0054_0A70u32, VA_IQ_HN_GET0), (0x0054_0A90u32, VA_IQ_HN_GET1)] {
+        let o = va_off(va);
+        if s2[o..o + 8] != hn_get_orig {
+            return Err(format!("HN getter site mismatch @ 0x{va:06X}"));
+        }
+        s2[o..o + 6].copy_from_slice(&ldi32_r12(dst));
+        s2[o + 6..o + 8].copy_from_slice(&[0x97, 0x0C]); // jmp @r12
     }
 
     // inline x3f exif/makernote cs mask @ 0x514680
@@ -720,12 +629,13 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         .map_err(|e| format!("hook_sgain.fr80: {e}"))?;
     let iq_vas = HashMap::from([
         ("iq_ipc_ext".into(), VA_IQ_IPC_EXT),
-        ("iq_mbch_start".into(), VA_IQ_MBCH_START),
+        ("iq_hn_stage".into(), VA_IQ_HN_STAGE),
+        ("iq_hn_get0".into(), VA_IQ_HN_GET0),
+        ("iq_hn_get1".into(), VA_IQ_HN_GET1),
         ("iq_ynr_hook".into(), VA_IQ_YNR_HOOK),
         ("iq_spr_hook".into(), VA_IQ_SPR_HOOK),
         ("iq_sharp_hook".into(), VA_IQ_SHARP_HOOK),
         ("iq_contrast_hook".into(), VA_IQ_CONTRAST_HOOK),
-        ("iq_tone_lut_hook".into(), VA_IQ_TONE_LUT_HOOK),
         ("iq_lut1d_commit".into(), VA_IQ_LUT1D_COMMIT),
         ("iq_toner_lut1d".into(), VA_IQ_TONER_LUT1D),
     ]);
@@ -767,14 +677,15 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, scatter_code.get("scatter_fast").ok_or("scatter.fr80: missing scatter_fast")?),
         ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, sgain.get("sgain_build_hook").ok_or("hook_sgain.fr80: missing sgain_build_hook")?),
         ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, sgain.get("sgain_mod_hook").ok_or("hook_sgain.fr80: missing sgain_mod_hook")?),
-        ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_MBCH_START, iq_code.get("iq_ipc_ext").ok_or("hook_iq.fr80: missing iq_ipc_ext")?),
-        ("iq_mbch_start", VA_IQ_MBCH_START, VA_IQ_YNR_HOOK, iq_code.get("iq_mbch_start").ok_or("hook_iq.fr80: missing iq_mbch_start")?),
+        ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, iq_code.get("iq_ipc_ext").ok_or("hook_iq.fr80: missing iq_ipc_ext")?),
+        ("iq_hn_stage", VA_IQ_HN_STAGE, VA_IQ_HN_GET0, iq_code.get("iq_hn_stage").ok_or("hook_iq.fr80: missing iq_hn_stage")?),
+        ("iq_hn_get0", VA_IQ_HN_GET0, VA_IQ_HN_GET1, iq_code.get("iq_hn_get0").ok_or("hook_iq.fr80: missing iq_hn_get0")?),
+        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_YNR_HOOK, iq_code.get("iq_hn_get1").ok_or("hook_iq.fr80: missing iq_hn_get1")?),
         ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SPR_HOOK, iq_code.get("iq_ynr_hook").ok_or("hook_iq.fr80: missing iq_ynr_hook")?),
         ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SHARP_HOOK, iq_code.get("iq_spr_hook").ok_or("hook_iq.fr80: missing iq_spr_hook")?),
         ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_IQ_CONTRAST_HOOK, iq_code.get("iq_sharp_hook").ok_or("hook_iq.fr80: missing iq_sharp_hook")?),
-        ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_TONE_LUT_HOOK, iq_code.get("iq_contrast_hook").ok_or("hook_iq.fr80: missing iq_contrast_hook")?),
-        ("iq_tone_lut_hook", VA_IQ_TONE_LUT_HOOK, VA_IQ_LUT1D_COMMIT, iq_code.get("iq_tone_lut_hook").ok_or("hook_iq.fr80: missing iq_tone_lut_hook")?),
-        ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_RGB_XFORM, iq_code.get("iq_lut1d_commit").ok_or("hook_iq.fr80: missing iq_lut1d_commit")?),
+        ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, iq_code.get("iq_contrast_hook").ok_or("hook_iq.fr80: missing iq_contrast_hook")?),
+        ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, iq_code.get("iq_lut1d_commit").ok_or("hook_iq.fr80: missing iq_lut1d_commit")?),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, iq_code.get("iq_toner_lut1d").ok_or("hook_iq.fr80: missing iq_toner_lut1d")?),
     ];
     for &(name, va, limit, code) in placements {
@@ -867,34 +778,14 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         s2[off..off + 4].copy_from_slice(&cq.to_be_bytes());
         s2[off + 4..off + 8].copy_from_slice(&sq.to_be_bytes());
     }
-    let rgb_xforms = build_iq_rgb_xforms();
-    for (m, chans) in rgb_xforms.iter().enumerate() {
-        for (c, tbl) in chans.iter().enumerate() {
-            let off = va_off(VA_IQ_RGB_XFORM + ((m * 3 + c) * 256) as u32);
-            s2[off..off + 256].copy_from_slice(tbl);
-        }
-    }
-    let tone_curves = build_iq_tone_curves();
-    for (m, curve) in tone_curves.iter().enumerate() {
-        for (i, &val) in curve.iter().enumerate() {
-            let off = va_off(VA_IQ_TONE_CURVES + ((m * 4096 + i) * 2) as u32);
-            s2[off..off + 2].copy_from_slice(&val.to_be_bytes());
-        }
-    }
     let dr_start = va_off(VA_IQ_DR_IDX);
     let dr_end = va_off(VA_IQ_DR_IDX_END);
     for (dst, idx) in s2[dr_start..dr_end].as_chunks_mut::<2>().0.iter_mut().zip(build_iq_dr_idx().into_iter().flatten()) {
         *dst = idx.to_be_bytes();
     }
-    for (k, mat) in BW_FLT_CMCM_Q10.iter().enumerate() {
-        let bo = va_off(VA_BW_FLT_CMCM + (k as u32) * 32);
-        for (j, v) in mat.iter().enumerate() {
-            s2[bo + j * 2..bo + j * 2 + 2].copy_from_slice(&v.to_be_bytes());
-        }
-    }
     // direct Q7 pure Foveon top-silicon photodiode matrix [0, 0, 128] (header 0x0200 + 9 x i16 BE)
     {
-        let to = va_off(VA_BW_FLT_TOP_Q7);
+        let to = va_off(VA_BTOP_Q7);
         s2[to] = 0x02;
         s2[to + 1] = 0x00;
         let top_row: [i16; 9] = [0, 0, 128, 0, 0, 128, 0, 0, 128];

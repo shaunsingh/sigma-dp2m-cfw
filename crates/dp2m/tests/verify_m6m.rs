@@ -202,11 +202,11 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             for _ in 0..2 {
                 cam.press(Key::Right);
             }
-            for _ in 0..6 {
+            for _ in 0..5 {
                 cam.press(Key::Down);
             }
             cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x22, "{} Shoot P5 row 5 Focusing must open Screen 0x22", model.name());
+            assert_eq!(cam.screen_id(), 0x22, "{} Shoot P5 row 4 Focus Settings must open Screen 0x22", model.name());
             cam.press(Key::Ok);
             if model == CameraModel::Dp1m {
                 // DP1M defaults AF Limit Mode to Off (0); DP3M defaults to On (1)
@@ -224,7 +224,8 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
                 "{} Screen 0x1C 1 step right must save {exp_step1}",
                 model.name()
             );
-            // toggle Focus Ring Control -> Linear Fast (1) and pop back through 0x1B -> 0x15
+            // toggle Focus Ring Control (row 2, below Speed Priority AF) -> Linear Fast (1) and pop back through 0x1B -> 0x15
+            cam.press(Key::Down);
             cam.press(Key::Down);
             cam.press(Key::Ok);
             cam.press(Key::Down);
@@ -288,16 +289,19 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.cpu().r8(s.nv_block + 0x13) & 3, 2, "{} Film row 3 must set Highlight Diffusion", model.name());
 
+            cam.press(Key::DialRight); // page 3 = Shoot P4
             for _ in 0..6 {
-                cam.press(Key::DialRight); // page 8 = Setup P2
+                cam.press(Key::Down); // row 5 = Image Processing (Screen 0x26)
             }
-            for _ in 0..3 {
-                cam.press(Key::Down); // row 2 = Extended EXIF (below File Numbering)
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x26, "{} Shoot P4 row 5 must open Image Processing (Screen 0x26)", model.name());
+            for _ in 0..5 {
+                cam.press(Key::Down); // row 5 = Extended EXIF
             }
-            cam.press(Key::Right);
+            cam.press(Key::Ok);
             cam.press(Key::Down); // Off (1)
             cam.press(Key::Ok);
-            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Setup P2 row 2 must toggle Extended EXIF Off", model.name());
+            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Image Processing row 5 must toggle Extended EXIF Off", model.name());
             cam.cpu_mut().w8(s.nv_block + 0x12, 0);
             while cam.screen_id() != 0x15 {
                 cam.press(Key::Menu);

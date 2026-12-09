@@ -174,7 +174,7 @@ fn ipc_fx23_hook
     orrs r0, r1
     ldr  r1, =M_NV_BLOCK + 0x13
     ldrb r1, [r1]
-    cmp  r1, #0xD3
+    cmp  r1, #0x73
     bhi  3f
     push {r2}
     lsls r2, r1, #27
@@ -412,10 +412,12 @@ fn sw28_guard_hook
     pop  {r4, pc}
 1:  cmp  r0, #0x15
     bne  2f
+    bl   fbrk_on_lv
     bl   ael_idle_poll
     b    3f
 2:  movs r4, r0
     bl   ael_leave_lv
+    bl   fbrk_leave_lv
     cmp  r4, #0x1A
     bne  3f
     bl   qs_idle_poll
@@ -523,7 +525,7 @@ af_far_limit_hook:
     hook HOOK_HALF, M_AF_FAR_HOOK + 4, 0xBD00, 0x0008
 #endif
 
-// usb msc-bot phase 1: hide ep3 interrupt descriptor, zero bulk-in bInterval,
+// usb msc-bot: hide ep3 interrupt descriptor, zero bulk-in bInterval,
 // guard unsupported-opcode Bulk IN stall on Hn/Ho (BOT 6.7.1), & accept no-data ALLOW on 0x1E
 fn usb_scsi_default_hook
     ldr  r3, [sp, #4]          // cbw pointer from caller stack frame
@@ -598,10 +600,11 @@ fn usb_scsi_prevent_hook
     hook HOOK_HALF, M_USB_PTP_GPO_CHUNK_SH, 0x043F, 0x02BF
     hook HOOK_CALL, M_USB_PTP_GDI_BL, ptp_get_devinfo_hook, M_USB_PTP_GDI_FN
     hook HOOK_CALL, M_USB_PTP_GSI_BL, ptp_get_storage_info_hook, M_USB_PTP_GSI_FN
+    hook HOOK_CALL, M_USB_PTP_DEF_BL, ptp_default_hook, M_USB_PTP_DEF_FN
+#if DP2M_EOS_TETHER
+    // EOS mode: widen vendor opcode gate (0x9500..0x95FF -> 0x9000..0x9FFF), keep LV/sensor alive, track saved JPEGs
     hook HOOK_CALL, M_USB_PTP_GO_BL, ptp_get_object_hook, M_USB_PTP_GO_FN
     hook HOOK_CALL, M_USB_PTP_GPO_BL, ptp_get_partial_object_hook, M_USB_PTP_GPO_FN
-    hook HOOK_CALL, M_USB_PTP_DEF_BL, ptp_default_hook, M_USB_PTP_DEF_FN
-    // EOS mode: widen vendor opcode gate (0x9500..0x95FF -> 0x9000..0x9FFF), keep LV/sensor alive, track saved JPEGs
     hook HOOK_HALF, M_USB_PTP_OP_GATE + 0, 0x0B08, 0x2095
     hook HOOK_HALF, M_USB_PTP_OP_GATE + 2, 0x46C0, 0x0200
     hook HOOK_HALF, M_USB_PTP_OP_GATE + 4, 0x46C0, 0x1A08
@@ -614,6 +617,7 @@ fn usb_scsi_prevent_hook
     hook HOOK_CALL, M_USB_LV_HUD_CONN_BL, usb_lv_conn_hook, M_USB_CONN_FN
     hook HOOK_CALL, M_USB_LV_RESUME_CONN_BL, usb_lv_conn_hook, M_USB_CONN_FN
     hook HOOK_CALL, M_JPG_CREATE_BL, eos_jpg_create_hook, M_MDF_CREATE_FN
+#endif
 
 // unified 2-pin USB/AV cable debouncer & VBUS latch: prevents false TV-out (OSD0 corruption) on USB plug-in/dip
 // and prevents unthrottled MWUSB VBUS polling loop from aborting transfers on transient VBUS glitches
@@ -773,25 +777,6 @@ shutter_mode_hook:
     .size shutter_mode_hook, . - shutter_mode_hook
     hook HOOK_CALL, M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD
 
-// stop Timer32 ch 1 with IRQ masked (race-free [OK] early shutter close)
-    .section .lv_mcas.lexp_stop_tmr1_atomic, "ax", %progbits
-    .balign 4
-    .arm
-    .globl lexp_stop_tmr1_atomic
-    .type lexp_stop_tmr1_atomic, %function
-lexp_stop_tmr1_atomic:
-    push {r4, lr}
-    mrs  r4, cpsr
-    orr  r0, r4, #0x80
-    msr  cpsr_c, r0
-    mov  r0, #1
-    ldr  r3, =stock_tmr32_stop
-    blx  r3
-    msr  cpsr_c, r4
-    pop  {r4, pc}
-    .ltorg
-    .size lexp_stop_tmr1_atomic, . - lexp_stop_tmr1_atomic
-    .thumb
 
 // skip RollingShutter post-readout leaf-shutter close in Electronic mode (truly silent, +0 count)
     .section .x3f_text.roll_close_hook, "ax", %progbits
@@ -839,19 +824,19 @@ fw_upd_cable_flags_hook:
     .type ae_a_iso_dn_hook, %function
     .thumb_func
 ae_a_iso_dn_hook:
-    push {r2, r3, lr}
+    push {r2, r3, r4, lr}
     bl   es_fast_active
     cmp  r0, #0
     beq  .La_iso_stock
     ldr  r0, .La_iso_es_max
-    pop  {r2, r3}
+    pop  {r2, r3, r4}
     pop  {r1}
     adds r1, #0x20
     bx   r1
 .La_iso_stock:
     ldr  r1, .La_iso_f4
-    ldr  r0, [sp, #36]
-    pop  {r2, r3, pc}
+    ldr  r0, [sp, #40]
+    pop  {r2, r3, r4, pc}
     .balign 4
 .La_iso_es_max: .word 0x000D2AAA
 .La_iso_f4:     .word 0x0003D555
@@ -864,24 +849,24 @@ ae_a_iso_dn_hook:
     .type ae_s_iso_up_hook, %function
     .thumb_func
 ae_s_iso_up_hook:
-    push {r2, r3, lr}
+    push {r2, r3, r4, lr}
     bl   es_fast_active
     cmp  r0, #0
     beq  .Ls_iso_stock
     ldr  r0, .Ls_iso_state
     ldr  r0, [r0, #8]
     subs r2, r4, r0
-    str  r2, [sp, #36]
-    str  r0, [sp, #40]
+    str  r2, [sp, #40]
+    str  r0, [sp, #44]
     ldr  r0, .Ls_iso_f28
-    pop  {r2, r3}
+    pop  {r2, r3, r4}
     pop  {r1}
     adds r1, #0x1C
     bx   r1
 .Ls_iso_stock:
     ldr  r0, .Ls_iso_state
     ldr  r1, .Ls_iso_tv1600
-    pop  {r2, r3, pc}
+    pop  {r2, r3, r4, pc}
     .balign 4
 .Ls_iso_state:  .word M_AE_STATE
 .Ls_iso_tv1600: .word 0x000AD555
@@ -916,7 +901,7 @@ ae_p_iso_dn_hook:
     .type tv_dial_inc_hook, %function
     .thumb_func
 tv_dial_inc_hook:
-    push {r0, r1, r2, r3, lr}
+    push {r0, r1, r2, r3, r4, lr}
     bl   es_fast_active
     cmp  r0, #0
     beq  .Ldial_mech
@@ -928,9 +913,9 @@ tv_dial_inc_hook:
     ldr  r0, [sp, #0]
     cmp  r0, r1
     bhs  .Ldial_stop
-    pop  {r0, r1, r2, r3, pc}
+    pop  {r0, r1, r2, r3, r4, pc}
 .Ldial_stop:
-    pop  {r0, r1, r2, r3}
+    pop  {r0, r1, r2, r3, r4}
     pop  {r1}
     adds r1, #0x7A
     bx   r1
@@ -953,7 +938,7 @@ tv_idx_to_code_hook:
     .balign 4
 .Lsw8_code_addr: .word M_SWITCH8_OLD
     .size tv_idx_to_code_hook, . - tv_idx_to_code_hook
-    hook HOOK_CALL, 0xA00016BE, tv_idx_to_code_hook, M_SWITCH8_OLD
+    hook HOOK_CALL, M_TV_IDX_TO_CODE_SW8, tv_idx_to_code_hook, M_SWITCH8_OLD
 
     .section .code_text.tv_idx_to_q16_hook, "ax", %progbits
     .balign 2
@@ -972,7 +957,7 @@ tv_idx_to_q16_hook:
     .balign 4
 .Lsw8_q16_addr: .word M_SWITCH8_OLD
     .size tv_idx_to_q16_hook, . - tv_idx_to_q16_hook
-    hook HOOK_CALL, 0xA00017D8, tv_idx_to_q16_hook, M_SWITCH8_OLD
+    hook HOOK_CALL, M_TV_IDX_TO_Q16_SW8, tv_idx_to_q16_hook, M_SWITCH8_OLD
 
     .section .code_text.m5_dgain_hook, "ax", %progbits
     .balign 2

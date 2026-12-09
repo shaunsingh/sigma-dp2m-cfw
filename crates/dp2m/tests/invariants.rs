@@ -774,10 +774,10 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
     const NOR_FX05_BAK: usize = 0x561;
     const NOR_QS_MAGIC_V5: usize = 0x570;
     const NOR_QS_SLOTS_V5: usize = 0x574;
-    const NOR_FX06_BAK: usize = 0x566;
-    const NOR_QS_MAGIC_V6: usize = 0x574;
-    const NOR_QS_SLOTS_V6: usize = 0x578;
-    const NOR_CS_END: usize = 0x588;
+    const NOR_FX07_BAK: usize = 0x570;
+    const NOR_QS_MAGIC_V7: usize = 0x580;
+    const NOR_QS_SLOTS_V7: usize = 0x584;
+    const NOR_CS_END: usize = 0x5AE;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -940,8 +940,8 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         seed.nor_bytes()
     };
     assert_eq!(&fx06_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], b"C4C5");
-    assert_eq!(&fx06_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX06");
-    assert_eq!(&fx06_nor[NOR_QS_MAGIC_V6..NOR_QS_MAGIC_V6 + 4], b"QS04");
+    assert_eq!(&fx06_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX07");
+    assert_eq!(&fx06_nor[NOR_QS_MAGIC_V7..NOR_QS_MAGIC_V7 + 4], b"QS04");
 
     // also test (a2) stock camera upgrade: valid 0x000..0x3FF + erased 0x400..0x800
     {
@@ -957,7 +957,7 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         let mut fx04_nor = fx06_nor;
         let mut custom_qs = [0u16; 8];
         for (i, slot) in custom_qs.iter_mut().enumerate() {
-            let off = NOR_QS_SLOTS_V6 + ((i + 1) % 8) * 2;
+            let off = NOR_QS_SLOTS_V7 + ((i + 1) % 8) * 2;
             *slot = u16::from_be_bytes([fx06_nor[off], fx06_nor[off + 1]]);
         }
         fx04_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX04");
@@ -1003,7 +1003,7 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         let mut fx05_nor = fx06_nor;
         let mut custom_qs = [0u16; 8];
         for (i, slot) in custom_qs.iter_mut().enumerate() {
-            let off = NOR_QS_SLOTS_V6 + ((i + 2) % 8) * 2;
+            let off = NOR_QS_SLOTS_V7 + ((i + 2) % 8) * 2;
             *slot = u16::from_be_bytes([fx06_nor[off], fx06_nor[off + 1]]);
         }
         fx05_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX05");
@@ -1052,8 +1052,8 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         switch_to_expo(&mut mig, 3); // back to P
         mig.flush_nvram();
         let upgraded_nor = mig.nor_bytes();
-        assert_eq!(&upgraded_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX06");
-        assert_eq!(&upgraded_nor[NOR_QS_MAGIC_V6..NOR_QS_MAGIC_V6 + 4], b"QS04");
+        assert_eq!(&upgraded_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX07");
+        assert_eq!(&upgraded_nor[NOR_QS_MAGIC_V7..NOR_QS_MAGIC_V7 + 4], b"QS04");
 
         let mut after = Camera::from_package_cold_boot_fill(&img.pkg, Some(&upgraded_nor), Some(0x33), true)
             .expect("second cold boot after FX05 -> FX06 upgrade");
@@ -1151,9 +1151,9 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         NOR_CS_MAGIC + 0xD0,  // torn mid F2 slot[1]
         NOR_FX_MAGIC + 2,     // torn inside "FX06" magic
         NOR_FX_SLOTS + 20,    // torn mid fx[5][14]
-        NOR_FX06_BAK + 5,     // torn mid fx_bak[14]
-        NOR_QS_MAGIC_V6 + 2,  // torn inside "QS04" magic
-        NOR_QS_SLOTS_V6 + 7,  // torn mid qs[8]
+        NOR_FX07_BAK + 5,     // torn mid fx_bak[14]
+        NOR_QS_MAGIC_V7 + 2,  // torn inside "QS04" magic
+        NOR_QS_SLOTS_V7 + 7,  // torn mid qs[8]
     ];
     for trial in 0..16usize {
         let mut torn = fx06_nor;
@@ -1174,8 +1174,8 @@ fn fx04_fx05_to_fx06_5slot_nor_migration_focus_sync_and_torn_flash() {
         }
         // also corrupt NV_EXTRA_FX and packed Focusing byte (OOB mf_enlarge = 5..7) on half the trials
         if (trial & 1) == 1 {
-            torn[NOR_FX_SLOTS + (trial % 5) * 14 + 12] = rng.next_u8() | 0x80;
-            torn[NOR_FX_SLOTS + (trial % 5) * 14 + 13] = rng.next_u8() | 0x70;
+            torn[NOR_FX_SLOTS + (trial % 5) * 16 + 12] = rng.next_u8() | 0x80;
+            torn[NOR_FX_SLOTS + (trial % 5) * 16 + 13] = rng.next_u8() | 0x70;
         }
 
         let dirty_bss = rng.next_u8();

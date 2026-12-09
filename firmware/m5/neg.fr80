@@ -166,10 +166,12 @@ ni_clcp:
     st      r4, @(r14, #-116) ; st r5, @(r14, #-120) ; st r6, @(r14, #-124)
     st      r2, @(r14, #-128) ; st r3, @(r14, #-132)
 
-    // build 256 B CPU-local SRAM Cb/Cr clamp LUTs
+    // guard SCRATCH_CLAMP_CENTER [-384..+639] bounds for custom neg_mask, then build 256 B Cb/Cr clamp LUTs
     ld      @(r14, #-72), r0 ; extub r0 ; ld @(r14, #-108), r1 ; asr #8, r1 ; add r1, r0
+    ldi:20  #384, r1 ; add r0, r1 ; ldi:20 #768, r2 ; cmp r2, r1 ; bhi.far ni_c_srow
     ldi:20  #SCRATCH_NEG_CLAMP_CB, r2 ; call ni_c_build_clamp
     ld      @(r14, #-72), r0 ; lsr #8, r0 ; ld @(r14, #-128), r1 ; asr #8, r1 ; add r1, r0
+    ldi:20  #384, r1 ; add r0, r1 ; ldi:20 #768, r2 ; cmp r2, r1 ; bhi.far ni_c_srow
     ldi:20  #SCRATCH_NEG_CLAMP_CR, r2 ; call ni_c_build_clamp
 
     // build SCRATCH_NEG_Y00[y] = a00*y + (bY<<8) + 128 (running accumulator, 0 mul)
@@ -181,11 +183,10 @@ ni_by00:
     st      r0, @r2 ; add #4, r2 ; add r3, r0
     add2    #-1, r4 ; cmp #0, r4 ; bgt ni_by00
 
-    // build SCRATCH_NEG_YM[ym] = ((a10*ym - mn0_b + rem_b + 128)<<16) | (a20*ym - mn0_r + rem_r + 128)
+    // build SCRATCH_NEG_YM[ym] = ((a10*ym - mn0_b + rem_b)<<16) | (a20*ym - mn0_r + rem_r)
     ldi:32  #SCRATCH_NEG_YM, r2
-    ldi:8   #128, r6
-    ld      @(r14, #-112), r0 ; add r6, r0 ; ld @(r14, #-96), r1 ; sub r1, r0
-    ld      @(r14, #-132), r3 ; add r6, r3 ; ld @(r14, #-116), r1 ; sub r1, r3
+    ld      @(r14, #-112), r0 ; ld @(r14, #-96), r1 ; sub r1, r0
+    ld      @(r14, #-132), r3 ; ld @(r14, #-116), r1 ; sub r1, r3
     ld      @(r14, #-44), r4 ; ld @(r14, #-56), r5
     ldi:20  #256, r6
 ni_bym:
@@ -243,8 +244,8 @@ ni_sw_pair:
     mov     r2, r13 ; lsr2 #24, r13 ; ldi:20 #SCRATCH_NEG_CLAMP_CB, r1 ; ldub @(r13, r1), r3
     lsr     #8, r2 ; extub r2 ; mov r2, r13 ; ldi:20 #SCRATCH_NEG_CLAMP_CR, r1 ; ldub @(r13, r1), r2
     ldi:32  #SCRATCH_NEG_Y00, r0
-    mov     r4, r13 ; lsl #2, r13 ; ld @(r13, r0), r13 ; add r6, r13 ; asr #8, r13 ; ldub @(r13, r11), r4
-    mov     r5, r13 ; lsl #2, r13 ; ld @(r13, r0), r13 ; add r6, r13 ; asr #8, r13 ; ldub @(r13, r11), r5
+    mov     r4, r13 ; lsl #2, r13 ; ld @(r13, r0), r1 ; add r6, r1 ; asr #8, r1 ; mov r1, r13 ; ldub @(r13, r11), r4
+    mov     r5, r13 ; lsl #2, r13 ; ld @(r13, r0), r1 ; add r6, r1 ; asr #8, r1 ; mov r1, r13 ; ldub @(r13, r11), r5
     lsl2    #16, r10 ; lsl #8, r4 ; or r5, r4 ; or r4, r10
     lsl     #8, r8 ; or r3, r8
     lsl     #8, r9 ; or r2, r9
@@ -280,9 +281,10 @@ nirb2:
     mov     r4, r1 ; add r5, r1 ; add r6, r1          // mn_tot
     mov     r8, r0 ; add r9, r0 ; add r10, r0         // mx_tot
     sub     r1, r0                                    // span = mx_tot - mn_tot
-    ldi:32  #0xFFFFFF00, r13 ; mov r1, r2 ; and r13, r2 // mn_al = mn_tot & ~255
-    mov     r1, r3 ; sub r2, r3                       // rem = mn_tot - mn_al
-    add     r3, r0 ; ldi:8 #128, r13 ; add r13, r0    // max_acc = span + rem + 128
+    ldi:8   #128, r13 ; add r13, r1                   // mn_tot + 128
+    ldi:32  #0xFFFFFF00, r13 ; mov r1, r2 ; and r13, r2 // mn_al = (mn_tot + 128) & ~255
+    mov     r1, r3 ; sub r2, r3                       // rem = (mn_tot + 128) - mn_al
+    add     r3, r0                                    // max_acc = span + rem
     ret
 
 // build 256 B clamp LUT at r2: dst[k] = clamp(r0 + k) using r11=SCRATCH_CLAMP_CENTER

@@ -15,8 +15,8 @@
 // only override slot[+0x150] for cmd[5] >= 9 so stock 1..8 keep m5 native enum (3=Std, 1=Sepia, 2=Mono)
 // slot[+0x14C] = (vig_mode << 21) | (hdf_lvl << 19) | (strength << 15) | ((cmd[0x0C] >> 1) << 8) | cmd[6]:
 //   [10:8]=crop, [12:11]=grain_lvl, [14:13]=halo_lvl, [18:15]=strength (0..10 from cmd[0x23][7:4]),
-//   [20:19]=hdf_lvl (0..3 from cmd[0x23][2:1]), [23:21]=vig_mode (0..6 from cmd[0x30][5:3]),
-//   [24]=AFN lens distortion correction (cmd[0x30][6])
+//   [20:19]=hdf_lvl (0..3 from cmd[0x23][2:1]), [22:21]=vig_mode (0..3 from cmd[0x30][4:3], bit 5 reserved 0),
+//   [24]=AFN lens distortion correction (cmd[0x30][6]), [31:26]=roll_q (-31..+31 from cmd[0x33][5:0])
 .section ipc_unpack
     ldi:32  #VA_IPC_UNPK_EXT, r12
     jmp     @r12
@@ -62,12 +62,12 @@ str_ok:
     and     r12, r2
     lsl2    #19, r2
     or      r2, r1
-    // unpack & validate cmd[0x2E..0x30]: [18:0]=quartz date, [21:19]=vig_mode (0..6), [22]=AFN, [23]=0 guard
+    // unpack & validate cmd[0x2E..0x30]: [18:0]=quartz date, [20:19]=vig_mode (0..3, bit 21=0), [22]=AFN, [23]=0 guard
     ldi:8   #0x2E, r13 ; ldub @(r13, r0), r2
     ldi:8   #0x2F, r13 ; ldub @(r13, r0), r12 ; lsl #8, r12 ; or r12, r2
     ldi:8   #0x30, r13 ; ldub @(r13, r0), r12 ; lsl2 #16, r12 ; or r12, r2
     mov     r2, r12 ; lsr2 #23, r12 ; cmp #0, r12 ; bne qz_off
-    mov     r2, r12 ; lsr2 #19, r12 ; ldi:8 #7, r13 ; and r13, r12 ; cmp #6, r12 ; bhi qz_off
+    mov     r2, r12 ; lsr2 #19, r12 ; ldi:8 #7, r13 ; and r13, r12 ; cmp #3, r12 ; bhi qz_off
     lsl2    #21, r12 ; or r12, r1
     mov     r2, r12 ; lsr2 #22, r12 ; ldi:8 #1, r13 ; and r13, r12 ; lsl2 #24, r12 ; or r12, r1
     lsl     #13, r2 ; lsr #13, r2

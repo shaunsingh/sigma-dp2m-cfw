@@ -3,13 +3,15 @@
 use std::fmt::Write;
 
 use dp2m_emu::stock::{
-    MENU_AF_PRIORITY, MENU_CENTER_MARK, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META,
-    MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
-    MENU_LV_OVERLAYS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_OUTER_FRAME, MENU_PAPER,
-    MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_QS_COPY, MENU_QUARTZ_DATE,
-    MENU_CHROMA_NR, MENU_DISPLAY_POWER, MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_RGB_LUT,
-    MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AUTO_HORIZON, MENU_BW_FILTER, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_LONG_EXP, MENU_NIGHT_LV, MENU_POCKET_LOCK,
-    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TCA, MENU_TONE_CURVE, MENU_USB_MODE, MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AF_PRIORITY, MENU_AUTO_HORIZON,
+    MENU_CENTER_MARK, MENU_CHROMA_NR, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META,
+    MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_FILL,
+    MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
+    MENU_LCD_WAKE, MENU_LONG_EXP, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
+    MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
+    MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
+    MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
 
 use crate::catalog::{
@@ -34,8 +36,8 @@ const SID_ISO50: u32 = 53;
 const SID_AUTO: u32 = 85;
 const SID_USB_MODE: u32 = 319;
 const SID_AF_LIMIT: u32 = 354;
+const SID_SPEED_PRIORITY_AF: u32 = 355;
 const SID_DATE_TIME: u32 = 361;
-const SID_FILE_NUM: u32 = 392;
 const SID_GRID: u32 = 399;
 const SID_SOUND_SETTINGS: u32 = 428;
 const SID_VIDEO_MODE: u32 = 443;
@@ -47,10 +49,12 @@ const SID_SHUTTER_COUNT: u32 = 508;
 // row ids of added slot items: unused ids above custom menus (0x120..0x140) and below ISO50_ROW_ID (0x157)
 const QS_ROW0: u32 = 0x141;
 
-// Lens & Shutter custom menu IDs (collision-free across DP1M/DP2M/DP3M, after MENU_DISPLAY_POWER = 0x13D)
+// Lens & Shutter custom menu IDs and semantic aliases for pruned IQ menus
 const MENU_LENS_DIST: u32 = 0x13E;
 const MENU_SHUTTER_TYPE: u32 = 0x13F;
 const MENU_LENS_SHUTTER: u32 = 0x140;
+const MENU_DR_MODE: u32 = MENU_TONE_CURVE;
+const MENU_HL_PROTECT: u32 = MENU_AE_ETTR;
 
 // label icons rendered on camera from string index (class + index): 110x70 QS value, 54x42 QS strip,
 // 76x26 OSD, 51x31 MODE screen, 35x20 LV widget, 42x34 QS item
@@ -319,10 +323,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .collect();
     menus.push((MENU_QUARTZ_DATE, ".lv2.menu", qdate_rows));
     let vig_rows: Vec<Row> = [
-        (st.add("-3"), 6u32),
-        (st.add("-2"), 5),
-        (st.add("-1"), 4),
-        (SID_OFF, 0),
+        (SID_OFF, 0u32),
         (st.add("+1"), 1),
         (st.add("+2"), 2),
         (st.add("+3"), 3),
@@ -330,25 +331,25 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .into_iter()
     .map(|(sid, val)| value_row(sid, val, Fp::Sym(nv_get("vignette")), Fp::Sym(nv_set("vignette"))))
     .collect();
-    menus.push((MENU_VIGNETTE, ".x3f.menu", vig_rows));
+    menus.push((MENU_VIGNETTE, ".mbch2b_rodata.menu", vig_rows));
     let long_exp_nr_rows: Vec<Row> = [SID_AUTO, SID_OFF]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("long_exp_nr")), Fp::Sym(nv_set("long_exp_nr"))))
         .collect();
-    menus.push((MENU_LONG_EXP_NR, ".x3f.menu", long_exp_nr_rows));
-    let lens_dist_rows: Vec<Row> = [SID_ON, SID_OFF]
+    menus.push((MENU_LONG_EXP_NR, ".mbch2b_rodata.menu", long_exp_nr_rows));
+    let lens_dist_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("lens_dist")), Fp::Sym(nv_set("lens_dist"))))
         .collect();
-    menus.push((MENU_LENS_DIST, ".x3f.menu", lens_dist_rows));
+    menus.push((MENU_LENS_DIST, ".mbch2b_rodata.menu", lens_dist_rows));
     let shutter_type_rows: Vec<Row> = [st.add("Mechanical"), st.add("Electronic")]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("shutter_type")), Fp::Sym(nv_set("shutter_type"))))
         .collect();
-    menus.push((MENU_SHUTTER_TYPE, ".x3f.menu", shutter_type_rows));
+    menus.push((MENU_SHUTTER_TYPE, ".mbch2b_rodata.menu", shutter_type_rows));
     let t_diffusion = st.add("Highlight Diffusion");
     let t_lens_shutter = st.add("Lens & Shutter");
     let t_vignette = st.add("Vignetting");
@@ -357,29 +358,20 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_long_exp_nr = st.add("Long Exposure NR");
     let t_qdate = st.add("Quartz Date");
     let t_hdf_qs = st.intern("Diffusion");
-    let t_vig_qs = st.intern("Vignette");
-    let t_dist_qs = st.intern("Distort");
     let t_shutter_qs = st.intern("Shutter");
     let t_date_qs = st.intern("Date");
     let t_saved_crop = st.add("Match LV Mask");
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
     let t_cfx_qs = st.intern("CFX");
-    let t_tca = st.add("Lateral CA");
     let t_auto_horizon = st.add("Auto Horizon");
     let t_long_exp = st.add("Long Exp Timer");
-    let tca_rows: Vec<Row> = [SID_ON, SID_OFF]
-        .into_iter()
-        .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_tca"), Fp::Sym("iq_set_tca")))
-        .collect();
-    menus.push((MENU_TCA, ".data.menu", tca_rows));
     let auto_horizon_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_auto_horizon"), Fp::Sym("iq_set_auto_horizon")))
         .collect();
-    menus.push((MENU_AUTO_HORIZON, ".data.menu", auto_horizon_rows));
+    menus.push((MENU_AUTO_HORIZON, ".mbch2b_rodata.menu", auto_horizon_rows));
     let long_exp_rows: Vec<Row> = [
         SID_OFF,
         st.add("45s"),
@@ -396,102 +388,67 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .enumerate()
     .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_long_exp"), Fp::Sym("iq_set_long_exp")))
     .collect();
-    menus.push((MENU_LONG_EXP, ".x3f.menu", long_exp_rows));
-    menus.push((
-        MENU_LENS_SHUTTER,
-        ".data.menu",
-        vec![
-            Row::page(MENU_VIGNETTE, t_vignette),
-            Row::page(MENU_LENS_DIST, t_lens_dist),
-            Row::page(MENU_SHUTTER_TYPE, t_shutter_type),
-            Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
-            Row::page(MENU_TCA, t_tca),
-            Row::page(MENU_AUTO_HORIZON, t_auto_horizon),
-            Row::page(MENU_LONG_EXP, t_long_exp),
-        ],
-    ));
+    menus.push((MENU_LONG_EXP, ".mbch2b_rodata.menu", long_exp_rows));
+    let ls_rows = vec![
+        Row::page(MENU_VIGNETTE, t_vignette),
+        Row::page(MENU_LENS_DIST, t_lens_dist),
+        Row::page(MENU_SHUTTER_TYPE, t_shutter_type),
+        Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
+        Row::page(MENU_AUTO_HORIZON, t_auto_horizon),
+        Row::page(MENU_LONG_EXP, t_long_exp),
+    ];
+    let ls_row_count = ls_rows.len() as u32;
+    menus.push((MENU_LENS_SHUTTER, ".mbch2b_rodata.menu", ls_rows));
     let t_iq_pipe = st.add("Image Processing");
     let t_chroma_nr = st.add("Chroma NR");
     let t_luma_nr = st.add("Luma NR");
     let t_sharp_mode = st.add("Sharpness Mode");
-    let t_tone_curve = st.add("Highlight Tone");
-    let t_rgb_lut = st.add("Tone & LUT Mode");
-    let t_ae_ettr = st.add("Auto-ETTR / HL");
+    let t_dr_mode = st.add("Dynamic Range");
+    let t_hl_protect = st.add("Highlight Protect");
     let chroma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_chroma_nr"), Fp::Sym("iq_set_chroma_nr")))
         .collect();
-    menus.push((MENU_CHROMA_NR, ".x3f.menu", chroma_nr_rows));
+    menus.push((MENU_CHROMA_NR, ".rec1_rodata.menu", chroma_nr_rows));
     let luma_nr_rows: Vec<Row> = ["Standard", "Off", "Low", "High"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_luma_nr"), Fp::Sym("iq_set_luma_nr")))
         .collect();
-    menus.push((MENU_LUMA_NR, ".x3f.menu", luma_nr_rows));
+    menus.push((MENU_LUMA_NR, ".rec1_rodata.menu", luma_nr_rows));
     let sharp_mode_rows: Vec<Row> = ["Standard", "Off", "Anti-Halo", "Clarity"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
         .collect();
-    menus.push((MENU_SHARP_MODE, ".x3f.menu", sharp_mode_rows));
-    let tone_curve_rows: Vec<Row> = ["Standard", "Soft", "Filmic", "DR200", "DR400"]
+    menus.push((MENU_SHARP_MODE, ".rec1_rodata.menu", sharp_mode_rows));
+    let dr_mode_rows: Vec<Row> = [SID_OFF, st.intern("DR200"), st.intern("DR400")]
         .into_iter()
         .enumerate()
-        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_tone_curve"), Fp::Sym("iq_set_tone_curve")))
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_dr_mode"), Fp::Sym("iq_set_dr_mode")))
         .collect();
-    menus.push((MENU_TONE_CURVE, ".x3f.menu", tone_curve_rows));
-    let rgb_lut_rows: Vec<Row> = ["Standard", "HW Split", "Matte", "Matte + Split"]
+    menus.push((MENU_DR_MODE, ".rec1_rodata.menu", dr_mode_rows));
+    let hl_protect_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
-        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_rgb_lut"), Fp::Sym("iq_set_rgb_lut")))
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_hl_protect"), Fp::Sym("iq_set_hl_protect")))
         .collect();
-    menus.push((MENU_RGB_LUT, ".x3f.menu", rgb_lut_rows));
-    let ae_ettr_rows: Vec<Row> = [SID_OFF, st.intern("HL Protect"), st.intern("Auto-ETTR")]
-        .into_iter()
-        .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_ae_ettr"), Fp::Sym("iq_set_ae_ettr")))
-        .collect();
-    menus.push((MENU_AE_ETTR, ".x3f.menu", ae_ettr_rows));
+    menus.push((MENU_HL_PROTECT, ".rec1_rodata.menu", hl_protect_rows));
     let t_cm_filter = st.add("Color Modes");
-    let mut iq_rows = vec![
+    let iq_rows = vec![
         Row::page(MENU_CHROMA_NR, t_chroma_nr),
         Row::page(MENU_LUMA_NR, t_luma_nr),
         Row::page(MENU_SHARP_MODE, t_sharp_mode),
-        Row::page(MENU_TONE_CURVE, t_tone_curve),
-        Row::page(MENU_RGB_LUT, t_rgb_lut),
-        Row::page(MENU_AE_ETTR, t_ae_ettr),
+        Row::page(MENU_DR_MODE, t_dr_mode),
+        Row::page(MENU_HL_PROTECT, t_hl_protect),
+        Row::page(MENU_EXIF_META, t_exif_meta),
     ];
-    let t_bw_filter = cfg.m6m.bw_filters.then(|| {
-        let t = st.add("B&W Filter");
-        let bw_filter_rows: Vec<Row> = [
-            SID_OFF,
-            st.add("Yellow #8"),
-            st.add("Orange #21"),
-            st.add("Red #25"),
-            st.add("Green #11"),
-            st.add("Deep Red #29"),
-            st.add("Blue (Top)"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_bw_filter"), Fp::Sym("iq_set_bw_filter")))
-        .collect();
-        menus.push((MENU_BW_FILTER, ".x3f.menu", bw_filter_rows));
-        iq_rows.push(Row::page(MENU_BW_FILTER, t));
-        t
-    });
-    iq_rows.push(Row {
-        w: [0x11C, 0x0100_0000, 0, t_cm_filter << 16, 0],
-        get: Fp::Null,
-        set: Fp::Null,
-        extra: Fp::Sym("cm_filter_screen_open"),
-    });
     let iq_row_count = iq_rows.len() as u32;
-    menus.push((MENU_IQ_PIPE, ".x3f.menu", iq_rows));
+    menus.push((MENU_IQ_PIPE, ".rec1_rodata.menu", iq_rows));
     menus.push((
         MENU_FILM_PAGE,
-        ".x3f.menu",
+        ".rec1_rodata.menu",
         vec![
             Row::page(MENU_PAPER, paper_title),
             Row::page(MENU_ENGINE, t_engine),
@@ -513,8 +470,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_SAVED_CROP, t_saved_crop, t_mask_qs),
         (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
         (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
-        (MENU_VIGNETTE, t_vignette, t_vig_qs),
-        (MENU_LENS_DIST, t_lens_dist, t_dist_qs),
         (MENU_SHUTTER_TYPE, t_shutter_type, t_shutter_qs),
     ];
     if QS_ROW0 + qs_items.len() as u32 > ISO50_ROW_ID {
@@ -591,21 +546,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 4 => ("DD MM 'YY", "DD MM"),
                 other => return Err(format!("unexpected MENU_QUARTZ_DATE value {other}")),
             }),
-            MENU_VIGNETTE => Some(match val {
-                0 => ("Vig Off", "Off"),
-                1 => ("Vig +1", "+1"),
-                2 => ("Vig +2", "+2"),
-                3 => ("Vig +3", "+3"),
-                4 => ("Vig -1", "-1"),
-                5 => ("Vig -2", "-2"),
-                6 => ("Vig -3", "-3"),
-                other => return Err(format!("unexpected MENU_VIGNETTE value {other}")),
-            }),
-            MENU_LENS_DIST => Some(match val {
-                0 => ("Dist On", "On"),
-                1 => ("Dist Off", "Off"),
-                other => return Err(format!("unexpected MENU_LENS_DIST value {other}")),
-            }),
+
             MENU_SHUTTER_TYPE => Some(match val {
                 0 => ("Shutter Mech", "Mech"),
                 1 => ("Shutter Elec", "Elec"),
@@ -693,14 +634,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let mut shoot_p2_rows = vec![cm_row];
     shoot_p2_rows.extend(shoot_p2_stock.into_iter().filter(|w| w[0] != 0x09).map(Row::stock));
     menus.push((0x0F, ".data.menu", shoot_p2_rows));
+    // Shoot P4 (0x10): 5 stock rows + Image Processing (Screen 0x26); Match LV Mask lives in Live View (0x23)
     let mut shoot_p3_rows: Vec<Row> = stock_rows(s3, sm.shoot_p3, 1)?.into_iter().map(Row::stock).collect();
-    let grid_idx = shoot_p3_rows
-        .iter()
-        .position(|r| r.w[0] == spec.menu_grid)
-        .ok_or("missing Grid Segment Display row in Shoot P3")?;
-    shoot_p3_rows.insert(grid_idx + 1, Row::page(MENU_SAVED_CROP, t_saved_crop));
+    shoot_p3_rows.push(Row {
+        w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("iq_screen_open"),
+    });
     menus.push((0x10, ".data.menu", shoot_p3_rows));
-    // Focusing submenu (Screen 0x22) at bottom of Shoot P5; move AF Limit Mode into row 0
+    // Shoot P5 (0x11): 4 stock rows + Focus Settings (0x22, absorbs AF Limit + Speed Priority AF) + Lens & Shutter (0x25)
     let shoot_p4_stock = stock_rows(s3, sm.shoot_p4, 1)?;
     let af_limit_row = Row::stock(
         shoot_p4_stock
@@ -708,6 +651,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             .copied()
             .find(|w| (w[3] >> 16) == SID_AF_LIMIT)
             .ok_or("missing AF Limit Mode row (sid 354) in Shoot P4")?,
+    );
+    let speed_af_row = Row::stock(
+        shoot_p4_stock
+            .iter()
+            .copied()
+            .find(|w| (w[3] >> 16) == SID_SPEED_PRIORITY_AF)
+            .ok_or("missing Speed Priority AF row (sid 355) in Shoot P4")?,
     );
     let t_focusing = st.add("Focus Settings");
     let t_focus_ring = st.add("Focus Ring Control");
@@ -718,7 +668,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_snap_focus = st.add("Snap Focus");
     let mut shoot_p4_rows: Vec<Row> = shoot_p4_stock
         .into_iter()
-        .filter(|w| (w[3] >> 16) != SID_AF_LIMIT)
+        .filter(|w| !matches!(w[3] >> 16, SID_AF_LIMIT | SID_SPEED_PRIORITY_AF))
         .map(Row::stock)
         .collect();
     shoot_p4_rows.push(Row {
@@ -726,6 +676,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         get: Fp::Null,
         set: Fp::Null,
         extra: Fp::Sym("focus_screen_open"),
+    });
+    shoot_p4_rows.push(Row {
+        w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("lens_shutter_screen_open"),
     });
     menus.push((0x11, ".menu", shoot_p4_rows));
     let focus_ring_rows: Vec<Row> = ["Standard", "Linear Fast", "Linear Medium", "Linear Fine"]
@@ -757,7 +713,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym(nv_get("af_priority")), Fp::Sym(nv_set("af_priority"))))
         .collect();
-    menus.push((MENU_AF_PRIORITY, ".focus.menu", af_priority_rows));
+    menus.push((MENU_AF_PRIORITY, ".mbch1_rodata.menu", af_priority_rows));
     let snap_focus_rows: Vec<Row> = [
         SID_OFF,
         st.add("1.0m"),
@@ -785,60 +741,57 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("fbrk_get_armed"), Fp::Sym("fbrk_set_armed")))
         .collect();
-    menus.push((MENU_FBRK_ARM, ".focus.menu", fbrk_arm_rows));
+    menus.push((MENU_FBRK_ARM, ".mbch1_rodata.menu", fbrk_arm_rows));
     let fbrk_step_rows: Vec<Row> = ["Fine (0.5x)", "Medium (1.0x)", "Wide (1.5x)", "Fixed 10p"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym("iq_get_fbrk_step"), Fp::Sym("iq_set_fbrk_step")))
         .collect();
-    menus.push((MENU_FBRK_STEP, ".focus.menu", fbrk_step_rows));
+    menus.push((MENU_FBRK_STEP, ".mbch1_rodata.menu", fbrk_step_rows));
     let fbrk_count_rows: Vec<Row> = ["3", "5", "7", "10", "15"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_fbrk_count"), Fp::Sym("iq_set_fbrk_count")))
         .collect();
-    menus.push((MENU_FBRK_COUNT, ".focus.menu", fbrk_count_rows));
+    menus.push((MENU_FBRK_COUNT, ".mbch1_rodata.menu", fbrk_count_rows));
     let fbrk_dir_rows: Vec<Row> = ["Far (+)", "Near (-)", "Both (+/-)"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.add(lbl), v as u32, Fp::Sym("iq_get_fbrk_dir"), Fp::Sym("iq_set_fbrk_dir")))
         .collect();
-    menus.push((MENU_FBRK_DIR, ".focus.menu", fbrk_dir_rows));
-    menus.push((
-        MENU_FBRK,
-        ".focus.menu",
-        vec![
-            Row {
-                w: [0x11B, 0x0100_0000, 0, t_fbrk_start << 16, 0],
-                get: Fp::Null,
-                set: Fp::Null,
-                extra: Fp::Sym("fbrk_start_now"),
-            },
-            Row::page(MENU_FBRK_ARM, t_fbrk_arm),
-            Row::page(MENU_FBRK_STEP, t_fbrk_step),
-            Row::page(MENU_FBRK_COUNT, t_fbrk_count),
-            Row::page(MENU_FBRK_DIR, t_fbrk_dir),
-        ],
-    ));
-    menus.push((
-        MENU_FOCUSING,
-        ".data.menu",
-        vec![
-            af_limit_row,
-            Row::page(MENU_FOCUS_RING, t_focus_ring),
-            Row::page(MENU_MF_ENLARGE, t_mf_enlarge),
-            Row::page(MENU_PEAK_MODE, t_peak_mode),
-            Row::page(MENU_MF_DOF, t_mf_dof),
-            Row::page(MENU_AF_PRIORITY, t_af_priority),
-            Row::page(MENU_SNAP_FOCUS, t_snap_focus),
-            Row {
-                w: [0x11A, 0x0100_0000, 0, t_fbrk << 16, 0],
-                get: Fp::Null,
-                set: Fp::Null,
-                extra: Fp::Sym("fbrk_screen_open"),
-            },
-        ],
-    ));
+    menus.push((MENU_FBRK_DIR, ".mbch1_rodata.menu", fbrk_dir_rows));
+    let fbrk_rows = vec![
+        Row {
+            w: [0x11B, 0x0100_0000, 0, t_fbrk_start << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("fbrk_start_now"),
+        },
+        Row::page(MENU_FBRK_ARM, t_fbrk_arm),
+        Row::page(MENU_FBRK_STEP, t_fbrk_step),
+        Row::page(MENU_FBRK_COUNT, t_fbrk_count),
+        Row::page(MENU_FBRK_DIR, t_fbrk_dir),
+    ];
+    let fbrk_row_count = fbrk_rows.len() as u32;
+    menus.push((MENU_FBRK, ".mbch1_rodata.menu", fbrk_rows));
+    let focus_rows = vec![
+        af_limit_row,
+        speed_af_row,
+        Row::page(MENU_FOCUS_RING, t_focus_ring),
+        Row::page(MENU_MF_ENLARGE, t_mf_enlarge),
+        Row::page(MENU_PEAK_MODE, t_peak_mode),
+        Row::page(MENU_MF_DOF, t_mf_dof),
+        Row::page(MENU_AF_PRIORITY, t_af_priority),
+        Row::page(MENU_SNAP_FOCUS, t_snap_focus),
+        Row {
+            w: [0x11A, 0x0100_0000, 0, t_fbrk << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("fbrk_screen_open"),
+        },
+    ];
+    let focus_row_count = focus_rows.len() as u32;
+    menus.push((MENU_FOCUSING, ".data.menu", focus_rows));
     let t_lv_overlays = st.add("Live View");
     let t_outer_frame = st.add("Outer Frame");
     let t_zebra_col = st.add("Zebra Pattern Color");
@@ -850,13 +803,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("outer_frame")), Fp::Sym(nv_set("outer_frame"))))
         .collect();
-    menus.push((MENU_OUTER_FRAME, ".focus.menu", outer_frame_rows));
+    menus.push((MENU_OUTER_FRAME, ".mbch1_rodata.menu", outer_frame_rows));
     let zebra_col_rows: Vec<Row> = ["Orange", "Red", "Yellow", "White"]
         .into_iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("zebra_col")), Fp::Sym(nv_set("zebra_col"))))
         .collect();
-    menus.push((MENU_ZEBRA_COL, ".focus.menu", zebra_col_rows));
+    menus.push((MENU_ZEBRA_COL, ".mbch1_rodata.menu", zebra_col_rows));
     let center_mark_rows: Vec<Row> = [SID_OFF, st.intern("Dot"), st.intern("Cross")]
         .into_iter()
         .enumerate()
@@ -869,24 +822,34 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("lcd_wake")), Fp::Sym(nv_set("lcd_wake"))))
         .collect();
     menus.push((MENU_LCD_WAKE, ".menu", lcd_wake_rows));
-    let usb_mode_rows: Vec<Row> = ["MSC", "PTP", "EOS"]
-        .into_iter()
+    let usb_modes: &[&str] = if cfg.m6m.eos_tether { &["MSC", "PTP", "EOS"] } else { &["MSC", "PTP"] };
+    let usb_mode_rows: Vec<Row> = usb_modes
+        .iter()
         .enumerate()
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("usb_mode")), Fp::Sym(nv_set("usb_mode"))))
         .collect();
     menus.push((MENU_USB_MODE, ".menu", usb_mode_rows));
-    menus.push((
-        MENU_LV_OVERLAYS,
-        ".menu",
-        vec![
-            Row::page(MENU_OUTER_FRAME, t_outer_frame),
-            Row::page(MENU_ZEBRALVL, t_zebralvl),
-            Row::page(MENU_ZEBRA_COL, t_zebra_col),
-            Row::page(MENU_PEAKSENS, t_peaksens),
-            Row::page(MENU_PEAKCOL, t_peak),
-            Row::page(MENU_CENTER_MARK, t_center_mark),
-        ],
-    ));
+    let t_night_lv = st.add("Night Vision LV");
+    let night_lv_rows: Vec<Row> = [SID_OFF, st.add("+2 EV"), st.add("+4 EV"), st.add("Astro 3fps")]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
+        .collect();
+    menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
+    let lv_overlay_rows = vec![
+        Row::page(MENU_OUTER_FRAME, t_outer_frame),
+        Row::page(MENU_SAVED_CROP, t_saved_crop),
+        Row::page(MENU_ZEBRALVL, t_zebralvl),
+        Row::page(MENU_ZEBRA_COL, t_zebra_col),
+        Row::page(MENU_PEAKSENS, t_peaksens),
+        Row::page(MENU_PEAKCOL, t_peak),
+        Row::page(MENU_CENTER_MARK, t_center_mark),
+        Row::page(MENU_NIGHT_LV, t_night_lv),
+        Row::page(MENU_LCD_WAKE, t_lcd_wake),
+    ];
+    let lv_row_count = lv_overlay_rows.len() as u32;
+    menus.push((MENU_LV_OVERLAYS, ".menu", lv_overlay_rows));
+    // Setup P1 (0x14): 3 stock rows + Live View (0x23) + Color Modes (0x29) + USB Mode
     let setup_p1_stock = stock_rows(s3, sm.setup_p1, 1)?;
     let sound_row = Row::stock(
         setup_p1_stock
@@ -906,28 +869,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         set: Fp::Null,
         extra: Fp::Sym("overlay_screen_open"),
     });
-    setup_p1_rows.push(Row::page(MENU_LCD_WAKE, t_lcd_wake));
+    setup_p1_rows.push(Row {
+        w: [0x11C, 0x0100_0000, 0, t_cm_filter << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("cm_filter_screen_open"),
+    });
     setup_p1_rows.push(Row::page(MENU_USB_MODE, t_usb_mode));
     menus.push((0x14, ".data.menu", setup_p1_rows));
-    let t_display_power = st.add("Display & Power");
-    let setup_p2_stock: Vec<Row> = stock_rows(s3, sm.setup_p2, 1)?.into_iter().map(Row::stock).collect();
-    let fnum_idx = setup_p2_stock
-        .iter()
-        .position(|r| (r.w[3] >> 16) == SID_FILE_NUM)
-        .ok_or("missing File Numbering row in Setup P2")?;
-    let mut setup_p2_rows: Vec<Row> = setup_p2_stock[..=fnum_idx].to_vec();
-    let mut display_power_rows: Vec<Row> = setup_p2_stock[fnum_idx + 1..].to_vec();
-    if display_power_rows.len() != 3 {
-        return Err(format!("expected 3 stock display/power rows after File Numbering in Setup P2, got {}", display_power_rows.len()));
-    }
-    let t_night_lv = st.add("Night Vision LV");
-    let night_lv_rows: Vec<Row> = [SID_OFF, st.add("+2 EV"), st.add("+4 EV"), st.add("Astro 3fps")]
-        .into_iter()
-        .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
-        .collect();
-    menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
-    display_power_rows.push(Row::page(MENU_NIGHT_LV, t_night_lv));
+    // Setup P2 (0x15): all 5 stock rows intact (File Name, File Numbering, LCD Brightness, LCD Off, Auto Power Off) + Pocket Lock
     let t_pocket_lock = st.add("Pocket Lock");
     let pocket_lock_rows: Vec<Row> = [SID_OFF, st.add("AEL + Power")]
         .into_iter()
@@ -935,28 +885,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_pocket_lock"), Fp::Sym("iq_set_pocket_lock")))
         .collect();
     menus.push((MENU_POCKET_LOCK, ".hif_rodata.menu", pocket_lock_rows));
-    display_power_rows.push(Row::page(MENU_POCKET_LOCK, t_pocket_lock));
-    setup_p2_rows.push(Row::page(MENU_EXIF_META, t_exif_meta));
-    setup_p2_rows.push(Row {
-        w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
-        get: Fp::Null,
-        set: Fp::Null,
-        extra: Fp::Sym("iq_screen_open"),
-    });
-    setup_p2_rows.push(Row {
-        w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
-        get: Fp::Null,
-        set: Fp::Null,
-        extra: Fp::Sym("lens_shutter_screen_open"),
-    });
-    setup_p2_rows.push(Row {
-        w: [0x117, 0x0100_0000, 0, t_display_power << 16, 0],
-        get: Fp::Null,
-        set: Fp::Null,
-        extra: Fp::Sym("display_screen_open"),
-    });
+    let mut setup_p2_rows: Vec<Row> = stock_rows(s3, sm.setup_p2, 5)?.into_iter().map(Row::stock).collect();
+    setup_p2_rows.push(Row::page(MENU_POCKET_LOCK, t_pocket_lock));
     menus.push((0x15, ".data.menu", setup_p2_rows));
-    menus.push((MENU_DISPLAY_POWER, ".menu", display_power_rows));
     let mut setup_p3_rows: Vec<Row> = stock_rows(s3, sm.setup_p3, 1)?.into_iter().map(Row::stock).collect();
     let vid_idx = setup_p3_rows
         .iter()
@@ -1021,8 +952,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_SAVED_CROP, t_saved_crop),
         (MENU_ENGINE, t_engine),
         (MENU_LENS_DIST, t_lens_dist),
-        (MENU_TCA, t_tca),
         (MENU_AUTO_HORIZON, t_auto_horizon),
+        (MENU_HL_PROTECT, t_hl_protect),
         (MENU_LONG_EXP_NR, t_long_exp_nr),
         (MENU_PEAK_MODE, t_peak_mode),
         (MENU_MF_DOF, t_mf_dof),
@@ -1034,7 +965,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .iter()
         .map(|&(val, sid)| value_row(sid, val, Fp::Sym("ael_get_tap"), Fp::Sym("ael_set_tap")))
         .collect();
-    menus.push((MENU_AEL_TAP, ".hif_rodata.menu", ael_tap_rows));
+    menus.push((MENU_AEL_TAP, ".rec1_rodata.menu", ael_tap_rows));
 
     // Hold + Dial (multi-choice QS & shooting items: 0=Off, stock QS items, custom QS & IQ menus)
     let mut ael_hold_rows: Vec<Row> = vec![
@@ -1056,28 +987,20 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (spec.menu_grid, SID_GRID),
         (MENU_DIFFUSION, t_diffusion),
         (MENU_QUARTZ_DATE, t_qdate),
-        (MENU_VIGNETTE, t_vignette),
-        (MENU_TONE_CURVE, t_tone_curve),
-        (MENU_AE_ETTR, t_ae_ettr),
+        (MENU_DR_MODE, t_dr_mode),
+        (MENU_LONG_EXP, t_long_exp),
+        (MENU_NIGHT_LV, t_night_lv),
     ] {
         ael_hold_rows.push(value_row(sid, menu_id, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")));
     }
-    if let Some(sid) = t_bw_filter {
-        ael_hold_rows.push(value_row(sid, MENU_BW_FILTER, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")));
-    }
-    for &(menu_id, sid) in &[(MENU_LONG_EXP, t_long_exp), (MENU_NIGHT_LV, t_night_lv)] {
-        ael_hold_rows.push(value_row(sid, menu_id, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")));
-    }
-    menus.push((MENU_AEL_HOLD, ".lv_mcas.menu", ael_hold_rows));
+    menus.push((MENU_AEL_HOLD, ".rec1_rodata.menu", ael_hold_rows));
 
-    menus.push((
-        MENU_AEL_CUSTOM,
-        ".data.menu",
-        vec![
-            Row::page(MENU_AEL_TAP, t_ael_tap),
-            Row::page(MENU_AEL_HOLD, t_ael_hold),
-        ],
-    ));
+    let ael_custom_rows = vec![
+        Row::page(MENU_AEL_TAP, t_ael_tap),
+        Row::page(MENU_AEL_HOLD, t_ael_hold),
+    ];
+    let ael_row_count = ael_custom_rows.len() as u32;
+    menus.push((MENU_AEL_CUSTOM, ".data.menu", ael_custom_rows));
 
     // exposure modes F1/F2 (9, 10) as copies of C3; the "F1"/"F2" strings label their icons like the stock "C1" glyphs
     let expo = stock_rows(s3, sm.expo, 1)?;
@@ -1137,17 +1060,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_USB_MODE", MENU_USB_MODE),
         ("MENU_VIGNETTE", MENU_VIGNETTE),
         ("MENU_LONG_EXP_NR", MENU_LONG_EXP_NR),
-        ("MENU_DISPLAY_POWER", MENU_DISPLAY_POWER),
         ("MENU_LENS_DIST", MENU_LENS_DIST),
         ("MENU_SHUTTER_TYPE", MENU_SHUTTER_TYPE),
         ("MENU_LENS_SHUTTER", MENU_LENS_SHUTTER),
         ("MENU_CHROMA_NR", MENU_CHROMA_NR),
         ("MENU_LUMA_NR", MENU_LUMA_NR),
         ("MENU_SHARP_MODE", MENU_SHARP_MODE),
-        ("MENU_TONE_CURVE", MENU_TONE_CURVE),
-        ("MENU_RGB_LUT", MENU_RGB_LUT),
+        ("MENU_DR_MODE", MENU_DR_MODE),
         ("MENU_IQ_PIPE", MENU_IQ_PIPE),
-        ("MENU_TCA", MENU_TCA),
         ("MENU_AUTO_HORIZON", MENU_AUTO_HORIZON),
         ("MENU_NIGHT_LV", MENU_NIGHT_LV),
         ("MENU_FBRK", MENU_FBRK),
@@ -1155,9 +1075,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FBRK_STEP", MENU_FBRK_STEP),
         ("MENU_FBRK_COUNT", MENU_FBRK_COUNT),
         ("MENU_FBRK_DIR", MENU_FBRK_DIR),
-        ("MENU_AE_ETTR", MENU_AE_ETTR),
+        ("MENU_HL_PROTECT", MENU_HL_PROTECT),
         ("MENU_LONG_EXP", MENU_LONG_EXP),
-        ("MENU_BW_FILTER", MENU_BW_FILTER),
         ("MENU_AEL_CUSTOM", MENU_AEL_CUSTOM),
         ("MENU_AEL_TAP", MENU_AEL_TAP),
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
@@ -1166,7 +1085,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
         ("SID_LV_OVERLAYS", t_lv_overlays),
-        ("SID_DISPLAY_POWER", t_display_power),
         ("SID_LENS_SHUTTER", t_lens_shutter),
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
@@ -1197,8 +1115,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", cfg.m6m.zebra_threshold as u32),
         ("DOOM_ENABLED", doom_entry as u32),
-        ("DP2M_BW_FILTERS", u32::from(cfg.m6m.bw_filters)),
+        ("DP2M_FOCUS_ROWS", focus_row_count),
+        ("DP2M_LV_ROWS", lv_row_count),
+        ("DP2M_LS_ROWS", ls_row_count),
         ("DP2M_IQ_ROWS", iq_row_count),
+        ("DP2M_FBRK_ROWS", fbrk_row_count),
+        ("DP2M_AEL_ROWS", ael_row_count),
         ("DP2M_QS_COPY_COUNT", qs_copy_descs.len() as u32),
         ("DP2M_QS_COPY_MAX_ROWS", qs_copy_max_rows as u32),
         ("EXIF_STR_COLOR_PAPER0", paper_str0[0]),
@@ -1219,7 +1141,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     writeln!(c, "uint32_t focus_screen_open(void);
 uint32_t overlay_screen_open(void);
-uint32_t display_screen_open(void);
 uint32_t lens_shutter_screen_open(void);
 uint32_t iq_screen_open(void);
 uint32_t fbrk_screen_open(void);
@@ -1241,7 +1162,7 @@ void ael_set_hold(uint32_t);").unwrap();
     if strs.len() > (ICON_LABEL_S - ICON_LABEL_L) as usize {
         return Err(format!("{} strings overflow the label icon index (class << 10 | string index)", strs.len()));
     }
-    writeln!(c, "\nconst char __attribute__((section(\".x3f_rodata.strpool\"))) dp2m_string_pool[] =").unwrap();
+    writeln!(c, "\nconst char __attribute__((section(\".mbch1_rodata.strpool\"))) dp2m_string_pool[] =").unwrap();
     let mut str_offs: Vec<u16> = Vec::with_capacity(strs.len());
     let mut pool_off: usize = 0;
     for s in strs {
@@ -1603,17 +1524,24 @@ mod tests {
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
         let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 43 films");
         assert!(gen_all.stats.contains("films=43/43 grids=14/14"), "stats={}", gen_all.stats);
-        assert!(!cfg_all.m6m.bw_filters, "example config must keep bw-filters off by default");
+        assert!(cfg_all.m6m.eos_tether, "example config must enable eos-tether by default");
         let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
-        assert_eq!(parsed_all.menus["m_15"].len(), 6, "Setup P2 must stay 6 rows");
-        assert_eq!(parsed_all.menus["m_15"][3][7], "iq_screen_open");
-        assert_eq!(parsed_all.menus["m_175"].len(), 7, "default MENU_IQ_PIPE must have 6 IQ rows + Color Modes");
-        assert_eq!(parsed_all.menus["m_175"][6][7], "cm_filter_screen_open");
-        assert!(!parsed_all.menus.contains_key("m_180"), "default build must omit MENU_BW_FILTER");
-        assert!(
-            !parsed_all.menus["m_183"].iter().any(|row| row[4].parse::<u32>() == Ok(MENU_BW_FILTER)),
-            "default AEL Hold must omit MENU_BW_FILTER"
-        );
+        assert_eq!(parsed_all.menus["m_15"].len(), 6, "Setup P2 must have 5 stock rows + Pocket Lock");
+        assert_eq!(parsed_all.menus["m_15"][5][0], format!("{MENU_POCKET_LOCK:#X}"));
+        assert!(!parsed_all.menus.contains_key("m_13d"), "Display & Power (0x13D) must be retired");
+        assert_eq!(parsed_all.menus["m_10"].len(), 6, "Shoot P4 must have 5 stock rows + Image Processing");
+        assert_eq!(parsed_all.menus["m_10"][5][7], "iq_screen_open");
+        assert_eq!(parsed_all.menus["m_11"].len(), 6, "Shoot P5 must have 4 stock rows + Focus Settings + Lens & Shutter");
+        assert_eq!(parsed_all.menus["m_11"][5][7], "lens_shutter_screen_open");
+        assert_eq!(parsed_all.menus["m_14"].len(), 6, "Setup P1 must include Live View, Color Modes, USB Mode");
+        assert_eq!(parsed_all.menus["m_14"][4][7], "cm_filter_screen_open");
+        assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
+        assert_eq!(parsed_all.menus["m_140"].len(), 6, "MENU_LENS_SHUTTER must have 6 rows");
+        assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
+        assert_eq!(parsed_all.menus["m_13a"].len(), 3, "default USB Mode must include MSC/PTP/EOS");
+        assert!(!parsed_all.menus.contains_key("m_180"), "MENU_BW_FILTER must be retired");
+        assert!(!parsed_all.menus.contains_key("m_174"), "MENU_RGB_LUT must be retired");
+        assert!(!parsed_all.menus.contains_key("m_176"), "MENU_TCA must be retired");
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);
@@ -1625,19 +1553,11 @@ mod tests {
         assert_eq!(c78.len(), super::super::C78_LEN);
         let _ = std::fs::remove_dir_all(&work);
 
-        let cfg_bw = load_cfg("bw", "{:m6m {:bw-filters true}}");
-        assert!(cfg_bw.m6m.bw_filters);
-        let gen_bw = generate(s3, spec, &pack, &cfg_bw).expect("codegen with bw-filters enabled");
-        let parsed_bw = dp2m_emu::verify::Generated::parse(&gen_bw.source).unwrap();
-        assert_eq!(parsed_bw.menus["m_15"].len(), 6, "Setup P2 must stay 6 rows");
-        assert_eq!(parsed_bw.menus["m_15"][3][7], "iq_screen_open");
-        assert_eq!(parsed_bw.menus["m_175"].len(), 8, "MENU_IQ_PIPE with bw-filters must include 7 IQ rows + Color Modes");
-        assert_eq!(parsed_bw.menus["m_175"][7][7], "cm_filter_screen_open");
-        assert_eq!(parsed_bw.menus["m_180"].len(), 7, "MENU_BW_FILTER must have 7 rows");
-        assert!(
-            parsed_bw.menus["m_183"].iter().any(|row| row[4].parse::<u32>() == Ok(MENU_BW_FILTER)),
-            "AEL Hold with bw-filters must include MENU_BW_FILTER"
-        );
+        let cfg_no_eos = load_cfg("no-eos", "{:m6m {:eos-tether false}}");
+        assert!(!cfg_no_eos.m6m.eos_tether);
+        let gen_no_eos = generate(s3, spec, &pack, &cfg_no_eos).expect("codegen without eos-tether");
+        let parsed_no_eos = dp2m_emu::verify::Generated::parse(&gen_no_eos.source).unwrap();
+        assert_eq!(parsed_no_eos.menus["m_13a"].len(), 2, "USB Mode without eos-tether must have MSC/PTP only");
 
         let cfg_sub = load_cfg(
             "sub",

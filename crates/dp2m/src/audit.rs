@@ -1,45 +1,9 @@
 //! static ARM946E-S (ARMv5TE + Thumb-1) ELF hardware-constraint auditor
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::elf::{self, Elf};
 use crate::m6m::model::{ITCM, ModelSpec};
-
-/// hot hooks checked for static stack frame depth and 8-byte SP alignment at call sites
-pub const HOT_HOOK_SYMS: &[&str] = &[
-    "lv_gamma_hook",
-    "lv_cmcm_hook",
-    "qs_idle_poll",
-    "app_get_ms",
-    "labels_boot",
-    "label_icon",
-    "expo_boot_reload",
-    "nv_load_copy",
-    "grid_draw_hook",
-    "ipc_pack",
-    "usb_scsi_default_hook",
-    "usb_scsi_prevent_hook",
-    "usb_cable_hook",
-    "usb_vbus_hook",
-    "usb_ep0_class_req_hook",
-    "usb_ptp_reset_hook",
-    "ptp_get_num_objects_hook",
-    "ptp_get_object_handles_hook",
-    "ptp_get_object_info_hook",
-    "ptp_send_object_info_hook",
-    "ptp_gpo_first_chunk_hook",
-    "ptp_get_devinfo_hook",
-    "ptp_get_storage_info_hook",
-    "ptp_get_object_hook",
-    "ptp_get_partial_object_hook",
-    "ptp_default_hook",
-    "usb_mode_get_hook",
-    "usb_attach_banner_hook",
-    "usb_lv_conn_hook",
-    "eos_jpg_create_hook",
-    "usb_fifo_tx_fast",
-    "usb_fifo_rx_fast",
-];
 
 /// standalone D2AP applet arena base (payload `.bss` must stay strictly below this)
 pub const DP2M_APP_LOAD_VA: u32 = 0xA1CC_0000;
@@ -82,9 +46,20 @@ pub struct StackAudit {
     pub is_thumb: bool,
     pub local_frame: u32,
     pub max_depth: u32,
+    pub depth_complete: bool,
+    pub external_calls: usize,
     pub calls: usize,
     pub aligned_8_at_calls: bool,
     pub unaligned_call_vas: Vec<u32>,
+    pub stack_errors: Vec<String>,
+    pub worst_chain: Vec<(String, u32)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StackSkip {
+    pub va: u32,
+    pub records: usize,
+    pub category: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +86,7 @@ pub struct M6mAuditReport {
     pub thumb_insns_checked: usize,
     pub bad_opcodes: Vec<(u32, String)>,
     pub hot_hooks: Vec<StackAudit>,
+    pub stack_skipped: Vec<StackSkip>,
     pub hooks: HookAudit,
 }
 
@@ -210,140 +186,715 @@ fn is_veneer_name(name: &str) -> bool {
         || name.starts_with("__ThumbToARM")
 }
 
-/// static analysis of a Thumb-1 or ARM function's stack frame, SP 8-byte alignment at calls, and direct callees
+/// static control-flow analysis of stack frames, call alignment, and direct callees
+#[derive(Clone, Debug)]
+enum StackFlow {
+    Next,
+    Branch { target: u32, conditional: bool },
+    Switch(Vec<u32>),
+    Return { conditional: bool },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StackCall {
+    None,
+    Direct(u32),
+    Indirect,
+}
+
+#[derive(Clone, Debug)]
+struct StackInsn {
+    next: u32,
+    sp_delta: i32,
+    cond: u8,
+    conditional: bool,
+    flow: StackFlow,
+    call: StackCall,
+}
+
+#[derive(Debug)]
+struct StackBlock {
+    start: u32,
+    max_delta: i32,
+    calls: Vec<(u32, i32, StackCall)>,
+    edges: Vec<(u32, i32)>,
+    return_deltas: Vec<i32>,
+    tail_targets: Vec<(u32, i32)>,
+}
+
+#[derive(Clone, Debug)]
+struct FunctionStack {
+    local_frame: u32,
+    calls: usize,
+    indirect_calls: usize,
+    unaligned_calls: Vec<u32>,
+    callees: Vec<(u32, u32)>, // (callee_va, max SP depth at call/tail-call site)
+    errors: Vec<String>,
+}
+
+const MAX_STACK_STATES_PER_BLOCK: usize = 16;
+
+// stock DP1M (0xA0168A3E/0xA0168A52) and DP2M (0xA0168826/0xA016883A) execute 4 B push {lr} before HOOK_CALL
+const SP_MOD4_ENTRY_HOOKS: &[&str] = &["af_near_limit_hook", "af_far_limit_hook"];
+
+// mid-function HOOK_BL/switch8 hooks in hooks.S that enter after a stock caller's push and pop that frame on early return
+const CALLER_EPILOGUE_HOOKS: &[(&str, i32)] = &[
+    ("iso50_clamp_1", 4),
+    ("iso50_clamp_2", 4),
+    ("tv_idx_to_code_hook", 4),
+    ("tv_idx_to_q16_hook", 4),
+    ("menu_hook", 8),
+    ("str_hook", 16),
+    ("bkt5_hook", 16),
+    ("icon_hook", 16),
+    ("expo_switch_hook", 16),
+];
+
+fn caller_epilogue_frame(name: &str) -> i32 {
+    CALLER_EPILOGUE_HOOKS
+        .iter()
+        .find(|&&(n, _)| n == name)
+        .map_or(0, |&(_, frame)| frame)
+}
+
 fn analyze_function_stack(
     va: u32,
     size: u32,
     is_thumb: bool,
     bytes: &[u8],
     map_marks: &BTreeMap<u32, MapKind>,
-) -> (u32, usize, Vec<u32>, Vec<u32>) {
-    // returns (local_frame_bytes, call_count, unaligned_call_vas, direct_callee_vas)
-    let mut sp_delta: i32 = 0; // bytes pushed/subtracted from entry SP (positive = grown downward)
-    let mut max_frame: u32 = 0;
-    let mut calls = 0usize;
-    let mut unaligned_calls = Vec::new();
-    let mut callees = Vec::new();
-
+    entry_sp_mod8: i32,
+    caller_frame: i32,
+) -> Result<FunctionStack, String> {
+    let end = va.checked_add(size).ok_or("function address overflow")?;
+    let mut insns = BTreeMap::new();
+    let mut errors = BTreeSet::new();
     let mut off = 0usize;
     let mut cur_kind = if is_thumb { MapKind::Thumb } else { MapKind::Arm };
     while off < bytes.len() && off < size as usize {
         let pc = va + off as u32;
-        if let Some(&k) = map_marks.get(&pc) {
-            cur_kind = k;
+        if let Some(&kind) = map_marks.get(&pc) {
+            cur_kind = kind;
         }
+        if cur_kind == MapKind::Data {
+            let next = map_marks
+                .range((pc + 1)..)
+                .next()
+                .map_or(end, |(&next, _)| next.min(end));
+            off = (next - va) as usize;
+            continue;
+        }
+        let mut insn = StackInsn {
+            next: pc + if cur_kind == MapKind::Arm { 4 } else { 2 },
+            sp_delta: 0,
+            cond: 0xE,
+            conditional: false,
+            flow: StackFlow::Next,
+            call: StackCall::None,
+        };
         match cur_kind {
-            MapKind::Data => {
-                off += 2;
-            }
+            MapKind::Data => unreachable!(),
             MapKind::Thumb => {
                 if off + 2 > bytes.len() {
                     break;
                 }
                 let hw = u16::from_be_bytes([bytes[off], bytes[off + 1]]);
-                // 32-bit BL / BLX(imm)
                 if (hw & 0xF800) == 0xF000 && off + 4 <= bytes.len() {
                     let lo = u16::from_be_bytes([bytes[off + 2], bytes[off + 3]]);
                     let is_bl = (lo & 0xF800) == 0xF800;
                     let is_blx = (lo & 0xF801) == 0xE800;
                     if is_bl || is_blx {
-                        calls += 1;
-                        if sp_delta & 7 != 0 {
-                            unaligned_calls.push(pc);
-                        }
                         let imm = (((u32::from(hw & 0x7FF) << 12) | (u32::from(lo & 0x7FF) << 1)) as i32) << 9 >> 9;
                         let target = (pc + 4).wrapping_add(imm as u32);
-                        callees.push(if is_blx { target & !3 } else { target & !1 });
-                        off += 4;
-                        continue;
+                        insn.next = pc + 4;
+                        insn.call = StackCall::Direct(if is_blx { target & !3 } else { target & !1 });
                     }
-                }
-                // PUSH {rlist, lr}
-                if (hw & 0xFE00) == 0xB400 {
+                } else if (hw & 0xFE00) == 0xB400 {
                     let regs = (hw & 0x00FF).count_ones() + u32::from((hw >> 8) & 1);
-                    sp_delta += (regs * 4) as i32;
-                    max_frame = max_frame.max(sp_delta.max(0) as u32);
+                    insn.sp_delta = (regs * 4) as i32;
                 } else if (hw & 0xFF80) == 0xB080 {
-                    // SUB sp, #imm7*4
-                    sp_delta += i32::from(hw & 0x7F) * 4;
-                    max_frame = max_frame.max(sp_delta.max(0) as u32);
+                    insn.sp_delta = i32::from(hw & 0x7F) * 4;
                 } else if (hw & 0xFF80) == 0xB000 {
-                    // ADD sp, #imm7*4 (epilogue or tail adjust)
-                    sp_delta = (sp_delta - i32::from(hw & 0x7F) * 4).max(0);
+                    insn.sp_delta = -i32::from(hw & 0x7F) * 4;
                 } else if (hw & 0xFE00) == 0xBC00 {
-                    // POP {rlist, pc}
                     let regs = (hw & 0x00FF).count_ones() + u32::from((hw >> 8) & 1);
-                    sp_delta = (sp_delta - (regs * 4) as i32).max(0);
+                    insn.sp_delta = -((regs * 4) as i32);
+                    if hw & 0x0100 != 0 {
+                        insn.flow = StackFlow::Return { conditional: false };
+                    }
                 } else if (hw & 0xFF80) == 0x4780 {
-                    // BLX Rm
-                    calls += 1;
-                    if sp_delta & 7 != 0 {
-                        unaligned_calls.push(pc);
+                    insn.call = StackCall::Indirect;
+                } else if (hw & 0xFF80) == 0x4700 || hw == 0x46F7 {
+                    insn.flow = StackFlow::Return { conditional: false };
+                } else if (hw & 0xF000) == 0xD000 && hw & 0x0F00 != 0x0F00 {
+                    let imm = i32::from((hw & 0xFF) as u8 as i8) * 2;
+                    insn.conditional = true;
+                    insn.flow = StackFlow::Branch {
+                        target: (pc + 4).wrapping_add(imm as u32),
+                        conditional: true,
+                    };
+                } else if (hw & 0xF800) == 0xE000 {
+                    let imm = ((i32::from(hw & 0x7FF) << 21) >> 20) as u32;
+                    insn.flow = StackFlow::Branch {
+                        target: (pc + 4).wrapping_add(imm),
+                        conditional: false,
+                    };
+                } else if (hw & 0xFF00) == 0x4400 {
+                    let rd = (hw & 7) | ((hw >> 4) & 8);
+                    if rd == 13 {
+                        errors.insert(format!("{pc:#010x}: unsupported dynamic Thumb SP write"));
+                    } else if rd == 15 && map_marks.get(&(pc + 2)) == Some(&MapKind::Data) {
+                        // Thumb-1 relative switch table: add pc, rM followed by $d byte/halfword offset table
+                        let tbl_start = pc + 2;
+                        let tbl_end = map_marks
+                            .range((tbl_start + 1)..)
+                            .next()
+                            .map_or(end, |(&next, _)| next.min(end));
+                        let prev_ldrh = off >= 4
+                            && (u16::from_be_bytes([bytes[off - 4], bytes[off - 3]]) & 0xF800) == 0x8800;
+                        let mut targets = BTreeSet::new();
+                        let t0 = (tbl_start - va) as usize;
+                        let t1 = ((tbl_end - va) as usize).min(bytes.len());
+                        if prev_ldrh {
+                            let mut k = t0;
+                            while k + 2 <= t1 {
+                                let step = u16::from_be_bytes([bytes[k], bytes[k + 1]]) as u32;
+                                let tgt = (pc + 4).wrapping_add(step * 2);
+                                if tgt >= tbl_end && tgt < end && (tgt & 1) == 0 {
+                                    targets.insert(tgt);
+                                }
+                                k += 2;
+                            }
+                        } else {
+                            for &b in &bytes[t0..t1] {
+                                let tgt = (pc + 4).wrapping_add(u32::from(b) * 2);
+                                if tgt >= tbl_end && tgt < end && (tgt & 1) == 0 {
+                                    targets.insert(tgt);
+                                }
+                            }
+                        }
+                        if targets.is_empty() {
+                            errors.insert(format!("{pc:#010x}: empty Thumb switch table at {tbl_start:#010x}"));
+                        } else {
+                            insn.flow = StackFlow::Switch(targets.into_iter().collect());
+                        }
+                    }
+                } else if (hw & 0xFF00) == 0x4600 {
+                    let rd = (hw & 7) | ((hw >> 4) & 8);
+                    if rd == 13 {
+                        errors.insert(format!("{pc:#010x}: unsupported dynamic Thumb SP write"));
+                    } else if rd == 15 && map_marks.get(&(pc + 2)) == Some(&MapKind::Data) {
+                        // Thumb-1 absolute switch table: mov pc, rM followed by $d 32-bit target table
+                        let tbl_start = (pc + 2 + 3) & !3;
+                        let tbl_end = map_marks
+                            .range((pc + 3)..)
+                            .next()
+                            .map_or(end, |(&next, _)| next.min(end));
+                        let mut targets = BTreeSet::new();
+                        let mut k = (tbl_start.saturating_sub(va)) as usize;
+                        let t1 = ((tbl_end - va) as usize).min(bytes.len());
+                        while k + 4 <= t1 {
+                            let raw = u32::from_be_bytes(bytes[k..k + 4].try_into().unwrap());
+                            let tgt = raw & !1;
+                            if tgt >= tbl_end && tgt < end {
+                                targets.insert(tgt);
+                            }
+                            k += 4;
+                        }
+                        if targets.is_empty() {
+                            errors.insert(format!("{pc:#010x}: empty Thumb absolute switch table at {tbl_start:#010x}"));
+                        } else {
+                            insn.flow = StackFlow::Switch(targets.into_iter().collect());
+                        }
                     }
                 }
-                off += 2;
             }
             MapKind::Arm => {
                 if off + 4 > bytes.len() {
                     break;
                 }
-                let w = u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
-                // STMFD sp!, {regs} (0xE92D_xxxx)
-                if (w & 0xFFFF_0000) == 0xE92D_0000 {
-                    let regs = (w & 0xFFFF).count_ones();
-                    sp_delta += (regs * 4) as i32;
-                    max_frame = max_frame.max(sp_delta.max(0) as u32);
-                } else if (w & 0xFFFF_0000) == 0xE8BD_0000 {
-                    // LDMFD sp!, {regs}
-                    let regs = (w & 0xFFFF).count_ones();
-                    sp_delta = (sp_delta - (regs * 4) as i32).max(0);
-                } else if (w & 0xFFFF_F000) == 0xE24D_D000 {
-                    // SUB sp, sp, #rot_imm
-                    let imm = (w & 0xFF).rotate_right(((w >> 8) & 0xF) * 2);
-                    sp_delta += imm as i32;
-                    max_frame = max_frame.max(sp_delta.max(0) as u32);
-                } else if (w & 0xFFFF_F000) == 0xE28D_D000 {
-                    // ADD sp, sp, #rot_imm
-                    let imm = (w & 0xFF).rotate_right(((w >> 8) & 0xF) * 2);
-                    sp_delta = (sp_delta - imm as i32).max(0);
-                } else if (w & 0x0F00_0000) == 0x0B00_0000 || (w & 0xFE00_0000) == 0xFA00_0000 {
-                    // BL / BLX(imm)
-                    calls += 1;
-                    if sp_delta & 7 != 0 {
-                        unaligned_calls.push(pc);
+                let w = u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
+                let cond = w >> 28;
+                let conditional = cond != 0xE && cond != 0xF;
+                insn.cond = cond as u8;
+                insn.conditional = conditional;
+                if (w & 0x0FFF_0000) == 0x092D_0000 {
+                    insn.sp_delta = ((w & 0xFFFF).count_ones() * 4) as i32;
+                } else if (w & 0x0FFF_0000) == 0x08BD_0000 {
+                    insn.sp_delta = -(((w & 0xFFFF).count_ones() * 4) as i32);
+                    if w & 0x8000 != 0 {
+                        insn.flow = StackFlow::Return { conditional };
                     }
+                } else if (w & 0x0FFF_0000) == 0x052D_0000 {
+                    // STR rT, [sp, #-imm12]!
+                    insn.sp_delta = (w & 0xFFF) as i32;
+                } else if (w & 0x0FFF_0000) == 0x049D_0000 {
+                    // LDR rT, [sp], #+imm12
+                    insn.sp_delta = -((w & 0xFFF) as i32);
+                    if ((w >> 12) & 0xF) == 15 {
+                        insn.flow = StackFlow::Return { conditional };
+                    }
+                } else if (w & 0x0FFF_F000) == 0x024D_D000 {
+                    let imm = (w & 0xFF).rotate_right(((w >> 8) & 0xF) * 2);
+                    insn.sp_delta = imm as i32;
+                } else if (w & 0x0FFF_F000) == 0x028D_D000 {
+                    let imm = (w & 0xFF).rotate_right(((w >> 8) & 0xF) * 2);
+                    insn.sp_delta = -(imm as i32);
+                } else if (w & 0xFE00_0000) == 0xFA00_0000 || (cond != 0xF && (w & 0x0F00_0000) == 0x0B00_0000) {
                     let imm24 = ((w & 0x00FF_FFFF) as i32) << 8 >> 6;
-                    let h = if (w >> 28) == 0xF { ((w >> 24) & 1) * 2 } else { 0 };
+                    let h = if cond == 0xF { ((w >> 24) & 1) * 2 } else { 0 };
                     let target = (pc + 8).wrapping_add(imm24 as u32).wrapping_add(h);
-                    callees.push(target & !1);
+                    insn.call = StackCall::Direct(target & !1);
+                } else if (w & 0x0FFF_FFF0) == 0x012F_FF30 {
+                    insn.call = StackCall::Indirect;
+                } else if (w & 0x0F7F_F000) == 0x051F_F000 {
+                    // ARM PC-relative jump: ldr pc, [pc, #+-imm12] (e.g. ITCM trampoline ldr pc, [pc, #-4])
+                    let imm12 = w & 0xFFF;
+                    let pool_va = if (w & 0x0080_0000) != 0 {
+                        (pc + 8).wrapping_add(imm12)
+                    } else {
+                        (pc + 8).wrapping_sub(imm12)
+                    };
+                    if pool_va >= va && pool_va + 4 <= va + bytes.len() as u32 {
+                        let p = (pool_va - va) as usize;
+                        let target = u32::from_be_bytes(bytes[p..p + 4].try_into().unwrap()) & !1;
+                        insn.flow = StackFlow::Branch { target, conditional };
+                    } else {
+                        errors.insert(format!("{pc:#010x}: ARM ldr pc pool {pool_va:#010x} outside function"));
+                    }
+                } else if (w & 0x0FFF_FFF0) == 0x012F_FF10 || (w & 0x0FFF_FFFF) == 0x01A0_F00E {
+                    insn.flow = StackFlow::Return { conditional };
+                } else if cond != 0xF && (w & 0x0F00_0000) == 0x0A00_0000 {
+                    let imm = ((w & 0x00FF_FFFF) as i32) << 8 >> 6;
+                    insn.flow = StackFlow::Branch {
+                        target: (pc + 8).wrapping_add(imm as u32),
+                        conditional,
+                    };
+                } else if cond != 0xF
+                    && (w & 0x0C00_0000) == 0
+                    && (w & 0x0190_0000) != 0x0100_0000
+                    && ((w >> 12) & 0xF) == 13
+                {
+                    errors.insert(format!("{pc:#010x}: unsupported dynamic ARM SP write"));
+                } else if cond != 0xF && (w & 0x0C10_0000) == 0x0410_0000 && ((w >> 12) & 0xF) == 13 {
+                    errors.insert(format!("{pc:#010x}: unsupported ARM load into SP"));
                 }
-                off += 4;
+            }
+        }
+        let next_pc = insn.next;
+        insns.insert(pc, insn);
+        off = (next_pc - va) as usize;
+    }
+
+    let is_fused_cond_sp_branch = |insn: &StackInsn| -> Option<(u32, u32)> {
+        if !insn.conditional || insn.sp_delta == 0 || !matches!(insn.flow, StackFlow::Next) {
+            return None;
+        }
+        let next = insns.get(&insn.next)?;
+        if next.conditional
+            && next.cond == insn.cond
+            && let StackFlow::Branch { target, conditional: true } = next.flow
+        {
+            return Some((target, next.next));
+        }
+        None
+    };
+
+    let mut starts = BTreeSet::from([va]);
+    for insn in insns.values() {
+        match &insn.flow {
+            StackFlow::Next => {
+                if is_fused_cond_sp_branch(insn).is_none()
+                    && insn.conditional
+                    && insn.sp_delta != 0
+                    && insn.next < end
+                {
+                    starts.insert(insn.next);
+                }
+            }
+            StackFlow::Branch { target, conditional } => {
+                if *target >= va && *target < end {
+                    starts.insert(*target);
+                }
+                if *conditional && insn.next < end {
+                    starts.insert(insn.next);
+                }
+            }
+            StackFlow::Switch(targets) => {
+                for &target in targets {
+                    if target >= va && target < end {
+                        starts.insert(target);
+                    }
+                }
+            }
+            StackFlow::Return { conditional } => {
+                if *conditional && insn.next < end {
+                    starts.insert(insn.next);
+                }
             }
         }
     }
-    (max_frame, calls, unaligned_calls, callees)
+
+    let starts: Vec<u32> = starts.into_iter().collect();
+    let mut blocks = Vec::new();
+    for &start in &starts {
+        let mut pc = start;
+        let mut cur_delta = 0i32;
+        let mut block = StackBlock {
+            start,
+            max_delta: 0,
+            calls: Vec::new(),
+            edges: Vec::new(),
+            return_deltas: Vec::new(),
+            tail_targets: Vec::new(),
+        };
+        loop {
+            if pc != start && starts.binary_search(&pc).is_ok() {
+                block.edges.push((pc, cur_delta));
+                break;
+            }
+            let Some(insn) = insns.get(&pc) else {
+                errors.insert(format!("{pc:#010x}: control flow reaches undecoded data or function boundary"));
+                break;
+            };
+            if insn.conditional {
+                match &insn.flow {
+                    StackFlow::Return { .. } => {
+                        let taken_delta = cur_delta + insn.sp_delta;
+                        block.max_delta = block.max_delta.max(taken_delta);
+                        block.return_deltas.push(taken_delta);
+                        if insn.next >= end {
+                            errors.insert(format!("{pc:#010x}: control flow falls off function end {end:#010x}"));
+                        } else {
+                            block.edges.push((insn.next, cur_delta));
+                        }
+                        break;
+                    }
+                    StackFlow::Branch { target, .. } => {
+                        if *target >= va && *target < end {
+                            block.edges.push((*target, cur_delta));
+                        } else {
+                            block.tail_targets.push((*target, cur_delta));
+                        }
+                        if insn.next >= end {
+                            errors.insert(format!("{pc:#010x}: control flow falls off function end {end:#010x}"));
+                        } else {
+                            block.edges.push((insn.next, cur_delta));
+                        }
+                        break;
+                    }
+                    StackFlow::Switch(targets) => {
+                        for &target in targets {
+                            block.edges.push((target, cur_delta));
+                        }
+                        break;
+                    }
+                    StackFlow::Next => {
+                        if !matches!(insn.call, StackCall::None) {
+                            block.calls.push((pc, cur_delta, insn.call));
+                        }
+                        if insn.sp_delta != 0 {
+                            let taken_delta = cur_delta + insn.sp_delta;
+                            block.max_delta = block.max_delta.max(taken_delta);
+                            if let Some((target, fallthrough)) = is_fused_cond_sp_branch(insn) {
+                                if target >= va && target < end {
+                                    block.edges.push((target, taken_delta));
+                                } else {
+                                    block.tail_targets.push((target, taken_delta));
+                                }
+                                if fallthrough >= end {
+                                    errors.insert(format!("{pc:#010x}: control flow falls off function end {end:#010x}"));
+                                } else {
+                                    block.edges.push((fallthrough, cur_delta));
+                                }
+                                break;
+                            }
+                            if insn.next >= end {
+                                errors.insert(format!("{pc:#010x}: control flow falls off function end {end:#010x}"));
+                            } else {
+                                block.edges.push((insn.next, cur_delta));
+                                block.edges.push((insn.next, taken_delta));
+                            }
+                            break;
+                        }
+                        if insn.next >= end {
+                            errors.insert(format!("{pc:#010x}: control flow falls off function end {end:#010x}"));
+                            break;
+                        }
+                        pc = insn.next;
+                    }
+                }
+            } else {
+                cur_delta += insn.sp_delta;
+                block.max_delta = block.max_delta.max(cur_delta);
+                if !matches!(insn.call, StackCall::None) {
+                    block.calls.push((pc, cur_delta, insn.call));
+                }
+                match &insn.flow {
+                    StackFlow::Next => {
+                        if insn.next >= end {
+                            errors.insert(format!("{pc:#010x}: control flow falls off function end {end:#010x}"));
+                            break;
+                        }
+                        pc = insn.next;
+                    }
+                    StackFlow::Branch { target, .. } => {
+                        if *target >= va && *target < end {
+                            block.edges.push((*target, cur_delta));
+                        } else {
+                            block.tail_targets.push((*target, cur_delta));
+                        }
+                        break;
+                    }
+                    StackFlow::Switch(targets) => {
+                        for &target in targets {
+                            block.edges.push((target, cur_delta));
+                        }
+                        break;
+                    }
+                    StackFlow::Return { .. } => {
+                        block.return_deltas.push(cur_delta);
+                        break;
+                    }
+                }
+            }
+        }
+        block.edges.sort_unstable();
+        block.edges.dedup();
+        blocks.push(block);
+    }
+
+    let block_indices: BTreeMap<u32, usize> = blocks.iter().enumerate().map(|(i, b)| (b.start, i)).collect();
+    let mut states: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); blocks.len()];
+    let mut work = VecDeque::from([(0usize, 0i32)]);
+    let mut local_frame = 0u32;
+    let mut unaligned = BTreeSet::new();
+    while let Some((index, entry_delta)) = work.pop_front() {
+        if states[index].contains(&entry_delta) {
+            continue;
+        }
+        if states[index].len() >= MAX_STACK_STATES_PER_BLOCK {
+            return Err(format!(
+                "stack state limit exceeded at {:#010x} ({MAX_STACK_STATES_PER_BLOCK} deltas)",
+                blocks[index].start
+            ));
+        }
+        if !states[index].is_empty() {
+            errors.insert(format!(
+                "{:#010x}: conflicting join SP deltas {:?} and {entry_delta}",
+                blocks[index].start, states[index]
+            ));
+        }
+        states[index].insert(entry_delta);
+        let block = &blocks[index];
+        local_frame = local_frame.max((entry_delta + block.max_delta).max(0) as u32);
+        for &ret_delta in &block.return_deltas {
+            let exit_delta = entry_delta + ret_delta;
+            if exit_delta < -caller_frame {
+                errors.insert(format!("{:#010x}: SP rises above entry by {} B", block.start, -exit_delta));
+            }
+        }
+        for &(target, tail_delta) in &block.tail_targets {
+            let exit_delta = entry_delta + tail_delta;
+            if exit_delta < 0 {
+                errors.insert(format!(
+                    "{:#010x}: SP rises above entry by {} B before tail call {target:#010x}",
+                    block.start, -exit_delta
+                ));
+            }
+        }
+        for &(pc, relative, call) in &block.calls {
+            let intra_fn = matches!(call, StackCall::Direct(target) if target >= va && target < end && target != va);
+            if !intra_fn && (entry_sp_mod8 + entry_delta + relative) & 7 != 0 {
+                unaligned.insert(pc);
+            }
+            if let StackCall::Direct(target) = call
+                && target == va
+                && block.tail_targets.iter().any(|&(t, _)| t == target)
+            {
+                errors.insert(format!("{pc:#010x}: ambiguous direct tail call"));
+            }
+        }
+        for &(successor, edge_delta) in &block.edges {
+            let exit_delta = entry_delta + edge_delta;
+            if exit_delta < 0 {
+                errors.insert(format!("{:#010x}: SP rises above entry by {} B", block.start, -exit_delta));
+            }
+            let Some(&next) = block_indices.get(&successor) else {
+                errors.insert(format!("{successor:#010x}: branch target has no decoded instruction"));
+                continue;
+            };
+            work.push_back((next, exit_delta));
+        }
+    }
+
+    let reachable = |i: usize| !states[i].is_empty();
+    let calls = blocks
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| reachable(i))
+        .map(|(_, b)| b.calls.len())
+        .sum();
+    let indirect_calls = blocks
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| reachable(i))
+        .flat_map(|(_, b)| &b.calls)
+        .filter(|&&(_, _, call)| matches!(call, StackCall::Indirect))
+        .count();
+    // analyze any intra-function local assembly helpers (bl .Llocal inside va..end) and track exact
+    // SP depth at every direct call / tail-call site so sibling paths never overcount stack depth
+    let mut intra_targets = BTreeSet::new();
+    let mut external_callees: BTreeMap<u32, u32> = BTreeMap::new();
+    for (i, b) in blocks.iter().enumerate() {
+        if !reachable(i) {
+            continue;
+        }
+        for &(_, relative, call) in &b.calls {
+            if let StackCall::Direct(target) = call {
+                let call_sp = states[i].iter().map(|&d| (d + relative).max(0) as u32).max().unwrap_or(0);
+                if target >= va && target < end && target != va {
+                    intra_targets.insert((target, call_sp));
+                } else {
+                    external_callees
+                        .entry(target)
+                        .and_modify(|d| *d = (*d).max(call_sp))
+                        .or_insert(call_sp);
+                }
+            }
+        }
+        for &(t, tail_delta) in &b.tail_targets {
+            let tail_sp = states[i].iter().map(|&d| (d + tail_delta).max(0) as u32).max().unwrap_or(0);
+            external_callees
+                .entry(t)
+                .and_modify(|d| *d = (*d).max(tail_sp))
+                .or_insert(tail_sp);
+        }
+    }
+    for (sub_va, caller_depth) in intra_targets {
+        let sub_off = (sub_va - va) as usize;
+        if sub_off < bytes.len() {
+            let sub_thumb = map_marks
+                .range(..=sub_va)
+                .next_back()
+                .map_or(is_thumb, |(_, &k)| k == MapKind::Thumb);
+            if let Ok(sub) = analyze_function_stack(
+                sub_va,
+                end - sub_va,
+                sub_thumb,
+                &bytes[sub_off..],
+                map_marks,
+                (entry_sp_mod8 + caller_depth as i32) & 7,
+                0,
+            ) {
+                local_frame = local_frame.max(caller_depth.saturating_add(sub.local_frame));
+                unaligned.extend(sub.unaligned_calls);
+                for (callee, sub_sp) in sub.callees {
+                    let combined = caller_depth.saturating_add(sub_sp);
+                    external_callees
+                        .entry(callee)
+                        .and_modify(|d| *d = (*d).max(combined))
+                        .or_insert(combined);
+                }
+                errors.extend(sub.errors);
+            }
+        }
+    }
+    let callees = external_callees.into_iter().collect();
+    Ok(FunctionStack {
+        local_frame,
+        calls,
+        indirect_calls,
+        unaligned_calls: unaligned.into_iter().collect(),
+        callees,
+        errors: errors.into_iter().collect(),
+    })
 }
 
 /// audit a linked `m6m.elf` against all ARM946E-S hardware constraints
-type FnCache = HashMap<u32, (u32, usize, Vec<u32>, Vec<u32>)>;
+type FnCache = HashMap<u32, Result<FunctionStack, String>>;
 
-fn max_call_depth(va: u32, cache: &FnCache, visiting: &mut Vec<u32>) -> u32 {
-    if visiting.contains(&va) {
-        return 0;
-    }
-    let Some((local, _, _, callees)) = cache.get(&va) else {
-        return 0;
-    };
-    visiting.push(va);
-    let child = callees
-        .iter()
-        .map(|&c| max_call_depth(c, cache, visiting))
-        .max()
-        .unwrap_or(0);
-    visiting.pop();
-    local + child
+struct DepthSummary {
+    max_depth: u32,
+    complete: bool,
+    external_calls: usize,
+    unaligned_calls: BTreeSet<u32>,
+    errors: BTreeSet<String>,
+    chain: Vec<(u32, u32)>,
 }
 
+fn summarize_call_depth(va: u32, cache: &FnCache, visiting: &mut Vec<u32>) -> DepthSummary {
+    if visiting.contains(&va) {
+        let cycle_frame = match cache.get(&va) {
+            Some(Ok(f)) => f.local_frame,
+            _ => 0,
+        };
+        return DepthSummary {
+            max_depth: cycle_frame,
+            complete: false,
+            external_calls: 0,
+            unaligned_calls: BTreeSet::new(),
+            errors: BTreeSet::new(),
+            chain: vec![(va, cycle_frame)],
+        };
+    }
+    let Some(entry) = cache.get(&va) else {
+        return DepthSummary {
+            max_depth: 0,
+            complete: false,
+            external_calls: 1,
+            unaligned_calls: BTreeSet::new(),
+            errors: BTreeSet::new(),
+            chain: Vec::new(),
+        };
+    };
+    let function = match entry {
+        Ok(f) => f,
+        Err(e) => {
+            let mut errors = BTreeSet::new();
+            errors.insert(format!("{va:#010x}: {e}"));
+            return DepthSummary {
+                max_depth: 0,
+                complete: false,
+                external_calls: 0,
+                unaligned_calls: BTreeSet::new(),
+                errors,
+                chain: Vec::new(),
+            };
+        }
+    };
+    visiting.push(va);
+    let mut complete = function.indirect_calls == 0;
+    let mut external_calls = function.indirect_calls;
+    let mut unaligned_calls: BTreeSet<u32> = function.unaligned_calls.iter().copied().collect();
+    let mut errors: BTreeSet<String> = function.errors.iter().cloned().collect();
+    let mut best_depth = function.local_frame;
+    let mut best_chain = vec![(va, function.local_frame)];
+    for &(callee, call_sp) in &function.callees {
+        let sub = summarize_call_depth(callee, cache, visiting);
+        complete &= sub.complete;
+        external_calls += sub.external_calls;
+        unaligned_calls.extend(sub.unaligned_calls);
+        errors.extend(sub.errors);
+        let cand = call_sp.saturating_add(sub.max_depth);
+        if cand > best_depth {
+            best_depth = cand;
+            let mut chain = Vec::with_capacity(1 + sub.chain.len());
+            chain.push((va, call_sp));
+            chain.extend(sub.chain);
+            best_chain = chain;
+        }
+    }
+    visiting.pop();
+    DepthSummary {
+        max_depth: best_depth,
+        complete,
+        external_calls,
+        unaligned_calls,
+        errors,
+        chain: best_chain,
+    }
+}
 pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditReport, String> {
     let elf = Elf::parse(elf_bytes)?;
 
@@ -397,25 +948,45 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         })
         .collect();
 
-    // 2. Linker veneer/thunk check + ARM mapping symbol table ($a/$t/$d) + ITCM no-data-table rule
+    // 2. Linker veneer/thunk check + per-section ARM mapping symbols ($a/$t/$d) + ITCM no-data rule
     let mut veneers = Vec::new();
-    let mut map_marks: BTreeMap<u32, MapKind> = BTreeMap::new();
+    let mut sec_marks: HashMap<usize, BTreeMap<u32, MapKind>> = HashMap::new();
     let mut data_ranges: Vec<(u32, u32)> = Vec::new();
-    let mut sym_by_va: BTreeMap<u32, (&str, u32, bool)> = BTreeMap::new();
+    let mut sym_by_va: BTreeMap<u32, (&str, u32, bool, usize)> = BTreeMap::new();
+    let exec_ranges: Vec<(u32, u32, usize)> = elf
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| (s.flags & elf::SHF_EXECINSTR) != 0 && s.size > 0)
+        .map(|(i, s)| (s.addr, s.addr.saturating_add(s.size), i))
+        .collect();
+    let find_exec_sec = |va: u32| -> Option<usize> {
+        exec_ranges
+            .iter()
+            .find(|&&(lo, hi, _)| va >= lo && va < hi)
+            .map(|&(_, _, idx)| idx)
+    };
     for s in &elf.symbols {
+        let shndx = s.shndx as usize;
         let alloc_sec = elf
             .sections
-            .get(s.shndx as usize)
+            .get(shndx)
             .is_some_and(|sec| (sec.flags & elf::SHF_ALLOC) != 0);
         let va = s.value & !1;
-        let in_itcm = alloc_sec && va < ITCM.1 && va >= ITCM.0;
+        let in_itcm = alloc_sec && va >= ITCM.0 && va < ITCM.1;
         let in_code_space = s.value >= 0xA000_0000 || in_itcm;
         if is_veneer_name(&s.name) {
             veneers.push(format!("{} @ {:#010x}", s.name, s.value));
         }
         if let Some(k) = mapping_kind(&s.name) {
             if alloc_sec {
-                map_marks.insert(va, k);
+                if k == MapKind::Data && in_itcm {
+                    itcm_errors.push(format!(
+                        "mapping symbol '{}' ($d data/literal pool) placed in single-port ITCM @ {va:#010x}",
+                        s.name
+                    ));
+                }
+                sec_marks.entry(shndx).or_default().insert(va, k);
             }
         } else if (s.info & 0x0F) == elf::STT_OBJECT && s.size > 0 && alloc_sec {
             if va < ITCM.1 {
@@ -423,25 +994,31 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
             } else if s.value >= 0xA000_0000 {
                 data_ranges.push((s.value, s.value.saturating_add(s.size)));
             }
-        } else if !s.name.is_empty() && s.size > 0 && in_code_space {
-            sym_by_va.insert(va, (&s.name, s.size, (s.value & 1) != 0));
+        } else if !s.name.is_empty() && s.size > 0 && in_code_space && find_exec_sec(va).is_some() {
+            sym_by_va.insert(va, (&s.name, s.size, (s.value & 1) != 0, shndx));
         }
     }
 
-    // 3. ARMv5TE-only opcode audit across every SHF_EXECINSTR section
+    // 3. ARMv5TE-only opcode audit across every SHF_EXECINSTR section (scoped per section)
+    let empty_marks = BTreeMap::new();
     let mut arm_insns = 0usize;
     let mut thumb_insns = 0usize;
     let mut bad_opcodes = Vec::new();
-    for sec in elf.sections.iter().filter(|s| (s.flags & elf::SHF_EXECINSTR) != 0 && s.size > 0) {
+    for (shndx, sec) in elf
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| (s.flags & elf::SHF_EXECINSTR) != 0 && s.size > 0)
+    {
+        let marks = sec_marks.get(&shndx).unwrap_or(&empty_marks);
         let mut off = 0usize;
-        // default to Thumb unless a mapping symbol at or before sec.addr says ARM/Data
-        let mut cur_kind = map_marks
+        let mut cur_kind = marks
             .range(..=sec.addr)
             .next_back()
             .map_or(MapKind::Thumb, |(_, &k)| k);
         while off < sec.data.len() {
             let va = sec.addr + off as u32;
-            if let Some(&k) = map_marks.get(&va) {
+            if let Some(&k) = marks.get(&va) {
                 cur_kind = k;
             }
             if let Some(&(_, end_va)) = data_ranges.iter().find(|&&(lo, hi)| va >= lo && va < hi) {
@@ -451,8 +1028,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
             }
             match cur_kind {
                 MapKind::Data => {
-                    // skip until next mapping mark or end of section
-                    let next_mark = map_marks.range((va + 1)..).next().map(|(&a, _)| a);
+                    let next_mark = marks.range((va + 1)..).next().map(|(&a, _)| a);
                     let end_va = next_mark.map_or(sec.addr + sec.size, |a| a.min(sec.addr + sec.size));
                     off = (end_va - sec.addr) as usize;
                 }
@@ -484,69 +1060,10 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         }
     }
 
-    // helper to read bytes for any ELF symbol VA
-    let slice_at = |target_va: u32, len: u32| -> Option<&[u8]> {
-        for sec in &elf.sections {
-            if (sec.flags & elf::SHF_ALLOC) != 0 && sec.kind != elf::SHT_NOBITS && target_va >= sec.addr {
-                let rel = (target_va - sec.addr) as usize;
-                let end = rel + len as usize;
-                if end <= sec.data.len() {
-                    return Some(&sec.data[rel..end]);
-                }
-            }
-        }
-        None
-    };
-
-    // 4. Static stack-depth & 8-byte SP alignment audit on hot hooks (with internal call-graph depth)
-    let mut local_cache: HashMap<u32, (u32, usize, Vec<u32>, Vec<u32>)> = HashMap::new();
-    for (&fva, &(_, fsz, is_t)) in &sym_by_va {
-        if let Some(bytes) = slice_at(fva, fsz) {
-            local_cache.insert(fva, analyze_function_stack(fva, fsz, is_t, bytes, &map_marks));
-        }
-    }
-
-
-
-    let mut hot_hooks = Vec::new();
-    for &hook_name in HOT_HOOK_SYMS {
-        let sym = elf
-            .symbol(hook_name)
-            .ok_or_else(|| format!("hot hook symbol '{hook_name}' missing from m6m.elf"))?;
-        let va = sym.value & !1;
-        let is_thumb = (sym.value & 1) != 0;
-        // assembly functions without .size get bounded by next symbol in same section
-        let size = if sym.size > 0 {
-            sym.size
-        } else {
-            let next_va = elf
-                .symbols
-                .iter()
-                .filter(|s| !s.name.is_empty() && !s.name.starts_with('$') && (s.value & !1) > va)
-                .map(|s| s.value & !1)
-                .min()
-                .unwrap_or(va + 64);
-            (next_va - va).min(256)
-        };
-        let bytes = slice_at(va, size).ok_or_else(|| format!("cannot slice '{hook_name}' @ {va:#010x} ({size} B)"))?;
-        let (local_frame, calls, unaligned_call_vas, callees) = analyze_function_stack(va, size, is_thumb, bytes, &map_marks);
-        local_cache.entry(va).or_insert((local_frame, calls, unaligned_call_vas.clone(), callees));
-        let max_depth = max_call_depth(va, &local_cache, &mut Vec::new());
-        hot_hooks.push(StackAudit {
-            name: hook_name.to_owned(),
-            va,
-            size,
-            is_thumb,
-            local_frame,
-            max_depth,
-            calls,
-            aligned_8_at_calls: unaligned_call_vas.is_empty(),
-            unaligned_call_vas,
-        });
-    }
-
-    // 5. .dp2m.hooks section integrity: required, whole 16B records, kind/S3 bounds, zero overlaps
+    // 4. .dp2m.hooks section integrity: required, whole 16B records, kind/S3 bounds, zero overlaps
     let mut hooks = HookAudit { total: 0, by_kind: [0; 6], overlaps: Vec::new(), invalid: Vec::new() };
+    let mut hook_code_targets: BTreeMap<u32, bool> = BTreeMap::new();
+    let mut skip_counts: BTreeMap<(u32, &'static str), usize> = BTreeMap::new();
     if let Some(sec) = elf.section(".dp2m.hooks") {
         let (chunks, rem) = sec.data.as_chunks::<16>();
         if !rem.is_empty() {
@@ -556,6 +1073,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         for chunk in chunks {
             let kind = u32::from_be_bytes(chunk[0..4].try_into().unwrap());
             let site = u32::from_be_bytes(chunk[4..8].try_into().unwrap());
+            let target = u32::from_be_bytes(chunk[8..12].try_into().unwrap());
             hooks.total += 1;
             let width = match kind {
                 1 | 2 | 3 | 5 => 4u32,
@@ -570,6 +1088,27 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
                 hooks.invalid.push(format!("hook site {site:#010x} (kind {kind}) outside S3"));
             }
             ranges.push((site, site + width));
+            let target_va = target & !1;
+            match kind {
+                1 | 2 | 5 => {
+                    if find_exec_sec(target_va).is_some() {
+                        hook_code_targets.entry(target_va).or_insert((target & 1) != 0);
+                    } else {
+                        *skip_counts.entry((target_va, "external")).or_insert(0) += 1;
+                    }
+                }
+                3 => {
+                    if find_exec_sec(target_va).is_some() {
+                        hook_code_targets.entry(target_va).or_insert((target & 1) != 0);
+                    } else {
+                        *skip_counts.entry((target, "word")).or_insert(0) += 1;
+                    }
+                }
+                4 => {
+                    *skip_counts.entry((site, "half")).or_insert(0) += 1;
+                }
+                _ => {}
+            }
         }
         ranges.sort_unstable();
         for w in ranges.windows(2) {
@@ -580,6 +1119,102 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
     } else {
         hooks.invalid.push("missing .dp2m.hooks section".to_owned());
     }
+
+    // helper to read bytes for any ELF symbol VA inside a specific section
+    let slice_in_sec = |shndx: usize, target_va: u32, len: u32| -> Option<&[u8]> {
+        let sec = elf.sections.get(shndx)?;
+        if (sec.flags & elf::SHF_ALLOC) == 0 || sec.kind == elf::SHT_NOBITS || target_va < sec.addr {
+            return None;
+        }
+        let rel = (target_va - sec.addr) as usize;
+        let end = rel.checked_add(len as usize)?;
+        (end <= sec.data.len()).then(|| &sec.data[rel..end])
+    };
+
+    // 5. Static stack-depth & 8-byte SP alignment audit on every .dp2m.hooks code target
+    let mut fn_cache: FnCache = HashMap::new();
+    for (&fva, &(nm, fsz, is_t, shndx)) in &sym_by_va {
+        if let Some(bytes) = slice_in_sec(shndx, fva, fsz) {
+            let marks = sec_marks.get(&shndx).unwrap_or(&empty_marks);
+            let entry_sp_mod8 = if SP_MOD4_ENTRY_HOOKS.contains(&nm) { 4 } else { 0 };
+            let caller_frame = caller_epilogue_frame(nm);
+            fn_cache.insert(fva, analyze_function_stack(fva, fsz, is_t, bytes, marks, entry_sp_mod8, caller_frame));
+        }
+    }
+
+    let mut hot_hooks = Vec::new();
+    for (&va, &target_thumb) in &hook_code_targets {
+        let shndx = find_exec_sec(va).ok_or_else(|| format!("hook target {va:#010x} not in executable section"))?;
+        let sec = &elf.sections[shndx];
+        let sec_end = sec.addr.saturating_add(sec.size);
+        let (name, size, is_thumb) = if let Some(&(nm, sz, is_t, _)) = sym_by_va.get(&va) {
+            (nm.to_owned(), sz, is_t)
+        } else {
+            let sym_match = elf
+                .symbols
+                .iter()
+                .find(|s| !s.name.is_empty() && !s.name.starts_with('$') && (s.value & !1) == va && s.shndx as usize == shndx);
+            let nm = sym_match.map_or_else(|| format!("hook_{va:#010x}"), |s| s.name.clone());
+            let is_t = sym_match.map_or(target_thumb, |s| (s.value & 1) != 0);
+            let next_va = elf
+                .symbols
+                .iter()
+                .filter(|s| {
+                    !s.name.is_empty()
+                        && !s.name.starts_with('$')
+                        && s.shndx as usize == shndx
+                        && (s.value & !1) > va
+                })
+                .map(|s| s.value & !1)
+                .min()
+                .unwrap_or(sec_end)
+                .min(sec_end);
+            (nm, (next_va - va).min(256), is_t)
+        };
+        if let std::collections::hash_map::Entry::Vacant(e) = fn_cache.entry(va) {
+            let bytes = slice_in_sec(shndx, va, size)
+                .ok_or_else(|| format!("cannot slice '{name}' @ {va:#010x} ({size} B)"))?;
+            let marks = sec_marks.get(&shndx).unwrap_or(&empty_marks);
+            let entry_sp_mod8 = if SP_MOD4_ENTRY_HOOKS.contains(&name.as_str()) { 4 } else { 0 };
+            let caller_frame = caller_epilogue_frame(&name);
+            e.insert(analyze_function_stack(va, size, is_thumb, bytes, marks, entry_sp_mod8, caller_frame));
+        }
+        let (local_frame, calls) = match fn_cache.get(&va) {
+            Some(Ok(f)) => (f.local_frame, f.calls),
+            _ => (0, 0),
+        };
+        let summary = summarize_call_depth(va, &fn_cache, &mut Vec::new());
+        let unaligned_call_vas: Vec<u32> = summary.unaligned_calls.into_iter().collect();
+        let worst_chain = summary
+            .chain
+            .into_iter()
+            .map(|(fva, bytes)| {
+                let fname = sym_by_va
+                    .get(&fva)
+                    .map_or_else(|| format!("{fva:#010x}"), |&(nm, _, _, _)| nm.to_owned());
+                (fname, bytes)
+            })
+            .collect();
+        hot_hooks.push(StackAudit {
+            name,
+            va,
+            size,
+            is_thumb,
+            local_frame,
+            max_depth: summary.max_depth,
+            depth_complete: summary.complete,
+            external_calls: summary.external_calls,
+            calls,
+            aligned_8_at_calls: unaligned_call_vas.is_empty(),
+            unaligned_call_vas,
+            stack_errors: summary.errors.into_iter().collect(),
+            worst_chain,
+        });
+    }
+    let stack_skipped: Vec<StackSkip> = skip_counts
+        .into_iter()
+        .map(|((va, category), records)| StackSkip { va, records, category })
+        .collect();
 
     Ok(M6mAuditReport {
         model: spec.model.name(),
@@ -596,6 +1231,7 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         thumb_insns_checked: thumb_insns,
         bad_opcodes,
         hot_hooks,
+        stack_skipped,
         hooks,
     })
 }
@@ -656,14 +1292,27 @@ pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
         }
     }
     for h in &r.hot_hooks {
+        if !h.stack_errors.is_empty() {
+            return Err(format!(
+                "{}: hook '{}' stack analysis error(s): {:?}",
+                r.model, h.name, h.stack_errors
+            ));
+        }
         if !h.aligned_8_at_calls {
             return Err(format!(
-                "{}: hot hook '{}' SP not 8-byte aligned at calls {:x?}",
+                "{}: hook '{}' SP not 8-byte aligned at calls {:x?}",
                 r.model, h.name, h.unaligned_call_vas
             ));
         }
         if h.max_depth > 256 {
-            return Err(format!("{}: hot hook '{}' static stack depth {} > 256 B", r.model, h.name, h.max_depth));
+            let chain: Vec<String> = h.worst_chain.iter().map(|(n, b)| format!("{n}({b})")).collect();
+            return Err(format!(
+                "{}: hook '{}' static stack depth {} > 256 B: {}",
+                r.model,
+                h.name,
+                h.max_depth,
+                chain.join(" -> ")
+            ));
         }
     }
     Ok(())
@@ -783,17 +1432,35 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
         100.0 * (tot_used as f64) / (tot_lim.max(1) as f64)
     );
 
-    println!("\n== Hot-Hook Static Stack & 8-Byte SP Alignment ({} hooks)", rep.hot_hooks.len());
+    let (mut skip_word, mut skip_half, mut skip_ext) = (0usize, 0usize, 0usize);
+    for s in &rep.stack_skipped {
+        match s.category {
+            "word" => skip_word += s.records,
+            "half" => skip_half += s.records,
+            _ => skip_ext += s.records,
+        }
+        let _ = s.va;
+    }
+    println!(
+        "\n== Hook Static Stack & 8-Byte SP Alignment ({} code targets; skipped: {} word, {} half, {} external)",
+        rep.hot_hooks.len(),
+        skip_word,
+        skip_half,
+        skip_ext
+    );
     for h in &rep.hot_hooks {
+        let depth_tag = if h.depth_complete { "" } else { "+" };
         println!(
-            "  {:<28} {:#010x} {:<5} {:4} B  frame={:<3} B  depth={:<3} B  calls={:<2}  8B={}",
+            "  {:<28} {:#010x} {:<5} {:4} B  frame={:<3} B  depth={:<3}{} B  calls={:<2}  ext={:<2}  8B={}",
             h.name,
             h.va,
             if h.is_thumb { "Thumb" } else { "ARM" },
             h.size,
             h.local_frame,
             h.max_depth,
+            depth_tag,
             h.calls,
+            h.external_calls,
             if h.aligned_8_at_calls { "OK" } else { "FAIL" }
         );
     }
@@ -939,6 +1606,55 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn stack_analyzer_handles_conditional_arm_return_and_sp_mod4_entry() {
+        let empty = BTreeMap::new();
+        // ARM: STMFD sp!, {r4, lr}; LDMEQFD sp!, {r4, pc}; BL +0x10; LDMFD sp!, {r4, pc}
+        let mut arm_fn = Vec::new();
+        for w in [0xE92D_4010u32, 0x08BD_8010, 0xEB00_0004, 0xE8BD_8010] {
+            arm_fn.extend_from_slice(&w.to_be_bytes());
+        }
+        let fs = analyze_function_stack(0xA005_0000, arm_fn.len() as u32, false, &arm_fn, &empty, 0, 0)
+            .expect("conditional ARM return should analyze cleanly");
+        assert_eq!(fs.local_frame, 8);
+        assert_eq!(fs.calls, 1);
+        assert!(fs.unaligned_calls.is_empty(), "fallthrough BL must see +8 SP, got {:x?}", fs.unaligned_calls);
+        assert!(fs.errors.is_empty(), "unexpected errors: {:?}", fs.errors);
+
+        // Thumb entry with SP % 8 == 4 (stock caller pushed {lr} before HOOK_CALL):
+        // 4 B push {lr}; bl +8; pop {pc} -> SP realigned to 0 mod 8 at BL (PASS)
+        let mut t4 = Vec::new();
+        for hw in [0xB500u16, 0xF000, 0xF804, 0xBD00] {
+            t4.extend_from_slice(&hw.to_be_bytes());
+        }
+        let fs_ok = analyze_function_stack(0xA005_1000, t4.len() as u32, true, &t4, &empty, 4, 0)
+            .expect("sp_mod4 4B push should analyze");
+        assert_eq!(fs_ok.local_frame, 4);
+        assert!(fs_ok.unaligned_calls.is_empty(), "4B push at SP%8==4 must realign to 0 mod 8");
+        assert!(fs_ok.errors.is_empty(), "unexpected errors: {:?}", fs_ok.errors);
+
+        // 8 B push {r3, lr}; bl +8; pop {r3, pc} -> SP stays 4 mod 8 at BL (FAIL)
+        let mut t8 = Vec::new();
+        for hw in [0xB508u16, 0xF000, 0xF804, 0xBD08] {
+            t8.extend_from_slice(&hw.to_be_bytes());
+        }
+        let fs_bad = analyze_function_stack(0xA005_1100, t8.len() as u32, true, &t8, &empty, 4, 0)
+            .expect("sp_mod4 8B push should analyze");
+        assert_eq!(fs_bad.local_frame, 8);
+        assert_eq!(fs_bad.unaligned_calls, vec![0xA005_1102]);
+
+        // ARM absolute ITCM trampoline: ldr pc, [pc, #-4]; .word 0x00000400 (with $d at +4)
+        let mut tramp = Vec::new();
+        tramp.extend_from_slice(&0xE51F_F004u32.to_be_bytes());
+        tramp.extend_from_slice(&0x0000_0400u32.to_be_bytes());
+        let tramp_marks = BTreeMap::from([(0xA010_0000, MapKind::Arm), (0xA010_0004, MapKind::Data)]);
+        let fs_tramp = analyze_function_stack(0xA010_0000, 8, false, &tramp, &tramp_marks, 0, 0)
+            .expect("ITCM trampoline should analyze cleanly");
+        assert_eq!(fs_tramp.local_frame, 0);
+        assert_eq!(fs_tramp.callees, vec![(0x0000_0400, 0)]);
+        assert!(fs_tramp.errors.is_empty(), "unexpected trampoline errors: {:?}", fs_tramp.errors);
     }
 
     #[test]

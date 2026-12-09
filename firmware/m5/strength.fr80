@@ -634,12 +634,11 @@ sss_done:
 sss_ret:
     ret
 
-// configure JobCtx lut (+36) or toner (+40) for FP/BF modes 220..=232
+// configure JobCtx lut (+36) for FP/BF color modes 220..=223 (duotone 225..=232 uses hw rgb 1d luts)
 // in: r4 = packed_cm (220..=232), r5 = &JobCtx, r6 = fx, r7 = cs -> preserves r5..r11, r14, r15, RP
 .section str_fp_spatial
     st      r5, @-r15
     st      RP, @-r15
-    ldi:8   #PACKED_DUOTONE0, r0 ; cmp r0, r4 ; bge sfps_duo
     ldi:8   #223, r0 ; cmp r0, r4 ; bgt sfps_ret
     ldi:8   #1, r0 ; and r6, r0 ; beq sfps_ret
     mov     r4, r0 ; ldi:8 #PACKED_FP0, r1 ; sub r1, r0
@@ -651,9 +650,6 @@ sfps_argb:
 sfps_l3:
     add     r1, r0
     ldi:8   #36, r13 ; st r0, @(r13, r5)
-    bra     sfps_ret
-sfps_duo:
-    // duotone (225..232) handled in hardware R/G/B 1D LUTs; leave ctx.toner=0
 sfps_ret:
     ld      @r15+, RP
     ld      @r15+, r5

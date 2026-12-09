@@ -109,18 +109,21 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
             FsmAction::SetColorEffect(eff) => {
                 cam.cpu_mut().w8(nv_cm_effect, eff);
                 model.cm_effect = eff;
-                let _ = cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS)?;
+                let lv_args = [1, cam.color_mode()];
+                let _ = cam.cpu_mut().call(sym_lv_cmcm, &lv_args, &[], CALL_SP, MAX_STEPS)?;
                 let _ = cam.cpu_mut().call(sym_lv_gamma, &[0, 0], &[], CALL_SP, MAX_STEPS)?;
             }
             FsmAction::SetColorPaper(p) => {
                 cam.cpu_mut().w8(nv_color_paper, p);
                 model.color_paper = p;
-                let _ = cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS)?;
+                let lv_args = [1, cam.color_mode()];
+                let _ = cam.cpu_mut().call(sym_lv_cmcm, &lv_args, &[], CALL_SP, MAX_STEPS)?;
             }
             FsmAction::SetBwPaper(p) => {
                 cam.cpu_mut().w8(nv_bw_paper, p);
                 model.bw_paper = p;
-                let _ = cam.cpu_mut().call(sym_lv_cmcm, &[], &[], CALL_SP, MAX_STEPS)?;
+                let lv_args = [1, cam.color_mode()];
+                let _ = cam.cpu_mut().call(sym_lv_cmcm, &lv_args, &[], CALL_SP, MAX_STEPS)?;
             }
             FsmAction::SetGrain(g) => {
                 cam.cpu_mut().w8(nv_grain, g);
@@ -211,7 +214,7 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
                 if cap.width == 0 || cap.height == 0 {
                     return Err(format!("step {step_idx}: zero capture dims"));
                 }
-                let exp_bit6 = if (model.exif_meta & 0x04) == 0 { 0x40 } else { 0x00 };
+                let exp_bit6 = if (model.exif_meta & 0x04) != 0 { 0x40 } else { 0x00 };
                 let got_c30 = cam.cpu().r8(0xA2B0_0100 + 0x30);
                 if (got_c30 & 0xC0) != exp_bit6 {
                     return Err(format!(
@@ -371,12 +374,12 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         let (snap, _) = cam.cpu_mut().call(sym_get_snap, &[], &[], CALL_SP, MAX_STEPS).expect("nv_get_snap_focus");
         assert!(diff <= 3, "byte {b:#04x}: nv_get_diffusion returned bogus {diff}");
         assert!(qd <= 4, "byte {b:#04x}: nv_get_quartz_date returned bogus {qd}");
-        assert!(vig <= 6, "byte {b:#04x}: nv_get_vignette returned bogus {vig}");
+        assert!(vig <= 3, "byte {b:#04x}: nv_get_vignette returned bogus {vig}");
         assert!(
             exif <= 1 && nr <= 1 && dist <= 1 && shut <= 1 && snap <= 8,
             "byte {b:#04x}: exif/nr/dist/shut/snap returned bogus ({exif},{nr},{dist},{shut},{snap})"
         );
-        if b > 0xD3 || ((b >> 2) & 7) > 4 || ((b >> 5) & 7) > 6 {
+        if b > 0x73 || ((b >> 2) & 7) > 4 || ((b >> 5) & 7) > 3 {
             assert_eq!((diff, qd, vig), (0, 0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize all 3 fields to 0");
         }
         if b > 0x8F {
@@ -449,7 +452,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
 fn pbt_qs4_nor_corruption_and_cold_boot() {
     // NOR bank 0 offsets for struct cs at NOR_REC = 0x400:
     // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic@0x51C,
-    // FX04: qs@0x568, FX05: qs@0x570, FX06: qs@0x574 (uint16_t qs[8]@+4)
+    // FX04: qs@0x568, FX05: qs@0x570, FX06: qs@0x574, FX07: qs@0x580 (uint16_t qs[8]@+4)
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_MAGIC: usize = 0x51C;
     const NOR_QS_MAGIC_V4: usize = 0x568;
@@ -458,6 +461,8 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
     const NOR_QS_SLOTS_V5: usize = 0x574;
     const NOR_QS_MAGIC_V6: usize = 0x574;
     const NOR_QS_SLOTS_V6: usize = 0x578;
+    const NOR_QS_MAGIC_V7: usize = 0x580;
+    const NOR_QS_SLOTS_V7: usize = 0x584;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -486,8 +491,8 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
         *slot = v as u16;
     }
 
-    // Verify Distortion Correction (0x33E) & Shutter Mode (0x33F) QS copy IDs are valid Custom QS entries
-    for id in [0x33Eu32, 0x33Fu32] {
+    // verify Quartz Date (0x32E) and Shutter Mode (0x33F) QS copy IDs are valid Custom QS entries
+    for id in [0x32Eu32, 0x33Fu32] {
         let (ok, _) = base
             .cpu_mut()
             .call(sym_qs_slot_valid, &[id], &[], CALL_SP, MAX_STEPS)
@@ -498,10 +503,11 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
     let mut rng = Rng::from_env(0x0504_CAFE);
     for trial in 0..16usize {
         let mut nor = base_nor;
-        // Test FX06 (@0x574), legacy FX05 (@0x570), and legacy FX04 (@0x568) migration across trials
-        let (magic, nor_qs_magic, nor_qs_slots) = match trial % 3 {
-            0 => (b"FX06", NOR_QS_MAGIC_V6, NOR_QS_SLOTS_V6),
-            1 => (b"FX05", NOR_QS_MAGIC_V5, NOR_QS_SLOTS_V5),
+        // Test FX07 (@0x580), legacy FX06 (@0x574), FX05 (@0x570), and FX04 (@0x568) migration across trials
+        let (magic, nor_qs_magic, nor_qs_slots) = match trial % 4 {
+            0 => (b"FX07", NOR_QS_MAGIC_V7, NOR_QS_SLOTS_V7),
+            1 => (b"FX06", NOR_QS_MAGIC_V6, NOR_QS_SLOTS_V6),
+            2 => (b"FX05", NOR_QS_MAGIC_V5, NOR_QS_SLOTS_V5),
             _ => (b"FX04", NOR_QS_MAGIC_V4, NOR_QS_SLOTS_V4),
         };
         nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(b"C4C5");
@@ -520,7 +526,7 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
             let off = nor_qs_slots + i * 2;
             if !bad_magic && rng.range_incl(0, 2) == 0 {
                 let valid_id = match i {
-                    0 => 0x033Eu16, // Distortion Correction QS copy
+                    0 => 0x032Eu16, // Quartz Date QS copy
                     1 => 0x033Fu16, // Shutter Mode QS copy
                     _ => defs[(i + 1) % 8],
                 };
@@ -781,4 +787,99 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0x20, "Remote cable must report err 0x20");
 
     assert!(cam.cpu().last_error.is_none(), "CPU error: {:?}", cam.cpu().last_error);
+}
+
+#[test]
+fn pbt_iq_fx07_gl01_migration_and_torn_nor() {
+    let img = built_dp2m();
+    let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
+    let call = |cam: &mut Camera, addr: u32, args: &[u32]| -> u32 {
+        cam.cpu_mut().call(addr, args, &[], CALL_SP, MAX_STEPS).expect("payload call").0
+    };
+
+    let mut base = Camera::from_package(&img.pkg).expect("boot DP2M");
+    call(&mut base, va("iq_set_chroma_nr") | 1, &[1]);
+    call(&mut base, va("iq_set_luma_nr") | 1, &[2]);
+    call(&mut base, va("iq_set_sharp_mode") | 1, &[1]);
+    assert_eq!(call(&mut base, va("iq_pipe_word") | 1, &[]), 0x19, "iq_pipe_word must expose only the six per-slot shooting bits");
+
+    // legacy fx06/iq01 migration preserves global ael/cm records and remaps iq into fx07/gl01
+    base.flush_nvram();
+    let mut nor = base.nor_bytes();
+    nor[0x51C..0x520].copy_from_slice(b"FX06");
+    nor[0x574..0x578].copy_from_slice(b"QS04");
+    let old_qs = nor[0x584..0x594].to_vec();
+    nor[0x578..0x588].copy_from_slice(&old_qs);
+    nor[0x588..0x58C].copy_from_slice(b"IQ01");
+    let old_iq = (1u32 << 31) | (9 << 24) | (1 << 23) | (1 << 21) | (2 << 19) | (4 << 16) | (2 << 14) | (3 << 12) | (1 << 11) | (3 << 6) | 0x15;
+    nor[0x58C..0x590].copy_from_slice(&old_iq.to_be_bytes());
+    nor[0x590..0x594].copy_from_slice(b"AE01");
+    nor[0x594..0x596].copy_from_slice(&0x013Fu16.to_be_bytes());
+    nor[0x596..0x598].copy_from_slice(&0x0001u16.to_be_bytes());
+    nor[0x598..0x59C].copy_from_slice(b"CM01");
+    nor[0x59C..0x5A0].copy_from_slice(&0x1357_9BDFu32.to_be_bytes());
+    nor[0x5A0..0x5A4].copy_from_slice(&0x2468_ACE0u32.to_be_bytes());
+    nor[0x20 + 0x12] |= 0x04; // legacy fx06 live P/A/S/M inverted distortion bit must reset to default off
+    for i in 0..6usize {
+        nor[0x520 + i * 14 + 11] |= 0x04; // legacy fx06 custom-slot inverted distortion bit must reset to default off
+    }
+
+    let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(0xA5), true).expect("fx06 -> fx07/gl01 migration");
+    let nv_exif_meta = cam.cpu().r8(cam.model().stock().nv_block + 0x12);
+    assert_eq!(nv_exif_meta & 0x04, 0, "live dst[0x12] distortion bit must reset to default off on fx06 -> fx07 migration");
+    assert_eq!(call(&mut cam, va("iq_pipe_word") | 1, &[]), old_iq & 0x3F);
+    assert_eq!(call(&mut cam, va("iq_get_dr_mode") | 1, &[]), 2);
+    assert_eq!(call(&mut cam, va("iq_get_auto_horizon") | 1, &[]), 1);
+    assert_eq!(call(&mut cam, va("iq_get_hl_protect") | 1, &[]), 1);
+    assert_eq!(call(&mut cam, va("iq_get_long_exp") | 1, &[]), 9);
+    assert_eq!(call(&mut cam, va("iq_get_night_lv") | 1, &[]), 3);
+    assert_eq!(call(&mut cam, va("iq_get_fbrk_step") | 1, &[]), 2);
+    assert_eq!(call(&mut cam, va("iq_get_fbrk_count") | 1, &[]), 4);
+    assert_eq!(call(&mut cam, va("iq_get_fbrk_dir") | 1, &[]), 2);
+    assert_eq!(call(&mut cam, va("iq_get_pocket_lock") | 1, &[]), 1);
+    assert_eq!(call(&mut cam, va("nv_get_lens_dist") | 1, &[]), 0, "legacy inverted distortion bit must reset to default off");
+    assert_eq!(call(&mut cam, va("ael_get_tap") | 1, &[]), 0x013F);
+    assert_eq!(call(&mut cam, va("ael_get_hold") | 1, &[]), 0x0001);
+    call(&mut cam, va("cm_mask_get") | 1, &[0xA2B0_0200, 0xA2B0_0204]);
+    assert_eq!(cam.cpu().r32(0xA2B0_0200), 0x1357_9BDF);
+    assert_eq!(cam.cpu().r32(0xA2B0_0204), 0x2468_ACE0);
+
+    // out-of-range setters clamp independently instead of poisoning the per-slot iq word
+    call(&mut cam, va("iq_set_dr_mode") | 1, &[3]);
+    call(&mut cam, va("iq_set_long_exp") | 1, &[15]);
+    call(&mut cam, va("iq_set_fbrk_count") | 1, &[7]);
+    call(&mut cam, va("iq_set_fbrk_dir") | 1, &[3]);
+    assert_eq!(call(&mut cam, va("iq_get_dr_mode") | 1, &[]), 0);
+    assert_eq!(call(&mut cam, va("iq_get_long_exp") | 1, &[]), 0);
+    assert_eq!(call(&mut cam, va("iq_get_fbrk_count") | 1, &[]), 0);
+    assert_eq!(call(&mut cam, va("iq_get_fbrk_dir") | 1, &[]), 0);
+
+    // torn magics and arbitrary iq bytes always sanitize to bounded defaults without a boot fault
+    for trial in 0..8usize {
+        let mut torn = nor;
+        match trial {
+            0 => torn[0x400..0x404].fill(0xFF),
+            1 => torn[0x51C..0x520].fill(0xFF),
+            2 => torn[0x580..0x584].fill(0xFF),
+            3 => torn[0x594..0x598].fill(0xFF),
+            4 => torn[0x59C..0x5A0].fill(0xFF),
+            5 => torn[0x5A2..0x5A6].fill(0xFF),
+            6 => {
+                torn[0x598..0x59C].fill(0xFF);
+                torn[0x59A..0x59C].fill(0xFF);
+            }
+            _ => {}
+        }
+        let mut c = Camera::from_package_cold_boot_fill(&img.pkg, Some(&torn), Some(0xA5), true)
+            .unwrap_or_else(|e| panic!("torn NOR trial {trial} failed to boot: {e}"));
+        assert_eq!(c.screen_id(), 0x15, "torn NOR trial {trial} did not reach LV");
+        assert!(call(&mut c, va("iq_pipe_word") | 1, &[]) & !0x3F == 0, "trial {trial}: iq_pipe_word leaked non-shooting bits");
+        assert!(call(&mut c, va("iq_get_dr_mode") | 1, &[]) <= 2, "trial {trial}: invalid dr");
+        assert!(call(&mut c, va("iq_get_long_exp") | 1, &[]) <= 9, "trial {trial}: invalid long_exp");
+        assert!(call(&mut c, va("iq_get_fbrk_count") | 1, &[]) <= 4, "trial {trial}: invalid fbrk count");
+        assert!(call(&mut c, va("iq_get_fbrk_dir") | 1, &[]) <= 2, "trial {trial}: invalid fbrk dir");
+        assert!(call(&mut c, va("iq_get_pocket_lock") | 1, &[]) <= 1, "trial {trial}: invalid pocket lock");
+        assert!(call(&mut c, va("cm_row_enabled") | 1, &[63]) == 0, "trial {trial}: out-of-range color-mode row accepted");
+        assert!(c.cpu().last_error.is_none(), "trial {trial}: CPU error {:?}", c.cpu().last_error);
+    }
 }

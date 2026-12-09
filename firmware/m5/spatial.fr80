@@ -179,8 +179,8 @@ meta_done:
     ldi:8   #2, r0
 post_mode_set:
     st      r0, @(r14, #-20)
-    // ycc_work = lut | toner | fill | (ctx.fx & 2) | (halation & gain) | hdf_gain
-    ld_ctx  36, r0 ; ld_ctx 40, r1 ; or r1, r0
+    // ycc_work = lut | fill | (ctx.fx & 2) | (halation & gain) | hdf_gain
+    ld_ctx  36, r0
     ld_ctx  32, r1 ; or r1, r0
     ld_ctx  28, r1 ; ldi:8 #2, r2 ; and r1, r2 ; or r2, r0
     ldi:8   #0, r3

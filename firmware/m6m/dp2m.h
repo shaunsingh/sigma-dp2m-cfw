@@ -48,11 +48,10 @@ void stock_still_apply(void);
 void stock_movie_apply(void);
 void stock_lv_status_cm(uint32_t cm);
 void stock_pb_info_cm(uint32_t cm);
-/* weight 0..9 (8+ bold), outline px (draws over thin strokes), narrow = 0.75 width; rect y >= 480 = line buffer only */
 uint32_t stock_text(uint32_t lang, const char *s, int32_t n, uint32_t px, uint32_t weight, uint32_t outline,
                     uint32_t narrow, const uint16_t *rect, uint32_t style, uint32_t z);
-void stock_font_scale(uint32_t num, uint32_t den); /* text width x num / den */
-void stock_disp_init(void);                        /* boot: LV display setup per DISP mode */
+void stock_font_scale(uint32_t num, uint32_t den);
+void stock_disp_init(void);
 void stock_screen_post(uint32_t type, uint32_t arg);
 void stock_screen_goto(uint32_t screen_id);
 void stock_osd_clear(void);
@@ -237,6 +236,17 @@ void stock_hw_hist_sync(const uint8_t *y, uint32_t w, uint32_t h);
 int32_t stock_ae_meter_ev(void);
 uint32_t stock_ael_get(void);
 void stock_lv_key(uint32_t key);
+uint32_t stock_boot_early_init(void);
+uint32_t stock_boot_mode_get(void);
+void stock_read_boot_keys(uint32_t *out);
+void stock_pmic_power_off(void);
+void stock_imager_pwr_wake(void);
+uint32_t stock_imager_pwr_start(uint32_t f32_us);
+void stock_imager_pwr_wait(void);
+void stock_alarm_stop(uint32_t id);
+void stock_shutter_close_isr(void);
+void stock_tmr32_stop(uint32_t ch);                                  /* ARM */
+int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out); /* ARM */
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -254,36 +264,36 @@ static inline void hw_irq_restore(uint32_t psr) {
     __asm__ volatile("svc #6" : "+r"(a) :: "lr", "memory");
 }
 
-/* ITCM SWI 9 (0x20C, image 0xA07FBE28): clean 16 KB D-cache by index and drain write buffer */
+/* ITCM SWI 9: clean 16 KB D-cache by index and drain write buffer */
 static inline void hw_dcache_clean(void) {
     __asm__ volatile("svc #9" ::: "lr", "memory");
 }
 
-/* ITCM SWI 10 (0x248, image 0xA07FBE64): clean + invalidate 16 KB D-cache, drain write buffer; I-cache untouched */
+/* ITCM SWI 10: clean + invalidate 16 KB D-cache, drain write buffer */
 static inline void hw_dcache_sync(void) {
     __asm__ volatile("svc #10" ::: "lr", "memory");
 }
 
-/* ITCM SWI 15 (0x310, image 0xA07FBF2C): invalidate entire 16 KB I-cache */
+/* ITCM SWI 15: invalidate entire 16 KB I-cache */
 static inline void hw_icache_inv_all(void) {
     __asm__ volatile("svc #15" ::: "lr", "memory");
 }
 
-/* ITCM SWI 11 (0x28C, image 0xA07FBEA8): invalidate 32-byte D-cache lines over r0..r0+r1 */
+/* ITCM SWI 11: invalidate 32-byte D-cache lines over r0..r0+r1 */
 static inline void hw_dcache_inv_range(const void *p, uint32_t n) {
     register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
     register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
     if (n) __asm__ volatile("svc #11" : "+r"(a), "+r"(z) :: "lr", "memory");
 }
 
-/* ITCM SWI 12 (0x2B0, image 0xA07FBECC): clean 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
+/* ITCM SWI 12: clean 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
 static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
     register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
     register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
     if (n) __asm__ volatile("svc #12" : "+r"(a), "+r"(z) :: "lr", "memory");
 }
 
-/* ITCM SWI 13 (0x2D8, image 0xA07FBEF4): clean + invalidate 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
+/* ITCM SWI 13: clean + invalidate 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
 static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
     register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
     register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
@@ -295,80 +305,77 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define REG32(a) (*(volatile uint32_t *)(a))
 
 /* NVRAM block M_NV_BLOCK (persisted 0x3C4 B); +0x04..+0x13 reserved (zero defaults) */
-#define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
-#define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0 = HW fast, 1 = 3D spectral */
+#define NV_COLOR_PAPER (M_NV_BLOCK + 0x04u) /* 0=Auto, 1..8=papers, 9=Flat Scan, 10=Raw Negative */
+#define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0=HW fast, 1=3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
 #define NV_MINSHUTTER  (M_NV_BLOCK + 0x07u) /* 0..6 */
 #define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* [1:0]=color(0..3), [3:2]=focus ring(0..3), [4]=peak mf-only, [5]=mf dof off, [7:6]=center mark(0..2) */
 #define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
-#define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0 = Auto, 1..8 = papers, 9 = Flat Scan, 10 = Raw Negative */
-#define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0 = Auto, 1..8 */
+#define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0=Auto, 1..8=papers, 9=Flat Scan, 10=Raw Negative */
+#define NV_LUT_SLOT    (M_NV_BLOCK + 0x0Cu) /* 0=Auto, 1..8 */
 #define NV_PEAKSENS    (M_NV_BLOCK + 0x0Du) /* [1:0]=sens(0..3), [4:2]=mf auto-enlarge(0..4), [5]=af-s priority(0=rel,1=foc), [6]=lcd wake(0=3s,1=0s) */
-#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4: 95/90/100/Dual/70Skin), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk), [7:6]=usb mode(0=MSC,1=PTP,2=EOS) */
-#define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0 = Off (full frame), 1 = On (crop saved JPEG to active LV aspect mask) */
-#define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0 = 0 (1.0x), 1..5 = +1..+5, 6..10 = -1..-5 */
-#define NV_DUOTONE_PAL     (M_NV_BLOCK + 0x11u) /* 0 = Auto, 1..8 = DuoTone palette (#1..#6, #8, #9) */
-#define NV_EXIF_META       (M_NV_BLOCK + 0x12u) /* bit 0: Extended EXIF (0=On,1=Off), bit 1: Long Exposure NR (0=Auto,1=Off), bit 2: Distortion Correction (0=On,1=Off), bit 3: Shutter Mode (0=Mechanical,1=Electronic), bits[7:4]: Snap Focus (0..8) */
-#define NV_EXIF_META_MAX   0x8Fu
-#define NV_EXTRA_FX        (M_NV_BLOCK + 0x13u) /* bits[1:0]=HDF(0..3), bits[4:2]=QuartzDate(0..4), bits[7:5]=Vignette(0..6) */
-#define NV_EXTRA_FX_MAX    0xD3u
-#define NV_DF_NR_STOCK     (M_NV_BLOCK + 0x40Bu) /* factory Dark-Frame NR override (0=Auto, 3=Off; identical DP1M/DP2M/DP3M) */
-#define NV_QS_SLOTS_OFF    0x108u               /* 8 big-endian u32 QS slot assignments */
-#define ROM_QS_SLOTS       (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
+#define NV_ZEBRALVL    (M_NV_BLOCK + 0x0Eu) /* [2:0]=level(0..4), [4:3]=color(0..3), [5]=outer frame(0=semi,1=blk), [7:6]=usb mode(0=MSC,1=PTP,2=EOS) */
+#define NV_SAVED_CROP  (M_NV_BLOCK + 0x0Fu) /* 0=Off, 1=On (crop saved JPEG to active LV aspect mask) */
+#define NV_CM_EFFECT   (M_NV_BLOCK + 0x10u) /* 0=0 (1.0x), 1..5=+1..+5, 6..10=-1..-5 */
+#define NV_DUOTONE_PAL (M_NV_BLOCK + 0x11u) /* 0=Auto, 1..8=DuoTone palette */
+#define NV_EXIF_META   (M_NV_BLOCK + 0x12u) /* bit0=ExtEXIF(0=On,1=Off), bit1=LongExpNR(0=Auto,1=Off), bit2=Distortion(0=Off,1=On), bit3=Shutter(0=Mech,1=Elec), [7:4]=SnapFocus(0..8) */
+#define NV_EXIF_META_MAX 0x8Fu
+#define NV_EXTRA_FX    (M_NV_BLOCK + 0x13u) /* [1:0]=HDF(0..3), [4:2]=QuartzDate(0..4), [6:5]=Vignette(0=Off,1..3=+1..+3), bit7=0 */
+#define NV_EXTRA_FX_MAX 0x73u
+#define NV_DF_NR_STOCK (M_NV_BLOCK + 0x40Bu) /* factory Dark-Frame NR override (0=Auto, 3=Off) */
+#define NV_QS_SLOTS_OFF 0x108u
+#define ROM_QS_SLOTS   (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
-#define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu) /* stock MF magnification active flag */
+#define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu)
 #define DP2M_RLS_STATE M_RLS_STATE
 
 #define OSD0_FB        ((uint8_t *)0xA2130000u)
 #define ARGB_FB_ADDR   0xA21D8C00u
 #define ARGB_FB        ((uint16_t *)ARGB_FB_ADDR)
 #define SPLASH_Y_FB    ((uint8_t *)0xA2520600u)
+#define GPIO_LED_REG   0x9000100Cu /* bit 4: active-high green status LED, verified on DP1M/DP2M/DP3M @ 0xA0000854 */
 
-/* SDRAM bounds for DMA plane pointer guards (LV Y/Cb/Cr and QV 640x426 frames) */
 #define SDRAM_LV_MIN   0xA0800000u
 #define SDRAM_LV_SPAN  0x0F800000u
 #define QV_Y_BYTES     (640u * 426u) /* 0x42900 */
 #define QV_C_BYTES     (320u * 213u) /* 0x10A40 */
 
-#define SCREEN_LV       0x15u
-#define SCREEN_QS       0x1Au
-#define SCREEN_DOOM     0x21u
-#define SCREEN_FOCUSING    0x22u
+#define SCREEN_LV           0x15u
+#define SCREEN_QS           0x1Au
+#define SCREEN_DOOM         0x21u
+#define SCREEN_FOCUSING     0x22u
 #define SCREEN_LV_OVERLAYS  0x23u
-#define SCREEN_DISPLAY      0x24u
 #define SCREEN_LENS_SHUTTER 0x25u
 #define SCREEN_IQ_PIPE      0x26u
 #define SCREEN_FBRK         0x27u
 #define SCREEN_AEL_CUSTOM   0x28u
 #define SCREEN_CM_FILTER    0x29u
-#define FILM_MODE0      9u
+#define FILM_MODE0          9u
 
 struct menu_row {
-    uint32_t id;     /* low 16: submenu id for page rows */
-    uint32_t flags;  /* 0x01000000 | 110x70 QS label icon */
-    uint32_t icons;  /* (76x26 OSD icon << 16) | 54x42 QS strip icon */
-    uint32_t sid;    /* string id << 16 */
+    uint32_t id;
+    uint32_t flags;
+    uint32_t icons;
+    uint32_t sid;
     uint32_t value;
     uint32_t (*get)(void);
     void (*set)(uint32_t);
     uint32_t (*extra)(void);
 };
 
-/* per on-camera film (color mode - FILM_MODE0), generated by the builder */
 struct film_info {
-    uint8_t packed;     /* M5 packed mode at paper 0 */
-    uint8_t paper_cls;  /* 0 none, 1 color, 2 bw, 3 lut, 4 duotone */
-    uint8_t auto_paper; /* [2:0] Auto paper, [6:4] Paper Off base paper */
+    uint8_t packed;
+    uint8_t paper_cls;
+    uint8_t auto_paper;
     uint8_t mono;
 };
 
-/* live view look per packed mode >= FILM_MODE0 */
 struct lv_look {
-    int16_t cmcm[9];   /* q10 left-multiply, or q7 direct weights when LV_MONO_Q7 */
-    uint8_t knots[18]; /* 18-knot gamma spline; all-zero keeps stock gamma */
+    int16_t cmcm[9];
+    uint8_t knots[18];
     uint8_t flags;
-    uint8_t aux;       /* dp2m_lv_mcas idx (LV_MCAS) or dp2m_bw_tint idx (LV_TINT) */
+    uint8_t aux;
 };
 #define LV_CMCM    1u
 #define LV_MONO_Q7 2u
@@ -401,36 +408,35 @@ struct qs_copy_desc { uint16_t id; uint16_t off; };
 struct qs_icon_pair { uint16_t tile; uint16_t strip; };
 extern const struct qs_copy_desc dp2m_qs_copies[];
 extern const struct qs_icon_pair dp2m_qs_icons[];
+extern struct menu_row m_9[];
 
 #define DP2M_SID0 672u
 
-uint32_t packed_cm(uint32_t cm);
-uint32_t paper_auto_off(void);
-const struct menu_row *menu_lookup(uint32_t id);
-
-/* build-time patches: verified against `expect` then applied by the builder */
+/* build-time patches: verified against expect then applied by the builder */
 struct dp2m_hook {
     uint32_t kind;
     uint32_t site;
     const void *target;
     uint32_t expect;
 };
-#define HK_CALL 1 /* retarget the BL/BLX at site; expect = original callee */
-#define HK_BL   2 /* write a BL at site over 4 stock bytes `expect` */
-#define HK_WORD     3 /* 32-bit value over `expect` */
-#define HK_HALF     4 /* 16-bit value over `expect` */
-#define HK_ARM_CALL 5 /* retarget ARM 32-bit BL at site; expect = original ARM callee */
+#define HK_CALL     1
+#define HK_BL       2
+#define HK_WORD     3
+#define HK_HALF     4
+#define HK_ARM_CALL 5
 
 #define DP2M_CAT_(a, b) a##b
 #define DP2M_CAT(a, b) DP2M_CAT_(a, b)
 #define DP2M_HOOK(k, s, t, e) \
     __attribute__((used, section(".dp2m.hooks"))) static const struct dp2m_hook DP2M_CAT(dp2m_hook_, __COUNTER__) = { (k), (s), (const void *)(t), (e) }
-#define HOOK_CALL(site, fn, old) DP2M_HOOK(HK_CALL, site, fn, old)
-#define HOOK_BL(site, fn, stock) DP2M_HOOK(HK_BL, site, fn, stock)
+#define HOOK_CALL(site, fn, old)    DP2M_HOOK(HK_CALL, site, fn, old)
+#define HOOK_BL(site, fn, stock)    DP2M_HOOK(HK_BL, site, fn, stock)
 #define HOOK_WORD(site, val, stock) DP2M_HOOK(HK_WORD, site, val, stock)
 #define HOOK_HALF(site, val, stock) DP2M_HOOK(HK_HALF, site, val, stock)
 #define HOOK_ARM_CALL(site, fn, old) DP2M_HOOK(HK_ARM_CALL, site, fn, old)
 
+/* hud_arm.S */
+void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
 void duotone_yuv420_arm(const uint8_t *y, uint8_t *cb, uint8_t *cr, const uint32_t *lut);
 
 /* live-view YCC plane pointers & frame count written by lv_ycap_hook (hooks.S) */
@@ -457,45 +463,32 @@ static inline uint32_t neg_raw_mode(uint32_t cm) {
     return neg_paper_val(film_of(cm)) == 10u;
 }
 
+/* labels.c */
 const struct icon *label_icon(uint32_t id);
 uint32_t osd_map(uint32_t cm);
+uint32_t app_get_ms(void);
+
+/* expcomp.c */
 const char *ev_osd_str(int32_t idx, uint32_t *warn);
+
+/* lv.c & applet.c */
 void lv_boot_reset(void);
 void lv_mark_ready(void);
 void doom_boot_reset(void);
-void qs_slots_reset(void);
+
+/* ui.c */
+uint32_t packed_cm(uint32_t cm);
+uint32_t paper_auto_off(void);
+const struct menu_row *menu_lookup(uint32_t id);
+const struct menu_row *qs_slot_table(uint32_t k);
+void ui_boot_reset(void);
+void duo_boot_reset(void);
+
+/* nvram.c */
+uint32_t extra_fx_byte(void);
+void df_nr_sync(void);
 uint32_t qs_slot_valid(uint32_t v);
 void qs_sanitize_nv(uint8_t *nv_base);
-uint32_t qs_ext_get(uint32_t i);
-void qs_ext_set(uint32_t i, uint32_t v);
-extern uint32_t (*const qs_ext_get_fn[8])(void);
-extern void (*const qs_ext_set_fn[8])(uint32_t);
-void qs_idle_poll(void);
-uint32_t app_get_ms(void);
-void hud_boot_reset(void);
-void duo_boot_reset(void);
-void hud_qs_preview(void);
-void hud_qs_clear(void);
-void focus_boot_reset(void);
-void usb_boot_reset(void);
-void df_nr_sync(void);
-void shutter_boot_reset(void);
-void fast_shutter_boot_reset(void);
-uint32_t es_fast_active(void);
-uint32_t roll_ring_get_dr(const uint8_t *meta, uint32_t iso);
-uint32_t long_exp_active_idx(void);
-uint32_t tv_clamp_nv_for_mech(void);
-void tv_clamp_for_mech(void);
-uint32_t nv_get_lens_dist(void);
-void nv_set_lens_dist(uint32_t v);
-uint32_t nv_get_shutter_type(void);
-void nv_set_shutter_type(uint32_t v);
-uint32_t nv_get_snap_focus(void);
-void nv_set_snap_focus(uint32_t v);
-uint32_t shutter_mode_impl(void);
-uint32_t roll_close_impl(uint32_t wait_flag);
-void dark_pre_close_impl(uint32_t busy);
-void eos_notify_captured(void);
 uint32_t nv_get_peak_mf_only(void);
 uint32_t nv_get_outer_frame(void);
 uint32_t nv_get_zebra_col(void);
@@ -505,7 +498,85 @@ uint32_t nv_get_lcd_wake(void);
 void nv_set_lcd_wake(uint32_t v);
 uint32_t nv_get_usb_mode(void);
 void nv_set_usb_mode(uint32_t v);
-void fw_upd_cable_flags_impl(uint32_t *out);
+uint32_t nv_get_lens_dist(void);
+void nv_set_lens_dist(uint32_t v);
+uint32_t nv_get_shutter_type(void);
+void nv_set_shutter_type(uint32_t v);
+uint32_t nv_get_snap_focus(void);
+void nv_set_snap_focus(uint32_t v);
+uint32_t nv_get_long_exp_nr(void);
+uint32_t nv_get_focus_ring(void);
+uint32_t nv_get_mf_dof(void);
+uint32_t nv_get_mf_enlarge(void);
+uint32_t nv_get_af_priority(void);
+uint32_t nv_get_cm_effect(void);
+void nv_set_cm_effect(uint32_t v);
+
+/* qs.c */
+void qs_boot_reset(void);
+void qs_idle_poll(void);
+void ael_idle_poll(void);
+void ael_leave_lv(void);
+
+/* hud.c */
+void hud_boot_reset(void);
+void hud_qs_preview(void);
+void hud_qs_clear(void);
+
+/* focus.c */
+void focus_boot_reset(void);
+
+/* submenu.c */
+void submenu_boot_reset(void);
+uint32_t focus_screen_open(void);
+uint32_t focus_screen(uint32_t msg, uint32_t arg);
+uint32_t overlay_screen_open(void);
+uint32_t overlay_screen(uint32_t msg, uint32_t arg);
+uint32_t lens_shutter_screen_open(void);
+uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg);
+uint32_t iq_screen_open(void);
+uint32_t iq_screen(uint32_t msg, uint32_t arg);
+uint32_t fbrk_screen_open(void);
+uint32_t fbrk_screen(uint32_t msg, uint32_t arg);
+uint32_t ael_custom_screen_open(void);
+uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
+uint32_t cm_filter_screen_open(void);
+uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
+
+/* shutter.c & long_exp.c */
+void shutter_boot_reset(void);
+uint32_t es_fast_active(void);
+uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso);
+int8_t cap_ring_get_roll(const uint8_t *meta);
+uint32_t tv_clamp_nv_for_mech(void);
+void tv_clamp_for_mech(void);
+uint32_t shutter_mode_impl(void);
+uint32_t roll_close_impl(uint32_t wait_flag);
+void dark_pre_close_impl(uint32_t busy);
+void lexp_boot_reset(void);
+uint32_t long_exp_active_idx(void);
+uint32_t long_exp_f32_for(uint32_t idx);
+uint16_t long_exp_secs_for(uint32_t idx);
+void lexp_save_exif_rat(uint8_t *out);
+
+/* shoot_tools.c */
+void shoot_tools_boot_reset(void);
+int8_t auto_horizon_sample_roll_q(void);
+void ettr_reset(void);
+int32_t ettr_get_trim_q16(void);
+int32_t ettr_step_hist(const uint32_t *hist256);
+uint32_t fbrk_start_now(void);
+uint32_t fbrk_get_armed(void);
+void fbrk_set_armed(uint32_t v);
+void fbrk_on_lv(void);
+void fbrk_leave_lv(void);
+uint32_t fbrk_s2_intercept(void);
+
+/* custom.c */
+uint32_t qs_ext_get(uint32_t i);
+void qs_ext_set(uint32_t i, uint32_t v);
+extern uint32_t (*const qs_ext_get_fn[8])(void);
+extern void (*const qs_ext_set_fn[8])(uint32_t);
 uint32_t iq_pipe_word(void);
 uint32_t iq_get_chroma_nr(void);
 void iq_set_chroma_nr(uint32_t v);
@@ -513,16 +584,14 @@ uint32_t iq_get_luma_nr(void);
 void iq_set_luma_nr(uint32_t v);
 uint32_t iq_get_sharp_mode(void);
 void iq_set_sharp_mode(uint32_t v);
-uint32_t iq_get_tone_curve(void);
-void iq_set_tone_curve(uint32_t v);
-uint32_t iq_get_rgb_lut(void);
-void iq_set_rgb_lut(uint32_t v);
-uint32_t iq_screen_open(void);
-uint32_t iq_screen(uint32_t msg, uint32_t arg);
-uint32_t iq_get_tca(void);
-void iq_set_tca(uint32_t v);
+uint32_t iq_get_dr_mode(void);
+void iq_set_dr_mode(uint32_t v);
 uint32_t iq_get_auto_horizon(void);
 void iq_set_auto_horizon(uint32_t v);
+uint32_t iq_get_hl_protect(void);
+void iq_set_hl_protect(uint32_t v);
+uint32_t iq_get_long_exp(void);
+void iq_set_long_exp(uint32_t v);
 uint32_t iq_get_night_lv(void);
 void iq_set_night_lv(uint32_t v);
 uint32_t iq_get_fbrk_step(void);
@@ -531,56 +600,39 @@ uint32_t iq_get_fbrk_count(void);
 void iq_set_fbrk_count(uint32_t v);
 uint32_t iq_get_fbrk_dir(void);
 void iq_set_fbrk_dir(uint32_t v);
-uint32_t iq_get_ae_ettr(void);
-void iq_set_ae_ettr(uint32_t v);
-uint32_t iq_get_long_exp(void);
-void iq_set_long_exp(uint32_t v);
-uint32_t iq_get_bw_filter(void);
-void iq_set_bw_filter(uint32_t v);
 uint32_t iq_get_pocket_lock(void);
 void iq_set_pocket_lock(uint32_t v);
-uint32_t stock_boot_early_init(void);
-uint32_t stock_boot_mode_get(void);
-void stock_read_boot_keys(uint32_t *out);
-void stock_pmic_power_off(void);
-extern struct menu_row m_9[];
-uint32_t cm_row_enabled(uint32_t idx);
-void cm_row_toggle(uint32_t idx);
-void cm_mask_get(uint32_t *lo, uint32_t *hi);
-uint32_t cm_filter_screen_open(void);
-uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
-void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px);
-void stock_imager_pwr_wake(void);
-uint32_t stock_imager_pwr_start(uint32_t f32_us);
-void stock_imager_pwr_wait(void);
-void stock_alarm_stop(uint32_t id);
-void stock_shutter_close_isr(void);
-void stock_tmr32_stop(uint32_t ch);                                  /* ARM */
-int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out); /* ARM */
-void lexp_stop_tmr1_atomic(void);                                    /* ARM */
-void ettr_reset(void);
-int32_t ettr_get_trim_q16(void);
-int32_t ettr_step_hist(const uint32_t *hist256);
-uint32_t fbrk_screen_open(void);
-uint32_t fbrk_screen(uint32_t msg, uint32_t arg);
-uint32_t fbrk_start_now(void);
-uint32_t fbrk_get_armed(void);
-void fbrk_set_armed(uint32_t v);
-uint32_t fbrk_s2_intercept(void);
-void pillar_d_boot_reset(void);
-uint32_t ael_custom_screen_open(void);
-uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
 uint32_t ael_get_tap(void);
 void ael_set_tap(uint32_t v);
 uint32_t ael_get_hold(void);
 void ael_set_hold(uint32_t v);
-void ael_idle_poll(void);
-void ael_leave_lv(void);
-uint8_t afn_ext_pack_byte(void);
-uint32_t nv_get_long_exp_nr(void);
+uint32_t cm_row_enabled(uint32_t idx);
+void cm_row_toggle(uint32_t idx);
+void cm_mask_get(uint32_t *lo, uint32_t *hi);
+
+/* usb_ptp.c & usb_eos.c */
+void usb_boot_reset(void);
+void fw_upd_cable_flags_impl(uint32_t *out);
+void eos_reset_session(uint32_t full);
+void eos_notify_captured(void);
+uint32_t eos_try_get_object_info(uint32_t handle, uint32_t *rc_out);
+uint32_t eos_try_get_object(uint32_t handle, uint32_t *rc_out);
+uint32_t eos_try_get_partial_object(uint32_t handle, uint32_t off, uint32_t max_len, uint32_t *rc_out);
+uint32_t ptp_eos_dispatch(uint8_t *tx, uint16_t op, uint32_t p1);
+uint32_t ptp_get_storage_info_hook(void);
+uint32_t ptp_get_object_info_hook(void);
+uint32_t ptp_get_object_hook(void);
+uint32_t ptp_get_partial_object_hook(void);
+uint32_t ptp_send_obj_info(uint16_t fmt, uint32_t size, uint32_t parent, uint16_t assoc, const char *name);
+void ptp_tx_send_ok(uint8_t *tx, uint32_t len);
+uint32_t usb_get_le32(const uint8_t *p);
+uint8_t *usb_put_le16(uint8_t *p, uint16_t v);
+uint8_t *usb_put_le32(uint8_t *p, uint32_t v);
+uint8_t *usb_put_ptp_str(uint8_t *p, const char *s);
+
+/* exif.c */
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
 #define EXIF_NOINL __attribute__((section(".exif_text"), noinline))
-
 void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx);
 uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail);
 void exif_restore(uint32_t mode);

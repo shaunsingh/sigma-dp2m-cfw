@@ -933,7 +933,12 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
                 let dst = parse_reg(&ops[1]).map_err(e)?;
                 match mem {
                     MemAddr::AtReg(b) => vec![0x04, (b << 4) | dst],
-                    MemAddr::IdxR13(b) => vec![0x00, (b << 4) | dst],
+                    MemAddr::IdxR13(b) => {
+                        if dst == 13 {
+                            return Err(e("avoid `ld @(r13, Rx), r13` (dst == index register)".into()));
+                        }
+                        vec![0x00, (b << 4) | dst]
+                    }
                     MemAddr::FpDisp(d) => {
                         if d % 4 != 0 || !(-512..=508).contains(&d) {
                             return Err(e(format!("fp disp {d} out of range")));
@@ -956,7 +961,12 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let dst = parse_reg(&ops[1]).map_err(e)?;
             match parse_mem(&ops[0], syms).map_err(e)? {
                 MemAddr::AtReg(b) => vec![0x05, (b << 4) | dst],
-                MemAddr::IdxR13(b) => vec![0x01, (b << 4) | dst],
+                MemAddr::IdxR13(b) => {
+                    if dst == 13 {
+                        return Err(e("avoid `lduh @(r13, Rx), r13` (dst == index register)".into()));
+                    }
+                    vec![0x01, (b << 4) | dst]
+                }
                 _ => return Err(e("unsupported lduh addressing mode".into())),
             }
         }
@@ -1040,9 +1050,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ldub_indexed_into_r13() {
+    fn rejects_indexed_loads_into_r13() {
         let empty = HashMap::new();
-        assert!(assemble_str("ldub @(r13, r3), r13", 0, &empty).is_err());
+        for insn in ["ld @(r13, r0), r13", "lduh @(r13, r2), r13", "ldub @(r13, r3), r13"] {
+            assert!(assemble_str(insn, 0, &empty).is_err(), "must reject {insn}");
+        }
     }
 
     #[test]

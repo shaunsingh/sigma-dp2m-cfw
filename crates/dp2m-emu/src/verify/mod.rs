@@ -245,6 +245,14 @@ impl Build {
         let pkg = Package::from_bytes(fs::read(pkg_path).map_err(|e| format!("read {}: {e}", pkg_path.display()))?)?;
         let stock = Image::load(fw)?;
         let img = Image::load(&out.join(pkg.model.m6m_filename()))?;
+        if stock.model != img.model {
+            return Err(format!(
+                "stock firmware {} ({}) does not match built image {} (pass --fw for the matching model)",
+                fw.display(),
+                stock.model.name(),
+                img.model.name(),
+            ));
+        }
         let syms = load_syms(&out.join("m6m/m6m.syms"))?;
 
         let cat_txt = fs::read_to_string(out.join("m6m/catalog.h")).map_err(|e| format!("read catalog.h: {e}"))?;

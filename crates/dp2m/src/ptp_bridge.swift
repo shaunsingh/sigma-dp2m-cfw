@@ -154,7 +154,14 @@ class Bridge: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
                 payload = data
                 sem.signal()
             }
-            let waitSec: Double = (op == 0x9505) ? 60.0 : 15.0
+            let waitSec: Double
+            if op == 0x9505 {
+                waitSec = 60.0
+            } else if op == 0x910F {
+                waitSec = 900.0 // long exposures can run to 600 s before readout
+            } else {
+                waitSec = 15.0
+            }
             if sem.wait(timeout: .now() + waitSec) == .timedOut {
                 fputs("error: PTP opcode 0x\(String(op, radix: 16)) timed out\n", stderr)
                 exit(5)

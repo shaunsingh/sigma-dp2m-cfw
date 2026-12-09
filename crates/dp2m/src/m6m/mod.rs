@@ -96,6 +96,7 @@ struct Toolchain<'a> {
     src: &'a Path,
     work: &'a Path,
     boot_trace: bool,
+    eos_tether: bool,
 }
 
 impl Toolchain<'_> {
@@ -114,7 +115,8 @@ impl Toolchain<'_> {
         let mut cmd = Command::new("clang");
         cmd.args(["--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mthumb", opt, "-std=c11"])
             .args(["-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common", "-fomit-frame-pointer"])
-            .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror"]);
+            .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror"])
+            .arg(if self.eos_tether { "-DDP2M_EOS_TETHER=1" } else { "-DDP2M_EOS_TETHER=0" });
         if self.boot_trace {
             cmd.arg("-DDP2M_BOOT_TRACE=1");
         }
@@ -144,7 +146,7 @@ impl Toolchain<'_> {
                 .arg(self.work)
                 .arg("-T")
                 .arg(self.src.join("m6m.ld"))
-                .args(["--gc-sections", "--no-undefined", "-Map"])
+                .args(["--gc-sections", "--no-undefined", "--orphan-handling=error", "-Map"])
                 .arg(self.work.join("m6m.map"))
                 .arg("-o")
                 .arg(&elf)
@@ -196,7 +198,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     fs::write(work.join("catalog.h"), &g.header).map_err(|e| e.to_string())?;
     fs::write(work.join("catalog.c"), &g.source).map_err(|e| e.to_string())?;
 
-    let tc = Toolchain { src, work, boot_trace: cfg.m6m.boot_trace };
+    let tc = Toolchain { src, work, boot_trace: cfg.m6m.boot_trace, eos_tether: cfg.m6m.eos_tether };
     let mut sources: Vec<_> = fs::read_dir(src)
         .map_err(|e| format!("{}: {e}", src.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -248,7 +250,6 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let doom_scr = elf.symbol("doom_screen").map(|s| s.value);
     let focus_scr = elf.symbol("focus_screen").ok_or("payload lacks focus_screen")?.value;
     let overlay_scr = elf.symbol("overlay_screen").ok_or("payload lacks overlay_screen")?.value;
-    let display_scr = elf.symbol("display_screen").ok_or("payload lacks display_screen")?.value;
     let lens_shutter_scr = elf.symbol("lens_shutter_screen").ok_or("payload lacks lens_shutter_screen")?.value;
     let iq_scr = elf.symbol("iq_screen").ok_or("payload lacks iq_screen")?.value;
     let fbrk_scr = elf.symbol("fbrk_screen").ok_or("payload lacks fbrk_screen")?.value;
@@ -266,7 +267,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
         } else if slot == spec.dead_screen_slots.0 + 8 {
             overlay_scr
         } else if slot == spec.dead_screen_slots.0 + 12 {
-            display_scr
+            ret0
         } else if slot == spec.dead_screen_slots.0 + 16 {
             lens_shutter_scr
         } else if slot == spec.dead_screen_slots.0 + 20 {

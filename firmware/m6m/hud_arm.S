@@ -26,6 +26,55 @@
 .equ HIST_OFF_G,   ((HIST_BINS + HIST_STR_R + HIST_PAD_G) * 4)
 .equ HIST_OFF_B,   ((HIST_BINS + HIST_STR_R + HIST_STR_G + HIST_PAD_B) * 4)
 
+// materialize 32-bit compile-time constant with zero literal pool ($d) words
+.macro mov32 reg, val
+    .if ((\val) & 0xFFFFFFFF) == 0
+        mov     \reg, #0
+    .else
+        .set _m32_init, 0
+        .if ((\val) & 0xFF000000) != 0
+            mov     \reg, #((\val) & 0xFF000000)
+            .set _m32_init, 1
+        .endif
+        .if ((\val) & 0x00FF0000) != 0
+            .if _m32_init
+                orr     \reg, \reg, #((\val) & 0x00FF0000)
+            .else
+                mov     \reg, #((\val) & 0x00FF0000)
+                .set _m32_init, 1
+            .endif
+        .endif
+        .if ((\val) & 0x0000FF00) != 0
+            .if _m32_init
+                orr     \reg, \reg, #((\val) & 0x0000FF00)
+            .else
+                mov     \reg, #((\val) & 0x0000FF00)
+                .set _m32_init, 1
+            .endif
+        .endif
+        .if ((\val) & 0x000000FF) != 0
+            .if _m32_init
+                orr     \reg, \reg, #((\val) & 0x000000FF)
+            .else
+                mov     \reg, #((\val) & 0x000000FF)
+            .endif
+        .endif
+    .endif
+.endm
+
+// materialize repeated 16-bit halfword ((hw << 16) | hw) in 2-3 insns with optional condition code
+.macro mov16x2 reg, hw, cc=
+    .if ((\hw) & 0xFF00) == 0
+        mov\cc  \reg, #((\hw) & 0xFF)
+    .else
+        mov\cc  \reg, #((\hw) & 0xFF00)
+        .if ((\hw) & 0xFF) != 0
+            orr\cc  \reg, \reg, #((\hw) & 0xFF)
+        .endif
+    .endif
+    orr\cc  \reg, \reg, \reg, lsl #16
+.endm
+
 .macro arm_fn name, sec=
     .ifb \sec
         .section .text.\name, "ax", %progbits
@@ -71,7 +120,7 @@ itcm_fn fill_argb
     stmfd   sp!, {r4-r10, lr}
     add     r1, r1, r1, lsl #2      // y * 5
     add     r0, r0, r1, lsl #7      // y * 640 + x
-    ldr     r1, =ARGB_FB_ADDR
+    mov32   r1, ARGB_FB_ADDR
     add     r0, r1, r0, lsl #1      // row = ARGB_FB + (y * 640 + x) * 2
     orr     r12, r12, r12, lsl #16
     mov     r4, r12
@@ -104,7 +153,6 @@ itcm_fn fill_argb
     subs    r3, r3, #1
     bne     .Lfa_row
     ldmfd   sp!, {r4-r10, pc}
-    .ltorg
     .size fill_argb_itcm, . - fill_argb_itcm
 
 // uint32_t *hist_fill_col_arm(uint32_t *col, uint32_t n, uint32_t px)
@@ -151,10 +199,10 @@ itcm_fn hud_hist_accum
     // stack (20 B): +0 offR, +4 offG, +8 offB, +12 row_rem, +16 k_g
     sub     sp, sp, #20
     mov     r0, #52
-    ldr     r1, =((183 << 16) | 88)
+    mov32   r1, ((183 << 16) | 88)
     str     r0, [sp, #12]
     str     r1, [sp, #16]
-    ldr     r7, =((454 << 16) | 359)
+    mov32   r7, ((454 << 16) | 359)
     mvn     r11, #0                 // impossible key sentinel
     mov     r12, #0
 .Lha_row:
@@ -261,7 +309,6 @@ itcm_fn hud_hist_accum
     subs    r5, r5, #1
     bne     .Lha_lrow
     ldmfd   sp!, {r4-r11, pc}
-    .ltorg
     .size hud_hist_accum_itcm, . - hud_hist_accum_itcm
 
 // void peaking_pair_slow(const uint8_t *r0, uint32_t *o0a, uint32_t on, uint32_t thresh)
@@ -738,24 +785,26 @@ zebra_stripes_lo:
     .word   0x1DFE1DFE, 0x1DFE1DFE, 0x111A111A, 0x111A111A
     .word   0x1DFE1DFE, 0x1DFE1DFE, 0x111A111A
 
-// in: r7 = col (0..3); out: r7 = &zebra_stripe_buf[0]; clobbers r4, r6, r8, r9, r10
-arm_fn zebra_load_hi, .itcm.zebra_load_hi
-    and     r7, r7, #3
-    adr     r4, zebra_hi_col
-    ldr     r4, [r4, r7, lsl #2]
-    ldr     r8, =0x111A111A
-    mov     r6, r4
-    mov     r9, r8
-    mov     r10, r4
-    ldr     r7, =zebra_stripe_buf
-    stmia   r7, {r4, r6, r8, r9, r10}
-    str     r4, [r7, #20]
-    str     r8, [r7, #24]
-    bx      lr
-    .ltorg
+    .section .rodata.zebra_hi_col, "a", %progbits
+    .balign 4
 zebra_hi_col:
     .word   0xF40EF40E, 0xF11EF11E, 0xFE1EFE1E, 0xFFFEFFFE
-    .size zebra_load_hi, . - zebra_load_hi
+
+// populate zebra_stripe_buf[0..6] from col (0..3) in creg, leaving &zebra_stripe_buf[0] in creg; clobbers r12 only
+.macro zebra_fill_hi creg
+    and     \creg, \creg, #3
+    ldr     r12, =zebra_hi_col
+    ldr     r12, [r12, \creg, lsl #2]
+    ldr     \creg, =zebra_stripe_buf
+    str     r12, [\creg, #0]
+    str     r12, [\creg, #4]
+    str     r12, [\creg, #16]
+    str     r12, [\creg, #20]
+    ldr     r12, =0x111A111A
+    str     r12, [\creg, #8]
+    str     r12, [\creg, #12]
+    str     r12, [\creg, #24]
+.endm
 
 // big-endian ARM YUV420 2-color chroma remap over 640x426 (2x1 Y subsample, 8 chroma px / iter w/ stmia bursts)
 // r0=y (640x426, 4B aligned), r1=cb (320x213, 4B aligned), r2=cr (320x213, 4B aligned), r3=lut[256] ((cb<<16)|cr)
@@ -815,16 +864,22 @@ itcm_fn duotone_yuv420_arm, .lv_mcas.duotone_yuv420_arm
 
 // uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint32_t col)
 // 8-word (32 B cache-line) OR-reject scan + zero-spill 8-word stmia bursts
-itcm_fn draw_zebras_arm
+arm_fn draw_zebras_arm
+    zebra_fill_hi r3
+    ldr     pc, [pc, #-4]
+    .word   draw_zebras_arm_itcm
+    .ltorg
+    .size   draw_zebras_arm, . - draw_zebras_arm
+
+arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0                 // r12 = Y
-    ldr     r11, =ARGB_FB_ADDR      // r11 = o0
+    mov32   r11, ARGB_FB_ADDR       // r11 = o0
     mov     r5, r2, lsl #24         // r5 = thresh << 24 (exact unsigned OR-reject bound)
-    mov     r7, r3
+    mov     r7, r3                  // r7 = &zebra_stripe_buf[0]
     rsb     r3, r2, #256            // add = 256 - thresh
     orr     r3, r3, r3, lsl #16     // add_pair
     and     r1, r1, #3
-    bl      zebra_load_hi
     add     r2, r7, #16             // hi_end
     add     r7, r7, r1, lsl #2      // row stripe ptr
     mov     r0, #(LV_H / 2)         // rem = 212
@@ -940,26 +995,32 @@ itcm_fn draw_zebras_arm
     orr     r0, r0, r1, lsl #16
     add     sp, sp, #20
     ldmfd   sp!, {r4-r11, pc}
-    .ltorg
     .size draw_zebras_arm_itcm, . - draw_zebras_arm_itcm
 
 
 // uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase, uint32_t col)
 // 4-word SWAR dual-threshold zebra (hi >= ZEBRA_THRESH, lo <= 12) + 8-word stmia bursts
-itcm_fn draw_zebras_dual_arm
+arm_fn draw_zebras_dual_arm
+    zebra_fill_hi r2
+    ldr     r3, =zebra_stripes_lo
+    ldr     pc, [pc, #-4]
+    .word   draw_zebras_dual_arm_itcm
+    .ltorg
+    .size   draw_zebras_dual_arm, . - draw_zebras_dual_arm
+
+arm_fn draw_zebras_dual_arm_itcm, .itcm.draw_zebras_dual_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0
-    mov     r7, r2
-    bl      zebra_load_hi
-    ldr     r11, =ARGB_FB_ADDR
+    mov     r7, r2                  // &zebra_stripe_buf[0]
+    mov     r2, r3                  // &zebra_stripes_lo[0]
+    mov32   r11, ARGB_FB_ADDR
     mov     r4, #0xFF
     orr     r4, r4, r4, lsl #16
-    ldr     r5, =(((256 - ZEBRA_THRESH) << 16) | (256 - ZEBRA_THRESH))
-    ldr     r6, =(((256 - ZEBRA_THRESH) << 16) | (256 - ZEBRA_THRESH) + 0x010C010C)
+    mov16x2 r5, (256 - ZEBRA_THRESH)
+    mov16x2 r6, (256 - ZEBRA_THRESH + 0x010C)
     and     r0, r1, #3
     add     r1, r7, #16
     add     r7, r7, r0, lsl #2
-    ldr     r2, =zebra_stripes_lo
     add     r8, r2, r0, lsl #2
     mov     r0, #(LV_H / 2)
     mov     r3, #0
@@ -1053,18 +1114,23 @@ itcm_fn draw_zebras_dual_arm
     orr     r0, r0, r1, lsl #16
     add     sp, sp, #24
     ldmfd   sp!, {r4-r11, pc}
-    .ltorg
     .size draw_zebras_dual_arm_itcm, . - draw_zebras_dual_arm_itcm
 
 // uint32_t draw_zebras_band_arm(const uint8_t *Y, uint32_t phase, uint32_t col)
 // 70% IRE (Skin) band zebra: Y in [164..195] (width 32), 32-px OR-reject + borrow-free SWAR
-itcm_fn draw_zebras_band_arm, .focus.text.draw_zebras_band_arm
+arm_fn draw_zebras_band_arm, .focus.text.draw_zebras_band_arm
+    zebra_fill_hi r2
+    ldr     pc, [pc, #-4]
+    .word   draw_zebras_band_arm_itcm
+    .ltorg
+    .size   draw_zebras_band_arm, . - draw_zebras_band_arm
+
+arm_fn draw_zebras_band_arm_itcm, .itcm.draw_zebras_band_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0
-    ldr     r11, =ARGB_FB_ADDR
+    mov32   r11, ARGB_FB_ADDR
     mov     r5, #(164 << 24)
-    mov     r7, r2
-    bl      zebra_load_hi
+    mov     r7, r2                  // &zebra_stripe_buf[0]
     add     r2, r7, #16             // hi_end
     and     r1, r1, #3
     add     r7, r7, r1, lsl #2      // row stripe ptr
@@ -1183,7 +1249,6 @@ itcm_fn draw_zebras_band_arm, .focus.text.draw_zebras_band_arm
     orr     r0, r0, r1, lsl #16
     add     sp, sp, #16
     ldmfd   sp!, {r4-r11, pc}
-    .ltorg
     .size draw_zebras_band_arm_itcm, . - draw_zebras_band_arm_itcm
 
 // uint32_t draw_false_color_arm(const uint8_t *Y)
@@ -1191,12 +1256,19 @@ itcm_fn draw_zebras_band_arm, .focus.text.draw_zebras_band_arm
 //   1. 11-insn uniform 32-px check (zero-skip or 4x 32B stmia burst)
 //   2. exact [36..99] (64-wide zero-zone) SWAR skip with 4-insn early reject & zero reload on miss
 //   3. zero-stall 16-px LUT fallback (first half uses already-loaded r0..r3)
-itcm_fn draw_false_color_arm
+arm_fn draw_false_color_arm
+    ldr     r1, =fc_lut32
+    ldr     pc, [pc, #-4]
+    .word   draw_false_color_arm_itcm
+    .ltorg
+    .size   draw_false_color_arm, . - draw_false_color_arm
+
+arm_fn draw_false_color_arm_itcm, .itcm.draw_false_color_arm
     stmfd   sp!, {r4-r11, lr}
     mov     r11, r0                 // r11 = Y
-    ldr     r8, =ARGB_FB_ADDR       // r8 = o0
-    ldr     r9, =fc_lut32           // r9 = LUT base
-    ldr     r10, =0x24002400        // [36..99] zero-zone bias: (w - 0x24002400) & 0xC000C000 == 0
+    mov32   r8, ARGB_FB_ADDR        // r8 = o0
+    mov     r9, r1                  // r9 = LUT base
+    mov32   r10, 0x24002400         // [36..99] zero-zone bias: (w - 0x24002400) & 0xC000C000 == 0
     mov     r0, #(LV_H / 2)
     mov     r1, #0                  // row_hit
     mov     r2, #0                  // y0
@@ -1383,7 +1455,6 @@ itcm_fn draw_false_color_arm
     orr     r0, r0, r1, lsl #16
     add     sp, sp, #16
     ldmfd   sp!, {r4-r11, pc}
-    .ltorg
     .size draw_false_color_arm_itcm, . - draw_false_color_arm_itcm
 // uint32_t hud_wave_draw_arm(uint8_t *wave_buf, const uint8_t *Yp)
 // accumulates 52x128 luma waveform into 64x128 row-major wave_buf and renders 256x64 scope at (370, 345)
@@ -1424,22 +1495,20 @@ itcm_fn hud_wave_draw_arm
     subs    r4, r4, #1
     bne     .Lwv_srow
     // render 64x128 row-major canvas at ARGB_FB + (345 * 640 + 370) * 2 (0x6BFE4)
-    ldr     r1, =(ARGB_FB_ADDR + 0x6BFE4)
-    ldr     r5, =0x000B000B         // scope bg
-    ldr     r6, =0x55595559         // ire graticule tick
-    ldr     r7, =0x185C185C         // density 1
-    ldr     r8, =0x3E8E3E8E         // density 2..4
-    ldr     r9, =0x9FFF9FFF         // density >= 5
+    mov32   r1, (ARGB_FB_ADDR + 0x6BFE4)
+    mov16x2 r5, 0x000B              // scope bg
+    mov16x2 r6, 0x5559              // ire graticule tick
+    mov16x2 r7, 0x185C              // density 1
+    mov16x2 r8, 0x3E8E              // density 2..4
+    mov16x2 r9, 0x9FFF              // density >= 5
     mov     r10, #0                 // clip_hits (rows 0..1)
     mov     r3, #0                  // row = 0..63
 .Lwv_rrow:
     cmp     r3, #2
-    ldrlo   r11, =0xF22FF22F        // 97..100% ire clip red
-    bhs     .Lwv_chk_knee
-    b       .Lwv_grat
-.Lwv_chk_knee:
+    mov16x2 r11, 0xF22F, lo         // 97..100% ire clip red
+    blo     .Lwv_grat
     cmp     r3, #7
-    ldrlo   r11, =0xFD2FFD2F        // 88..96% ire shoulder amber
+    mov16x2 r11, 0xFD2F, lo         // 88..96% ire shoulder amber
     movhs   r11, #0
 .Lwv_grat:
     tst     r3, #15
@@ -1483,5 +1552,4 @@ itcm_fn hud_wave_draw_arm
     blo     .Lwv_rrow
     mov     r0, r10
     ldmfd   sp!, {r4-r11, pc}
-    .ltorg
     .size hud_wave_draw_arm_itcm, . - hud_wave_draw_arm_itcm

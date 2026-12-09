@@ -1023,7 +1023,7 @@ fn verify_afn_tables_and_disabled(s2: &[u8]) -> Result<(), String> {
     if &s2[va_off(VA_AFN_PROFILE)..va_off(VA_AFN_PROFILE) + 4] != b"AFN2" {
         return Err("AFN ROM profile magic mismatch (expected AFN2)".into());
     }
-    let profile: Vec<u32> = (0..6)
+    let profile: Vec<u32> = (0..4)
         .map(|i| u32::from_be_bytes(s2[va_off(VA_AFN_PROFILE + 4 + i * 4)..][..4].try_into().unwrap()))
         .collect();
     if !CameraModel::ALL.iter().any(|&model| afn_profile(model).as_slice() == profile) {
@@ -1609,7 +1609,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             return Err(format!("B&W toner cm={bw_cm} str={s} must hit 0.00 s spatial fast_stock bypass"));
         }
     }
-    let verify_hw_toner = |cm: u32, s: usize, rom_va: u32, rgb_lut: u32| -> Result<(), String> {
+    let verify_hw_toner = |cm: u32, s: usize, rom_va: u32| -> Result<(), String> {
         const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
         const SCRATCH_RGB_LUT_R: u32 = 0x8010_5000;
         const SCRATCH_RGB_LUT_G: u32 = 0x8010_6000;
@@ -1620,7 +1620,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         e.r[15] = 0x8008_0180;
         e.w32(0x8008_0200 + 16, 1);
         e.w32(SCRATCH_STRENGTH, s as u32);
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (rgb_lut << 8));
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
         let lut_va = 0x8008_2000u32;
         for i in 0..4096u32 { e.w8(lut_va + i, (i >> 4) as u8); }
         e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
@@ -1640,7 +1640,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         e.set_handler(0x004B_2088, |em| em.rp);
         e.run(VA_MCAS_HOOK, 600_000)?;
         if gmactl.get() != 0 {
-            return Err(format!("HW toner cm={cm} str={s} rgb={rgb_lut}: GMACTL={} != 0", gmactl.get()));
+            return Err(format!("HW toner cm={cm} str={s}: GMACTL={} != 0", gmactl.get()));
         }
         let exp_loads = vec![
             (1, SCRATCH_RGB_LUT_R, 0x0800),
@@ -1649,34 +1649,28 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             (0, SCRATCH_RGB_LUT_G, 0x0800),
         ];
         if *loads.borrow() != exp_loads {
-            return Err(format!("HW toner cm={cm} str={s} rgb={rgb_lut}: loads {:?} != {:?}", *loads.borrow(), exp_loads));
+            return Err(format!("HW toner cm={cm} str={s}: loads {:?} != {:?}", *loads.borrow(), exp_loads));
         }
         let rom_off = va_off(rom_va);
         let a = EFFECT_ALPHA_Q8[s] as i32;
-        let xform_off = (rgb_lut > 0).then(|| va_off(VA_IQ_RGB_XFORM + (rgb_lut - 1) * 768));
         for y in 0..256usize {
             let dcb_raw = s2[rom_off + 2 * y] as i8 as i32;
             let dcr_raw = s2[rom_off + 2 * y + 1] as i8 as i32;
             let dcb = if s == 0 { dcb_raw } else { ((a * dcb_raw + 128) >> 8).clamp(-127, 127) };
             let dcr = if s == 0 { dcr_raw } else { ((a * dcr_raw + 128) >> 8).clamp(-127, 127) };
-            let mut r = (y as i32 + ((359 * dcr + 128) >> 8)).clamp(0, 255) as u8;
-            let mut g = (y as i32 - ((88 * dcb + 183 * dcr + 128) >> 8)).clamp(0, 255) as u8;
-            let mut b = (y as i32 + ((454 * dcb + 128) >> 8)).clamp(0, 255) as u8;
-            if let Some(xo) = xform_off {
-                r = s2[xo + r as usize];
-                g = s2[xo + 256 + g as usize];
-                b = s2[xo + 512 + b as usize];
-            }
+            let r = (y as i32 + ((359 * dcr + 128) >> 8)).clamp(0, 255) as u8;
+            let g = (y as i32 - ((88 * dcb + 183 * dcr + 128) >> 8)).clamp(0, 255) as u8;
+            let b = (y as i32 + ((454 * dcb + 128) >> 8)).clamp(0, 255) as u8;
             let idx = (y as u32) * 16;
             let (gr, gg, gb) = (e.r8(SCRATCH_RGB_LUT_R + idx), e.r8(SCRATCH_RGB_LUT_G + idx), e.r8(SCRATCH_RGB_LUT_B + idx));
             if (gr, gg, gb) != (r, g, b) {
-                return Err(format!("HW toner cm={cm} str={s} rgb={rgb_lut} y={y}: got ({gr},{gg},{gb}) != exp ({r},{g},{b})"));
+                return Err(format!("HW toner cm={cm} str={s} y={y}: got ({gr},{gg},{gb}) != exp ({r},{g},{b})"));
             }
         }
         Ok(())
     };
-    for &(s, rgb) in &[(0usize, 0u32), (10, 0), (5, 0), (0, 2), (5, 1), (0, 3)] {
-        verify_hw_toner(bw_cm, s, VA_BW_TONER_40 + (bw_cm - 151) * 512, rgb)?;
+    for s in [0usize, 10, 5] {
+        verify_hw_toner(bw_cm, s, VA_BW_TONER_40 + (bw_cm - 151) * 512)?;
     }
 
     // raw negative (cm=199, p1d=0x80|4|1): neg_inv untouched by strength
@@ -1717,7 +1711,7 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
             if ds.call.is_some() || ds.out.as_ref() != Some(img) {
                 return Err(format!("DuoTone pal={pal} str={s} must hit 0.00 s spatial fast_stock bypass"));
             }
-            verify_hw_toner(d_cm, s, VA_FP_TONER + pal * 512, 0)?;
+            verify_hw_toner(d_cm, s, VA_FP_TONER + pal * 512)?;
         }
     }
     // BTOP (233): pure top-layer Foveon photodiode B&W: direct Q7 [0, 0, 128] bypassing CCMatrix,
@@ -1815,24 +1809,19 @@ fn verify_iq_hooks(s2: &[u8]) -> Result<(), String> {
         }
     }
 
-    verify_iq_dr_tone(s2)?;
+    verify_iq_ipc_and_hn(s2)?;
     verify_iq_dr_lut1d(s2, &dr_idx)
 }
 
-fn verify_iq_dr_tone(s2: &[u8]) -> Result<(), String> {
-    const SCRATCH_TONE_MAGIC: u32 = 0x8010_4804;
-    const SCRATCH_TONE_CACHED: u32 = 0x8010_4808;
+fn verify_iq_ipc_and_hn(s2: &[u8]) -> Result<(), String> {
     const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
     const SYM_IPC_SLOT_COMMIT: u32 = 0x004D_CC48;
     const SYM_CONTRAST_UPD: u32 = 0x0049_79A0;
-    const SYM_TONE_DIRTY: u32 = 0x8000_1BA8;
-    const SYM_SET_TONE_LUT: u32 = 0x004B_34B8;
+    const SYM_HN_STAGE: u32 = 0x0054_19BC;
     const CMD: u32 = 0x8008_1000;
-    const LUT: u32 = 0x8008_2000;
-    const TONE_MMIO: u32 = 0x4010_A000;
     const SLOT: u16 = 0x27;
     const JOB_IQ: u32 = SCRATCH_JOB_IQ + (SLOT as u32 & 15) * 4;
-    const IQ_BASE: u32 = 0x03DD; // nonzero nr, sharpness, rgb, and tone_curve 3
+    const IQ_BASE: u32 = 0x003D;
 
     let mut e = Emulator::new(s2, DELTA);
     e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -1840,78 +1829,56 @@ fn verify_iq_dr_tone(s2: &[u8]) -> Result<(), String> {
     e.r[15] = EMU_SP;
     e.set_handler(SYM_IPC_SLOT_COMMIT, |em| em.rp);
     e.set_handler(SYM_CONTRAST_UPD, |em| em.rp);
-    // the stock writer uses an unsupported fr80 opcode; check handoff and model its mmio writes
-    e.set_handler(SYM_SET_TONE_LUT, |em| {
-        if (em.r[4], em.r[5]) == (LUT, 4096) {
-            for i in 0..4096 {
-                let code = u16::from(em.r8(LUT + i)) << 4;
-                em.w16(TONE_MMIO + 2 * i, code);
-            }
-            em.r[4] = 0x0800_0000;
-        }
-        em.rp
-    });
-    e.w16(0x4010_0000, 0x0080);
-    e.w8(CMD + 0x33, 0x80); // afn guard
-    for i in 0..4096 {
-        e.w8(LUT + i, ((i >> 4) + (i >> 8)).min(255) as u8);
-    }
-
-    let stock: [u16; 4096] = std::array::from_fn(|i| u16::from(e.r8(LUT + i as u32)) << 4);
-    let dr_curve = &build_iq_tone_curves()[2];
-    let mut prev = 0;
-    let software: [u16; 4096] = std::array::from_fn(|i| {
-        prev = (i32::from(dr_curve[i]) + i32::from(stock[i]) - i as i32).clamp(prev, 4095);
-        prev as u16
-    });
-    if stock == software {
-        return Err("stock and software dr tone references must differ".into());
-    }
+    e.set_handler(SYM_HN_STAGE, |em| em.rp);
+    e.w8(CMD + 0x33, 0xC0); // afn guard
 
     e.w32(JOB_IQ + 4, 0x1234_5678);
-    for (shift, dirty) in [(0, 1), (2, 1), (2, 0), (0, 1), (1, 1), (2, 0), (3, 1), (0, 0)] {
-        let iq = IQ_BASE | (shift << 10);
-        let word = 0x4951_0000 | iq;
+    for (shift, cmd32, exp_shift) in [(0u32, 0u8, 0u32), (1, 0, 1), (2, 0, 2), (3, 0, 0), (1, 1, 0)] {
+        let iq = IQ_BASE | (shift << 6);
+        let exp_iq = if cmd32 != 0 { 0 } else { IQ_BASE | (exp_shift << 6) };
+        let word = 0x4951_0000 | exp_iq;
         e.w32(EMU_FP + 8, CMD);
+        e.w8(CMD + 0x30, 0);
         e.w8(CMD + 0x31, iq as u8);
-        e.w8(CMD + 0x32, 0xF0 | (iq >> 8) as u8);
+        e.w8(CMD + 0x32, cmd32);
         e.r[4] = u32::from(SLOT);
         e.run(VA_IQ_IPC_EXT, 500)?;
         if e.r32(JOB_IQ) != word || e.r32(JOB_IQ + 4) != 0x1234_5678 {
-            return Err(format!("dr_shift={shift}: ipc iq word or slot mismatch"));
+            return Err(format!("dr_shift={shift} cmd32={cmd32}: ipc iq word or slot mismatch"));
         }
 
+        // stage 2 HN hook latches SCRATCH_IQ_ACTIVE from @(r14, #8) preserving r4..r6
+        e.w32(SCRATCH_IQ_ACTIVE, 0);
+        e.w32(EMU_FP + 8, u32::from(SLOT));
+        e.r[4] = 4; e.r[5] = 1; e.r[6] = 0;
+        e.run(VA_IQ_HN_STAGE, 500)?;
+        if e.r32(SCRATCH_IQ_ACTIVE) != word || (e.r[4], e.r[5], e.r[6]) != (4, 1, 0) {
+            return Err(format!("dr_shift={shift}: iq_hn_stage latch or arg preservation mismatch"));
+        }
+
+        // verify 0x540A70 (thr_hi, p2) & 0x540A90 (thr_lo, p3) shift thresholds >> exp_shift for ISO 200 (slot 4: 1750, 1050)
+        let (out_thr, out_p) = (0x8008_1400u32, 0x8008_1404u32);
+        for &(va, raw_thr, raw_p) in &[(0x0054_0A70u32, 1750u16, 0u16), (0x0054_0A90u32, 1050u16, 1u16)] {
+            e.r[4] = 4; e.r[5] = out_thr; e.r[6] = out_p; e.r[7] = 0;
+            e.run(va, 500)?;
+            let exp_thr = raw_thr >> exp_shift;
+            if e.r16(out_thr) != exp_thr || e.r16(out_p) != raw_p {
+                return Err(format!("HN getter {va:#x} dr_shift={exp_shift}: got ({}, {}) != ({exp_thr}, {raw_p})", e.r16(out_thr), e.r16(out_p)));
+            }
+        }
+
+        // stage 3 contrast hook also latches SCRATCH_IQ_ACTIVE from lduh @(r14, #10)
+        e.w32(SCRATCH_IQ_ACTIVE, 0);
         e.w16(EMU_FP + 10, SLOT);
-        e.w32(SYM_TONE_DIRTY, 0);
         e.run(VA_IQ_CONTRAST_HOOK, 500)?;
-        if e.r32(SCRATCH_IQ_ACTIVE) != word || e.r32(SYM_TONE_DIRTY) != dirty {
-            return Err(format!("dr_shift={shift}: contrast iq latch or tone dirty mismatch (expected dirty={dirty})"));
-        }
-
-        if dirty != 0 {
-            e.r[4] = LUT;
-            e.r[5] = 4096;
-            e.run(VA_IQ_TONE_LUT_HOOK, 150_000)?;
-            if e.r[4] != 0x0800_0000 {
-                return Err(format!("dr_shift={shift}: tone commit failed: {:#010x}", e.r[4]));
-            }
-        }
-        let (tone, expected) = if matches!(shift, 1 | 2) { (0, &stock) } else { (3, &software) };
-        if e.r32(SCRATCH_TONE_MAGIC) != 0x544E_3031 || e.r32(SCRATCH_TONE_CACHED) != tone {
-            return Err(format!("dr_shift={shift}: effective tone cache mismatch (expected {tone})"));
-        }
-        for (i, &expected) in expected.iter().enumerate() {
-            if e.r16(TONE_MMIO + 2 * i as u32) != expected {
-                return Err(format!("dr_shift={shift}: effective tone {tone} mismatch at {i}"));
-            }
+        if e.r32(SCRATCH_IQ_ACTIVE) != word {
+            return Err(format!("dr_shift={shift}: contrast iq latch mismatch"));
         }
     }
     Ok(())
 }
 
 fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String> {
-    const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
-    const SYM_IPC_SLOT_COMMIT: u32 = 0x004D_CC48;
     use std::{cell::RefCell, rc::Rc};
 
     const LUT: u32 = 0x8008_2000;
@@ -1920,11 +1887,10 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
         (1, RGB[0], 0x0800), (2, RGB[1], 0x0800), (3, RGB[2], 0x0800), (0, RGB[1], 0x0800),
     ];
     let lut: [u8; 4096] = std::array::from_fn(|i| (i ^ (i >> 4)) as u8);
-    let xforms = build_iq_rgb_xforms();
     let duotone = u32::from(PACKED_DUOTONE0);
     for (dr_shift, table) in [(0, None), (1, Some(&dr_idx[0])), (2, Some(&dr_idx[1])), (3, None)] {
-        let cases = [(0, 0), (0, 2), (0, 1), (0, 3), (158, 0), (158, 1), (duotone, 3)];
-        for &(cm, rgb_lut) in if table.is_some() { &cases[..] } else { &cases[..1] } {
+        let cases = [0u32, 158, duotone];
+        for &cm in if table.is_some() { &cases[..] } else { &cases[..1] } {
             let mut e = Emulator::new(s2, DELTA);
             e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
             e.r[15] = EMU_SP;
@@ -1933,7 +1899,7 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
             for (i, &b) in lut.iter().enumerate() {
                 e.w8(LUT + i as u32, b);
             }
-            e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (dr_shift << 10) | (rgb_lut << 8));
+            e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (dr_shift << 6));
             e.r[4] = cm;
             e.r[5] = LUT;
 
@@ -1949,7 +1915,7 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
                 em.rp
             });
             e.run(VA_IQ_LUT1D_COMMIT, 150_000)?;
-            let what = || format!("dr_shift={dr_shift} cm={cm} rgb_lut={rgb_lut}");
+            let what = || format!("dr_shift={dr_shift} cm={cm}");
             if e.r[15] != EMU_SP || e.r[6..12] != saved {
                 return Err(format!("{}: gamma hook did not restore registers", what()));
             }
@@ -1960,8 +1926,8 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
                 158 => Some(va_off(VA_BW_TONER_40 + (cm - 151) * 512)),
                 _ => Some(va_off(VA_FP_TONER)),
             };
-            let shared = toner.is_none() && matches!(rgb_lut, 0 | 2);
-            let load_shared = [(0, if rgb_lut == 0 { remapped } else { RGB[1] }, 0x0800)];
+            let shared = toner.is_none();
+            let load_shared = [(0, remapped, 0x0800)];
             let expected_loads = if shared { &load_shared[..] } else { &LOAD_RGB[..] };
             let writes = writes.borrow();
             if writes.first() != Some(&(u32::from(shared), 0, 0)) || writes.get(1..) != Some(expected_loads) {
@@ -1974,124 +1940,21 @@ fn verify_iq_dr_lut1d(s2: &[u8], dr_idx: &[[u16; 4096]; 2]) -> Result<(), String
                 if e.r8(remapped + i) != y || e.r8(LUT + i) != original {
                     return Err(format!("{}: incorrect gamma remap or source write at {i}", what()));
                 }
-                let mut color = [y; 3];
                 if let Some(off) = toner {
                     let y = i32::from(y);
                     let dcb = i32::from(s2[off + 2 * y as usize] as i8);
                     let dcr = i32::from(s2[off + 2 * y as usize + 1] as i8);
-                    color = [
+                    let color = [
                         y + ((359 * dcr + 128) >> 8),
                         y - ((88 * dcb + 183 * dcr + 128) >> 8),
                         y + ((454 * dcb + 128) >> 8),
                     ].map(|v| v.clamp(0, 255) as u8);
-                }
-                for (ch, (base, v)) in RGB.into_iter().zip(color).enumerate() {
-                    let expected = if rgb_lut == 0 { v } else { xforms[rgb_lut as usize - 1][ch][usize::from(v)] };
-                    if (!shared || (rgb_lut == 2 && ch == 1)) && e.r8(base + i) != expected {
-                        return Err(format!("{}: incorrect gamma channel {ch} at {i}", what()));
-                    }
-                }
-            }
-        }
-    }
-    // ipc unpack preserves bw_flt [14:12] in 0..=6 and masks out-of-range 7
-    for bw_flt in 0u32..=7 {
-        let mut e = Emulator::new(s2, DELTA);
-        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        let cmd_ptr = 0x8008_2200u32;
-        let slot_ptr = 0x8008_2400u32;
-        let frame_ptr = 0x8008_2600u32;
-        let iq_lo = 0x0000_05A5u32;
-        let iq_word = iq_lo | (bw_flt << 12);
-        e.w8(cmd_ptr + 0x30, 0x00);
-        e.w8(cmd_ptr + 0x31, (iq_word & 0xFF) as u8);
-        e.w8(cmd_ptr + 0x32, ((iq_word >> 8) & 0xFF) as u8);
-        e.w8(cmd_ptr + 0x33, 0x00);
-        e.w32(frame_ptr + 8, cmd_ptr);
-        e.r[14] = frame_ptr;
-        e.r[15] = EMU_SP;
-        e.r[4] = 3;
-        e.r[5] = slot_ptr;
-        e.r[1] = 0;
-        let committed = Rc::new(std::cell::Cell::new(false));
-        let cc = Rc::clone(&committed);
-        e.set_handler(SYM_IPC_SLOT_COMMIT, move |em| {
-            cc.set(true);
-            em.rp
-        });
-        e.run(VA_IQ_IPC_EXT, 5_000)?;
-        let exp = 0x4951_0000 | iq_lo | (if bw_flt <= 6 { bw_flt << 12 } else { 0 });
-        let got = e.r32(SCRATCH_JOB_IQ + 3 * 4);
-        if !committed.get() || got != exp {
-            return Err(format!("iq_ipc_ext bw_flt={bw_flt}: got {got:#010x} != {exp:#010x}"));
-        }
-    }
-
-    // hardware b&w optical filter override in hook_matrix (1..=5: BW_FLT_CMCM_Q10 @ CCMatrix; 6: direct top-layer Q7 [0,0,128])
-    let cc_test: [i16; 9] = [210, -45, -18, -32, 195, -24, -14, -52, 224];
-    for (k, mat) in BW_FLT_CMCM_Q10.iter().enumerate() {
-        let sum = i32::from(mat[0]) + i32::from(mat[1]) + i32::from(mat[2]);
-        if sum != 1024 {
-            return Err(format!("BW_FLT_CMCM_Q10[{k}] row sum {sum} != 1024"));
-        }
-    }
-    for bw_flt in 0u32..=7 {
-        for &(cm, bad_magic) in &[(1u32, false), (2, false), (14, false), (151, false), (215, false), (duotone, false), (2, true)] {
-            let mut e = Emulator::new(s2, DELTA);
-            e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-            e.r[14] = 0x8008_0200;
-            e.r[15] = EMU_SP;
-            e.w32(0x8008_0200 + 12, cm);
-            let iq_val = if bad_magic { bw_flt << 12 } else { 0x4951_0000 | (bw_flt << 12) };
-            e.w32(SCRATCH_IQ_ACTIVE, iq_val);
-            for (k, &v) in cc_test.iter().enumerate() {
-                e.w16(0x8000_CC44 + (k as u32) * 2, (v as u16) & 0x0FFF);
-            }
-            let hit_stock = Rc::new(std::cell::Cell::new(0u32));
-            let hs1 = Rc::clone(&hit_stock);
-            e.set_handler(0x0053_BEF0, move |em| { hs1.set(1); em.rp });
-            let hs2 = Rc::clone(&hit_stock);
-            e.set_handler(0x0053_C178, move |em| { hs2.set(2); em.rp });
-            let got = Rc::new(RefCell::new(None::<[i16; 9]>));
-            let gc = Rc::clone(&got);
-            e.set_handler(0x004B_1F20, move |em| {
-                let ptr = em.r[4];
-                let mut row = [0i16; 9];
-                for (k, slot) in row.iter_mut().enumerate() {
-                    let raw = em.r16(ptr + 2 + (k as u32) * 2);
-                    *slot = ((raw << 4) as i16) >> 4;
-                }
-                *gc.borrow_mut() = Some(row);
-                em.rp
-            });
-            e.run(VA_MATRIX_HOOK, 20_000)?;
-            if e.r[15] != EMU_SP {
-                return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: SP unbalanced"));
-            }
-            if !bad_magic && (1..=6).contains(&bw_flt) {
-                if hit_stock.get() != 0 {
-                    return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: unexpectedly fell through to stock"));
-                }
-                let exp = if bw_flt == 6 {
-                    [0i16, 0, 128, 0, 0, 128, 0, 0, 128]
-                } else {
-                    let flt = &BW_FLT_CMCM_Q10[bw_flt as usize - 1];
-                    let mut m = [0i16; 9];
-                    for i in 0..3 {
-                        for j in 0..3 {
-                            let s = i32::from(flt[i * 3]) * i32::from(cc_test[j])
-                                + i32::from(flt[i * 3 + 1]) * i32::from(cc_test[3 + j])
-                                + i32::from(flt[i * 3 + 2]) * i32::from(cc_test[6 + j]);
-                            m[i * 3 + j] = ((s + 512) >> 10).clamp(-2047, 2047) as i16;
+                    for (ch, (base, expected)) in RGB.into_iter().zip(color).enumerate() {
+                        if e.r8(base + i) != expected {
+                            return Err(format!("{}: incorrect gamma channel {ch} at {i}", what()));
                         }
                     }
-                    m
-                };
-                if *got.borrow() != Some(exp) {
-                    return Err(format!("hook_matrix bw_flt={bw_flt} cm={cm}: got {:?} != {exp:?}", *got.borrow()));
                 }
-            } else if (cm == 1 || cm == 2) && (hit_stock.get() != 1 || got.borrow().is_some()) {
-                return Err(format!("hook_matrix inactive bw_flt={bw_flt} bad={bad_magic} cm={cm}: must hit stock"));
             }
         }
     }
@@ -2107,9 +1970,9 @@ fn iq_hardware_dr_hooks() {
     verify_iq_hooks(&s2).unwrap();
 }
 
-/// Reference model for hardware 14-bit linear RAW SpatialGain vignette (ch0 241x161, ch1/ch2 78x52)
-fn ref_sgain_mod(stock_q: u8, ch_byte_off: u32, x: u32, y: u32, vig: u32) -> u8 {
-    if vig == 0 || vig > 6 {
+/// Reference model for hardware 14-bit linear RAW SpatialGain positive optical lift (ch0 241x161, ch1/ch2 78x52)
+fn ref_sgain_mod_coeff(stock_q: u8, ch_byte_off: u32, x: u32, y: u32, coeff: i32) -> u8 {
+    if coeff <= 0 {
         return stock_q;
     }
     let g_q8 = i32::from(stock_q) + 128;
@@ -2124,11 +1987,17 @@ fn ref_sgain_mod(stock_q: u8, ch_byte_off: u32, x: u32, y: u32, vig: u32) -> u8 
         let r2 = dx2 * dx2 + dy2 * dy2;
         (r2 * 7867 + 32768) >> 16
     };
-    let coeff = i32::from(VIG_COEFFS_Q10[vig as usize]);
     let delta_q10 = (coeff * r2_q10) >> 10;
     let scale_q10 = 1024 + delta_q10;
     let g_new_q8 = (g_q8 * scale_q10 + 512) >> 10;
     (g_new_q8 - 128).clamp(0, 255) as u8
+}
+
+fn ref_sgain_mod(stock_q: u8, ch_byte_off: u32, x: u32, y: u32, vig: u32) -> u8 {
+    if vig == 0 || vig > 3 {
+        return stock_q;
+    }
+    ref_sgain_mod_coeff(stock_q, ch_byte_off, x, y, i32::from(VIG_COEFFS_Q10[vig as usize]))
 }
 
 fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
@@ -2137,21 +2006,23 @@ fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
     const SCRATCH_VIG_MODE: u32 = 0x8010_47E0;
     const SCRATCH_VIG_MAGIC: u32 = 0x8010_47E4;
     const SCRATCH_VIG_CACHED: u32 = 0x8010_47E8;
+    const SCRATCH_VIG_EFF: u32 = 0x8010_47EC;
     const SYM_SGAIN_BUILD: u32 = 0x0053_DDE4;
     const SYM_SGAIN_CACHE_AP: u32 = 0x8000_1614;
+    const SYM_SGAIN_TBLS: u32 = 0x8000_D4D0;
     const SYM_F32_TO_U32: u32 = 0x0053_07D6;
 
-    // 1. Verify Hook 1 (VA_SGAIN_BUILD_HOOK): cold vig=0 keeps cache; cold/warm change writes -1.0f; repeat keeps cache; OOB vig=7 clamps to 0
-    let mut scratch = vec![0xA5u8; SCRATCH_LEN]; // dirty cold boot SDRAM
-    let mut cache_ap = 0x4033_3333u32; // f/2.8 already cached
+    // 1. Hook 1 (VA_SGAIN_BUILD_HOOK): cold vig=0 keeps cache; mode change writes -1.0f; retired 4..7 clamp to 0
+    let mut scratch = vec![0xA5u8; SCRATCH_LEN];
+    let mut cache_ap = 0x4033_3333u32;
     let seq: &[(u32, u32, bool)] = &[
-        (0, 0, false), // cold boot, vig=0: do NOT invalidate stock cache
-        (0, 0, false), // warm repeat vig=0: cache hit
-        (5, 5, true),  // 0 -> 5 (-2): MUST invalidate cache to -1.0f
-        (5, 5, false), // warm repeat vig=5: cache hit
-        (2, 2, true),  // 5 -> 2 (+2): MUST invalidate
-        (7, 0, true),  // OOB vig=7 -> clamped 0; 2 -> 0: MUST invalidate
-        (0, 0, false), // warm repeat 0: cache hit
+        (0, 0, false),
+        (0, 0, false),
+        (3, 3, true),
+        (3, 3, false),
+        (2, 2, true),
+        (5, 0, true),
+        (7, 0, false),
     ];
     for &(in_vig, exp_vig, exp_inval) in seq {
         let mut e = Emulator::new(s2, DELTA);
@@ -2179,42 +2050,86 @@ fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
             em.r[4] = 1;
             em.rp
         });
-        e.run(VA_SGAIN_BUILD_HOOK, 500)?;
+        e.run(VA_SGAIN_BUILD_HOOK, 5_000)?;
         if saw_job.get() != 0x42 {
             return Err(format!("sgain_build_hook passed job_id {:#x} != 0x42", saw_job.get()));
         }
-        if e.r[15] != 0x8008_0100 || saw_build.get() != (0x1122_3344, 0x5566_7788) {
-            return Err(format!("sgain_build_hook SP/args corrupted for vig={in_vig}: sp={:#x} args={:?}", e.r[15], saw_build.get()));
+        if e.r[15] != 0x8008_0100 || e.r[4] != 1 || saw_build.get() != (0x1122_3344, 0x5566_7788) {
+            return Err(format!("sgain_build_hook SP/ret/args corrupted for vig={in_vig}: sp={:#x} r4={} args={:?}", e.r[15], e.r[4], saw_build.get()));
         }
         let got_ap = e.r32(SYM_SGAIN_CACHE_AP);
         let exp_ap = if exp_inval { 0xBF80_0000 } else { cache_ap };
         if got_ap != exp_ap {
             return Err(format!("sgain_build_hook vig={in_vig}: cache_ap={got_ap:#010x} != expected {exp_ap:#010x}"));
         }
-        if e.r32(SCRATCH_VIG_MODE) != exp_vig || e.r32(SCRATCH_VIG_MAGIC) != 0x5649_4731 || e.r32(SCRATCH_VIG_CACHED) != exp_vig {
+        if e.r32(SCRATCH_VIG_MODE) != exp_vig
+            || e.r32(SCRATCH_VIG_MAGIC) != 0x5649_4731
+            || e.r32(SCRATCH_VIG_CACHED) != exp_vig
+            || e.r32(SCRATCH_VIG_EFF) != VIG_COEFFS_Q10[exp_vig as usize] as u32
+        {
             return Err(format!("sgain_build_hook scratch state mismatch for vig={in_vig}"));
         }
         scratch.copy_from_slice(&e.sdram[si].data);
-        cache_ap = 0x4080_0000; // simulate SpatialGain_Build updating cache to f/4.0
+        cache_ap = 0x4080_0000;
     }
 
-    // 2. Verify Hook 2 (VA_SGAIN_MOD_HOOK): bit-exact against ref_sgain_mod across all 7 modes, all 3 channels,
-    //    center, edges, all 4 corners, clamping extremes (stock_q=0 and 255), and cross-layer color neutrality
+    // 1b. Saturation headroom guard: wide DP1M corner (R=1.38f, G=1.18f, B=1.28f) under Lift +3 (307)
+    //     caps shared SCRATCH_VIG_EFF to floor((383 - 353)*1024/353) = 87 so R never clips and R:G:B stays neutral
+    {
+        let mut e = Emulator::new(s2, DELTA);
+        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        let tbl_base = 0x8200_0000u32;
+        e.map_sdram(tbl_base, 0x4_0000);
+        let ch0_va = tbl_base;
+        let ch1_va = tbl_base + 0x2_8000;
+        let ch2_va = tbl_base + 0x3_0000;
+        for &off in &[0u32, 960, 154_240, 155_200] { e.w32(ch0_va + off, 1.38f32.to_bits()); }
+        for &off in &[0u32, 308, 15_912, 16_220] {
+            e.w32(ch1_va + off, 1.18f32.to_bits());
+            e.w32(ch2_va + off, 1.28f32.to_bits());
+        }
+        for t in 0..4u32 {
+            e.w32(SYM_SGAIN_TBLS + t * 12, ch0_va);
+            e.w32(SYM_SGAIN_TBLS + t * 12 + 4, ch1_va);
+            e.w32(SYM_SGAIN_TBLS + t * 12 + 8, ch2_va);
+        }
+        let job_ptr = 0x8008_1000u32;
+        e.w32(job_ptr, 1);
+        e.r[14] = 0x8008_0200;
+        e.r[15] = 0x8008_0100;
+        e.w32(0x8008_0200 + 8, job_ptr);
+        e.set_handler(SYM_GET_JOB_1D, |em| { em.r[4] = 3 << 21; em.rp });
+        e.set_handler(SYM_SGAIN_BUILD, |em| { em.r[4] = 1; em.rp });
+        e.run(VA_SGAIN_BUILD_HOOK, 5_000)?;
+        let eff = e.r32(SCRATCH_VIG_EFF);
+        if eff != 87 {
+            return Err(format!("sgain saturation headroom guard: got eff={eff} != 87 for g_max=1.38f"));
+        }
+        let q0 = ref_sgain_mod_coeff(225, 0, 0, 0, eff as i32);
+        let q1 = ref_sgain_mod_coeff(174, 4, 0, 0, eff as i32);
+        let ratio_orig = 302.0 / 353.0;
+        let ratio_new = f64::from(i32::from(q1) + 128) / f64::from(i32::from(q0) + 128);
+        if q0 != 255 || (ratio_new - ratio_orig).abs() > 0.003 {
+            return Err(format!("sgain corner color ratio drifted: q0={q0} q1={q1} ({ratio_orig:.4} -> {ratio_new:.4})"));
+        }
+    }
+
+    // 2. Verify Hook 2 (VA_SGAIN_MOD_HOOK): bit-exact against ref_sgain_mod across modes 0..=7, all 3 channels
     let samples: &[(u32, u32, u32)] = &[
-        (0, 120, 80),  // ch0 center
-        (0, 0, 0),     // ch0 TL corner
-        (0, 240, 0),   // ch0 TR corner
-        (0, 0, 160),   // ch0 BL corner
-        (0, 240, 160), // ch0 BR corner
-        (0, 240, 80),  // ch0 right edge
-        (0, 120, 0),   // ch0 top edge
-        (4, 38, 25),   // ch1 near-center
-        (4, 0, 0),     // ch1 TL corner
-        (4, 77, 0),    // ch1 TR corner
-        (4, 0, 51),    // ch1 BL corner
-        (4, 77, 51),   // ch1 BR corner
-        (8, 0, 0),     // ch2 TL corner
-        (8, 77, 51),   // ch2 BR corner
+        (0, 120, 80),
+        (0, 0, 0),
+        (0, 240, 0),
+        (0, 0, 160),
+        (0, 240, 160),
+        (0, 240, 80),
+        (0, 120, 0),
+        (4, 38, 25),
+        (4, 0, 0),
+        (4, 77, 0),
+        (4, 0, 51),
+        (4, 77, 51),
+        (8, 0, 0),
+        (8, 77, 51),
     ];
     for vig in 0u32..=7 {
         for &(ch, x, y) in samples {
@@ -2243,8 +2158,7 @@ fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
                 }
             }
         }
-        // Circular symmetry + zero color cast check: ch0 corners == ch1 corners == ch2 corners for identical stock gain!
-        if (1..=6).contains(&vig) {
+        if (1..=3).contains(&vig) {
             let c0 = ref_sgain_mod(160, 0, 0, 0, vig);
             let c0_br = ref_sgain_mod(160, 0, 240, 160, vig);
             let c1 = ref_sgain_mod(160, 4, 0, 0, vig);
@@ -2258,8 +2172,7 @@ fn verify_spatial_gain_vignette(s2: &[u8]) -> Result<(), String> {
         }
     }
     // 3. Caller-level test through real stock SpatialGain_Fill (0x546B80) across all 3 channels (ch0/ch1/ch2)
-    //    verifies exact live r9 (col x), *(r14-16) (global row y), and r10 (ch*4) wiring with zero clobber.
-    for &vig in &[0u32, 3, 5] {
+    for &vig in &[0u32, 1, 3] {
         let mut e = Emulator::new(s2, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         e.w32(SCRATCH_VIG_MODE, vig);

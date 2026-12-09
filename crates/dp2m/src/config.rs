@@ -88,8 +88,8 @@ pub struct M6mCfg {
     pub iso50: bool,
     pub bkt5: bool,
     pub doom: bool,
-    /// expose Image Processing > B&W Filter (Wratten #8..#29, Blue Top) menu; disabled by default
-    pub bw_filters: bool,
+    /// enable Canon EOS live tethering over USB (set false to reclaim ~20 KB flash)
+    pub eos_tether: bool,
     pub peaking_threshold: u32,
     pub zebra_threshold: u8,
     /// APEX Tv Q16 for Auto(stock), 1/15 .. 1/500
@@ -163,7 +163,7 @@ impl Default for M6mCfg {
             iso50: true,
             bkt5: true,
             doom: true,
-            bw_filters: false,
+            eos_tether: true,
             peaking_threshold: 44,
             zebra_threshold: 242,
             min_shutter_q16: [0x0005_AAAA, 0x0004_0000, 0x0005_0000, 0x0006_0000, 0x0007_0000, 0x0008_0000, 0x0009_0000],

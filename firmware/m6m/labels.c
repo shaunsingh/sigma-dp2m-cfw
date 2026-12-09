@@ -369,12 +369,14 @@ void labels_boot(void) {
     lv_boot_reset();
     duo_boot_reset();
     doom_boot_reset();
-    qs_slots_reset();
+    ui_boot_reset();
+    qs_boot_reset();
+    submenu_boot_reset();
     hud_boot_reset();
     focus_boot_reset();
     usb_boot_reset();
     shutter_boot_reset();
-    pillar_d_boot_reset();
+    shoot_tools_boot_reset();
     df_nr_sync();
     memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
@@ -400,9 +402,6 @@ HOOK_CALL(M_OSD_ICON1_SITE, osd_icon, M_ICON_OLD);
 HOOK_CALL(M_OSD_ICON2_SITE, osd_icon, M_ICON_OLD);
 
 // color mode icon drawers without a film case; the label is dropped if the drawer bails before its lookup
-#ifdef DP2M_BOOT_TRACE
-__attribute__((section(".lv_mcas")))
-#endif
 void lv_status_cm(uint32_t cm) {
     stock_lv_status_cm(osd_map(cm));
     osd_label = 0;

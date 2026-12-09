@@ -219,19 +219,16 @@ fn sd_lut_clamps_grain_amp_and_rejects_bad_profile_atomically() {
 #[test]
 fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
     let sample = Ycc::synth(64, 32);
-    // exercise all four ycc dispatch paths: Path A (3D), Path T (toner ctx), Path F (fill), Path B (general)
-    let cases: &[(&str, u32, u32, u32)] = &[
-        ("path_a_3d", COLOR_TEST_MODE, (1 << 2) | 1, 0),
-        ("path_t_toner", COLOR_TEST_MODE, (2 << 2) | 1, SCRATCH_TONER_BUF),
-        ("path_f_fill", COLOR_TEST_MODE, (1 << 5) | 1, 0),
-        ("path_b_gen", COLOR_TEST_MODE, (1 << 5) | (7 << 2) | 1, 0),
+    // exercise all active ycc dispatch paths: Path A (3D), Path G (grain), Path S (scatter), Path F (fill), Path B (general)
+    let cases: &[(&str, u32, u32)] = &[
+        ("path_a_3d", COLOR_TEST_MODE, (1 << 2) | 1),
+        ("path_g_grain", COLOR_TEST_MODE, (2 << 2) | 1),
+        ("path_s_scatter", COLOR_TEST_MODE, (4 << 2) | 1),
+        ("path_f_fill", COLOR_TEST_MODE, (1 << 5) | 1),
+        ("path_b_gen", COLOR_TEST_MODE, (1 << 5) | (7 << 2) | 1),
     ];
-    for &(name, cm, p1d, force_toner) in cases {
-        let mut call = run_driver(&FIRM, cm, p1d, &sample, None, false).unwrap().call.expect("captured ctx");
-        if force_toner != 0 {
-            call.ctx[7] = 0; // pure toner path
-            call.ctx[10] = force_toner;
-        }
+    for &(name, cm, p1d) in cases {
+        let call = run_driver(&FIRM, cm, p1d, &sample, None, false).unwrap().call.expect("captured ctx");
         for (w, h) in [(0u32, 0u32), (0, 8), (8, 0), (2, 8), (8, 1)] {
             let sentinel = Ycc { w: 16, h: 8, p: [vec![0x5A; 16 * 8], vec![0x6B; 8 * 8], vec![0x7C; 8 * 8]] };
             let (mut e, planes, si) = emu_job(&FIRM, &sentinel);
@@ -1168,28 +1165,31 @@ fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
     let (slot_afn, q_afn) = run_ipc(0, b[0], b[1], b[2]);
     assert_eq!(q_afn, valid_31, "AFN bit must not invalidate an otherwise valid quartz date");
     assert_eq!((slot_afn >> 24) & 1, 1);
-    // vig_mode 0..=6 in bits [21:19] unpacks into slot[+0x14C][23:21] both with and without quartz date
+    // vig_mode 0..=3 in bits [20:19] unpacks cleanly; retired 4..=6 (bit 21 set) must be rejected to 0
     for vig in 0u32..=6 {
+        let exp_v = if vig <= 3 { vig } else { 0 };
         let b_only = (vig << 19).to_le_bytes();
         let (slot_v, q_v) = run_ipc(0, b_only[0], b_only[1], b_only[2]);
-        assert_eq!((slot_v >> 21) & 7, vig, "vig={vig} without quartz date must unpack cleanly");
+        assert_eq!((slot_v >> 21) & 7, exp_v, "vig={vig} without quartz date mismatch");
         assert_eq!(q_v, 0, "vig={vig} without quartz date must keep quartz=0");
 
         let b_both = ((vig << 19) | valid_31).to_le_bytes();
         let (slot_b, q_b) = run_ipc(0, b_both[0], b_both[1], b_both[2]);
-        assert_eq!((slot_b >> 21) & 7, vig, "vig={vig} with quartz date must unpack cleanly");
-        assert_eq!(q_b, valid_31, "vig={vig} with quartz date must preserve quartz date");
+        assert_eq!((slot_b >> 21) & 7, exp_v, "vig={vig} with quartz date mismatch");
+        assert_eq!(q_b, if vig <= 3 { valid_31 } else { 0 }, "vig={vig} quartz date mismatch");
     }
 }
 
 #[test]
 fn spatial_gain_vignette_hooks_and_radial_geometry() {
     verify_spatial_gain_vignette(&FIRM).expect("SpatialGain vignette verification must pass");
-    // Monotonicity at corner (stock_q = 140 -> 1.047x): -3 < -2 < -1 < Off < +1 < +2 < +3
-    let order = [6u32, 5, 4, 0, 1, 2, 3];
-    let vals: Vec<u8> = order.iter().map(|&v| ref_sgain_mod(140, 0, 0, 0, v)).collect();
+    // monotonicity at corner (stock_q = 140 -> 1.047x): Off < +1 < +2 < +3; retired 4..=6 stay Off
+    let vals: Vec<u8> = (0u32..=3).map(|v| ref_sgain_mod(140, 0, 0, 0, v)).collect();
     for w in vals.windows(2) {
-        assert!(w[0] < w[1], "corner gain must be strictly increasing from -3 to +3: {vals:?}");
+        assert!(w[0] < w[1], "corner gain must be strictly increasing from Off to +3: {vals:?}");
+    }
+    for retired in 4u32..=6 {
+        assert_eq!(ref_sgain_mod(140, 0, 0, 0, retired), 140, "retired vig={retired} must stay stock");
     }
 }
 
@@ -1362,39 +1362,9 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
 #[test]
 fn hw_iq_pipeline_hooks_end_to_end() {
     const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
-    const SCRATCH_TONE_MAGIC: u32 = 0x8010_4804;
-    const SCRATCH_TONE_CACHED: u32 = 0x8010_4808;
     const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
-    const SCRATCH_RGB_LUT_R: u32 = 0x8010_5000;
-    const SCRATCH_RGB_LUT_G: u32 = 0x8010_6000;
-    const SCRATCH_RGB_LUT_B: u32 = 0x8010_7000;
 
-    // 1. Validate ROM tables (12-bit Tone curves & 8-bit RGB transforms) are strictly monotone
-    let curves = build_iq_tone_curves();
-    for (m, c) in curves.iter().enumerate() {
-        assert_eq!(c[0], 0, "tone curve {m} must start at 0");
-        for i in 0..4095 {
-            assert!(c[i] <= c[i + 1], "tone curve {m} non-monotone at {i}: {} > {}", c[i], c[i + 1]);
-            assert!(c[i + 1] <= 4095, "tone curve {m} exceeds 12-bit max at {}", i + 1);
-        }
-        assert!(c[4095] < 4095 && c[4095] >= 3600, "tone curve {m} expected protected ceiling, got {}", c[4095]);
-    }
-    let xforms = build_iq_rgb_xforms();
-    for (m, chs) in xforms.iter().enumerate() {
-        for (ch, tbl) in chs.iter().enumerate() {
-            for i in 0..255 {
-                assert!(tbl[i] <= tbl[i + 1], "rgb xform m={m} ch={ch} non-monotone at {i}");
-            }
-        }
-    }
-    // HW Split: cool teal shadows (B > G > R at v=48) & warm gold highlights (R > G > B at v=208)
-    assert!(xforms[0][2][48] > xforms[0][1][48] && xforms[0][1][48] > xforms[0][0][48]);
-    assert!(xforms[0][0][208] > xforms[0][1][208] && xforms[0][1][208] > xforms[0][2][208]);
-    // Matte: lifted black floor (14) & pearl white ceiling (244)
-    assert_eq!(xforms[1][0][0], 14);
-    assert_eq!(xforms[1][0][255], 244);
-
-    // 2. iq_ipc_ext: unpacks cmd[0x31..=0x32] into SCRATCH_JOB_IQ[slot & 15], zeroes when cmd[0x30][7] != 0
+    // 1. iq_ipc_ext: unpacks cmd[0x31..=0x32] into SCRATCH_JOB_IQ[slot & 15], zeroes on guard or nonzero cmd[0x32]
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -1403,50 +1373,60 @@ fn hw_iq_pipeline_hooks_end_to_end() {
         e.r[15] = 0x8008_0400;
         e.w32(0x8008_0800 + 8, cmd_va);
         e.set_handler(0x004D_CC48, |em| em.rp);
-        let iq_val = 1u32 | (2 << 2) | (3 << 4) | (2 << 6) | (3 << 8); // 0x03B9
+        let iq_val = 1u32 | (2 << 2) | (3 << 4) | (2 << 6); // 0xB9: chroma=1, luma=2, sharp=3, dr_shift=2
         e.w8(cmd_va + 5, 3);
         e.w8(cmd_va + 6, 1);
         e.w8(cmd_va + 0x30, 0x00);
-        e.w8(cmd_va + 0x31, (iq_val & 0xFF) as u8);
-        e.w8(cmd_va + 0x32, ((iq_val >> 8) & 0xFF) as u8);
+        e.w8(cmd_va + 0x31, iq_val as u8);
+        e.w8(cmd_va + 0x32, 0x00);
         e.r[4] = 7;
         e.r[5] = slot_va;
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
         assert_eq!(e.r32(SCRATCH_JOB_IQ + 7 * 4), 0x4951_0000 | iq_val);
 
-        // Guard bit cmd[0x30][7] == 1 forces IQ to 0
+        // reserved cmd[0x32] != 0 forces IQ to 0
+        e.w8(cmd_va + 0x32, 0x01);
+        e.r[4] = 8;
+        e.r[5] = slot_va;
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        assert_eq!(e.r32(SCRATCH_JOB_IQ + 8 * 4), 0x4951_0000);
+
+        // guard bit cmd[0x30][7] == 1 forces IQ to 0
         e.w8(cmd_va + 0x30, 0x80);
+        e.w8(cmd_va + 0x32, 0x00);
         e.r[4] = 9;
         e.r[5] = slot_va;
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
         assert_eq!(e.r32(SCRATCH_JOB_IQ + 9 * 4), 0x4951_0000);
     }
 
-    // 3. iq_mbch_start latches SCRATCH_IQ_ACTIVE without altering Im_MBch WB pre-gain,
+    // 2. iq_hn_stage latches SCRATCH_IQ_ACTIVE from @(r14, #8) preserving r4..r6,
     //    and iq_ynr_hook drives real stock Im_B2Y_Ctrl_Ynr (0x4B28C4) -> shadow 0x80012FF0 & MMIO 0x40100700
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
         e.map_sdram(0x8001_0000, 0x4000);
         e.map_sdram(0x4010_0000, 0x1000);
+        e.r[14] = 0x8008_0800;
         e.r[15] = 0x8008_0400;
-        let mbch_calls = std::rc::Rc::new(std::cell::Cell::new(0u32));
-        let c1 = std::rc::Rc::clone(&mbch_calls);
-        e.set_handler(0x004D_562C, move |em| { c1.set(c1.get() + 1); em.rp });
+        let hn_calls = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let c1 = std::rc::Rc::clone(&hn_calls);
+        e.set_handler(0x0054_19BC, move |em| { c1.set(c1.get() + 1); em.rp });
 
-        // Cold boot uninitialized SDRAM -> latches 0x4951_0000 and still runs stock MBch_Start
+        // cold boot uninitialized SDRAM -> latches 0x4951_0000 and calls stock HN stage
         e.w32(SCRATCH_JOB_IQ + 3 * 4, 0xDEAD_BEEF);
-        e.r[5] = 3;
-        e.run(VA_IQ_MBCH_START, 200).unwrap();
-        assert_eq!(mbch_calls.get(), 1);
+        e.w32(0x8008_0800 + 8, 3);
+        e.r[4] = 4; e.r[5] = 1; e.r[6] = 0;
+        e.run(VA_IQ_HN_STAGE, 200).unwrap();
+        assert_eq!(hn_calls.get(), 1);
         assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000);
+        assert_eq!((e.r[4], e.r[5], e.r[6]), (4, 1, 0));
 
-        // Even with luma_nr == 1 (Off), Im_MBch WB pre-gain MUST still run untouched (never green tint)
-        e.w32(SCRATCH_JOB_IQ + 4 * 4, 0x4951_0000 | (1 << 2));
-        e.r[5] = 4;
-        e.run(VA_IQ_MBCH_START, 200).unwrap();
-        assert_eq!(mbch_calls.get(), 2, "Im_MBch WB pre-gain must never be skipped");
-        assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000 | (1 << 2));
+        e.w32(SCRATCH_JOB_IQ + 4 * 4, 0x4951_0000 | (1 << 2) | (2 << 6));
+        e.w32(0x8008_0800 + 8, 4);
+        e.run(VA_IQ_HN_STAGE, 200).unwrap();
+        assert_eq!(hn_calls.get(), 2);
+        assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000 | (1 << 2) | (2 << 6));
 
         // Real stock Im_B2Y_Ctrl_Ynr (0x4B28C4) execution via iq_ynr_hook
         e.w8(0x8001_2D30, 0x00); // B2Y HW idle (bit 1 clear -> shadow mirrors to MMIO 0x40100700..6)
@@ -1577,118 +1557,36 @@ fn hw_iq_pipeline_hooks_end_to_end() {
         assert_eq!(e.r16(0x4010_5000), 220);
     }
 
-    // 6. Contrast dirty-force + 12-bit Tone LUT (0x4010A000)
+    // 6. Stage 3 contrast hook latches SCRATCH_IQ_ACTIVE and preserves stock Contrast_Update
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        e.map_sdram(0x4010_0000, 0x1_0000);
-        e.map_sdram(0x8000_0000, 0x1_0000);
         e.r[14] = 0x8008_0800;
         e.r[15] = 0x8008_0400;
-        e.w16(0x4010_0000, 0x0080); // B2Y LUT SRAM gate = 2
-        e.w16(0x8008_0800 + 10, 2); // job_id = 2
-        e.w32(SCRATCH_JOB_IQ + 2 * 4, 0x4951_0000 | (3 << 6)); // DR200
-        e.w32(0x8000_1BA8, 0);
+        e.w16(0x8008_0800 + 10, 2);
+        e.w32(SCRATCH_JOB_IQ + 2 * 4, 0x4951_0000 | (2 << 6));
         e.set_handler(0x0049_79A0, |em| em.rp);
         e.run(VA_IQ_CONTRAST_HOOK, 500).unwrap();
-        assert_eq!(e.r32(0x8000_1BA8), 1, "tone mode change must set SYM_TONE_DIRTY=1");
-
-        // Feed neutral linear stock byte table into iq_tone_lut_hook
-        let tbl_va = 0x8008_2000u32;
-        for i in 0..4096u32 { e.w8(tbl_va + i, (i >> 4) as u8); }
-        e.r[4] = tbl_va;
-        e.r[5] = 0x1000;
-        e.run(VA_IQ_TONE_LUT_HOOK, 500_000).unwrap();
-        assert_eq!(e.r[4], 0x0800_0000);
-        assert_eq!(e.r32(SCRATCH_TONE_MAGIC), 0x544E_3031);
-        assert_eq!(e.r32(SCRATCH_TONE_CACHED), 3);
-        let mut prev = 0u16;
-        for i in 0..4096u32 {
-            let v = e.r16(0x4010_A000 + i * 2);
-            assert!(v >= prev && v <= 4095, "12-bit Tone LUT monotonic fail at {i}: {v} < {prev}");
-            prev = v;
-        }
-        // DR200 must lift midtone (i=1024 -> >1400) and cap white (<4095)
-        assert!(e.r16(0x4010_A000 + 1024 * 2) > 1400);
-        assert!(e.r16(0x4010_A000 + 4095 * 2) < 4095);
-
-        // Repeat with unchanged mode -> must NOT re-dirty 0x80001BA8
-        e.w32(0x8000_1BA8, 0);
-        e.run(VA_IQ_CONTRAST_HOOK, 500).unwrap();
-        assert_eq!(e.r32(0x8000_1BA8), 0);
+        assert_eq!(e.r32(SCRATCH_IQ_ACTIVE), 0x4951_0000 | (2 << 6));
     }
 
-    // 7. Per-Channel RGB 1D LUT + GMACTL toggle (iq_lut1d_commit)
+    // 7. Pure Foveon Top-Layer Blue Monochrome (PACKED_BTOP = 233): direct Q7 [0, 0, 128] bypassing CCMatrix
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.r[14] = 0x8008_0800;
         e.r[15] = 0x8008_0400;
-        let lut_va = 0x8008_2000u32;
-        for i in 0..4096u32 { e.w8(lut_va + i, (i >> 4) as u8); }
-        let gmactl = std::rc::Rc::new(std::cell::Cell::new(99u32));
-        let loads = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u32, u32, u32)>::new()));
-        let g = std::rc::Rc::clone(&gmactl);
-        e.set_handler(0x004B_2BC6, move |em| { g.set(em.r[4]); em.rp });
-        let ld = std::rc::Rc::clone(&loads);
-        e.set_handler(0x004B_3546, move |em| { ld.borrow_mut().push((em.r[4], em.r[5], em.r[6])); em.rp });
-
-        // Standard (0): GMACTL(1), ch=0 with unmodified lut_va
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
-        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
-        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
-        assert_eq!(gmactl.get(), 1);
-        assert_eq!(*loads.borrow(), vec![(0, lut_va, 0x0800)]);
-
-        // HW Split (1): GMACTL(0), ch=1/2/3 independent R/G/B LUTs
-        loads.borrow_mut().clear();
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (1 << 8));
-        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
-        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
-        assert_eq!(gmactl.get(), 0);
-        assert_eq!(
-            *loads.borrow(),
-            vec![(1, SCRATCH_RGB_LUT_R, 0x0800), (2, SCRATCH_RGB_LUT_G, 0x0800), (3, SCRATCH_RGB_LUT_B, 0x0800), (0, SCRATCH_RGB_LUT_G, 0x0800)]
-        );
-        // Check teal shadows (idx=48*16=768) & warm highlights (idx=208*16=3328)
-        assert!(e.r8(SCRATCH_RGB_LUT_B + 768) > e.r8(SCRATCH_RGB_LUT_R + 768));
-        assert!(e.r8(SCRATCH_RGB_LUT_R + 3328) > e.r8(SCRATCH_RGB_LUT_B + 3328));
-
-        // Matte (2): GMACTL(1), lifted black floor 14 & pearl ceiling 244
-        loads.borrow_mut().clear();
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (2 << 8));
-        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
-        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
-        assert_eq!(gmactl.get(), 1);
-        assert_eq!(*loads.borrow(), vec![(0, SCRATCH_RGB_LUT_G, 0x0800)]);
-        assert_eq!(e.r8(SCRATCH_RGB_LUT_G), 14);
-        assert_eq!(e.r8(SCRATCH_RGB_LUT_G + 4095), 244);
-
-        // Matte + Split (3): GMACTL(0), lifted black + split tone
-        loads.borrow_mut().clear();
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (3 << 8));
-        e.r[4] = 0; e.r[5] = lut_va; e.r[6] = 0x1000;
-        e.run(VA_IQ_LUT1D_COMMIT, 500_000).unwrap();
-        assert_eq!(gmactl.get(), 0);
-        assert!(e.r8(SCRATCH_RGB_LUT_G) >= 14 && e.r8(SCRATCH_RGB_LUT_B + 768) > e.r8(SCRATCH_RGB_LUT_R + 768));
-    }
-
-    // 8. Pure Foveon Top-Layer Blue Monochrome (bw_flt == 6): direct Q7 [0, 0, 128] bypassing CCMatrix
-    {
-        const VA_BW_FLT_TOP_Q7: u32 = 0x0076_F8A0;
-        let mut e = Emulator::new(&FIRM, DELTA);
-        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        e.r[15] = 0x8008_0400;
+        e.w32(0x8008_0800 + 12, u32::from(PACKED_BTOP));
         let committed_va = std::rc::Rc::new(std::cell::Cell::new(0u32));
         let cv = std::rc::Rc::clone(&committed_va);
         e.set_handler(0x004B_1F20, move |em| {
             cv.set(em.r[4]);
             em.rp
         });
-        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (6 << 12));
-        e.run(VA_MATRIX_BODY, 500).unwrap();
-        assert_eq!(committed_va.get(), VA_BW_FLT_TOP_Q7, "bw_flt=6 must tail-call SYM_COMMIT_CCMAT with VA_BW_FLT_TOP_Q7");
-        let words: [u16; 10] = core::array::from_fn(|i| e.r16(VA_BW_FLT_TOP_Q7 + (i as u32) * 2));
-        assert_eq!(words, [0x0200, 0, 0, 128, 0, 0, 128, 0, 0, 128], "VA_BW_FLT_TOP_Q7 must encode pure top-layer [0,0,128] Q7");
+        e.run(VA_MATRIX_HOOK, 500).unwrap();
+        assert_eq!(committed_va.get(), VA_BTOP_Q7, "BTOP must tail-call SYM_COMMIT_CCMAT with VA_BTOP_Q7");
+        let words: [u16; 10] = core::array::from_fn(|i| e.r16(VA_BTOP_Q7 + (i as u32) * 2));
+        assert_eq!(words, [0x0200, 0, 0, 128, 0, 0, 128, 0, 0, 128], "VA_BTOP_Q7 must encode pure top-layer [0,0,128] Q7");
     }
 }
 
@@ -2130,7 +2028,7 @@ fn afn_map_float(model: CameraModel, w: u32, h: u32, x: f64, y: f64, chroma: boo
     let (dx, dy) = (x - cx, y - cy);
     let r2 = (dx * dx + dy * dy) / (cx * cx + cy * cy);
     let scale = z * (1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2);
-    let xs = (cx + dx * scale).clamp(0.0, f64::from(w - 2));
+    let xs = (cx + dx * scale).clamp(0.0, f64::from(if chroma { w - 4 } else { w - 2 }));
     let ys = (cy + dy * scale).clamp(0.0, f64::from(h - 2));
     (if chroma { xs / 2.0 } else { xs }, ys)
 }
@@ -2367,6 +2265,7 @@ fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
     for (cmd30, expected_afn, expected_vig) in [
         (0x40u32 | (3 << 3), 1u32, 3u32),
         (3 << 3, 0, 3),
+        (0x40 | (4 << 3), 0, 0), // retired negative vig=4 (bit 5 set) must reject BOTH vig and AFN
         (0x40 | (7 << 3), 0, 0), // invalid vig=7 must reject BOTH vig and AFN
     ] {
         let mut e = Emulator::new(&FIRM, DELTA);
@@ -2392,52 +2291,22 @@ fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
 }
 
 #[test]
-fn afn_tca_only_auto_horizon_and_combined_golden() {
-    // 1. TCA-only (bit 25 = 1, bit 24 = 0, roll_q = 0): single chroma-only pass leaving Y untouched in-place
-    for &mode in &[1u32, 3, 4, 5] {
-        let mut shot = afn_new_shot(&FIRM, mode);
-        let src = shot.src;
-        let rec = afn_size_record(match mode { 1 => 0, 3 => 1, 4 => 2, 5 => 3, _ => unreachable!() });
-        let y_before = {
-            let off = (src[0] - shot.base) as usize;
-            shot.e.sdram[shot.mem].data[off..off + rec[5] as usize].to_vec()
-        };
-        afn_invoke(&mut shot, src, 1 << 25);
-        assert_eq!(shot.e.afn_stats().1, 1, "TCA-only mode={mode} must execute exactly 1 HW pass");
-        assert_eq!(shot.e.r32(0x8008_0800 - 168), src[0], "TCA-only must keep Y plane pointer untouched");
-        let y_after = {
-            let off = (src[0] - shot.base) as usize;
-            shot.e.sdram[shot.mem].data[off..off + rec[5] as usize].to_vec()
-        };
-        assert_eq!(y_before, y_after, "TCA-only must not modify Y pixels in-place");
-        let exp_cb = if matches!(mode, 3 | 5) { src[0] - 0x00EA_6000 } else { src[0] + 0x00EA_6000 };
-        assert_eq!(shot.e.r32(0x8008_0800 - 164), exp_cb);
-        assert_eq!(shot.e.r32(0x8008_0800 - 160), exp_cb + rec[6]);
-        // Verify Cb & Cr descriptors differ according to s_cb vs s_cr
-        let p = afn_profile(CameraModel::Dp2m);
-        let (w, h, tpp) = (rec[0], rec[1], rec[8]);
-        let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
-        for (plane, s_q30) in [(1usize, p[4]), (2usize, p[5])] {
-            let s = f64::from(s_q30) / 1_073_741_824.0;
-            let stride = w / 2;
-            let desc = 0x8012_0040 + (plane as u32 * tpp) * 64; // tile (0,0) top-left corner = (0,0)
-            let src_off = shot.e.r32(desc + 0x28);
-            let (x0, y0) = (src_off % stride, src_off / stride);
-            let ax = f64::from(x0 * 256 + shot.e.r32(desc)) / 256.0;
-            let ay = f64::from(y0 * 256 + shot.e.r32(desc + 4)) / 256.0;
-            let ex = ((cx - cx * s).clamp(0.0, f64::from(w - 2))) / 2.0;
-            let ey = (cy - cy * s).clamp(0.0, f64::from(h - 2));
-            assert!((ax - ex).abs() < 0.02 && (ay - ey).abs() < 0.02, "TCA mode={mode} p={plane}: ({ax},{ay}) vs ({ex},{ey})");
-        }
+fn afn_auto_horizon_and_combined_golden() {
+    // 1. Retired bit 25 (TCA) must be ignored cleanly (no-op when dist=0, roll_q=0)
+    {
+        let mut noop = afn_new_shot(&FIRM, 5);
+        let nsrc = noop.src;
+        afn_invoke(&mut noop, nsrc, 1 << 25);
+        assert_eq!(noop.e.afn_stats(), (0, 0), "retired TCA bit 25 must be a clean no-op");
     }
 
-    // 2. Auto-Horizon +-5 deg (roll_q = +31 and -31) + combined (dist + tca + roll_q = +18)
+    // 2. Auto-Horizon +-5 deg (roll_q = +31 and -31) + combined (dist + roll_q) + chroma x <= W/2 - 2 clamp
     let rot_lut = build_afn_rot_lut();
     let prof = afn_profile(CameraModel::Dp2m);
-    for (dist, tca, roll_q) in [(0u32, 0u32, 31i32), (0, 0, -31), (1, 1, 18), (1, 1, -24)] {
+    for (dist, roll_q) in [(0u32, 31i32), (0, -31), (1, 18), (1, -24)] {
         let mut shot = afn_new_shot(&FIRM, 5);
         let src = shot.src;
-        let p1d = (dist << 24) | (tca << 25) | (((roll_q as u32) & 0x3F) << 26);
+        let p1d = (dist << 24) | (((roll_q as u32) & 0x3F) << 26);
         afn_invoke(&mut shot, src, p1d);
         assert_eq!(shot.e.afn_stats().1, 1);
         let rec = afn_size_record(3);
@@ -2464,31 +2333,29 @@ fn afn_tca_only_auto_horizon_and_combined_golden() {
                 for corner in 0..4u32 {
                     let rx = shot.e.r32(desc + corner * 8);
                     let ry = shot.e.r32(desc + corner * 8 + 4);
-                    // Must stay strictly inside window [0, win-1) for bilinear sampling
                     assert!((rx >> 8) + 1 < win_w || rx == (win_w - 1) * 256, "rx={rx} >= win_w={win_w}");
                     assert!((ry >> 8) + 1 < win_h || ry == (win_h - 1) * 256, "ry={ry} >= win_h={win_h}");
                     let ax = f64::from(x0 * 256 + rx) / 256.0;
                     let ay = f64::from(y0 * 256 + ry) / 256.0;
+                    // chroma x must stay <= W/2 - 2 so both horizontal bilinear taps stay inside [0..W/2 - 1]
+                    assert!(ax <= f64::from(stride - 2) + 1e-6, "plane={plane} ax={ax} > stride-2={}", stride - 2);
                     let dlx = f64::from((dx0 + if corner & 1 != 0 { tile_w } else { 0 }) * if plane == 0 { 1 } else { 2 });
                     let dy = f64::from(dy0 + if corner >= 2 { 128 } else { 0 });
                     let (dxr, dyr) = ((dlx - cx) * c - (dy - cy) * s, (dlx - cx) * s + (dy - cy) * c);
-                    let mut sc = if dist != 0 {
+                    let sc = if dist != 0 {
                         let r2 = (dxr * dxr + dyr * dyr) / (cx * cx + cy * cy);
                         z * (1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2)
                     } else {
                         1.0
                     };
-                    if tca != 0 && plane != 0 {
-                        sc *= f64::from(prof[3 + plane]) / 1_073_741_824.0;
-                    }
-                    let mut ex = (cx + dxr * sc).clamp(0.0, f64::from(w - 2));
+                    let mut ex = (cx + dxr * sc).clamp(0.0, f64::from(if plane != 0 { w - 4 } else { w - 2 }));
                     let ey = (cy + dyr * sc).clamp(0.0, f64::from(h - 2));
                     if plane != 0 { ex /= 2.0; }
                     max_err = max_err.max((ax - ex).abs().max((ay - ey).abs()));
                 }
             }
         }
-        assert!(max_err < 0.05, "dist={dist} tca={tca} roll_q={roll_q}: max_err={max_err}");
+        assert!(max_err < 0.05, "dist={dist} roll_q={roll_q}: max_err={max_err}");
     }
 
     // 3. Cache miss when afn_key changes, cache hit when identical
@@ -2496,11 +2363,11 @@ fn afn_tca_only_auto_horizon_and_combined_golden() {
     let src = shot.src;
     afn_invoke(&mut shot, src, 1 << 24);
     assert_eq!(shot.e.r32(0x8012_0018), 1);
-    afn_invoke(&mut shot, src, (1 << 24) | (1 << 25)); // +TCA -> must rebuild!
+    afn_invoke(&mut shot, src, (1 << 24) | (5u32 << 26));
     assert_eq!(shot.e.r32(0x8012_0018), 2);
-    afn_invoke(&mut shot, src, (1 << 24) | (1 << 25)); // same key -> cache hit!
+    afn_invoke(&mut shot, src, (1 << 24) | (5u32 << 26));
     assert_eq!(shot.e.r32(0x8012_0018), 2);
-    // Reserved roll_q == -32 (0x20 << 26) must be stripped cleanly -> no-op when dist=0,tca=0
+    // reserved roll_q == -32 (0x20 << 26) must be stripped cleanly -> no-op when dist=0
     let mut noop = afn_new_shot(&FIRM, 5);
     let nsrc = noop.src;
     afn_invoke(&mut noop, nsrc, 0x20u32 << 26);
@@ -2508,14 +2375,15 @@ fn afn_tca_only_auto_horizon_and_combined_golden() {
 }
 
 #[test]
-fn afn_ipc_cmd33_unpacks_tca_and_roll_q_with_guard() {
-    for (cmd30, cmd33, exp_tca, exp_roll) in [
-        (0x40u8, 0x01u8, 1u32, 0i32),
-        (0x00, ((15u8 & 0x3F) << 1) | 1, 1, 15),
-        (0x40, ((-0x13i8 as u8 & 0x3F) << 1), 0, -19),
-        (0x40, 0x41, 1, 0),    // reserved roll_q == -32 (0x20<<1) cleared, tca kept
-        (0x40, 0x81, 0, 0),    // guard bit 7 set -> reject entire cmd[0x33]
-        (0x80, 0x1F, 0, 0),    // cmd30 guard bit 7 set -> reject entire extension
+fn afn_ipc_cmd33_unpacks_roll_q_with_guard() {
+    for (cmd30, cmd33, exp_roll) in [
+        (0x40u8, 0x00u8, 0i32),
+        (0x00, 15u8 & 0x3F, 15),
+        (0x40, (-0x13_i8 as u8) & 0x3F, -19),
+        (0x40, 0x20, 0),    // reserved roll_q == -32 cleared
+        (0x40, 0x45, 0),    // guard bit 6 set -> reject entire cmd[0x33]
+        (0x40, 0x85, 0),    // guard bit 7 set -> reject entire cmd[0x33]
+        (0x80, 0x0F, 0),    // cmd30 guard bit 7 set -> reject entire extension
     ] {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -2535,9 +2403,9 @@ fn afn_ipc_cmd33_unpacks_tca_and_roll_q_with_guard() {
         e.set_handler(0x004D_CC48, |em| em.rp);
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
         let packed = e.r32(slot + 0x14C);
-        let got_tca = (packed >> 25) & 1;
+        assert_eq!((packed >> 25) & 1, 0, "retired bit 25 must stay 0");
         let got_roll = (packed as i32) >> 26;
-        assert_eq!((got_tca, got_roll), (exp_tca, exp_roll), "cmd30={cmd30:#X} cmd33={cmd33:#X} packed={packed:#010X}");
+        assert_eq!(got_roll, exp_roll, "cmd30={cmd30:#X} cmd33={cmd33:#X} packed={packed:#010X}");
     }
 }
 
@@ -2553,12 +2421,12 @@ fn iso50_hn_alpha_matches_iso100_at_half_scale_and_nr_tables_calibrated() {
         em.r[4] = (b >> 32) as u32;
         em.r[5] = b as u32;
     };
-    let run_hn = |iso_idx: u32, mode: u32| -> Vec<u8> {
+    let run_hn = |iso_idx: u32, mode: u32, dr_shift: u32| -> Vec<u8> {
         let alpha = Rc::new(RefCell::new(Vec::<u8>::new()));
         let alpha_cb = Rc::clone(&alpha);
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        // 0x540E28 allocates 0x203C bytes on stack -> give it plenty of headroom inside scratch
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000 | (dr_shift << 6));
         e.r[15] = SCRATCH_BASE + 0x1_0000;
         e.r[14] = e.r[15];
         e.r[4] = iso_idx;
@@ -2592,14 +2460,23 @@ fn iso50_hn_alpha_matches_iso100_at_half_scale_and_nr_tables_calibrated() {
         out
     };
 
-    let a50 = run_hn(0, 0);
-    let a100 = run_hn(1, 0);
+    let a50 = run_hn(0, 0, 0);
+    let a100 = run_hn(1, 0, 0);
+    let a100_dr200 = run_hn(1, 0, 1);
+    let a200_dr200 = run_hn(4, 0, 1);
+    let a400_dr400 = run_hn(4, 0, 2);
     // verify exact ramp knees: iso 50 ramps 600..1075, iso 100 ramps 1200..2150
     assert_eq!(a50[600], 0);
     assert_eq!(a50[1075], 255);
     assert_eq!(a50[2047], 255);
     assert_eq!(a100[1200], 0);
     assert_eq!(a100[2150], 255);
+    assert_eq!(a100_dr200, a50, "ISO 100 + DR200 HN alpha must match ISO 50 (600..1075) bit-exact");
+    // ISO 200 (1750, 1050) + DR200 -> (875, 525) ramps 875..1400; ISO 400 + DR400 -> (437, 262) ramps 437..699
+    assert_eq!(a200_dr200[875], 0);
+    assert_eq!(a200_dr200[1400], 255);
+    assert_eq!(a400_dr400[437], 0);
+    assert_eq!(a400_dr400[699], 255);
     for x in 1..=2047usize {
         let diff = (i32::from(a50[x]) - i32::from(a100[x * 2])).abs();
         assert!(diff <= 1, "x={x}: a50={} vs a100[2x]={}", a50[x], a100[x * 2]);
@@ -2636,5 +2513,94 @@ fn iso50_hn_alpha_matches_iso100_at_half_scale_and_nr_tables_calibrated() {
         e.run(0x004E_5C12, 2_000).unwrap();
         let got: [u8; 6] = core::array::from_fn(|i| e.r8(dst + i as u32));
         assert_eq!(got, exp, "is_long={is_long}");
+    }
+}
+
+#[test]
+fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
+    let img = Ycc::synth(256, 16);
+    let pairs = f64::from(img.w * img.h / 2);
+
+    // 1. Raw Neg C-41 (default neg_mask): must take 0-mul 32-bit SWAR fast path (<= 2.2 SDRAM/pair, 0.00 NOR/pair)
+    {
+        let (mut e, planes, _) = emu_job(&FIRM, &img);
+        e.w32(EMU_CTX, IMG_VA[0]);
+        e.w32(EMU_CTX + 4, IMG_VA[1]);
+        e.w32(EMU_CTX + 8, IMG_VA[2]);
+        e.w32(EMU_CTX + 12, img.w);
+        e.w32(EMU_CTX + 16, img.h);
+        e.w32(EMU_CTX + 20, img.w);
+        e.w32(EMU_CTX + 24, img.w / 2);
+        e.r[4] = EMU_CTX;
+        e.r[5] = u32::from(PACKED_NEG_FLAT0);
+        e.run(VA_NEG_INV_SUB, 2_000_000).expect("C-41 neg_inv");
+        let sdram_pp = e.mem[0] as f64 / pairs;
+        let rom_pp = e.mem[1] as f64 / pairs;
+        assert!(sdram_pp <= 2.2, "Raw Neg C-41 regressed off SWAR fast path: {sdram_pp:.2} SDRAM/pair > 2.2");
+        assert!(rom_pp < 0.2, "Raw Neg C-41 NOR reads/pair too high: {rom_pp:.2}");
+        let swar_out = emu_out(&e, planes, &img).unwrap();
+
+        // force unaligned scalar fallback (w - 2) and confirm bit-exact parity on all shared columns
+        let sub = Ycc {
+            w: img.w - 2,
+            h: img.h,
+            p: [
+                (0..img.h as usize).flat_map(|y| img.p[0][y * img.w as usize..y * img.w as usize + (img.w - 2) as usize].iter().copied()).collect(),
+                (0..img.h as usize).flat_map(|y| img.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + ((img.w - 2) / 2) as usize].iter().copied()).collect(),
+                (0..img.h as usize).flat_map(|y| img.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + ((img.w - 2) / 2) as usize].iter().copied()).collect(),
+            ],
+        };
+        let (mut es, planes_s, _) = emu_job(&FIRM, &sub);
+        es.w32(EMU_CTX, IMG_VA[0]);
+        es.w32(EMU_CTX + 4, IMG_VA[1]);
+        es.w32(EMU_CTX + 8, IMG_VA[2]);
+        es.w32(EMU_CTX + 12, sub.w);
+        es.w32(EMU_CTX + 16, sub.h);
+        es.w32(EMU_CTX + 20, sub.w);
+        es.w32(EMU_CTX + 24, sub.w / 2);
+        es.r[4] = EMU_CTX;
+        es.r[5] = u32::from(PACKED_NEG_FLAT0);
+        es.run(VA_NEG_INV_SUB, 2_000_000).expect("C-41 scalar fallback");
+        let scal_out = emu_out(&es, planes_s, &sub).unwrap();
+        for y in 0..sub.h as usize {
+            assert_eq!(
+                &swar_out.p[0][y * img.w as usize..y * img.w as usize + sub.w as usize],
+                &scal_out.p[0][y * sub.w as usize..(y + 1) * sub.w as usize],
+                "C-41 SWAR vs scalar Y mismatch row {y}"
+            );
+            assert_eq!(
+                &swar_out.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub.w / 2) as usize],
+                &scal_out.p[1][y * (sub.w / 2) as usize..(y + 1) * (sub.w / 2) as usize],
+                "C-41 SWAR vs scalar Cb mismatch row {y}"
+            );
+            assert_eq!(
+                &swar_out.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub.w / 2) as usize],
+                &scal_out.p[2][y * (sub.w / 2) as usize..(y + 1) * (sub.w / 2) as usize],
+                "C-41 SWAR vs scalar Cr mismatch row {y}"
+            );
+        }
+    }
+
+    // 2. Raw Neg B&W: <= 1.6 SDRAM/pair
+    {
+        let (mut e, _, _) = emu_job(&FIRM, &img);
+        e.w32(EMU_CTX, IMG_VA[0]);
+        e.w32(EMU_CTX + 4, IMG_VA[1]);
+        e.w32(EMU_CTX + 8, IMG_VA[2]);
+        e.w32(EMU_CTX + 12, img.w);
+        e.w32(EMU_CTX + 16, img.h);
+        e.w32(EMU_CTX + 20, img.w);
+        e.w32(EMU_CTX + 24, img.w / 2);
+        e.r[4] = EMU_CTX;
+        e.r[5] = u32::from(PACKED_BW_FLAT0);
+        e.run(VA_NEG_INV_SUB, 2_000_000).expect("B&W neg_inv");
+        let sdram_pp = e.mem[0] as f64 / pairs;
+        assert!(sdram_pp <= 1.6, "Raw Neg B&W SDRAM/pair regressed: {sdram_pp:.2} > 1.6");
+    }
+
+    // 3. DuoTone and B&W Silver Toner must stay 0.00 s SW pass (spatial fast_stock bypass)
+    for cm in [BW_TEST_MODE, u32::from(PACKED_DUOTONE0), u32::from(PACKED_BTOP)] {
+        let res = run_driver(&FIRM, cm, 1, &img, None, true).unwrap();
+        assert!(res.call.is_none() && res.out.as_ref() == Some(&img), "cm={cm} must stay 0.00 s HW bypass");
     }
 }

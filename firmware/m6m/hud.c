@@ -15,10 +15,10 @@
 #define GRID_LAST        20u
 
 #define RGBA4(r, g, b, a) ((uint16_t)(((r) << 12) | ((g) << 8) | ((b) << 4) | (a)))
-#define MCAS_TEXT   __attribute__((section(".lv_mcas")))
-#define LV_TEXT     __attribute__((section(".lv_text")))
-#define CODE_TEXT   __attribute__((section(".code_text")))
-#define APPLET_TEXT __attribute__((section(".applet.text")))
+#define MCAS_TEXT
+#define LV_TEXT
+#define CODE_TEXT
+#define APPLET_TEXT
 #define HUD_CTRL    __attribute__((noinline, minsize))
 
 /* hud_arm.S */
@@ -274,7 +274,12 @@ _Static_assert(HIST_WORDS == HIST_BINS + HIST_STR_R + HIST_STR_G + HIST_STR_B,
 _Static_assert(HIST_WORDS % 8u == 0u, "hist_buf must be a multiple of 8 words for stmia zeroing");
 _Static_assert(HIST_PAD_R >= 45u && HIST_PAD_G >= 34u && HIST_PAD_B >= 57u,
                "hist_buf pad constants below BT.601 unclipped chroma bounds");
-static uint32_t hist_buf[HIST_WORDS] __attribute__((aligned(32)));
+// shared non-reentrant scratch for histogram (2112 B) and luma waveform (8192 B)
+static union {
+    uint32_t hist[HIST_WORDS];
+    uint8_t  wave[128u * 64u];
+} hud_scratch __attribute__((aligned(32)));
+static volatile uint8_t hud_buf_free __attribute__((section(".data.hud_buf_free"))) = 1u;
 
 static MCAS_TEXT __attribute__((noinline))
 uint32_t sum_u32(const uint32_t *p, uint32_t n)
@@ -286,14 +291,13 @@ uint32_t sum_u32(const uint32_t *p, uint32_t n)
 }
 
 __attribute__((noinline))
-static void draw_histogram_body(const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr) {
-    hud_hist_accum(hist_buf, Yp, Cb, Cr);
-    uint32_t *hy = hist_buf;
-    uint32_t *hr = hist_buf + HIST_BINS + HIST_PAD_R;
-    uint32_t *hg = hist_buf + HIST_BINS + HIST_STR_R + HIST_PAD_G;
-    uint32_t *hb = hist_buf + HIST_BINS + HIST_STR_R + HIST_STR_G + HIST_PAD_B;
+static void draw_histogram_body(uint32_t has_chroma) {
+    uint32_t *hy = hud_scratch.hist;
+    uint32_t *hr = hud_scratch.hist + HIST_BINS + HIST_PAD_R;
+    uint32_t *hg = hud_scratch.hist + HIST_BINS + HIST_STR_R + HIST_PAD_G;
+    uint32_t *hb = hud_scratch.hist + HIST_BINS + HIST_STR_R + HIST_STR_G + HIST_PAD_B;
 
-    if (Cb && Cr) {
+    if (has_chroma) {
         hr[0]  += sum_u32(hr - HIST_PAD_R, HIST_PAD_R);
         hr[63] += sum_u32(hr + HIST_BINS,  HIST_PAD_R);
         hg[0]  += sum_u32(hg - HIST_PAD_G, HIST_PAD_G);
@@ -302,7 +306,7 @@ static void draw_histogram_body(const uint8_t *Yp, const uint8_t *Cb, const uint
         hb[63] += sum_u32(hb + HIST_BINS,  HIST_PAD_B);
     }
     uint32_t peak = 24u;
-    if (!(Cb && Cr)) {
+    if (!has_chroma) {
         for (uint32_t i = 0; i < 64u; i++) {
             uint32_t yv = hy[i];
             hr[i] = hg[i] = hb[i] = yv;
@@ -363,7 +367,9 @@ static void draw_histogram_body(const uint8_t *Yp, const uint8_t *Cb, const uint
 
 __attribute__((noinline, target("arm")))
 void draw_histogram_arm(const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr) {
-    draw_histogram_body(Yp, Cb, Cr);
+    uint32_t has_chroma = (Cb != 0 && Cr != 0);
+    hud_hist_accum(hud_scratch.hist, Yp, Cb, Cr);
+    draw_histogram_body(has_chroma);
     __asm__ volatile("" ::: "memory");
 }
 
@@ -377,11 +383,9 @@ static CODE_TEXT HUD_CTRL void draw_histogram(void) {
         cr = lv_planes.cr;
     } while (lv_planes.fcnt != f);
     if (!plane_ok(y)) return;
-    /* shared hist_buf: atomic test-and-set skips nested draws from preempting tasks; .data keeps init != 0 */
-    static volatile uint8_t hist_free __attribute__((section(".data.hist_free"))) = 1u;
     uint32_t irq = hw_irq_save();
-    uint8_t busy = !hist_free;
-    if (!busy) hist_free = 0u;
+    uint8_t busy = !hud_buf_free;
+    if (!busy) hud_buf_free = 0u;
     hw_irq_restore(irq);
     if (busy) return;
     /* drop stale cached B2Y Y/Cb/Cr lines before reading DMA planes */
@@ -389,12 +393,10 @@ static CODE_TEXT HUD_CTRL void draw_histogram(void) {
     draw_histogram_arm((const uint8_t *)y,
                        plane_ok(cb) ? (const uint8_t *)cb : 0,
                        plane_ok(cr) ? (const uint8_t *)cr : 0);
-    hist_free = 1u;
+    hud_buf_free = 1u;
     hw_dcache_clean();
     stock_flush_rect(492, 354, 492 + 136, 354 + 58);
 }
-
-static uint8_t wave_buf[128u * 64u] __attribute__((aligned(32)));
 
 static CODE_TEXT HUD_CTRL void draw_waveform(void) {
     uint32_t y, f;
@@ -403,10 +405,9 @@ static CODE_TEXT HUD_CTRL void draw_waveform(void) {
         y = lv_planes.y;
     } while (lv_planes.fcnt != f);
     if (!plane_ok(y)) return;
-    static volatile uint8_t wave_free __attribute__((section(".data.wave_free"))) = 1u;
     uint32_t irq = hw_irq_save();
-    uint8_t busy = !wave_free;
-    if (!busy) wave_free = 0u;
+    uint8_t busy = !hud_buf_free;
+    if (!busy) hud_buf_free = 0u;
     hw_irq_restore(irq);
     if (busy) return;
     hw_dcache_sync();
@@ -415,8 +416,8 @@ static CODE_TEXT HUD_CTRL void draw_waveform(void) {
     fill_argb(WX + 1u, WY + WH - 3u, WW - 2u, 2u, 0x000Bu);
     fill_argb(WX + 1u, WY + 3u, 1u, 64u, 0x000Bu);
     fill_argb(WX + WW - 2u, WY + 3u, 1u, 64u, 0x000Bu);
-    uint32_t clip = hud_wave_draw_arm(wave_buf, (const uint8_t *)y);
-    wave_free = 1u;
+    uint32_t clip = hud_wave_draw_arm(hud_scratch.wave, (const uint8_t *)y);
+    hud_buf_free = 1u;
     uint16_t bdr = clip > 24u ? 0xF22Fu : ettr_get_trim_q16() != 0 ? 0xFD2Eu : 0xBBBCu;
     fill_argb(WX, WY, WW, 1u, bdr);
     fill_argb(WX, WY + WH - 1u, WW, 1u, bdr);
@@ -544,7 +545,7 @@ const uint32_t fc_lut32[64] = {
     0u,          0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xFE1CFE1Cu, 0xF11EF11Eu, 0xF11EF11Eu,
 };
 
-__attribute__((noinline, minsize, section(".lv_text.fc_ui")))
+__attribute__((noinline, minsize))
 static uint32_t draw_false_color(const uint8_t *Y) {
     static const uint16_t scale[6] = { 0xF11F, 0xFE1F, 0xF7BF, 0x1E3F, 0x17FF, 0x61FF };
     uint32_t band = draw_false_color_arm(Y);

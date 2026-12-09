@@ -28,8 +28,8 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - 20 Grid/HUD/Aspect modes (XPan, zebras, RGB histogram, false color, etc.) & "Night Vision"
   - Focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
-  - Luma/Chroma NR, sharpness, highlight tone (`DR200`/`DR400`), etc.
-  - Distortion & lateral CA corrections, vignetting, & auto-horizon
+  - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400`), & Highlight Protect
+  - Distortion correction, vignetting, & auto-horizon
   - Electronic shutter (up to `1/8000s`), long(er) exposures, focus bracketing, interval timer
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
@@ -67,7 +67,7 @@ If you want prebuilt binaries you can find them at https://github.com/shaunsingh
 These are builds w/ all features enabled
 
 Else:
-- Rust 1.85 or newer
+- Rust 1.88 or newer
   - (optional) `wasm32-unknown-unknown` for wasm sim
 - LLVM clang & `ld.lld`
 - Host C compiler & `make` for `LuaJIT`

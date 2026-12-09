@@ -72,23 +72,6 @@
     eor     r6, \reg
 .endm
 
-// apply 2-pair B&W toner row (r4=toner LUT, r3=SCRATCH_CLAMP_CENTER, r5=Y, r6=Cb, r7=Cr; clobbers r0..r2,r12,r13)
-.macro toner_row_2px
-    ld      @r5, r2
-    mov     r2, r13 ; lsr2 #24, r13 ; lsl #1, r13 ; lduh @(r13, r4), r1
-    lsr     #8, r2  ; extub r2      ; lsl #1, r2  ; mov r2, r13 ; lduh @(r13, r4), r2
-
-    lduh    @r6, r12
-    mov     r1, r13 ; asr #8, r13 ; extsb r13
-    mov     r12, r0 ; lsr #8, r0 ; add r0, r13 ; ldub @(r13, r3), r0 ; lsl #8, r0
-    extub   r12 ; mov r2, r13 ; asr #8, r13 ; extsb r13 ; add r12, r13 ; ldub @(r13, r3), r12 ; or r12, r0
-    sth     r0, @r6
-
-    lduh    @r7, r12
-    extsb   r1 ; mov r12, r13 ; lsr #8, r13 ; add r1, r13 ; ldub @(r13, r3), r0 ; lsl #8, r0
-    extub   r12 ; extsb r2 ; mov r12, r13 ; add r2, r13 ; ldub @(r13, r3), r12 ; or r12, r0
-    sth     r0, @r7
-.endm
 
     st      r8, @-r15
     st      r9, @-r15
@@ -131,7 +114,6 @@ dims_ok:
     st      r0, @(r14, #-16)
     ldi:8   #24, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-68)
     ldi:8   #36, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-76)
-    ldi:8   #40, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-80)
     ldi:8   #60, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-92)
     ldi:8   #84, r13 ; ld @(r13, r12), r0 ; st r0, @(r14, #-108)
 
@@ -159,11 +141,9 @@ steps_done:
 fg_set:
     st      r0, @(r14, #-104)
 
-    // flags: b0=lut3d b1=toner b2=fill b3=halo b4=grain b5=color_dye b6=aligned b7=hdf
+    // flags: b0=lut3d b2=fill b3=halo b4=grain b5=color_dye b6=aligned b7=hdf
     ldi:8   #0, r0
-    ld      @(r14, #-76), r1 ; cmp #0, r1 ; beq fl0 ; add #1, r0
-fl0:
-    ld      @(r14, #-80), r1 ; cmp #0, r1 ; beq fl1 ; add #2, r0
+    ld      @(r14, #-76), r1 ; cmp #0, r1 ; beq fl1 ; add #1, r0
 fl1:
     ldi:8   #80, r13 ; ld @(r13, r12), r1 ; cmp #0, r1 ; beq fl2 ; add #4, r0
 fl2:
@@ -186,10 +166,10 @@ fl6:
 fl7:
     st      r0, @(r14, #-72)
 
-    // path A: pure 3d lut (lut3d=1, aligned=1, no toner/fill/halo/grain)
+    // path A: pure 3d lut (lut3d=1, aligned=1, no fill/halo/grain)
     // 8x2 32-bit Cb/Cr strip buffering + Work-SRAM 512-entry Sakamoto cache (<2 KB hot loop)
-    ldi:8   #0x5F, r1 ; and r0, r1
-    ldi:8   #0x41, r2 ; cmp r2, r1 ; bne.far chk_path_toner
+    ldi:8   #0x5D, r1 ; and r0, r1
+    ldi:8   #0x41, r2 ; cmp r2, r1 ; bne.far chk_path_fill
 
     ldi:8   #0, r0 ; st r0, @(r14, #-8)
     ldi:8   #1, r0 ; add2 #-2, r0 ; st r0, @(r14, #-120)
@@ -453,13 +433,7 @@ sak_dot:
     ret:d
     st      r2, @(r13, r3)
 
-    // path T / TG: pure B&W/DuoTone toner (0x42) or toner + luma-only grain (0x52, color_dye=0)
-chk_path_toner:
-    ldi:8   #0x42, r2 ; cmp r2, r1 ; beq.far path_toner_go
-    ld      @(r14, #-72), r0 ; ldi:8 #0x7F, r2 ; and r0, r2
-    ldi:8   #0x52, r3 ; cmp r3, r2 ; beq.far path_toner_go
-
-    // path F: pure X3 Fill (fill=1, aligned=1, no lut3d/toner/halo/grain)
+    // path F: pure X3 Fill (fill=1, aligned=1, no lut3d/halo/grain)
 chk_path_fill:
     ldi:8   #0x44, r2 ; cmp r2, r1 ; bne chk_path_scatter
     ldi:8   #0, r0 ; st r0, @(r14, #-8)
@@ -576,7 +550,7 @@ vbcf_dir:
 vblend_row:
     mov     r0, r3 ; add r4, r3
     add     r5, r0
-    ld_ctx  64, r13
+    ld_ctx  64, r6 ; mov r6, r13
     ld      @(r14, #-40), r6
     ldi:8   #0, r1
 vb_lp:
@@ -831,7 +805,7 @@ t3g_slow_m:
 
 tile_3d_edge:
     ld      @(r14, #-136), r1 ; cmp #2, r1 ; bge t3_edge_coh
-    ld      @(r14, #-72), r2 ; ldi:8 #0x16, r1 ; and r2, r1 ; bne t3_edge_coh
+    ld      @(r14, #-72), r2 ; ldi:8 #0x14, r1 ; and r2, r1 ; bne t3_edge_coh
     st      r11, @(r14, #-12)
     call.far edge_tile_2rows_regs
     jmp.far gp_done_r11
@@ -841,16 +815,12 @@ t3_edge_coh:
 
 tile_no_3d:
     cmp     #2, r6 ; bge.far tile_halo_no3d
-    ldi:8   #0x16, r0 ; and r5, r0 ; bne tn3_work
+    ldi:8   #0x14, r0 ; and r5, r0 ; bne tn3_work
     add     #4, r8 ; add #2, r9 ; add #2, r10
     jmp.far gp_done_fast
 
 tn3_work:
     st      r11, @(r14, #-12)
-    ldi:8   #2, r0 ; and r5, r0 ; beq tn3_nof
-    call.far apply_toner_4x2
-    ld      @(r14, #-72), r5
-tn3_nof:
     ldi:8   #4, r0 ; and r5, r0 ; beq tn3_nog
     call.far apply_fill_4x2
     ld      @(r14, #-72), r5
@@ -1200,14 +1170,6 @@ pl_miss:
     bra     pl_apply_val
 
 after_3d:
-    ldi:8   #2, r0 ; and r11, r0 ; beq after_toner
-    ld      @(r14, #-80), r3
-    mov     r4, r13 ; lsl #1, r13
-    lduh    @(r13, r3), r0
-    mov     r0, r1 ; asr #8, r1 ; extsb r1 ; add r1, r6
-    extsb   r0 ; add r0, r7
-after_toner:
-
     ldi:8   #4, r0 ; and r11, r0 ; beq after_fill
     ldi:8   #255, r2 ; sub r4, r2 ; mul r4, r2 ; mov MDL, r2
     lsr     #8, r2 ; add #8, r2
@@ -1326,20 +1288,6 @@ af_pair:
     ld      @(r14, #-64), r0 ; add r0, r7
     bra     af_row
 
-// apply B&W toner onto 4x2 tile Cb/Cr at r9/r10 from pre-grain luma at r8 (preserves r8/r9/r10)
-apply_toner_4x2:
-    ld      @(r14, #-80), r4
-    ldi:20  #SCRATCH_CLAMP_CENTER, r3
-    mov     r8, r5 ; mov r9, r6 ; mov r10, r7
-    ldi:8   #2, r11
-at_row:
-    toner_row_2px
-    add2    #-1, r11 ; cmp #0, r11 ; beq at_done
-    ld      @(r14, #-64), r0 ; add r0, r5
-    ld      @(r14, #-68), r0 ; add r0, r6 ; add r0, r7
-    bra     at_row
-at_done:
-    ret
 
 // in: r6=(dY<<16)|(dCb&0xFFFF), r0=dCr, @(r14,#-20)=Y00, @(r14,#-132)=fill_delta
 // out: r6[31:16] += d_fill; preserves r0,r8,r9,r10
@@ -1581,196 +1529,3 @@ ed_clamp_2px_reg:
 ec2r_same:
     ret:d
     mov     r1, r0
-
-// path T / TG body: 8px (4-pair) 32-bit widened Cb/Cr B&W/DuoTone toner + optional fused luma grain
-path_toner_go:
-    ld      @(r14, #-80), r4
-    ldi:20  #SCRATCH_CLAMP_CENTER, r3
-    ld_ctx  0, r5
-    ld_ctx  4, r6
-    ld_ctx  8, r7
-    ld      @(r14, #-56), r0 ; ld @(r14, #-64), r9 ; sub r0, r9
-    lsr     #1, r0 ; ld @(r14, #-68), r10 ; sub r0, r10
-    ld      @(r14, #-60), r11
-    ld      @(r14, #-88), r0 ; cmp #0, r0 ; beq.far pt_unaligned
-    ld      @(r14, #-72), r0 ; ldi:8 #16, r1 ; and r1, r0 ; bne.far path_toner_grain
-
-    st      r9, @(r14, #-20) ; st r10, @(r14, #-24) ; st r11, @(r14, #-28)
-    ld      @(r14, #-164), r0 ; st r0, @(r14, #-32)
-    ld      @(r14, #-160), r0 ; st r0, @(r14, #-36)
-trow_loop4:
-    ld      @(r14, #-56), r8 ; add r5, r8
-tcol_loop4:
-    ld      @r5, r0
-    ldi:8   #4, r13 ; ld @(r13, r5), r2
-    mov     r0, r13 ; lsr2 #24, r13 ; lsl #1, r13 ; lduh @(r13, r4), r1
-    lsr     #8, r0 ; extub r0 ; lsl #1, r0 ; mov r0, r13 ; lduh @(r13, r4), r9
-    mov     r2, r13 ; lsr2 #24, r13 ; lsl #1, r13 ; lduh @(r13, r4), r10
-    lsr     #8, r2 ; extub r2 ; lsl #1, r2 ; mov r2, r13 ; lduh @(r13, r4), r11
-    // coherent fast path: if all 4 toner entries match, SWAR 4B Cb + 4B Cr
-    mov     r1, r2 ; eor r9, r2 ; mov r1, r0 ; eor r10, r0 ; or r0, r2
-    mov     r1, r0 ; eor r11, r0 ; or r0, r2 ; bne t4_mixed
-    cmp     #0, r1 ; beq t4_next
-    ld      @(r14, #-32), r10      // 0x80808080
-    ld      @(r14, #-36), r11      // 0x01010101
-    // Cb SWAR (dCb = i8(r1 >> 8))
-    mov     r1, r0 ; asr #8, r0 ; extsb r0 ; beq t4_coh_cr
-    mov     r0, r9 ; asr2 #31, r9 ; eor r9, r0 ; sub r9, r0 ; mul r11, r0 ; ld @r6, r12 ; mov MDL, r0
-    eor     r9, r12
-    mov     r12, r2 ; and r10, r2 ; eor r2, r12 ; add r0, r12
-    mov     r12, r13 ; and r2, r13 ; or r2, r12
-    mov     r13, r2 ; lsr #7, r2 ; sub r2, r13 ; or r13, r12
-    eor     r9, r12 ; st r12, @r6
-t4_coh_cr:
-    // Cr SWAR (dCr = i8(r1))
-    extsb   r1 ; beq t4_next
-    mov     r1, r9 ; asr2 #31, r9 ; eor r9, r1 ; sub r9, r1 ; mul r11, r1 ; ld @r7, r12 ; mov MDL, r1
-    eor     r9, r12
-    mov     r12, r2 ; and r10, r2 ; eor r2, r12 ; add r1, r12
-    mov     r12, r13 ; and r2, r13 ; or r2, r12
-    mov     r13, r2 ; lsr #7, r2 ; sub r2, r13 ; or r13, r12
-    eor     r9, r12 ; st r12, @r7
-t4_next:
-    add     #8, r5 ; add #4, r6
-    cmp     r8, r5 ; blo:d tcol_loop4
-    add     #4, r7
-
-    ld      @(r14, #-20), r0 ; add r0, r5
-    ld      @(r14, #-24), r0 ; add r0, r6 ; add r0, r7
-    ld      @(r14, #-28), r0 ; add2 #-1, r0 ; cmp #0, r0 ; bgt:d trow_loop4
-    st      r0, @(r14, #-28)
-    jmp.far sub_ret
-
-t4_mixed:
-    ld      @r6, r12
-    mov     r1, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; lsr2 #24, r13 ; add r2, r13 ; ldub @(r13, r3), r0 ; lsl #8, r0
-    mov     r9, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; lsr2 #16, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    mov     r10, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; lsr #8, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    mov     r11, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r2 ; or r2, r0
-    st      r0, @r6
-
-    ld      @r7, r12
-    extsb   r1 ; mov r12, r13 ; lsr2 #24, r13 ; add r1, r13 ; ldub @(r13, r3), r0 ; lsl #8, r0
-    extsb   r9 ; mov r12, r13 ; lsr2 #16, r13 ; extub r13 ; add r9, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    extsb   r10 ; mov r12, r13 ; lsr #8, r13 ; extub r13 ; add r10, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    extsb   r11 ; mov r12, r13 ; extub r13 ; add r11, r13 ; ldub @(r13, r3), r2 ; or r2, r0
-    bra:d   t4_next
-    st      r0, @r7
-
-// fused 8x1 single-pass B&W/DuoTone toner + SWAR luma grain (1.5-2.0 SDRAM/pair)
-path_toner_grain:
-    st      r9, @(r14, #-20) ; st r10, @(r14, #-24) ; st r11, @(r14, #-28)
-tgr_row:
-    ld      @(r14, #-56), r8 ; add r5, r8
-tgr_col:
-    ld      @r5, r0 ; st r0, @(r14, #-180)
-    ldi:8   #4, r13 ; ld @(r13, r5), r2 ; st r2, @(r14, #-184)
-    mov     r0, r13 ; lsr2 #24, r13 ; lsl #1, r13 ; lduh @(r13, r4), r1
-    lsr     #8, r0 ; extub r0 ; lsl #1, r0 ; mov r0, r13 ; lduh @(r13, r4), r9
-    mov     r2, r13 ; lsr2 #24, r13 ; lsl #1, r13 ; lduh @(r13, r4), r10
-    lsr     #8, r2 ; extub r2 ; lsl #1, r2 ; mov r2, r13 ; lduh @(r13, r4), r11
-    mov     r1, r2 ; eor r9, r2 ; mov r1, r0 ; eor r10, r0 ; or r0, r2
-    mov     r1, r0 ; eor r11, r0 ; or r0, r2 ; bne tgr_mixed
-    cmp     #0, r1 ; beq tgr_grain
-    ld      @(r14, #-164), r10     // 0x80808080
-    ld      @(r14, #-160), r11     // 0x01010101
-    mov     r1, r0 ; asr #8, r0 ; extsb r0 ; beq tgr_coh_cr
-    mov     r0, r9 ; asr2 #31, r9 ; eor r9, r0 ; sub r9, r0 ; mul r11, r0 ; ld @r6, r12 ; mov MDL, r0
-    eor     r9, r12
-    mov     r12, r2 ; and r10, r2 ; eor r2, r12 ; add r0, r12
-    mov     r12, r13 ; and r2, r13 ; or r2, r12
-    mov     r13, r2 ; lsr #7, r2 ; sub r2, r13 ; or r13, r12
-    eor     r9, r12 ; st r12, @r6
-tgr_coh_cr:
-    extsb   r1 ; beq tgr_grain
-    mov     r1, r9 ; asr2 #31, r9 ; eor r9, r1 ; sub r9, r1 ; mul r11, r1 ; ld @r7, r12 ; mov MDL, r1
-    eor     r9, r12
-    mov     r12, r2 ; and r10, r2 ; eor r2, r12 ; add r1, r12
-    mov     r12, r13 ; and r2, r13 ; or r2, r12
-    mov     r13, r2 ; lsr #7, r2 ; sub r2, r13 ; or r13, r12
-    eor     r9, r12 ; st r12, @r7
-    bra     tgr_grain
-
-tgr_mixed:
-    ld      @r6, r12
-    mov     r1, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; lsr2 #24, r13 ; add r2, r13 ; ldub @(r13, r3), r0 ; lsl #8, r0
-    mov     r9, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; lsr2 #16, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    mov     r10, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; lsr #8, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    mov     r11, r2 ; asr #8, r2 ; extsb r2 ; mov r12, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r2 ; or r2, r0
-    st      r0, @r6
-    ld      @r7, r12
-    extsb   r1 ; mov r12, r13 ; lsr2 #24, r13 ; add r1, r13 ; ldub @(r13, r3), r0 ; lsl #8, r0
-    extsb   r9 ; mov r12, r13 ; lsr2 #16, r13 ; extub r13 ; add r9, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    extsb   r10 ; mov r12, r13 ; lsr #8, r13 ; extub r13 ; add r10, r13 ; ldub @(r13, r3), r2 ; or r2, r0 ; lsl #8, r0
-    extsb   r11 ; mov r12, r13 ; extub r13 ; add r11, r13 ; ldub @(r13, r3), r2 ; or r2, r0
-    st      r0, @r7
-
-tgr_grain:
-    // apply exact 0-DC triangular SWAR grain to cached Y0 (@-180) and Y1 (@-184)
-    ld      @(r14, #-180), r9
-    ldi:20  #SCRATCH_GRAIN_SCALE, r12
-    mov     r9, r13 ; lsr2 #24, r13 ; ldub @(r13, r12), r11
-    cmp     #0, r11 ; beq tgr_next
-    ldi:8   #15, r0 ; muluh r11, r0 ; mov MDL, r0
-    ldi:20  #1040, r10 ; sub r0, r10 ; mov r10, r0 ; lsl2 #16, r0 ; or r0, r10
-    ld      @(r14, #-16), r2
-    call    tgr_word ; st r1, @r5
-    ld      @(r14, #-184), r9
-    call    tgr_word ; ldi:8 #4, r13 ; st r1, @(r13, r5)
-    st      r2, @(r14, #-16)
-tgr_next:
-    add     #8, r5 ; add #4, r6 ; add #4, r7
-    cmp     r8, r5 ; blo.far tgr_col
-
-    ld      @(r14, #-20), r0 ; add r0, r5
-    ld      @(r14, #-24), r0 ; add r0, r6 ; add r0, r7
-    ld      @(r14, #-28), r0 ; add2 #-1, r0 ; st r0, @(r14, #-28)
-    cmp     #0, r0 ; bgt.far tgr_row
-    jmp.far sub_ret
-
-// in: r9=Y_word, r2=PRNG, r10=g_bias, r11=scale, r3=SCRATCH_CLAMP_CENTER -> r1=grained Y_word, r2=PRNG
-tgr_word:
-    mov     r2, r1 ; lsl #13, r1 ; eor r1, r2
-    mov     r2, r1 ; lsr2 #17, r1 ; eor r1, r2
-    mov     r2, r1 ; lsl #5, r1  ; eor r1, r2
-    ld      @(r14, #-176), r12
-    mov     r2, r0 ; and r12, r0
-    mov     r2, r1 ; lsr #4, r1 ; and r12, r1
-    add     r1, r0
-    ld      @(r14, #-156), r12
-    mov     r0, r1 ; and r12, r1
-    sub     r1, r0 ; lsr #8, r0
-    mul     r11, r1 ; mov MDL, r1 ; add r10, r1 ; lsr #5, r1 ; and r12, r1
-    mul     r11, r0 ; mov MDL, r0 ; add r10, r0 ; lsr #5, r0 ; and r12, r0 ; lsl #8, r0
-    or      r1, r0
-    ld      @(r14, #-168), r12                 // 0x20202020
-    mov     r9, r1 ; sub r12, r1
-    mov     r1, r12 ; lsl #1, r12 ; and r1, r12
-    ld      @(r14, #-164), r13 ; and r13, r12 ; bne tgr_cl
-    ret:d
-    add     r0, r1
-tgr_cl:
-    ldi:20  #SCRATCH_CLAMP_CENTER - 32, r1
-    mov     r9, r13 ; lsr2 #24, r13 ; mov r0, r12 ; lsr2 #24, r12 ; add r12, r13 ; ldub @(r13, r1), r12 ; lsl #8, r9 ; or r12, r9
-    lsl     #8, r0
-    mov     r9, r13 ; lsr2 #24, r13 ; mov r0, r12 ; lsr2 #24, r12 ; add r12, r13 ; ldub @(r13, r1), r12 ; lsl #8, r9 ; or r12, r9
-    lsl     #8, r0
-    mov     r9, r13 ; lsr2 #24, r13 ; mov r0, r12 ; lsr2 #24, r12 ; add r12, r13 ; ldub @(r13, r1), r12 ; lsl #8, r9 ; or r12, r9
-    lsl     #8, r0
-    mov     r9, r13 ; lsr2 #24, r13 ; mov r0, r12 ; lsr2 #24, r12 ; add r12, r13 ; ldub @(r13, r1), r12 ; lsl #8, r9 ; or r12, r9
-    ret:d
-    mov     r9, r1
-
-pt_unaligned:
-    ld      @(r14, #-72), r0 ; ldi:8 #16, r1 ; and r1, r0 ; bne.far gen_entry
-trow_loop:
-    ld      @(r14, #-56), r8 ; add r5, r8
-tcol_loop:
-    toner_row_2px
-    add     #4, r5 ; add #2, r6
-    cmp     r8, r5 ; blo:d tcol_loop
-    add     #2, r7
-
-    add     r9, r5 ; add r10, r6 ; add r10, r7
-    add2    #-1, r11 ; cmp #0, r11 ; bgt trow_loop
-    jmp.far sub_ret

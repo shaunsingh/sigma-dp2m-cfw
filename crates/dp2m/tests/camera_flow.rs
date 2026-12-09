@@ -2412,15 +2412,16 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Down); // row 1 = Custom QS
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x44, "Setup P1 row 1 must open Custom QS (Screen 0x44)");
-    // Row 1 = QS1 Up (default idx 0 = ISO): Up x1 wraps to last item (Shutter Mode, 0x33F)
+    // Row 1 = QS1 Up (default idx 0 = ISO): Up x2 wraps to the last item (Dynamic Range, 0x373), then Shutter Mode (0x33F)
     cam.press(Key::Down);
     cam.press(Key::Ok);
     cam.press(Key::Up);
+    cam.press(Key::Up);
     cam.press(Key::Ok);
-    // Row 2 = QS1 Left (default idx 4 = 0x62): Up x6 wraps 4->3->2->1->0->last(Shutter)->prev(Quartz Date, 0x32E)
+    // Row 2 = QS1 Left (default idx 4 = 0x62): Up x7 wraps 4->3->2->1->0->last(DR)->Shutter->Quartz Date (0x32E)
     cam.press(Key::Down);
     cam.press(Key::Ok);
-    for _ in 0..6 {
+    for _ in 0..7 {
         cam.press(Key::Up);
     }
     cam.press(Key::Ok);
@@ -2483,6 +2484,60 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Distortion Correction Off (bit 2=0) must clear IPC cmd[0x30] bit 6");
     assert_eq!((cold.cpu().r8(cmd_va + 0x30) >> 3) & 3, 2, "clearing Distortion Correction must preserve vig_mode=2 in cmd[0x30][4:3]");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
+    assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
+}
+
+#[test]
+fn qs_dynamic_range_flow() {
+    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M");
+    let nv_qs_slots = cam.stock().nv_block + 0x108;
+    // GL01 iq_cur[0][7:6] = 0 Off / 1 DR200 / 2 DR400 / 3 DR100+, iq_cur[1] bit 6 = fit (DR200+ / DR400+)
+    let dr_mode = |c: &mut Camera| -> u8 {
+        c.flush_nvram();
+        let nor = c.nor_bytes();
+        let gl = nor.windows(4).position(|w| w == b"GL01").expect("GL01 record in NOR") + 4;
+        let (lvl, fit) = (nor[gl] >> 6, (nor[gl + 1] >> 6) & 1);
+        if fit == 1 && (1..=2).contains(&lvl) { lvl + 3 } else { lvl }
+    };
+    assert_eq!(dr_mode(&mut cam), 0, "fresh boot must default Dynamic Range to Off");
+
+    // Custom QS (Screen 0x44): QS1 Up (default idx 0 = ISO) -> Up x1 wraps to the last item, Dynamic Range (0x373)
+    cam.press(Key::Menu);
+    for _ in 0..4 {
+        cam.press(Key::Left); // Shoot P1 (page 0) -> Setup P1 (page 7)
+    }
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x44, "Setup P1 row 1 must open Custom QS (Screen 0x44)");
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Up);
+    cam.press(Key::Ok);
+    assert_eq!(cam.cpu().r32(nv_qs_slots), 0x373, "Custom QS must persist Dynamic Range (0x373) into QS1 Up slot");
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // QS1 opens with Up focused: the dial walks Off -> DR200 -> DR400 -> DR100+ -> DR200+ -> DR400+ -> Off
+    cam.press(Key::Qs);
+    assert_eq!(cam.screen_id(), 0x1A, "Key::Qs must open QS1");
+    for want in [1u8, 2, 3, 4, 5, 0] {
+        cam.press(Key::DialRight);
+        assert_eq!(dr_mode(&mut cam), want, "QS1 Up DialRight must step Dynamic Range to {want}");
+        let _ = cam.render_lcd(); // QS1 draws the DR label tile for every value
+    }
+    cam.press(Key::DialLeft);
+    assert_eq!(dr_mode(&mut cam), 5, "QS1 Up DialLeft must wrap Dynamic Range Off -> DR400+");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // the QS binding and the DR400+ setting both survive a NOR flush + cold boot
+    let nor = cam.nor_bytes();
+    let mut cold = Camera::from_package_cold_boot_fill(pkg_bytes(), Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(cold.cpu().r32(nv_qs_slots), 0x373, "cold boot must preserve QS1 Up = Dynamic Range (0x373)");
+    assert_eq!(dr_mode(&mut cold), 5, "cold boot must preserve Dynamic Range = DR400+");
+    assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }
 

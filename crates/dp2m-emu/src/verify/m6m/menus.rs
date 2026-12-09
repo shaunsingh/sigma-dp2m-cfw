@@ -488,8 +488,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 11
+        let mut ok = items.len() == 12
             && items.iter().any(|row| row.value() == (stock::MENU_QUARTZ_DATE | qs))
+            && items.iter().any(|row| row.value() == (stock::MENU_DR_MODE | qs))
             && items
                 .iter()
                 .any(|row| row.value() == (MENU_SHUTTER_TYPE | qs));

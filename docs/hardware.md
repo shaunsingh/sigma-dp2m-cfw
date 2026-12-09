@@ -224,7 +224,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | Region | Range | Size | Sections | Origin |
 | --- | --- | --- | --- | --- |
 | `CODE` | `0xA0059D50..0xA005D924` | 15,316 B | `.text` | factory screens 33..49 |
-| `DATA` | `0xA0265670..0xA0268870` | 12,800 B | `.rodata`, `.data` | f64 table used only by orphaned code |
+| `DATA` | `0xA0265670..0xA0268870` | 12,800 B | `.rodata`, `.data`, `.itcm` load image (LMA, read-only source of the ITCM boot copy) | f64 table used only by orphaned code |
 | `LOOKS` | `0xA0094658..0xA009688C` | 8,756 B | `.lv` (data only) | orphaned Im_TFR driver |
 | `LOOKS2` | `0xA0085B38..0xA0086F00` | 5,064 B | `.lv2`, `hud/expcomp/exif/labels` `.rodata` (data only) | orphaned Milbeaut `Im_VLD` / `Im_DISP` driver |
 | `HIF` | `0xA0087F7C..0xA008AB90` | 11,284 B | `.hif_rodata*` (data only) | dead HDMI `Im_HIF` (`DP1M 0xA0088190`, `DP3M 0xA0088498`) |
@@ -240,7 +240,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `FOCUS` | `0xA0107BD8..0xA0108E14` | 4,668 B | `focus.o`, `dp2m_string_off`, `.focus.text*`, `.focus.rodata*`, `.focus.menu*` | orphaned `CODE_107` zero-xref `fj_gpio` HAL fns |
 | `EOS` | `0xA005DADC..0xA005E344` | 2,152 B | `.eos` (`nvram.c` migration/persistence helpers) | unused screen 51 (`0x33`) factory code |
 | `X3F` | `0xA002D504..0xA0030024` | 11,040 B | `.x3f_text`, `.x3f_rodata`, `.x3f.menu` (`usb_ptp.c`, `usb_eos.c`, `0x9505`/`0x9506`, `Screen 0x25..0x29`, silent shutter) | dead stock X3F/service block (`DP1M 0xA002D738`, `DP3M 0xA002D9F4`) |
-| `ITCM` | `0x00000400..0x00004000` | 15,360 B | `.itcm_text` (code only, loaded via boot copy) | free zero-wait-state ARM946E-S ITCM above vectors/SWI |
+| `ITCM` | `0x00000400..0x00004000` | 15,360 B | `.itcm_text` (code only, copied from its `DATA` load image by `dp2m_itcm_boot`) | free zero-wait-state ARM946E-S ITCM above vectors/SWI |
 | `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss`, not cleared at boot | unreferenced SDRAM |
 
 - `REGIONS` in `crates/dp2m/src/m6m/model.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions across 17 S3 caves (`119,752 B` total) + `15,360 B` ITCM (`dp2m audit` enforces exact per-region budgets, `0` linker veneers, `0` forbidden ARMv6+ opcodes, `0` `$d` literal pools/data objects inside ITCM, 8-byte SP alignment across every `.dp2m.hooks` code target, and a strict `<= 256 B` call-chain stack depth ceiling). The builder & `dp2m audit` reject any `SHF_ALLOC` section outside declared caves & reject executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS`, `LOOKS2`, & `HIF` overlap `Camera`'s HLE driver stub range)

@@ -19,6 +19,9 @@ dp2m.fnl
 # Other Sigma firmware kept locally for comparison
 /data/ref/
 
+# Local real-camera test results (photos, LUTn.BIN read back from the card)
+/test_results/
+
 # SD-card payloads, raw files and archives
 DOOM.BIN
 *.wad

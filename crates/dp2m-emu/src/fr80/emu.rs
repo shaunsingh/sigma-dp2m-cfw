@@ -347,7 +347,7 @@ pub const TMR0_RELOAD: u64 = 0x9E34;
 
 /// per FR80 manual CM71-00101-5E §5.4 and Table A.2-12, instructions prohibited in `:D` delay slots
 #[inline(always)]
-pub(crate) fn is_illegal_delay_slot_op(op: u16) -> bool {
+pub fn is_illegal_delay_slot_op(op: u16) -> bool {
     let hi8 = (op >> 8) as u8;
     let n1 = ((op >> 4) & 0xF) as u8;
     match hi8 {

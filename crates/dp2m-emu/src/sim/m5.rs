@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::fr80::Emulator as Fr80Emu;
+use crate::ipc_contract::CMD20_LEN;
 
 use super::isp::{apply_contrast_u8, apply_luma_sharpness, hue_sector_12, sensor_noise_rgb, ycbcr_to_rgb};
 use super::{Camera, ExposureParams, LCD_W, LV_H};
@@ -74,7 +75,7 @@ pub(crate) fn run_m5_capture(
         // M5 job slot: +0x150 is color mode, +0x14C is p1d.
         let ipc_va: u32 = 0x8008_1000;
         let slot_va: u32 = 0x8008_1200;
-        for i in 0..0x31u32 {
+        for i in 0..CMD20_LEN as u32 {
             emu.w8(ipc_va + i, cam.cpu.r8(cmd_va_m6m + i));
         }
         let stock_m5_cm = match packed_cm {

@@ -451,64 +451,140 @@ struct Mode<'a> {
     lut_a: &'a [u8],
     meta: [u8; 4],
 }
+/// kind of stock ROM patch recorded in [`M5HookSite`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M5HookKind {
+    /// 6-byte `ldi:32 #dst, r12` replacement at a stock call site
+    Ldi32R12,
+    /// 8-byte `ldi:32 #dst, r12; jmp @r12` inline redirect
+    InlineJmpR12,
+    /// inline machine-code patch (no Bank A target)
+    InlineCode,
+}
 
-pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
-    let model = CameraModel::from_pkg_bytes(fw_raw)
-        .ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
-    let s2_off = model.s2_off();
-    if fw_raw.len() < s2_off + S2_LEN {
-        return Err(format!("{} package too small for M5Slave section", model.name()));
-    }
-    let s2_stock = &fw_raw[s2_off..s2_off + S2_LEN];
-    if &s2_stock[0..16] != b"SIGMA.CODSLRSD15" {
-        return Err("unexpected M5Slave header magic".into());
-    }
-    let mut s2 = s2_stock.to_vec();
+/// assembled FR80 code section placed into NOR flash
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct M5CodeRegion {
+    pub name: &'static str,
+    pub va: u32,
+    pub limit: u32,
+    pub len: u32,
+}
 
-    if s2[va_off(VA_BANK_A_START)..va_off(VA_NOR_END)].iter().any(|&b| b != 0) {
-        return Err("M5Slave Bank A free flash (0x5D0000..0x800000) is not zero".into());
-    }
+/// fixed Bank A data table region
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct M5DataRegion {
+    pub name: &'static str,
+    pub va: u32,
+    pub limit: u32,
+    pub len: u32,
+}
 
-    check_stock_instructions(&s2)?;
+/// stock ROM hook patch site verified against stock bytes
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct M5HookSite {
+    pub name: &'static str,
+    pub site_va: u32,
+    pub expect_bytes: Vec<u8>,
+    pub patch_bytes: Vec<u8>,
+    pub target_va: Option<u32>,
+    pub kind: M5HookKind,
+}
 
-    let sites: &[(u32, [u8; 6], u32)] = &[
-        (0x004D_3770, [0x9F, 0x8C, 0x00, 0x53, 0xC1, 0x78], VA_MATRIX_HOOK),
-        (0x004D_3782, [0x9F, 0x8C, 0x00, 0x53, 0xBE, 0xF0], VA_MATRIX_HOOK),
-        (0x004E_6414, [0x9F, 0x8C, 0x00, 0x49, 0x50, 0xE0], VA_LUTSEL_HOOK),
-        (0x004E_6424, [0x9F, 0x8C, 0x00, 0x4B, 0x35, 0x46], VA_MCAS_HOOK),
-        (0x004D_C8F6, [0x9F, 0x8C, 0x00, 0x49, 0x76, 0x74], VA_CS_SET_HOOK),
-        (0x004D_76E2, [0x9F, 0x8C, 0x00, 0x4D, 0x4F, 0xF4], VA_CS_EXF_HOOK),
-        (0x004E_2862, [0x9F, 0x8C, 0x00, 0x4D, 0xCC, 0x48], VA_IPC_UNPK_HOOK),
-        (0x0051_47C4, [0x9F, 0x8C, 0x00, 0x51, 0x2E, 0x30], VA_EXIF_CS_HOOK),
-        (0x004D_7222, [0x9F, 0x8C, 0x00, 0x4D, 0xD5, 0x5C], VA_SPATIAL_DRV),
-        (0x004D_4120, [0x9F, 0x8C, 0x00, 0x4D, 0x84, 0x96], VA_CROP_ENC_HOOK),
-        (0x004D_73D2, [0x9F, 0x8C, 0x00, 0x4D, 0x38, 0xAA], VA_CROP_PREV_HOOK),
-        (0x004E_94BA, [0x9F, 0x8C, 0x00, 0x53, 0xDD, 0xE4], VA_SGAIN_BUILD_HOOK),
-        (0x0054_6D06, [0x9F, 0x8C, 0x00, 0x53, 0x07, 0xD6], VA_SGAIN_MOD_HOOK),
-        (0x004D_6EE0, [0x9F, 0x8C, 0x00, 0x54, 0x19, 0xBC], VA_IQ_HN_STAGE),
-        (0x0049_7810, [0x9F, 0x8C, 0x00, 0x4B, 0x28, 0xC4], VA_IQ_YNR_HOOK),
-        (0x004E_5C42, [0x9F, 0x8C, 0x00, 0x53, 0x1C, 0xFC], VA_IQ_SPR_HOOK),
-        (0x004E_60B2, [0x9F, 0x8C, 0x00, 0x49, 0x7F, 0x24], VA_IQ_SHARP_HOOK),
-        (0x004D_C884, [0x9F, 0x8C, 0x00, 0x49, 0x79, 0xA0], VA_IQ_CONTRAST_HOOK),
+/// execution lifetime phase bitmask for scratch overlap auditing
+pub struct ScratchPhase;
+
+impl ScratchPhase {
+    pub const IPC: u8 = 1 << 0;
+    pub const STAGE2: u8 = 1 << 1;
+    pub const STAGE4_AFN: u8 = 1 << 2;
+    pub const SPATIAL_DRIVER: u8 = 1 << 3;
+    pub const YCC_ENGINE: u8 = 1 << 4;
+    pub const SCATTER_FAST: u8 = 1 << 5;
+    pub const NEG_INV: u8 = 1 << 6;
+}
+
+/// phase-tagged CPU SRAM, Work SRAM, or SDRAM scratch allocation
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct M5ScratchSlot {
+    pub name: &'static str,
+    pub va: u32,
+    pub len: u32,
+    pub phases: u8,
+}
+
+/// `.equ` symbol parsed from `firmware/m5/m5_addrs.inc`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct M5EquSymbol {
+    pub name: String,
+    pub va: u32,
+}
+
+/// single-source M5Slave build manifest shared by `build_m5` and the FR80 static auditor
+#[derive(Clone, Debug)]
+pub struct M5BuildManifest {
+    pub bank_a_start: u32,
+    pub bank_a_used_end: u32,
+    pub nor_end: u32,
+    pub code_regions: Vec<M5CodeRegion>,
+    pub bank_b_code_regions: Vec<M5CodeRegion>,
+    pub data_regions: Vec<M5DataRegion>,
+    pub hook_sites: Vec<M5HookSite>,
+    pub entry_points: Vec<u32>,
+    pub scratch_slots: Vec<M5ScratchSlot>,
+    pub equ_symbols: Vec<M5EquSymbol>,
+}
+
+fn hook_sites_spec() -> Vec<M5HookSite> {
+    let ldi_sites: &[(&str, u32, [u8; 6], u32)] = &[
+        ("matrix_cm", 0x004D_3770, [0x9F, 0x8C, 0x00, 0x53, 0xC1, 0x78], VA_MATRIX_HOOK),
+        ("matrix_std", 0x004D_3782, [0x9F, 0x8C, 0x00, 0x53, 0xBE, 0xF0], VA_MATRIX_HOOK),
+        ("lutsel", 0x004E_6414, [0x9F, 0x8C, 0x00, 0x49, 0x50, 0xE0], VA_LUTSEL_HOOK),
+        ("mcas", 0x004E_6424, [0x9F, 0x8C, 0x00, 0x4B, 0x35, 0x46], VA_MCAS_HOOK),
+        ("cs_set", 0x004D_C8F6, [0x9F, 0x8C, 0x00, 0x49, 0x76, 0x74], VA_CS_SET_HOOK),
+        ("cs_exf", 0x004D_76E2, [0x9F, 0x8C, 0x00, 0x4D, 0x4F, 0xF4], VA_CS_EXF_HOOK),
+        ("ipc_unpack", 0x004E_2862, [0x9F, 0x8C, 0x00, 0x4D, 0xCC, 0x48], VA_IPC_UNPK_HOOK),
+        ("exif_cs", 0x0051_47C4, [0x9F, 0x8C, 0x00, 0x51, 0x2E, 0x30], VA_EXIF_CS_HOOK),
+        ("spatial_drv", 0x004D_7222, [0x9F, 0x8C, 0x00, 0x4D, 0xD5, 0x5C], VA_SPATIAL_DRV),
+        ("crop_enc", 0x004D_4120, [0x9F, 0x8C, 0x00, 0x4D, 0x84, 0x96], VA_CROP_ENC_HOOK),
+        ("crop_prev", 0x004D_73D2, [0x9F, 0x8C, 0x00, 0x4D, 0x38, 0xAA], VA_CROP_PREV_HOOK),
+        ("sgain_build", 0x004E_94BA, [0x9F, 0x8C, 0x00, 0x53, 0xDD, 0xE4], VA_SGAIN_BUILD_HOOK),
+        ("sgain_mod", 0x0054_6D06, [0x9F, 0x8C, 0x00, 0x53, 0x07, 0xD6], VA_SGAIN_MOD_HOOK),
+        ("iq_hn_stage", 0x004D_6EE0, [0x9F, 0x8C, 0x00, 0x54, 0x19, 0xBC], VA_IQ_HN_STAGE),
+        ("iq_ynr", 0x0049_7810, [0x9F, 0x8C, 0x00, 0x4B, 0x28, 0xC4], VA_IQ_YNR_HOOK),
+        ("iq_spr", 0x004E_5C42, [0x9F, 0x8C, 0x00, 0x53, 0x1C, 0xFC], VA_IQ_SPR_HOOK),
+        ("iq_sharp", 0x004E_60B2, [0x9F, 0x8C, 0x00, 0x49, 0x7F, 0x24], VA_IQ_SHARP_HOOK),
+        ("iq_contrast", 0x004D_C884, [0x9F, 0x8C, 0x00, 0x49, 0x79, 0xA0], VA_IQ_CONTRAST_HOOK),
     ];
-    for &(va, expected, dst) in sites {
-        let o = va_off(va);
-        if s2[o..o + 6] != expected {
-            return Err(format!("hook site mismatch @ 0x{va:06X}"));
-        }
-        s2[o..o + 6].copy_from_slice(&ldi32_r12(dst));
+    let mut out = Vec::with_capacity(ldi_sites.len() + 3);
+    for &(name, site_va, expected, dst) in ldi_sites {
+        out.push(M5HookSite {
+            name,
+            site_va,
+            expect_bytes: expected.to_vec(),
+            patch_bytes: ldi32_r12(dst).to_vec(),
+            target_va: Some(dst),
+            kind: M5HookKind::Ldi32R12,
+        });
     }
     // inline 8 B jump patches at HN threshold getters (0x540A70 & 0x540A90, single caller 0x540E28 across all 3 models)
     let hn_get_orig: [u8; 8] = [0xCA, 0x00, 0xAF, 0x07, 0x9F, 0x81, 0x00, 0x57];
-    for (va, dst) in [(0x0054_0A70u32, VA_IQ_HN_GET0), (0x0054_0A90u32, VA_IQ_HN_GET1)] {
-        let o = va_off(va);
-        if s2[o..o + 8] != hn_get_orig {
-            return Err(format!("HN getter site mismatch @ 0x{va:06X}"));
-        }
-        s2[o..o + 6].copy_from_slice(&ldi32_r12(dst));
-        s2[o + 6..o + 8].copy_from_slice(&[0x97, 0x0C]); // jmp @r12
+    for (name, site_va, dst) in [
+        ("iq_hn_get0", 0x0054_0A70u32, VA_IQ_HN_GET0),
+        ("iq_hn_get1", 0x0054_0A90u32, VA_IQ_HN_GET1),
+    ] {
+        let mut patch = Vec::with_capacity(8);
+        patch.extend_from_slice(&ldi32_r12(dst));
+        patch.extend_from_slice(&[0x97, 0x0C]); // jmp @r12
+        out.push(M5HookSite {
+            name,
+            site_va,
+            expect_bytes: hn_get_orig.to_vec(),
+            patch_bytes: patch,
+            target_va: Some(dst),
+            kind: M5HookKind::InlineJmpR12,
+        });
     }
-
     // inline x3f exif/makernote cs mask @ 0x514680
     let x3f_orig: [u8; 22] = [
         0xa8, 0x10, 0xe2, 0x09, 0x20, 0x50, 0xc9, 0x4d, 0x00, 0x00, 0xa8,
@@ -518,11 +594,456 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         0xc0, 0x31, 0x82, 0x10, 0xa8, 0x20, 0xe2, 0x01, 0xc0, 0x10, 0x20,
         0x51, 0xc9, 0x4d, 0x10, 0x10, 0x9f, 0xa0, 0x9f, 0xa0, 0x9f, 0xa0,
     ];
-    let xo = va_off(0x0051_4680);
-    if s2[xo..xo + 22] != x3f_orig {
-        return Err("X3F CS mask site mismatch @ 0x514680".into());
+    out.push(M5HookSite {
+        name: "x3f_cs_mask",
+        site_va: 0x0051_4680,
+        expect_bytes: x3f_orig.to_vec(),
+        patch_bytes: x3f_patch.to_vec(),
+        target_va: None,
+        kind: M5HookKind::InlineCode,
+    });
+    out
+}
+
+fn bank_a_data_regions() -> Vec<M5DataRegion> {
+    let total_modes = (PACKED_SD0 - FILM_MODE0) as u32 + 8;
+    let meta_modes = u32::from(PACKED_MAX - FILM_MODE0) + 1;
+    let color_slots = 132u32;
+    let mcas_slots = 10 + color_slots;
+    let bw_slots = 40u32;
+    let reg = |name: &'static str, va: u32, len: u32, limit: u32| M5DataRegion { name, va, limit, len };
+    vec![
+        reg("halo_opt_lut", VA_HALO_OPT_LUT, 256, VA_GRAIN_ENVS),
+        reg("grain_envs", VA_GRAIN_ENVS, 768, VA_MODE_META),
+        reg("mode_meta", VA_MODE_META, meta_modes * 4, VA_MONO_TABLE),
+        reg("mono_table", VA_MONO_TABLE, (MONO_FILTER_Q7.len() * 20) as u32, VA_MCAS_IDENT),
+        reg("mcas_ident", VA_MCAS_IDENT, 0x1AE, VA_SD_PATH_TMPL),
+        reg("sd_path_tmpl", VA_SD_PATH_TMPL, 12, VA_FX_LEVELS),
+        reg("fx_levels", VA_FX_LEVELS, 8, VA_CLAMP_LUT),
+        reg("clamp_lut", VA_CLAMP_LUT, 1024, VA_CMCM_TABLE),
+        reg("cmcm_table", VA_CMCM_TABLE, total_modes * 32, VA_CROP_SIZES),
+        reg("crop_sizes", VA_CROP_SIZES, (CROP_SIZES.len() * 4) as u32, VA_CROP_TABLE),
+        reg("crop_table", VA_CROP_TABLE, (CROP_SIZES.len() * 6 * 8) as u32, VA_CROP_GRID),
+        reg("crop_grid", VA_CROP_GRID, (CROP_GRIDS.len() * 2) as u32, VA_CROP_LOOKUP),
+        reg("mcas_srgb", VA_MCAS_SRGB, mcas_slots * MCAS_STRIDE, VA_MCAS_ARGB),
+        reg("mcas_argb", VA_MCAS_ARGB, mcas_slots * MCAS_STRIDE, VA_LUTS_SRGB),
+        reg("luts_srgb", VA_LUTS_SRGB, total_modes * LUT1D_PACKED_STRIDE as u32, VA_LUTS_ARGB),
+        reg("luts_argb", VA_LUTS_ARGB, total_modes * LUT1D_PACKED_STRIDE as u32, VA_BW_TONER_40),
+        reg("bw_toner_40", VA_BW_TONER_40, bw_slots * 512, VA_LUT3D_SRGB),
+        reg("lut3d_srgb", VA_LUT3D_SRGB, color_slots * LUT3D_STRIDE as u32, VA_LUT3D_ARGB),
+        reg("lut3d_argb", VA_LUT3D_ARGB, color_slots * LUT3D_STRIDE as u32, VA_NEG_META_SUB),
+        reg("neg_affine", VA_NEG_AFFINE, 21, VA_NEG_CMCM_TABLE),
+        reg("neg_cmcm_table", VA_NEG_CMCM_TABLE, (NEG_FLAT_COUNT * 32) as u32, VA_NEG_LUTS_SRGB),
+        reg("neg_luts_srgb", VA_NEG_LUTS_SRGB, (NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE) as u32, VA_NEG_LUTS_ARGB),
+        reg("neg_luts_argb", VA_NEG_LUTS_ARGB, (NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE) as u32, VA_STR_ALPHA_Q8),
+        reg("str_alpha_q8", VA_STR_ALPHA_Q8, (EFFECT_ALPHA_Q8.len() * 2) as u32, VA_STOCK_CMCM_Q10),
+        reg("stock_cmcm_q10", VA_STOCK_CMCM_Q10, (STOCK_CMCM_Q10.len() * 32) as u32, VA_ARGB_STD_LUT),
+        reg("argb_std_lut", VA_ARGB_STD_LUT, 4096, VA_STR_CS_SET),
+        reg("hdf_opt_lut", VA_HDF_OPT_LUT, 256, VA_HDF_LEVELS),
+        reg("hdf_levels", VA_HDF_LEVELS, 4, VA_IPC_UNPK_EXT),
+        reg("quartz_lut", VA_QUARTZ_LUT, 1024, VA_QUARTZ_GLYPHS),
+        reg(
+            "quartz_glyphs",
+            VA_QUARTZ_GLYPHS,
+            (quartz::QUARTZ_GLYPH_COUNT * quartz::QUARTZ_GLYPH_W * quartz::QUARTZ_GLYPH_H) as u32,
+            VA_GRAIN_FAST,
+        ),
+        reg("fp_cmcm_table", VA_FP_CMCM_TABLE, (FP_MODE_COUNT * 32) as u32, VA_FP_MCAS_SRGB),
+        reg("fp_mcas_srgb", VA_FP_MCAS_SRGB, 4 * MCAS_STRIDE, VA_FP_MCAS_ARGB),
+        reg("fp_mcas_argb", VA_FP_MCAS_ARGB, 4 * MCAS_STRIDE, VA_FP_LUT3D_SRGB),
+        reg("fp_lut3d_srgb", VA_FP_LUT3D_SRGB, (4 * LUT3D_STRIDE) as u32, VA_FP_LUT3D_ARGB),
+        reg("fp_lut3d_argb", VA_FP_LUT3D_ARGB, (4 * LUT3D_STRIDE) as u32, VA_FP_LUTS_SRGB),
+        reg("fp_luts_srgb", VA_FP_LUTS_SRGB, (FP_MODE_COUNT * LUT1D_PACKED_STRIDE) as u32, VA_FP_LUTS_ARGB),
+        reg("fp_luts_argb", VA_FP_LUTS_ARGB, (FP_MODE_COUNT * LUT1D_PACKED_STRIDE) as u32, VA_FP_TONER),
+        reg("fp_toner", VA_FP_TONER, 8 * 512, VA_CMCM_INVG_Q10),
+        reg("cmcm_invg_q10", VA_CMCM_INVG_Q10, 256 * 2, VA_SGAIN_BUILD_HOOK),
+        reg("vig_coeffs", VA_VIG_COEFFS, (VIG_COEFFS_Q10.len() * 2) as u32, VA_AFN_HOOK),
+        reg("afn_sizes", VA_AFN_SIZES, (AFN_SIZES.len() * 48) as u32, VA_AFN_PROFILE),
+        reg("afn_profile", VA_AFN_PROFILE, 20, VA_IQ_IPC_EXT),
+        reg("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8, VA_IQ_DR_IDX),
+        reg("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2, VA_IQ_DR_IDX_END),
+        reg("btop_q7", VA_BTOP_Q7, 20, VA_MATRIX_BODY),
+    ]
+}
+
+fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
+    use ScratchPhase as P;
+    let s = |name: &'static str, va: u32, len: u32, phases: u8| M5ScratchSlot { name, va, len, phases };
+    vec![
+        // 1-cycle CPU-local SRAM (dead T01 boot stack 0x0000_8F3C..0x0000_96EC)
+        s("SCRATCH_CLAMP_LUT", 0x0000_8F40, 1024, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_GRAIN_SCALE", 0x0000_9340, 256, P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_BLUR_LINE", 0x0000_9440, 256, P::YCC_ENGINE),
+        s("SCRATCH_HDF_CB_1D", 0x0000_9540, 84, P::YCC_ENGINE),
+        s("SCRATCH_HDF_CR_1D", 0x0000_9594, 84, P::YCC_ENGINE),
+        s("SCRATCH_SF_CBCR_1D", 0x0000_94E4, 324, P::SCATTER_FAST),
+        s("SCRATCH_FAST_FRAME_YCC", 0x0000_95F0, 208, P::YCC_ENGINE),
+        s("SCRATCH_FAST_FRAME_SF", 0x0000_9638, 136, P::SCATTER_FAST),
+        s("SCRATCH_NEG_CLAMP_CB", 0x0000_9340, 256, P::NEG_INV),
+        s("SCRATCH_NEG_CLAMP_CR", 0x0000_9440, 256, P::NEG_INV),
+        // on-chip Work SRAM (NOR-flasher SRAM 0x6A01_0000..0x6A01_04D8 + stage[4] 0x6A01_9D00..0x6A01_C800)
+        s("SCRATCH_TONER_BUF", 0x6A01_0000, 512, P::STAGE2),
+        s("SCRATCH_NEG_Y00", 0x6A01_0000, 1024, P::NEG_INV),
+        s("SCRATCH_NEG_YM", 0x6A01_9D00, 1024, P::NEG_INV),
+        s("SCRATCH_NEG_CB", 0x6A01_A100, 2048, P::NEG_INV),
+        s("SCRATCH_NEG_CR", 0x6A01_A900, 2048, P::NEG_INV),
+        s("SCRATCH_SF_ROW_CACHE", 0x6A01_0200, 480, P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_C41_WORK", 0x6A01_0400, 136, P::YCC_ENGINE),
+        s("SCRATCH_SAK_VERTS_SRAM", 0x6A01_9D00, 5508, P::YCC_ENGINE),
+        s("SCRATCH_SAK_CR_SRAM", 0x6A01_B284, 1377, P::YCC_ENGINE),
+        s("SCRATCH_SAK_CACHE_SRAM", 0x6A01_B800, 4096, P::YCC_ENGINE),
+        // SDRAM scratch (0x8010_0000..0x8017_6BC0)
+        s("SCRATCH_HALO_GRID", 0x8010_0000, 0x1100, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_HALO_CORE", 0x8010_1100, 0x1100, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_FILL_GRID", 0x8010_2200, 0x1100, P::SPATIAL_DRIVER | P::YCC_ENGINE),
+        s("SCRATCH_SD_LUT", 0x8010_3500, 0x1028, P::SPATIAL_DRIVER),
+        s("SCRATCH_SD_NREAD", 0x8010_4540, 4, P::SPATIAL_DRIVER),
+        s("SCRATCH_CROP_MODE", 0x8010_4544, 4, P::SPATIAL_DRIVER),
+        s("SCRATCH_STRENGTH", 0x8010_4548, 4, P::IPC | P::STAGE2 | P::SPATIAL_DRIVER | P::YCC_ENGINE),
+        s("SCRATCH_QUARTZ_DATE", 0x8010_454C, 4, P::IPC | P::SPATIAL_DRIVER),
+        s("SCRATCH_SD_PATH", 0x8010_4550, 16, P::SPATIAL_DRIVER),
+        s("SCRATCH_VIG_MODE", 0x8010_47E0, 4, P::STAGE2),
+        s("SCRATCH_VIG_MAGIC", 0x8010_47E4, 4, P::STAGE2),
+        s("SCRATCH_VIG_CACHED", 0x8010_47E8, 4, P::STAGE2),
+        s("SCRATCH_VIG_EFF", 0x8010_47EC, 4, P::STAGE2),
+        s("SCRATCH_SAK_STR", 0x8010_47F4, 4, P::SPATIAL_DRIVER),
+        s("SCRATCH_SAK_MAGIC", 0x8010_47F8, 8, P::SPATIAL_DRIVER),
+        s("SCRATCH_IQ_ACTIVE", 0x8010_4800, 4, P::STAGE2),
+        s("SCRATCH_JOB_IQ", 0x8010_4840, 64, P::IPC | P::STAGE2),
+        s("SCRATCH_RGB_LUT_R", 0x8010_5000, 4096, P::STAGE2),
+        s("SCRATCH_RGB_LUT_G", 0x8010_6000, 4096, P::STAGE2),
+        s("SCRATCH_RGB_LUT_B", 0x8010_7000, 4096, P::STAGE2),
+        s("SCRATCH_TONER_RGB", 0x8010_8000, 768, P::STAGE2),
+        s("SCRATCH_DR_LUT1D", 0x8010_9000, 4096, P::STAGE2),
+        s("SCRATCH_SAK_VERTS", 0x8010_C800, 5508, P::SPATIAL_DRIVER | P::YCC_ENGINE),
+        s("SCRATCH_SAK_CR", 0x8010_DD84, 1377, P::SPATIAL_DRIVER | P::YCC_ENGINE),
+        s("SCRATCH_LUT1D_BUF", 0x8011_0000, 4096, P::STAGE2),
+        s("SCRATCH_MAT_TMP", 0x8011_1200, 32, P::STAGE2),
+        s("SCRATCH_HDF_CB", 0x8011_1300, 4352, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_HDF_CR", 0x8011_2400, 4352, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_AFN_CACHE", 0x8012_0000, 64, P::STAGE4_AFN),
+        s("SCRATCH_AFN_DESC", 0x8012_0040, 5550 * 64, P::STAGE4_AFN),
+    ]
+}
+
+fn parse_m5_addrs_equs(asm_dir: &Path) -> Result<Vec<M5EquSymbol>, String> {
+    let path = asm_dir.join("m5_addrs.inc");
+    let src = std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    for (idx, raw) in src.lines().enumerate() {
+        let code = raw.split("//").next().unwrap_or("").trim();
+        let Some(rest) = code.strip_prefix(".equ") else {
+            continue;
+        };
+        let Some((name, val_str)) = rest.trim().split_once(',') else {
+            return Err(format!("m5_addrs.inc:{}: malformed .equ '{code}'", idx + 1));
+        };
+        let val_str = val_str.trim();
+        let va = if let Some(hex) = val_str.strip_prefix("0x").or_else(|| val_str.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16)
+        } else {
+            val_str.parse::<u32>()
+        }
+        .map_err(|_| format!("m5_addrs.inc:{}: bad .equ value '{val_str}'", idx + 1))?;
+        out.push(M5EquSymbol { name: name.trim().to_owned(), va });
     }
-    s2[xo..xo + 22].copy_from_slice(&x3f_patch);
+    Ok(out)
+}
+
+struct AssembledBankA {
+    sections: Vec<(M5CodeRegion, Vec<u8>)>,
+    matrix_bytes: usize,
+    lutsel_bytes: usize,
+    mcas_bytes: usize,
+    misc_bytes: usize,
+    crop_bytes: usize,
+    ycc_bytes: usize,
+    drv_bytes: usize,
+    afn_bytes: usize,
+    neg_bytes: usize,
+    str_bytes: usize,
+    scatter_bytes: usize,
+    quartz_bytes: usize,
+}
+
+fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
+    let empty = HashMap::new();
+    let mat_vas = HashMap::from([
+        ("matrix_stub".into(), VA_MATRIX_HOOK),
+        ("matrix_body".into(), VA_MATRIX_BODY),
+    ]);
+    let mut mat_secs = assemble_sections(&asm_dir.join("hook_matrix.fr80"), &mat_vas, &empty)
+        .map_err(|e| format!("hook_matrix.fr80: {e}"))?;
+    let lut_code = assemble_file(&asm_dir.join("hook_lutsel.fr80"), VA_LUTSEL_HOOK, &empty)
+        .map_err(|e| format!("hook_lutsel.fr80: {e}"))?;
+    let mcas_code = assemble_file(&asm_dir.join("hook_mcas.fr80"), VA_MCAS_HOOK, &empty)
+        .map_err(|e| format!("hook_mcas.fr80: {e}"))?;
+    let misc_vas = HashMap::from([
+        ("cs_set".into(), VA_CS_SET_HOOK),
+        ("cs_exf".into(), VA_CS_EXF_HOOK),
+        ("ipc_unpack".into(), VA_IPC_UNPK_HOOK),
+        ("ipc_unpack_ext".into(), VA_IPC_UNPK_EXT),
+        ("exif_cs".into(), VA_EXIF_CS_HOOK),
+    ]);
+    let mut misc = assemble_sections(&asm_dir.join("hook_ipc_exif.fr80"), &misc_vas, &empty)
+        .map_err(|e| format!("hook_ipc_exif.fr80: {e}"))?;
+    let crop_vas = HashMap::from([
+        ("crop_lookup".into(), VA_CROP_LOOKUP),
+        ("crop_enc".into(), VA_CROP_ENC_HOOK),
+        ("crop_prev".into(), VA_CROP_PREV_HOOK),
+    ]);
+    let mut crop = assemble_sections(&asm_dir.join("hook_crop.fr80"), &crop_vas, &empty)
+        .map_err(|e| format!("hook_crop.fr80: {e}"))?;
+    let ycc_code = assemble_file(&asm_dir.join("ycc.fr80"), VA_YCC_SUB, &empty)
+        .map_err(|e| format!("ycc.fr80: {e}"))?;
+    let drv_code = assemble_file(&asm_dir.join("spatial.fr80"), VA_SPATIAL_DRV, &empty)
+        .map_err(|e| format!("spatial.fr80: {e}"))?;
+    let afn_code = assemble_file(&asm_dir.join("hook_afn.fr80"), VA_AFN_HOOK, &empty)
+        .map_err(|e| format!("hook_afn.fr80: {e}"))?;
+    let neg_vas = HashMap::from([
+        ("neg_meta".into(), VA_NEG_META_SUB),
+        ("neg_inv".into(), VA_NEG_INV_SUB),
+    ]);
+    let mut neg = assemble_sections(&asm_dir.join("neg.fr80"), &neg_vas, &empty)
+        .map_err(|e| format!("neg.fr80: {e}"))?;
+    let str_vas = HashMap::from([
+        ("str_cs_set".into(), VA_STR_CS_SET),
+        ("str_blend_cmcm".into(), VA_STR_BLEND_CMCM),
+        ("str_blend_mono".into(), VA_STR_BLEND_MONO),
+        ("str_blend_lut1d".into(), VA_STR_BLEND_LUT1D),
+        ("str_blend_mcas".into(), VA_STR_BLEND_MCAS),
+        ("str_sak_expand".into(), VA_STR_SAK_EXPAND),
+        ("str_blend_toner".into(), VA_STR_BLEND_TONER),
+        ("str_sepia_scale".into(), VA_STR_SEPIA_SCALE),
+        ("str_fp_spatial".into(), VA_STR_FP_SPATIAL),
+    ]);
+    let mut str_code = assemble_sections(&asm_dir.join("strength.fr80"), &str_vas, &empty)
+        .map_err(|e| format!("strength.fr80: {e}"))?;
+    let scatter_vas = HashMap::from([
+        ("blur_121".into(), VA_SCATTER_BLUR121),
+        ("blur_5tap_sym".into(), VA_SCATTER_BLUR5SYM),
+        ("hdf_pyr".into(), VA_SCATTER_HDF_PYR),
+        ("scatter_fast".into(), VA_SCATTER_FAST),
+        ("grain_fast".into(), VA_GRAIN_FAST),
+    ]);
+    let mut scatter_code = assemble_sections(&asm_dir.join("scatter.fr80"), &scatter_vas, &empty)
+        .map_err(|e| format!("scatter.fr80: {e}"))?;
+    let quartz_code = assemble_file(&asm_dir.join("quartz.fr80"), VA_QUARTZ_IMPRINT, &empty)
+        .map_err(|e| format!("quartz.fr80: {e}"))?;
+    let sgain_vas = HashMap::from([
+        ("sgain_build_hook".into(), VA_SGAIN_BUILD_HOOK),
+        ("sgain_mod_hook".into(), VA_SGAIN_MOD_HOOK),
+    ]);
+    let mut sgain = assemble_sections(&asm_dir.join("hook_sgain.fr80"), &sgain_vas, &empty)
+        .map_err(|e| format!("hook_sgain.fr80: {e}"))?;
+    let iq_vas = HashMap::from([
+        ("iq_ipc_ext".into(), VA_IQ_IPC_EXT),
+        ("iq_hn_stage".into(), VA_IQ_HN_STAGE),
+        ("iq_hn_get0".into(), VA_IQ_HN_GET0),
+        ("iq_hn_get1".into(), VA_IQ_HN_GET1),
+        ("iq_ynr_hook".into(), VA_IQ_YNR_HOOK),
+        ("iq_spr_hook".into(), VA_IQ_SPR_HOOK),
+        ("iq_sharp_hook".into(), VA_IQ_SHARP_HOOK),
+        ("iq_contrast_hook".into(), VA_IQ_CONTRAST_HOOK),
+        ("iq_lut1d_commit".into(), VA_IQ_LUT1D_COMMIT),
+        ("iq_toner_lut1d".into(), VA_IQ_TONER_LUT1D),
+    ]);
+    let mut iq_code = assemble_sections(&asm_dir.join("hook_iq.fr80"), &iq_vas, &empty)
+        .map_err(|e| format!("hook_iq.fr80: {e}"))?;
+
+    let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
+        map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
+    };
+    let matrix_bytes = mat_secs.values().map(Vec::len).sum();
+    let lutsel_bytes = lut_code.len();
+    let mcas_bytes = mcas_code.len();
+    let misc_bytes = misc.values().map(Vec::len).sum();
+    let crop_bytes = crop.values().map(Vec::len).sum();
+    let ycc_bytes = ycc_code.len();
+    let drv_bytes = drv_code.len();
+    let afn_bytes = afn_code.len();
+    let neg_bytes = neg.values().map(Vec::len).sum();
+    let str_bytes = str_code.values().map(Vec::len).sum();
+    let scatter_bytes = scatter_code.values().map(Vec::len).sum();
+    let quartz_bytes = quartz_code.len();
+
+    let raw: Vec<(&'static str, u32, u32, Vec<u8>)> = vec![
+        ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, take(&mut mat_secs, "hook_matrix.fr80", "matrix_stub")?),
+        ("matrix_body", VA_MATRIX_BODY, VA_MATRIX_BODY_END, take(&mut mat_secs, "hook_matrix.fr80", "matrix_body")?),
+        ("hook_lutsel", VA_LUTSEL_HOOK, VA_MCAS_HOOK, lut_code),
+        ("hook_mcas", VA_MCAS_HOOK, VA_CS_SET_HOOK, mcas_code),
+        ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, take(&mut misc, "hook_ipc_exif.fr80", "cs_set")?),
+        ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, take(&mut misc, "hook_ipc_exif.fr80", "cs_exf")?),
+        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, take(&mut misc, "hook_ipc_exif.fr80", "ipc_unpack")?),
+        ("ycc", VA_YCC_SUB, VA_YCC_END, ycc_code),
+        ("spatial", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, drv_code),
+        ("afn", VA_AFN_HOOK, VA_AFN_SIZES, afn_code),
+        ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, take(&mut crop, "hook_crop.fr80", "crop_lookup")?),
+        ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, take(&mut crop, "hook_crop.fr80", "crop_enc")?),
+        ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, take(&mut crop, "hook_crop.fr80", "crop_prev")?),
+        ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, take(&mut misc, "hook_ipc_exif.fr80", "exif_cs")?),
+        ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, take(&mut neg, "neg.fr80", "neg_meta")?),
+        ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, take(&mut neg, "neg.fr80", "neg_inv")?),
+        ("str_cs_set", VA_STR_CS_SET, VA_STR_BLEND_CMCM, take(&mut str_code, "strength.fr80", "str_cs_set")?),
+        ("str_blend_cmcm", VA_STR_BLEND_CMCM, VA_STR_BLEND_MONO, take(&mut str_code, "strength.fr80", "str_blend_cmcm")?),
+        ("str_blend_mono", VA_STR_BLEND_MONO, VA_STR_BLEND_LUT1D, take(&mut str_code, "strength.fr80", "str_blend_mono")?),
+        ("str_blend_lut1d", VA_STR_BLEND_LUT1D, VA_STR_BLEND_MCAS, take(&mut str_code, "strength.fr80", "str_blend_lut1d")?),
+        ("str_blend_mcas", VA_STR_BLEND_MCAS, VA_STR_SAK_EXPAND, take(&mut str_code, "strength.fr80", "str_blend_mcas")?),
+        ("str_sak_expand", VA_STR_SAK_EXPAND, VA_STR_BLEND_TONER, take(&mut str_code, "strength.fr80", "str_sak_expand")?),
+        ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, take(&mut str_code, "strength.fr80", "str_blend_toner")?),
+        ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, take(&mut str_code, "strength.fr80", "str_sepia_scale")?),
+        ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, take(&mut str_code, "strength.fr80", "str_fp_spatial")?),
+        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, take(&mut misc, "hook_ipc_exif.fr80", "ipc_unpack_ext")?),
+        ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, take(&mut scatter_code, "scatter.fr80", "blur_121")?),
+        ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, take(&mut scatter_code, "scatter.fr80", "blur_5tap_sym")?),
+        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, take(&mut scatter_code, "scatter.fr80", "hdf_pyr")?),
+        ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, quartz_code),
+        ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, take(&mut scatter_code, "scatter.fr80", "grain_fast")?),
+        ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, take(&mut scatter_code, "scatter.fr80", "scatter_fast")?),
+        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, take(&mut sgain, "hook_sgain.fr80", "sgain_build_hook")?),
+        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, take(&mut sgain, "hook_sgain.fr80", "sgain_mod_hook")?),
+        ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, take(&mut iq_code, "hook_iq.fr80", "iq_ipc_ext")?),
+        ("iq_hn_stage", VA_IQ_HN_STAGE, VA_IQ_HN_GET0, take(&mut iq_code, "hook_iq.fr80", "iq_hn_stage")?),
+        ("iq_hn_get0", VA_IQ_HN_GET0, VA_IQ_HN_GET1, take(&mut iq_code, "hook_iq.fr80", "iq_hn_get0")?),
+        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_YNR_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_hn_get1")?),
+        ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SPR_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_ynr_hook")?),
+        ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SHARP_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_spr_hook")?),
+        ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_IQ_CONTRAST_HOOK, take(&mut iq_code, "hook_iq.fr80", "iq_sharp_hook")?),
+        ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, take(&mut iq_code, "hook_iq.fr80", "iq_contrast_hook")?),
+        ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, take(&mut iq_code, "hook_iq.fr80", "iq_lut1d_commit")?),
+        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, take(&mut iq_code, "hook_iq.fr80", "iq_toner_lut1d")?),
+    ];
+    let mut sections = Vec::with_capacity(raw.len());
+    for (name, va, limit, code) in raw {
+        if va < VA_BANK_A_START || limit > VA_NOR_END {
+            return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A"));
+        }
+        if code.len() > (limit - va) as usize {
+            return Err(format!("M5Slave {name} ({} B) overflows slot 0x{va:06X}..0x{limit:06X}", code.len()));
+        }
+        sections.push((M5CodeRegion { name, va, limit, len: code.len() as u32 }, code));
+    }
+    Ok(AssembledBankA {
+        sections,
+        matrix_bytes,
+        lutsel_bytes,
+        mcas_bytes,
+        misc_bytes,
+        crop_bytes,
+        ycc_bytes,
+        drv_bytes,
+        afn_bytes,
+        neg_bytes,
+        str_bytes,
+        scatter_bytes,
+        quartz_bytes,
+    })
+}
+
+pub fn extract_stock_s2(stock_firm: &[u8]) -> Result<(Option<CameraModel>, &[u8]), String> {
+    if stock_firm.len() == S2_LEN && &stock_firm[0..16] == b"SIGMA.CODSLRSD15" {
+        return Ok((None, stock_firm));
+    }
+    let model = CameraModel::from_pkg_bytes(stock_firm)
+        .ok_or_else(|| "stock firmware is neither a raw Firm.bin nor a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
+    let s2_off = model.s2_off();
+    if stock_firm.len() < s2_off + S2_LEN {
+        return Err(format!("{} package too small for M5Slave section", model.name()));
+    }
+    let s2_stock = &stock_firm[s2_off..s2_off + S2_LEN];
+    if &s2_stock[0..16] != b"SIGMA.CODSLRSD15" {
+        return Err("unexpected M5Slave header magic".into());
+    }
+    Ok((Some(model), s2_stock))
+}
+
+fn manifest_from_parts(
+    code_regions: Vec<M5CodeRegion>,
+    hook_sites: Vec<M5HookSite>,
+    equ_symbols: Vec<M5EquSymbol>,
+) -> M5BuildManifest {
+    let mut entry_points = Vec::new();
+    for site in &hook_sites {
+        if let Some(dst) = site.target_va
+            && !entry_points.contains(&dst)
+        {
+            entry_points.push(dst);
+        }
+    }
+    M5BuildManifest {
+        bank_a_start: VA_BANK_A_START,
+        bank_a_used_end: VA_BANK_A_USED_END,
+        nor_end: VA_NOR_END,
+        code_regions,
+        bank_b_code_regions: Vec::new(),
+        data_regions: bank_a_data_regions(),
+        hook_sites,
+        entry_points,
+        scratch_slots: scratch_slots_spec(),
+        equ_symbols,
+    }
+}
+
+#[cfg(test)]
+fn default_m5_asm_dir() -> std::path::PathBuf {
+    let local = Path::new("firmware/m5");
+    if local.join("m5_addrs.inc").is_file() {
+        return local.to_path_buf();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/m5")
+}
+
+/// build the single-source M5Slave audit manifest from an explicit `firmware/m5` directory
+pub fn m5_build_manifest_in(stock_firm: &[u8], asm_dir: &Path, _cfg: &Config) -> Result<M5BuildManifest, String> {
+    let (_, s2_stock) = extract_stock_s2(stock_firm)?;
+    check_stock_instructions(s2_stock)?;
+    let hook_sites = hook_sites_spec();
+    for site in &hook_sites {
+        let o = va_off(site.site_va);
+        if s2_stock[o..o + site.expect_bytes.len()] != site.expect_bytes[..] {
+            return Err(format!("hook site '{}' mismatch @ 0x{:06X}", site.name, site.site_va));
+        }
+    }
+    let assembled = assemble_bank_a(asm_dir)?;
+    let code_regions = assembled.sections.into_iter().map(|(r, _)| r).collect();
+    let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
+    Ok(manifest_from_parts(code_regions, hook_sites, equ_symbols))
+}
+
+/// build the single-source M5Slave audit manifest (accepts either a full Merrill firmware package or raw `Firm.bin`)
+#[cfg(test)]
+pub fn m5_build_manifest(stock_firm: &[u8], cfg: &Config) -> Result<M5BuildManifest, String> {
+    m5_build_manifest_in(stock_firm, &default_m5_asm_dir(), cfg)
+}
+
+pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
+    build_m5_with_manifest(fw_raw, pack, asm_dir, cfg).map(|(s2, _)| s2)
+}
+
+pub fn build_m5_with_manifest(
+    fw_raw: &[u8],
+    pack: &FilmPack,
+    asm_dir: &Path,
+    cfg: &Config,
+) -> Result<(Vec<u8>, M5BuildManifest), String> {
+    let (model, s2_stock) = extract_stock_s2(fw_raw)?;
+    let model = model.ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
+    let mut s2 = s2_stock.to_vec();
+
+    if s2[va_off(VA_BANK_A_START)..va_off(VA_NOR_END)].iter().any(|&b| b != 0) {
+        return Err("M5Slave Bank A free flash (0x5D0000..0x800000) is not zero".into());
+    }
+
+    check_stock_instructions(&s2)?;
+
+    let hook_sites = hook_sites_spec();
+    for site in &hook_sites {
+        let o = va_off(site.site_va);
+        if s2[o..o + site.expect_bytes.len()] != site.expect_bytes[..] {
+            return Err(format!("hook site '{}' ({:?}) mismatch @ 0x{:06X}", site.name, site.kind, site.site_va));
+        }
+        s2[o..o + site.patch_bytes.len()].copy_from_slice(&site.patch_bytes);
+    }
 
     // iso 50 jpeg highlight-neutralization + nr calibration (stock slot 0 was left untuned across dp1m/dp2m/dp3m):
     // 1. hn b2y alpha ramp (0x5728b0/950/9f0[0]): scale iso 100 (1200,950) by 0.5x -> (600,475) for fpga 0x01ff gain
@@ -558,163 +1079,32 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
     }
     s2[so..so + 28].copy_from_slice(&spr_patch);
 
-    let empty = HashMap::new();
-    let mat_vas = HashMap::from([
-        ("matrix_stub".into(), VA_MATRIX_HOOK),
-        ("matrix_body".into(), VA_MATRIX_BODY),
-    ]);
-    let mat_secs = assemble_sections(&asm_dir.join("hook_matrix.fr80"), &mat_vas, &empty)
-        .map_err(|e| format!("hook_matrix.fr80: {e}"))?;
-    let lut_code = assemble_file(&asm_dir.join("hook_lutsel.fr80"), VA_LUTSEL_HOOK, &empty)
-        .map_err(|e| format!("hook_lutsel.fr80: {e}"))?;
-    let mcas_code = assemble_file(&asm_dir.join("hook_mcas.fr80"), VA_MCAS_HOOK, &empty)
-        .map_err(|e| format!("hook_mcas.fr80: {e}"))?;
-    let misc_vas = HashMap::from([
-        ("cs_set".into(), VA_CS_SET_HOOK),
-        ("cs_exf".into(), VA_CS_EXF_HOOK),
-        ("ipc_unpack".into(), VA_IPC_UNPK_HOOK),
-        ("ipc_unpack_ext".into(), VA_IPC_UNPK_EXT),
-        ("exif_cs".into(), VA_EXIF_CS_HOOK),
-    ]);
-    let misc = assemble_sections(&asm_dir.join("hook_ipc_exif.fr80"), &misc_vas, &empty)
-        .map_err(|e| format!("hook_ipc_exif.fr80: {e}"))?;
-    let crop_vas = HashMap::from([
-        ("crop_lookup".into(), VA_CROP_LOOKUP),
-        ("crop_enc".into(), VA_CROP_ENC_HOOK),
-        ("crop_prev".into(), VA_CROP_PREV_HOOK),
-    ]);
-    let crop = assemble_sections(&asm_dir.join("hook_crop.fr80"), &crop_vas, &empty)
-        .map_err(|e| format!("hook_crop.fr80: {e}"))?;
-    let ycc_code = assemble_file(&asm_dir.join("ycc.fr80"), VA_YCC_SUB, &empty)
-        .map_err(|e| format!("ycc.fr80: {e}"))?;
-    let drv_code = assemble_file(&asm_dir.join("spatial.fr80"), VA_SPATIAL_DRV, &empty)
-        .map_err(|e| format!("spatial.fr80: {e}"))?;
-    let afn_code = assemble_file(&asm_dir.join("hook_afn.fr80"), VA_AFN_HOOK, &empty)
-        .map_err(|e| format!("hook_afn.fr80: {e}"))?;
-    let neg_vas = HashMap::from([
-        ("neg_meta".into(), VA_NEG_META_SUB),
-        ("neg_inv".into(), VA_NEG_INV_SUB),
-    ]);
-    let neg = assemble_sections(&asm_dir.join("neg.fr80"), &neg_vas, &empty)
-        .map_err(|e| format!("neg.fr80: {e}"))?;
-    let str_vas = HashMap::from([
-        ("str_cs_set".into(), VA_STR_CS_SET),
-        ("str_blend_cmcm".into(), VA_STR_BLEND_CMCM),
-        ("str_blend_mono".into(), VA_STR_BLEND_MONO),
-        ("str_blend_lut1d".into(), VA_STR_BLEND_LUT1D),
-        ("str_blend_mcas".into(), VA_STR_BLEND_MCAS),
-        ("str_sak_expand".into(), VA_STR_SAK_EXPAND),
-        ("str_blend_toner".into(), VA_STR_BLEND_TONER),
-        ("str_sepia_scale".into(), VA_STR_SEPIA_SCALE),
-        ("str_fp_spatial".into(), VA_STR_FP_SPATIAL),
-    ]);
-    let str_code = assemble_sections(&asm_dir.join("strength.fr80"), &str_vas, &empty)
-        .map_err(|e| format!("strength.fr80: {e}"))?;
-    let scatter_vas = HashMap::from([
-        ("blur_121".into(), VA_SCATTER_BLUR121),
-        ("blur_5tap_sym".into(), VA_SCATTER_BLUR5SYM),
-        ("hdf_pyr".into(), VA_SCATTER_HDF_PYR),
-        ("scatter_fast".into(), VA_SCATTER_FAST),
-        ("grain_fast".into(), VA_GRAIN_FAST),
-    ]);
-    let scatter_code = assemble_sections(&asm_dir.join("scatter.fr80"), &scatter_vas, &empty)
-        .map_err(|e| format!("scatter.fr80: {e}"))?;
-    let quartz_code = assemble_file(&asm_dir.join("quartz.fr80"), VA_QUARTZ_IMPRINT, &empty)
-        .map_err(|e| format!("quartz.fr80: {e}"))?;
-    let sgain_vas = HashMap::from([
-        ("sgain_build_hook".into(), VA_SGAIN_BUILD_HOOK),
-        ("sgain_mod_hook".into(), VA_SGAIN_MOD_HOOK),
-    ]);
-    let sgain = assemble_sections(&asm_dir.join("hook_sgain.fr80"), &sgain_vas, &empty)
-        .map_err(|e| format!("hook_sgain.fr80: {e}"))?;
-    let iq_vas = HashMap::from([
-        ("iq_ipc_ext".into(), VA_IQ_IPC_EXT),
-        ("iq_hn_stage".into(), VA_IQ_HN_STAGE),
-        ("iq_hn_get0".into(), VA_IQ_HN_GET0),
-        ("iq_hn_get1".into(), VA_IQ_HN_GET1),
-        ("iq_ynr_hook".into(), VA_IQ_YNR_HOOK),
-        ("iq_spr_hook".into(), VA_IQ_SPR_HOOK),
-        ("iq_sharp_hook".into(), VA_IQ_SHARP_HOOK),
-        ("iq_contrast_hook".into(), VA_IQ_CONTRAST_HOOK),
-        ("iq_lut1d_commit".into(), VA_IQ_LUT1D_COMMIT),
-        ("iq_toner_lut1d".into(), VA_IQ_TONER_LUT1D),
-    ]);
-    let iq_code = assemble_sections(&asm_dir.join("hook_iq.fr80"), &iq_vas, &empty)
-        .map_err(|e| format!("hook_iq.fr80: {e}"))?;
-
-    let placements: &[(&str, u32, u32, &[u8])] = &[
-        ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, mat_secs.get("matrix_stub").ok_or("hook_matrix.fr80: missing matrix_stub section")?),
-        ("matrix_body", VA_MATRIX_BODY, VA_MATRIX_BODY_END, mat_secs.get("matrix_body").ok_or("hook_matrix.fr80: missing matrix_body section")?),
-        ("hook_lutsel", VA_LUTSEL_HOOK, VA_MCAS_HOOK, &lut_code),
-        ("hook_mcas", VA_MCAS_HOOK, VA_CS_SET_HOOK, &mcas_code),
-        ("cs_set", VA_CS_SET_HOOK, VA_CS_EXF_HOOK, misc.get("cs_set").ok_or("hook_ipc_exif.fr80: missing cs_set section")?),
-        ("cs_exf", VA_CS_EXF_HOOK, VA_IPC_UNPK_HOOK, misc.get("cs_exf").ok_or("hook_ipc_exif.fr80: missing cs_exf section")?),
-        ("ipc_unpack", VA_IPC_UNPK_HOOK, VA_SPATIAL_DRV, misc.get("ipc_unpack").ok_or("hook_ipc_exif.fr80: missing ipc_unpack section")?),
-        ("ycc", VA_YCC_SUB, VA_YCC_END, &ycc_code),
-        ("spatial", VA_SPATIAL_DRV, VA_HALO_OPT_LUT, &drv_code),
-        ("afn", VA_AFN_HOOK, VA_AFN_SIZES, &afn_code),
-        ("crop_lookup", VA_CROP_LOOKUP, VA_CROP_ENC_HOOK, crop.get("crop_lookup").ok_or("hook_crop.fr80: missing crop_lookup section")?),
-        ("crop_enc", VA_CROP_ENC_HOOK, VA_CROP_PREV_HOOK, crop.get("crop_enc").ok_or("hook_crop.fr80: missing crop_enc section")?),
-        ("crop_prev", VA_CROP_PREV_HOOK, VA_EXIF_CS_HOOK, crop.get("crop_prev").ok_or("hook_crop.fr80: missing crop_prev section")?),
-        ("exif_cs", VA_EXIF_CS_HOOK, VA_MCAS_SRGB, misc.get("exif_cs").ok_or("hook_ipc_exif.fr80: missing exif_cs section")?),
-        ("neg_meta", VA_NEG_META_SUB, VA_NEG_INV_SUB, neg.get("neg_meta").ok_or("neg.fr80: missing neg_meta section")?),
-        ("neg_inv", VA_NEG_INV_SUB, VA_NEG_AFFINE, neg.get("neg_inv").ok_or("neg.fr80: missing neg_inv section")?),
-        ("str_cs_set", VA_STR_CS_SET, VA_STR_BLEND_CMCM, str_code.get("str_cs_set").ok_or("strength.fr80: missing str_cs_set")?),
-        ("str_blend_cmcm", VA_STR_BLEND_CMCM, VA_STR_BLEND_MONO, str_code.get("str_blend_cmcm").ok_or("strength.fr80: missing str_blend_cmcm")?),
-        ("str_blend_mono", VA_STR_BLEND_MONO, VA_STR_BLEND_LUT1D, str_code.get("str_blend_mono").ok_or("strength.fr80: missing str_blend_mono")?),
-        ("str_blend_lut1d", VA_STR_BLEND_LUT1D, VA_STR_BLEND_MCAS, str_code.get("str_blend_lut1d").ok_or("strength.fr80: missing str_blend_lut1d")?),
-        ("str_blend_mcas", VA_STR_BLEND_MCAS, VA_STR_SAK_EXPAND, str_code.get("str_blend_mcas").ok_or("strength.fr80: missing str_blend_mcas")?),
-        ("str_sak_expand", VA_STR_SAK_EXPAND, VA_STR_BLEND_TONER, str_code.get("str_sak_expand").ok_or("strength.fr80: missing str_sak_expand")?),
-        ("str_blend_toner", VA_STR_BLEND_TONER, VA_STR_SEPIA_SCALE, str_code.get("str_blend_toner").ok_or("strength.fr80: missing str_blend_toner")?),
-        ("str_sepia_scale", VA_STR_SEPIA_SCALE, VA_STR_FP_SPATIAL, str_code.get("str_sepia_scale").ok_or("strength.fr80: missing str_sepia_scale")?),
-        ("str_fp_spatial", VA_STR_FP_SPATIAL, VA_STR_CODE_END, str_code.get("str_fp_spatial").ok_or("strength.fr80: missing str_fp_spatial")?),
-        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, misc.get("ipc_unpack_ext").ok_or("hook_ipc_exif.fr80: missing ipc_unpack_ext")?),
-        ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, scatter_code.get("blur_121").ok_or("scatter.fr80: missing blur_121")?),
-        ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, scatter_code.get("blur_5tap_sym").ok_or("scatter.fr80: missing blur_5tap_sym")?),
-        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, scatter_code.get("hdf_pyr").ok_or("scatter.fr80: missing hdf_pyr")?),
-        ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, &quartz_code),
-        ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, scatter_code.get("grain_fast").ok_or("scatter.fr80: missing grain_fast")?),
-        ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, scatter_code.get("scatter_fast").ok_or("scatter.fr80: missing scatter_fast")?),
-        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, sgain.get("sgain_build_hook").ok_or("hook_sgain.fr80: missing sgain_build_hook")?),
-        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, sgain.get("sgain_mod_hook").ok_or("hook_sgain.fr80: missing sgain_mod_hook")?),
-        ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, iq_code.get("iq_ipc_ext").ok_or("hook_iq.fr80: missing iq_ipc_ext")?),
-        ("iq_hn_stage", VA_IQ_HN_STAGE, VA_IQ_HN_GET0, iq_code.get("iq_hn_stage").ok_or("hook_iq.fr80: missing iq_hn_stage")?),
-        ("iq_hn_get0", VA_IQ_HN_GET0, VA_IQ_HN_GET1, iq_code.get("iq_hn_get0").ok_or("hook_iq.fr80: missing iq_hn_get0")?),
-        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_YNR_HOOK, iq_code.get("iq_hn_get1").ok_or("hook_iq.fr80: missing iq_hn_get1")?),
-        ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SPR_HOOK, iq_code.get("iq_ynr_hook").ok_or("hook_iq.fr80: missing iq_ynr_hook")?),
-        ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SHARP_HOOK, iq_code.get("iq_spr_hook").ok_or("hook_iq.fr80: missing iq_spr_hook")?),
-        ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_IQ_CONTRAST_HOOK, iq_code.get("iq_sharp_hook").ok_or("hook_iq.fr80: missing iq_sharp_hook")?),
-        ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, iq_code.get("iq_contrast_hook").ok_or("hook_iq.fr80: missing iq_contrast_hook")?),
-        ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, iq_code.get("iq_lut1d_commit").ok_or("hook_iq.fr80: missing iq_lut1d_commit")?),
-        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, iq_code.get("iq_toner_lut1d").ok_or("hook_iq.fr80: missing iq_toner_lut1d")?),
-    ];
-    for &(name, va, limit, code) in placements {
-        if va < VA_BANK_A_START || limit > VA_NOR_END {
-            return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A"));
-        }
-        if code.len() > (limit - va) as usize {
-            return Err(format!("M5Slave {} ({} B) overflows slot 0x{:06X}..0x{:06X}", name, code.len(), va, limit));
-        }
-        let o = va_off(va);
-        s2[o..o + code.len()].copy_from_slice(code);
+    let assembled = assemble_bank_a(asm_dir)?;
+    let mut code_regions = Vec::with_capacity(assembled.sections.len());
+    for (region, code) in assembled.sections {
+        let o = va_off(region.va);
+        s2[o..o + code.len()].copy_from_slice(&code);
+        code_regions.push(region);
     }
+    let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
+    let manifest = manifest_from_parts(code_regions, hook_sites, equ_symbols);
     println!(
         "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc={}B, spatial={}B, afn={}B, neg={}B, strength={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
-        mat_secs["matrix_stub"].len() + mat_secs["matrix_body"].len(),
-        lut_code.len(),
-        mcas_code.len(),
-        misc.values().map(Vec::len).sum::<usize>(),
-        crop.values().map(Vec::len).sum::<usize>(),
-        ycc_code.len(),
-        drv_code.len(),
-        afn_code.len(),
-        neg.values().map(Vec::len).sum::<usize>(),
-        str_code.values().map(Vec::len).sum::<usize>(),
-        scatter_code.values().map(Vec::len).sum::<usize>(),
-        quartz_code.len(),
-        VA_BANK_A_USED_END - VA_BANK_A_START,
-        VA_NOR_END - VA_BANK_A_START,
-        (VA_NOR_END - VA_BANK_A_USED_END) / 1024
+        assembled.matrix_bytes,
+        assembled.lutsel_bytes,
+        assembled.mcas_bytes,
+        assembled.misc_bytes,
+        assembled.crop_bytes,
+        assembled.ycc_bytes,
+        assembled.drv_bytes,
+        assembled.afn_bytes,
+        assembled.neg_bytes,
+        assembled.str_bytes,
+        assembled.scatter_bytes,
+        assembled.quartz_bytes,
+        manifest.bank_a_used_end - manifest.bank_a_start,
+        manifest.nor_end - manifest.bank_a_start,
+        (manifest.nor_end - manifest.bank_a_used_end) / 1024
     );
 
     check_nor_tables(pack)?;
@@ -1019,5 +1409,86 @@ pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) ->
         return Err(format!("CRITICAL: 8 MB checksum mismatch ({csum:#010x} != {nor8_sum:#010x})"));
     }
 
-    Ok(s2)
+    Ok((s2, manifest))
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn m5_build_manifest_invariants_and_non_overlap() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
+        let cfg = Config::default();
+        let m_pkg = m5_build_manifest(&fw, &cfg).expect("manifest from full package");
+        let model = CameraModel::from_pkg_bytes(&fw).unwrap();
+        let raw_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
+        let m_raw = m5_build_manifest(raw_s2, &cfg).expect("manifest from raw Firm.bin");
+
+        assert_eq!(m_pkg.code_regions, m_raw.code_regions);
+        assert_eq!(m_pkg.data_regions, m_raw.data_regions);
+        assert_eq!(m_pkg.hook_sites, m_raw.hook_sites);
+        assert_eq!(m_pkg.entry_points, m_raw.entry_points);
+        assert_eq!(m_pkg.scratch_slots, m_raw.scratch_slots);
+        assert_eq!(m_pkg.equ_symbols, m_raw.equ_symbols);
+
+        assert_eq!(m_pkg.code_regions.len(), 44);
+        assert_eq!(m_pkg.bank_b_code_regions, []);
+        assert_eq!(m_pkg.hook_sites.len(), 21);
+        assert_eq!(m_pkg.entry_points.len(), 19);
+        assert!(m_pkg.equ_symbols.len() >= 100);
+
+        // every Bank A code + data region must be ordered, within Bank A, and non-overlapping
+        let mut spans: Vec<(&str, u32, u32)> = Vec::new();
+        for r in &m_pkg.code_regions {
+            assert!(r.va >= m_pkg.bank_a_start && r.limit <= m_pkg.nor_end, "code {} out of Bank A", r.name);
+            assert!(r.va + r.len <= r.limit && r.len > 0, "code {} size invalid", r.name);
+            spans.push((r.name, r.va, r.va + r.len));
+        }
+        for r in &m_pkg.data_regions {
+            assert!(r.va >= m_pkg.bank_a_start && r.limit <= m_pkg.nor_end, "data {} out of Bank A", r.name);
+            assert!(r.va + r.len <= r.limit && r.len > 0, "data {} size invalid", r.name);
+            spans.push((r.name, r.va, r.va + r.len));
+        }
+        spans.sort_by_key(|&(_, va, _)| va);
+        for pair in spans.windows(2) {
+            let (n0, _, e0) = pair[0];
+            let (n1, s1, _) = pair[1];
+            assert!(e0 <= s1, "Bank A overlap: {n0} ends at {e0:#08x} > {n1} at {s1:#08x}");
+        }
+
+        // every hook site target_va must land on the exact start of a placed Bank A code region
+        for site in &m_pkg.hook_sites {
+            if let Some(dst) = site.target_va {
+                assert!(
+                    m_pkg.code_regions.iter().any(|r| r.va == dst),
+                    "hook site '{}' target {dst:#08x} not in code_regions",
+                    site.name
+                );
+            }
+        }
+
+        // phase-tagged scratch slots with any overlapping phase bit must be disjoint
+        for (i, a) in m_pkg.scratch_slots.iter().enumerate() {
+            let a_end = a.va + a.len;
+            for b in &m_pkg.scratch_slots[i + 1..] {
+                if (a.phases & b.phases) == 0 {
+                    continue;
+                }
+                let b_end = b.va + b.len;
+                assert!(
+                    a_end <= b.va || b_end <= a.va,
+                    "scratch overlap in shared phase {:#x}: {} ({:#010x}..{:#010x}) vs {} ({:#010x}..{:#010x})",
+                    a.phases & b.phases,
+                    a.name,
+                    a.va,
+                    a_end,
+                    b.name,
+                    b.va,
+                    b_end
+                );
+            }
+        }
+    }
 }

@@ -5,6 +5,7 @@
 pub mod arm9;
 pub mod fr80;
 pub mod image;
+pub mod ipc_contract;
 pub mod machine;
 pub mod re;
 pub mod sim;

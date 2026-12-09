@@ -47,6 +47,8 @@ pub struct M5Cfg {
     pub halo_levels: [u8; 3],
     pub neg_mask: NegMaskCfg,
     pub sd_lut_defaults: SdLutCfg,
+    /// B&W silver black point: `:display` maps paper Dmax to code 0, `:print` keeps the paper floor
+    pub bw_black_point: BwBlackPoint,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -79,6 +81,14 @@ pub enum HaloTint {
     Crimson,
     Neutral,
     Amber,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BwBlackPoint {
+    #[default]
+    Display,
+    Print,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +150,7 @@ impl Default for M5Cfg {
             halo_levels: [44, 96, 180],
             neg_mask: NegMaskCfg::default(),
             sd_lut_defaults: SdLutCfg::default(),
+            bw_black_point: BwBlackPoint::Display,
         }
     }
 }
@@ -334,6 +345,17 @@ mod tests {
         }
         assert_eq!(cfg.film_paper("portra-400"), catalog::paper_index(catalog::COLOR_PAPERS, "portra-endura"));
         assert_eq!(cfg.m5.sd_lut_defaults.meta(), [24, 0, 64, 0]);
+        assert_eq!(cfg.m5.bw_black_point, BwBlackPoint::Display);
+    }
+
+    #[test]
+    fn bw_black_point_defaults_to_display_and_parses_print() {
+        assert_eq!(Config::default().m5.bw_black_point, BwBlackPoint::Display);
+        assert_eq!(load_str("{:m5 {:grain-scale 1.0}}").unwrap().m5.bw_black_point, BwBlackPoint::Display);
+        assert_eq!(load_str("{:m5 {:bw-black-point :display}}").unwrap().m5.bw_black_point, BwBlackPoint::Display);
+        assert_eq!(load_str("{:m5 {:bw-black-point :print}}").unwrap().m5.bw_black_point, BwBlackPoint::Print);
+        assert!(load_str("{:m5 {:bw-black-point :paper}}").is_err());
+        assert!(load_str("{:m5 {:bw-black-point true}}").is_err());
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod config;
 mod doom;
 mod elf;
 mod fp;
+mod hil;
 mod lut;
 mod m5;
 mod m6m;
@@ -41,7 +42,7 @@ const USAGE: &str = "usage:
   dp2m sim-trace [DP2MVxxx.bin] [--config dp2m.fnl] [--sd NAME=PATH] [--keys k1,k2,...] [--ppm <out.ppm>] [--watch-text]
   dp2m audit [out_dir] [--top N] [--model dp1m|dp2m|dp3m]
   dp2m bench [--md <out.md>] [--save <snap>] [--compare <snap>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
-  dp2m cam <info|ls|pull|bench|peek|poke|act|fpga|imager|snap|nvram|screen|flash|raw> ...
+  dp2m cam <info|ls|pull|bench|peek|poke|act|fpga|imager|snap|nvram|screen|flash|hil|raw> ...
   dp2m disasm-fr80 <Firm.bin> <va_start_hex> <va_end_hex>
   dp2m inspect <file.bin>";
 
@@ -149,19 +150,20 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
     let m6m_work = out.join("m6m");
     let (firm, c78) = std::thread::scope(|s| -> Result<(Vec<u8>, Vec<u8>), String> {
         let m5_job = s.spawn(|| -> Result<Vec<u8>, String> {
-            let firm = m5::build_m5(&fw, &pack, &m5_src, &cfg)?;
+            let (firm, manifest) = m5::build_m5_with_manifest(&fw, &pack, &m5_src, &cfg)?;
+            let (_, stock_s2) = m5::extract_stock_s2(&fw)?;
+            let report = audit::audit_m5_image(model.name(), &firm, stock_s2, &manifest)?;
+            audit::print_m5_summary(&report);
+            audit::enforce_m5_audit(&report)?;
             if do_verify {
-                let stock_s2 = &fw[model.s2_off()..model.s2_off() + m5::S2_LEN];
                 m5::bench::verify_m5_post_stock_updater(&firm, stock_s2)?;
             }
             Ok(firm)
         });
         let c78 = m6m::build_m6m(&fw, &pack, &m6m_src, &m6m_work, &cfg)?;
-        if do_verify {
-            let elf_bytes = read(&m6m_work.join("m6m.elf"))?;
-            let rep = audit::audit_m6m_elf(&elf_bytes, m6m::model::ModelSpec::for_model(model))?;
-            audit::enforce_m6m_audit(&rep)?;
-        }
+        let elf_bytes = read(&m6m_work.join("m6m.elf"))?;
+        let rep = audit::audit_m6m_elf(&elf_bytes, m6m::model::ModelSpec::for_model(model))?;
+        audit::enforce_m6m_audit(&rep)?;
         let firm = m5_job.join().unwrap()?;
         Ok((firm, c78))
     })?;
@@ -512,21 +514,20 @@ fn parse_u32_auto(s: &str) -> Result<u32, String> {
     }
 }
 
+fn default_stock_path(root: &Path, model: CameraModel) -> PathBuf {
+    root.join(match model {
+        CameraModel::Dp1m => "data/ref/DP1MV104.bin",
+        CameraModel::Dp2m => "data/DP2MV105.bin",
+        CameraModel::Dp3m => "data/ref/DP3MV102.bin",
+    })
+}
+
 fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     use dp2m_emu::verify::{Build, run_suites_with_artifacts};
     use std::time::Instant;
 
     let a = Args::parse(args, &["--fw", "--suite", "--artifacts"], &["--quiet"])?;
     let target = a.positional.first().map_or_else(|| root.join("out"), PathBuf::from);
-    let fw = a.path("--fw").unwrap_or_else(|| {
-        if target.join("C77FRM.bin").is_file() {
-            root.join("data/ref/DP1MV104.bin")
-        } else if target.join("C79FRM.bin").is_file() {
-            root.join("data/ref/DP3MV102.bin")
-        } else {
-            root.join("data/DP2MV105.bin")
-        }
-    });
     let verbose = !a.has("--quiet");
     let suites: Vec<&str> = a.values("--suite").collect();
     for &s in &suites {
@@ -555,6 +556,10 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     let results = if run_m6m {
+        let fw = a.path("--fw").map_or_else(
+            || detect_out_model(&target).map(|model| default_stock_path(root, model)),
+            Ok,
+        )?;
         let b = Build::load(&target, &fw)?;
         run_suites_with_artifacts(&b, &m6m_suites, verbose, a.path("--artifacts").as_deref())
     } else {

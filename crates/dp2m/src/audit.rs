@@ -1,9 +1,13 @@
-//! static ARM946E-S (ARMv5TE + Thumb-1) ELF hardware-constraint auditor
+//! static ARM946E-S and FR80 hardware-constraint auditors
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::elf::{self, Elf};
 use crate::m6m::model::{ITCM, ModelSpec};
+
+#[path = "audit_m5.rs"]
+mod m5_binary;
+pub use m5_binary::{M5AuditReport, audit_m5_image, enforce_m5_audit};
 
 /// standalone D2AP applet arena base (payload `.bss` must stay strictly below this)
 pub const DP2M_APP_LOAD_VA: u32 = 0xA1CC_0000;
@@ -1466,8 +1470,45 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
     }
 
     enforce_m6m_audit(&rep)?;
+    let firm_path = out_dir.join("Firm.bin");
+    let stock_path = crate::default_stock_path(root, model);
+    if out_dir.is_file() {
+        println!("\n  M5 FR80  : skipped (ELF-only input)");
+    } else if !firm_path.is_file() {
+        println!("\n  M5 FR80  : skipped (no {})", firm_path.display());
+    } else if !stock_path.is_file() {
+        println!("\n  M5 FR80  : skipped (no stock ROM at {})", stock_path.display());
+    } else {
+        let stock = crate::read(&stock_path)?;
+        let (stock_model, stock_s2) = crate::m5::extract_stock_s2(&stock)?;
+        if stock_model != Some(model) {
+            return Err(format!("{} is not a stock {} package", stock_path.display(), model.name()));
+        }
+        let manifest = crate::m5::m5_build_manifest_in(stock_s2, &root.join("firmware/m5"), &crate::Config::default())?;
+        let report = audit_m5_image(model.name(), &crate::read(&firm_path)?, stock_s2, &manifest)?;
+        print_m5_summary(&report);
+        for slot in &report.slots {
+            println!("    {:<23} {:7}/{:<7} B  ({} B free)", slot.name, slot.used, slot.limit, slot.free());
+        }
+        enforce_m5_audit(&report)?;
+    }
     println!("\nAUDIT: PASS");
     Ok(())
+}
+
+pub fn print_m5_summary(r: &M5AuditReport) {
+    println!(
+        "  M5 FR80 ({}): {} instructions, {} hooks, Bank A {}/{} B ({} B free), Bank B {} B diff, tail {} B diff, checksum {}",
+        r.model, r.insns_checked, r.hook_sites_checked, r.bank_a_used, r.bank_a_limit,
+        r.bank_a_limit.saturating_sub(r.bank_a_used), r.bank_b_diff_bytes, r.tail_diff_bytes,
+        if r.checksum_ok { "OK" } else { "FAIL" }
+    );
+    println!(
+        "    errors: {} delay-slot, {} r13, {} DCHCR/SRAM, {} stack, {} overlap, {} unreachable, {} hook, {} target",
+        r.delay_slot_errors.len(), r.reg_hazard_errors.len(), r.dchcr_and_sram_errors.len(),
+        r.stack_balance_errors.len(), r.overlap_errors.len(), r.unreachable_sections.len(),
+        r.hook_errors.len(), r.target_errors.len()
+    );
 }
 
 /// audit `firmware/m5/m5_addrs.inc` for forbidden DCHCR (`0x03E3`) references and SRAM bounds

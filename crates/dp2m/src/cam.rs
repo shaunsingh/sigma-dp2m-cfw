@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use dp2m_emu::image::{load_syms, write_rgb_png};
 
+use crate::hil::HilModelSpec;
 use crate::{parse_hex, read, write, Args};
 
 const CAM_USAGE: &str = "usage:
@@ -25,9 +26,11 @@ const CAM_USAGE: &str = "usage:
   dp2m cam nvram [--out <file>] [--diff <base.bin>] [--device <name>]
   dp2m cam screen <out.png|out.ppm> [--osd-only] [--device <name>]
   dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--confirm] [--force-battery] [--device <name>]
+  dp2m cam hil [--profile readonly|smoke|fpga|peaking] [--json <out.json>] [--baseline <base.json>] [--syms <m6m.syms>]
+               [--expect-model dp1m|dp2m|dp3m] [--expect-ver <M.mm>] [--min-bat <mV>] [--max-temp <C>] [--interactive] [--device <name>]
   dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>] [--device <name>]";
 
-const PTP_OK: u16 = 0x2001;
+pub(crate) const PTP_OK: u16 = 0x2001;
 const PTP_OP_NOT_SUPPORTED: u16 = 0x2005;
 const PTP_BRIDGE_MAGIC: u32 = 0x314D_3244; // "D2M1"
 const PTP_READ_CHUNK: u32 = 0xFFF0; // 65,520 B (<= 0xFFF4 max PTP Data payload, 16B aligned)
@@ -80,13 +83,13 @@ fn ensure_helper_bin() -> Result<PathBuf, String> {
     Ok(bin)
 }
 
-struct PtpReply {
-    code: u16,
+pub(crate) struct PtpReply {
+    pub(crate) code: u16,
     params: Vec<u32>,
-    data: Vec<u8>,
+    pub(crate) data: Vec<u8>,
 }
 
-struct CamSession {
+pub(crate) struct CamSession {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
@@ -120,7 +123,7 @@ impl CamSession {
         Ok(Self { child, stdin: Some(stdin), stdout, device_name })
     }
 
-    fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
+    pub(crate) fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
         let bin = ensure_helper_bin()?;
         // Bounded read-only discovery retry (macOS ImageCaptureCore can miss a just-reconnected device on attempt 1)
         let first_timeout = (timeout_secs * 0.5).max(1.5);
@@ -130,7 +133,7 @@ impl CamSession {
         }
     }
 
-    fn send(&mut self, opcode: u16, params: &[u32], out_data: &[u8]) -> Result<PtpReply, String> {
+    pub(crate) fn send(&mut self, opcode: u16, params: &[u32], out_data: &[u8]) -> Result<PtpReply, String> {
         let stdin = self.stdin.as_mut().ok_or("PTP session closed")?;
         let mut req = Vec::with_capacity(7 + params.len() * 4 + out_data.len());
         req.extend_from_slice(&opcode.to_le_bytes());
@@ -167,7 +170,7 @@ impl CamSession {
         Ok(PtpReply { code, params: rparams, data })
     }
 
-    fn read_mem(&mut self, va: u32, len: u32, mmio: bool) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_mem(&mut self, va: u32, len: u32, mmio: bool) -> Result<Vec<u8>, String> {
         let flags = if mmio { 0x4D4D_494Fu32 } else { 0 };
         let mut out = Vec::with_capacity(len as usize);
         let mut off = 0u32;
@@ -195,7 +198,7 @@ impl CamSession {
         Ok(out)
     }
 
-    fn bridge_info(&mut self) -> Result<BridgeInfo, String> {
+    pub(crate) fn bridge_info(&mut self) -> Result<BridgeInfo, String> {
         let r = self.send(0x9501, &[], &[])?;
         if r.code == PTP_OP_NOT_SUPPORTED {
             return Err("camera returned 0x2005 (OperationNotSupported) — flash dp2m-fw with PTP debug bridge".into());
@@ -215,28 +218,28 @@ impl Drop for CamSession {
 }
 
 #[derive(Debug)]
-struct BridgeInfo {
-    model_digit: u8,
-    ver_minor: u8,
-    uptime_ms: u32,
-    screen_id: u32,
-    cm: u32,
-    grid: u32,
-    expo_mode: u32,
-    exp_comp: u32,
-    focus_mode: u32,
-    focus_pos: i32,
-    nv_block: u32,
-    clut: u32,
-    osd_fb: u32,
-    argb_fb: u32,
-    lv_y: u32,
-    lv_cb: u32,
-    lv_cr: u32,
-    lv_fcnt: u32,
-    bat_mv: Option<u32>,
-    imager_temp: Option<i32>,
-    shutter_cnt: Option<u32>,
+pub(crate) struct BridgeInfo {
+    pub(crate) model_digit: u8,
+    pub(crate) ver_minor: u8,
+    pub(crate) uptime_ms: u32,
+    pub(crate) screen_id: u32,
+    pub(crate) cm: u32,
+    pub(crate) grid: u32,
+    pub(crate) expo_mode: u32,
+    pub(crate) exp_comp: u32,
+    pub(crate) focus_mode: u32,
+    pub(crate) focus_pos: i32,
+    pub(crate) nv_block: u32,
+    pub(crate) clut: u32,
+    pub(crate) osd_fb: u32,
+    pub(crate) argb_fb: u32,
+    pub(crate) lv_y: u32,
+    pub(crate) lv_cb: u32,
+    pub(crate) lv_cr: u32,
+    pub(crate) lv_fcnt: u32,
+    pub(crate) bat_mv: Option<u32>,
+    pub(crate) imager_temp: Option<i32>,
+    pub(crate) shutter_cnt: Option<u32>,
 }
 
 impl BridgeInfo {
@@ -275,7 +278,7 @@ impl BridgeInfo {
     }
 }
 
-fn ptp_resp_name(code: u16) -> &'static str {
+pub(crate) fn ptp_resp_name(code: u16) -> &'static str {
     match code {
         0x2001 => "OK",
         0x2002 => "GeneralError",
@@ -348,7 +351,7 @@ fn parse_object_info(d: &[u8]) -> Result<ObjInfo, String> {
     })
 }
 
-fn parse_u32_or_sym(root: &Path, token: &str, syms_opt: Option<PathBuf>) -> Result<u32, String> {
+pub(crate) fn parse_u32_or_sym(root: &Path, token: &str, syms_opt: Option<PathBuf>) -> Result<u32, String> {
     if token.starts_with("0x") || token.starts_with("0X") || token.chars().all(|c| c.is_ascii_digit()) {
         return parse_u32_auto(token);
     }
@@ -942,15 +945,11 @@ fn validate_fw_package(bytes: &[u8]) -> Result<FwPkgMeta, String> {
 }
 
 fn fw_upd_state_addr(model_digit: u8) -> u32 {
-    match model_digit {
-        b'1' => 0xA07F_2F3A,
-        b'2' => 0xA07F_27EA,
-        b'3' => 0xA07F_331A,
-        _ => unreachable!(),
-    }
+    let Some(spec) = HilModelSpec::for_digit(model_digit) else { unreachable!() };
+    spec.upd_state
 }
 
-fn decode_fw_upd_err(err_code: u16) -> String {
+pub(crate) fn decode_fw_upd_err(err_code: u16) -> String {
     let mut parts = Vec::new();
     for (bit, label) in [
         (0x01u16, "no card"),
@@ -972,7 +971,7 @@ fn decode_fw_upd_err(err_code: u16) -> String {
     }
 }
 
-fn parse_fw_upd_state(data: &[u8]) -> Result<(u16, u16), String> {
+pub(crate) fn parse_fw_upd_state(data: &[u8]) -> Result<(u16, u16), String> {
     if data.len() < 0x16 {
         return Err(format!("short UPD_STATE read ({} B < 22 B)", data.len()));
     }
@@ -1478,6 +1477,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             validate_flash_opts(opts)?;
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
             cmd_flash(&mut cam, &fw, opts)
+        }
+        "hil" => {
+            let (device, opts) = crate::hil::parse_hil_args(rest)?;
+            let mut cam = CamSession::open(&device, 6.0)?;
+            crate::hil::cmd_hil(root, &mut cam, &opts)
         }
         "raw" => {
             let a = Args::parse(rest, &["--device", "--out"], &[])?;

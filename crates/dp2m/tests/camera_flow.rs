@@ -2578,7 +2578,8 @@ fn ael_custom_remap_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x29);
     cam.press(Key::Down); // row 0 (Standard) -> row 1 (Vivid)
-    cam.press(Key::Ok);   // hide Vivid
+    cam.press(Key::Ok);   // Vivid On -> Favorite
+    cam.press(Key::Ok);   // Favorite -> Off (hidden)
     cam.press(Key::Menu); // -> Menu 0x1B
     cam.press(Key::Menu); // -> LV 0x15
     assert_eq!(cam.screen_id(), 0x15);
@@ -2648,10 +2649,13 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     }
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x29);
-    // Row 0 = Standard stays locked On when OK is pressed
+    // Row 0 = Standard is never hidden: OK toggles Favorite and back to On
     cam.press(Key::Ok);
-    // Row 1 = Vivid (currently active): disabling it switches active Color Mode back to Standard (3)
+    cam.press(Key::Ok);
+    // Row 1 = Vivid (currently active): On -> Favorite keeps it, Favorite -> Off switches back to Standard (3)
     cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.color_mode(), 4, "marking the active Color Mode as Favorite must keep it");
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 3, "disabling currently active Color Mode must switch active mode to Standard (3)");
     cam.press(Key::Menu);
@@ -2695,6 +2699,134 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     cold.press(Key::Up); // 1 -> 0 (Off)
     cold.press(Key::Ok);
     assert_eq!(cold.screen_id(), 0x1B);
+    assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
+}
+
+/// QS Color Mode dial steps (DialRight) from the current mode, returning the modes it lands on
+fn qs_cm_steps(cam: &mut Camera, open: &[Key], dial: Key, n: usize) -> Vec<u32> {
+    for &key in open {
+        cam.press(key);
+    }
+    assert_eq!(cam.screen_id(), 0x1A, "QS must be open on the Color Mode slot");
+    let seen = std::iter::repeat_with(|| {
+        cam.press(dial);
+        cam.color_mode()
+    })
+    .take(n)
+    .collect();
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+    seen
+}
+
+#[test]
+fn color_mode_favorites_flow() {
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
+
+    // Setup P1 row 4 -> Color Modes (Screen 0x29): OK cycles On -> Favorite -> Off
+    cam.press(Key::Menu);
+    for _ in 0..7 {
+        cam.press(Key::Right);
+    }
+    for _ in 0..5 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x29);
+    cam.press(Key::Ok); // Standard (3) -> Favorite
+    cam.press(Key::Down);
+    cam.press(Key::Ok); // Vivid (4) -> Favorite
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok); // Landscape (7) -> Favorite
+    cam.press(Key::Up);
+    cam.press(Key::Ok);
+    cam.press(Key::Ok); // Portrait (6) -> Favorite -> Off
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // QS cycles only the favorites in their order (both ways, wrapping)
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Qs, Key::Right, Key::Down], Key::DialRight, 4), [4, 7, 3, 4]);
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialLeft, 2), [3, 7]);
+    // a current mode outside the favorites is a one-way stop: Neutral (5) -> first favorite, then favorites only
+    cam.set_color_mode(5);
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [3, 4, 7]);
+
+    // Setup P4 > Other Settings > Favorite Color Modes (Screen 0x2B): [Standard, Vivid, Landscape]
+    cam.press(Key::Menu); // remembers Setup P1 row 4
+    for _ in 0..5 {
+        cam.press(Key::Up);
+    }
+    for _ in 0..3 {
+        cam.press(Key::Right); // Setup P4
+    }
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24);
+    for _ in 0..3 {
+        cam.press(Key::Down); // QS Caption, DOOM, Import .cube LUT -> Favorite Color Modes
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x2B, "Other Settings must open the favorites screen");
+    cam.press(Key::Ok); // [Move, Remove]
+    cam.press(Key::Ok); // Move Standard
+    cam.press(Key::Down); // -> [Vivid, Standard, Landscape]
+    cam.press(Key::Down); // -> [Vivid, Landscape, Standard]
+    cam.press(Key::Down); // last row: stays
+    cam.press(Key::Ok); // drop
+    cam.press(Key::Up); // Landscape
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok); // Remove -> [Vivid, Standard]
+    assert_eq!(cam.screen_id(), 0x2B);
+    assert!(cam.cpu().last_error.is_none(), "favorites screen hit CPU error: {:?}", cam.cpu().last_error);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x24, "MENU must return to Other Settings");
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+    // Landscape (current, just removed) steps onto the first favorite
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [4, 3, 4]);
+
+    // NOR "FV01": the order survives a cold boot; duplicates & unknown modes are dropped on load
+    cam.flush_nvram();
+    let mut nor = cam.nor_bytes();
+    let fv = nor.windows(4).position(|w| w == b"FV01").expect("FV01 record in NOR") + 4;
+    assert_eq!(nor[fv..fv + 3], [4, 3, 0], "favorites saved in order");
+    let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(cold.color_mode(), 4);
+    assert_eq!(qs_cm_steps(&mut cold, &[Key::Qs, Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [3, 4, 3]);
+    nor[fv..fv + 5].copy_from_slice(&[4, 4, 99, 7, 0]);
+    let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(qs_cm_steps(&mut cold, &[Key::Qs, Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [7, 4, 7]);
+
+    // hiding a favorite drops it; with no favorites left the dial walks every visible mode again
+    cold.press(Key::Menu);
+    for _ in 0..7 {
+        cold.press(Key::Right);
+    }
+    for _ in 0..5 {
+        cold.press(Key::Down);
+    }
+    cold.press(Key::Ok);
+    assert_eq!(cold.screen_id(), 0x29);
+    cold.press(Key::Down);
+    cold.press(Key::Ok); // Vivid Favorite -> Off
+    assert_eq!(cold.color_mode(), 7);
+    for _ in 0..3 {
+        cold.press(Key::Down);
+    }
+    cold.press(Key::Ok); // Landscape Favorite -> Off; it was active -> Standard
+    assert_eq!(cold.color_mode(), 3);
+    cold.press(Key::Menu);
+    cold.press(Key::Menu);
+    // Vivid, Portrait & Landscape hidden: Standard -> Neutral -> FOV Classic Blue
+    assert_eq!(qs_cm_steps(&mut cold, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 2), [5, 8]);
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }
 

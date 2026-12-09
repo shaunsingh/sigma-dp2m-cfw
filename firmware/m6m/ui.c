@@ -367,7 +367,6 @@ uint32_t paper_auto_off(void) {
 
 #define QS_SLOT_MAGIC  0x5153534Cu /* "QSSL" */
 #define QS_COPY_MAGIC  0x51534350u /* "QSCP" */
-#define CM_CACHE_MAGIC 0x434D4331u /* "CMC1" */
 static volatile uint32_t qs_slots_magic;
 static volatile uint32_t qs_copy_magic;
 static uint32_t qs_copy_ready;
@@ -375,42 +374,13 @@ static struct menu_row qs_slots_ram[16][DP2M_QS_SLOT_LEN];
 static struct menu_row qs_copy_ram[DP2M_QS_COPY_COUNT][DP2M_QS_COPY_MAX_ROWS];
 _Static_assert(DP2M_QS_COPY_COUNT <= 32u, "qs_copy_ready bitmask overflow");
 
-static struct {
-    volatile uint32_t magic;
-    uint32_t lo;
-    uint32_t hi;
-    uint32_t cur;
-    struct menu_row rows[64];
-} cm_cache;
-
 void ui_boot_reset(void) {
     qs_slots_magic = 0u;
     qs_copy_magic = 0u;
     qs_copy_ready = 0u;
-    cm_cache.magic = 0u;
+    cm_cache_drop();
     exif_reset();
     qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
-}
-
-static __attribute__((noinline)) const struct menu_row *cm_filtered_table(void) {
-    uint32_t lo, hi;
-    cm_mask_get(&lo, &hi);
-    if (lo == 0xFFFFFFFFu && hi == 0xFFFFFFFFu) return m_9;
-    uint32_t cur = stock_get_cm();
-    if (cm_cache.magic == CM_CACHE_MAGIC && cm_cache.lo == lo && cm_cache.hi == hi && cm_cache.cur == cur)
-        return cm_cache.rows;
-    uint32_t out = 0u;
-    for (uint32_t i = 0u; i < 63u && (m_9[i].id || m_9[i].flags || m_9[i].sid); i++) {
-        uint32_t en = i < 32u ? ((lo >> i) & 1u) : ((hi >> (i - 32u)) & 1u);
-        if (en || m_9[i].value == 3u || m_9[i].value == cur)
-            cm_cache.rows[out++] = m_9[i];
-    }
-    memset(&cm_cache.rows[out], 0, sizeof cm_cache.rows[out]);
-    cm_cache.lo = lo;
-    cm_cache.hi = hi;
-    cm_cache.cur = cur;
-    cm_cache.magic = CM_CACHE_MAGIC;
-    return cm_cache.rows;
 }
 
 const struct menu_row *qs_slot_table(uint32_t k) {

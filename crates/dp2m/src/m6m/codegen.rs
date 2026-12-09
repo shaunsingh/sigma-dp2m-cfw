@@ -909,7 +909,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     setup_p3_rows.insert(dt_idx + 1, Row::page(MENU_QUARTZ_DATE, t_qdate));
     menus.push((0x16, ".data.menu", setup_p3_rows));
     // Setup P4 (0x17): 2 stock rows + Imager Temp / Shutter Count / AEL Screenshot + Other Settings
-    // (Screen 0x24, MENU_OTHER: QS Caption + DOOM launcher + Import .cube LUT -> Screen 0x2A)
+    // (Screen 0x24, MENU_OTHER: QS Caption + DOOM launcher + Import .cube LUT -> Screen 0x2A
+    //  + Favorite Color Modes -> Screen 0x2B)
     let doom_entry = cfg.m6m.doom;
     let t_other = st.add("Other Settings");
     let mut other_rows = vec![Row::page(MENU_QS_CAPTION, t_qs_caption)];
@@ -940,6 +941,19 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     }
     let sid_li_none = st.add("No .cube files in the SD card root");
     let sid_li_busy = st.add("Converting...");
+    // favorite color modes (Screen 0x2B, cmfav.c): reorder / remove; Color Modes (0x29) marks them
+    let t_favs = st.add("Favorite Color Modes");
+    other_rows.push(Row {
+        w: [0x11E, 0x0100_0000, 0, t_favs << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("cm_fav_open"),
+    });
+    let sid_cm_fav = st.add("Favorite");
+    let sid_fav_move = st.add("Move");
+    let sid_fav_del = st.add("Remove");
+    let sid_fav_none = st.add("No favorite color modes");
+    let sid_fav_hint = st.add("Set Favorite in Color Modes");
     let other_row_count = other_rows.len() as u32;
     menus.push((MENU_OTHER, ".menu", other_rows));
     let setup_p4_add = [
@@ -1135,6 +1149,12 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_LI_NONE", sid_li_none),
         ("SID_LI_BUSY", sid_li_busy),
         ("SID_CM_FILTER", t_cm_filter),
+        ("SID_FAVS", t_favs),
+        ("SID_CM_FAV", sid_cm_fav),
+        ("SID_FAV_MOVE", sid_fav_move),
+        ("SID_FAV_DEL", sid_fav_del),
+        ("SID_FAV_NONE", sid_fav_none),
+        ("SID_FAV_HINT", sid_fav_hint),
         ("SID_CM_EFFECT", t_cm_effect),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
@@ -1157,6 +1177,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PACKED_BTOP", PACKED_BTOP as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
+        // id & flags of a stock value row (Grid), for picker tables built in C (cmfav.c)
+        ("DP2M_VALUE_ROW_ID", gt[0]),
+        ("DP2M_VALUE_ROW_FLAGS", gt[1]),
         ("DP2M_ZH_STOCK_N", super::i18n::ZH_HANS_STOCK.len() as u32),
         ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
@@ -1653,10 +1676,15 @@ mod tests {
         assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + Other Settings");
         assert_eq!(parsed_all.menus["m_17"][5][7], "other_screen_open");
-        assert_eq!(parsed_all.menus["m_187"].len(), 3, "Other Settings must hold QS Caption + DOOM + Import .cube LUT");
+        assert_eq!(
+            parsed_all.menus["m_187"].len(),
+            4,
+            "Other Settings must hold QS Caption + DOOM + Import .cube LUT + Favorite Color Modes"
+        );
         assert_eq!(parsed_all.menus["m_187"][0][0], format!("{MENU_QS_CAPTION:#X}"));
         assert_eq!(parsed_all.menus["m_187"][1][7], "doom_open");
         assert_eq!(parsed_all.menus["m_187"][2][7], "lutimp_open");
+        assert_eq!(parsed_all.menus["m_187"][3][7], "cm_fav_open");
         assert_eq!(parsed_all.menus["m_186"].len(), 3, "QS Caption must offer Below Cross / Lower Left / Upper Left");
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "default USB Mode must include MSC/PTP/EOS");
         assert!(!parsed_all.menus.contains_key("m_180"), "MENU_BW_FILTER must be retired");

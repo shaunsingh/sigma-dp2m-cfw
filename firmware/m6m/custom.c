@@ -23,6 +23,7 @@
 #define GL_MAGIC   0x474C3031u /* "GL01" active iq_cur[2] + global prefs[16] */
 #define AEL_MAGIC  0x41453031u /* "AE01" */
 #define CM_MAGIC   0x434D3031u /* "CM01" */
+#define FV_MAGIC   0x46563031u /* "FV01" */
 #define AEL_TAP_DEF  MENU_SHUTTER_TYPE
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
@@ -75,6 +76,8 @@ static struct {
     volatile uint32_t cm_magic;   /* "CM01" */
     uint32_t cm_mask_lo;
     uint32_t cm_mask_hi;
+    volatile uint32_t fav_magic;  /* "FV01" */
+    uint8_t fav[CM_FAV_MAX];      /* favorite color mode values in Color Mode menu order, 0-terminated */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
@@ -175,6 +178,11 @@ static void cm_sanitize(void) {
     if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
 }
 
+static void fav_reset(void) {
+    cs.fav_magic = FV_MAGIC;
+    memset(cs.fav, 0, sizeof cs.fav);
+}
+
 static void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
@@ -185,6 +193,7 @@ static void cs_reset(void) {
     gl_reset();
     ael_reset();
     cm_reset();
+    fav_reset();
 }
 
 // payload SDRAM .bss is not zeroed across resets and boot load can skip copy; re-init on magic mismatch
@@ -198,6 +207,7 @@ static void cs_ready(void) {
     if (cs.gl_magic != GL_MAGIC) gl_reset();
     if (cs.ael_magic != AEL_MAGIC) ael_reset();
     if (cs.cm_magic != CM_MAGIC) cm_reset();
+    if (cs.fav_magic != FV_MAGIC) fav_reset();
 }
 
 // per-slot shooting IQ bits [5:0]: chroma_nr[1:0] | luma_nr[3:2] | sharp[5:4]
@@ -273,6 +283,17 @@ void cm_row_toggle(uint32_t idx) {
     cs_ready();
     if (idx < 32u) cs.cm_mask_lo ^= 1u << idx;
     else cs.cm_mask_hi ^= 1u << (idx - 32u);
+}
+
+// favorite color modes (cmfav.c): read-only view (all zero before the record loads) & the writable record
+__attribute__((section(".x3f_text.cmfav"))) const uint8_t *cm_fav_list(void) {
+    static const uint8_t none[CM_FAV_MAX];
+    return cs.magic == CS_MAGIC && cs.fav_magic == FV_MAGIC ? cs.fav : none;
+}
+
+uint8_t *cm_fav_buf(void) {
+    cs_ready();
+    return cs.fav;
 }
 
 // pocket lock: runs in BootMain right after nv_load_copy and before LCD/lens/FPGA bringup;
@@ -592,6 +613,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     gl_sanitize();
     ael_sanitize();
     cm_sanitize();
+    cm_fav_sanitize();
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

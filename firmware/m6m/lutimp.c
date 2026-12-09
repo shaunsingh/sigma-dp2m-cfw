@@ -51,16 +51,22 @@ static void li_scan(void) {
     stock_mdf_closedir(h);
 }
 
-static void li_text(uint32_t lang, const char *s, uint32_t y) {
+void li_text(uint32_t lang, const char *s, uint32_t y) {
     uint16_t r[4] = { 20u, (uint16_t)y, 600u, 32u };
     stock_text(lang, s, -1, 24u, 5u, 0u, 1u, r, 0x22u, 0u);
 }
 
 /* background, title & bottom guide bar: 6 = "OK  MENU Cancel" (list, picker), 0 = empty bar */
-static void li_frame(uint32_t lang, uint32_t guide) {
+void li_frame(uint32_t lang, uint32_t title, uint32_t guide) {
     stock_osd_clear_bg(0x98u);
-    stock_draw_title_bar(stock_ui_string(SID_LUT_IMPORT, lang), 0x24u, 0x25u);
+    stock_draw_title_bar(stock_ui_string(title, lang), 0x24u, 0x25u);
     stock_qs_draw_bar_bg(guide, 0u);
+}
+
+/* stock "(OK) OK" (sid 0xEE) where the guide bar puts it (all models), over an empty guide bar */
+void li_ok_guide(uint32_t lang) {
+    uint16_t r[4] = { 28u, 434u, 584u, 40u };
+    stock_text(lang, stock_ui_string(0xEEu, lang), -1, 0x28u, 5u, 0u, 1u, r, 0x21u, 0u);
 }
 
 static void li_draw(void) {
@@ -73,7 +79,7 @@ static void li_draw(void) {
     if (top != li.top) full = 1u;
     li.top = (uint16_t)top;
     if (full) {
-        li_frame(lang, msg ? 0u : 6u);
+        li_frame(lang, SID_LUT_IMPORT, msg ? 0u : 6u);
         li.full = 0u;
     }
     if (msg) {
@@ -82,9 +88,7 @@ static void li_draw(void) {
         if (li.n && li.msg == 0u) li_cat(li_cat(p, " "), stock_ui_string(li_slots()[li.pick].sid >> 16, lang));
         li_text(lang, buf, 200u);
         if (li.n) li_text(lang, li.name[li.sel], 240u);
-        /* any key dismisses: stock "(OK) OK" (sid 0xEE) where the guide bar puts it (all models) */
-        uint16_t r[4] = { 28u, 434u, 584u, 40u };
-        stock_text(lang, stock_ui_string(0xEEu, lang), -1, 0x28u, 5u, 0u, 1u, r, 0x21u, 0u);
+        li_ok_guide(lang); /* any key dismisses */
     } else {
         for (uint32_t slot = 0u, i = top; slot < 6u && i < li.n; slot++, i++)
             if (full || i == li.sel || i == li.prev)
@@ -169,7 +173,7 @@ static void li_key(uint32_t ev) {
         } else {
             uint32_t lang = stock_get_lang();
             li.mode = LI_MSG;
-            li_frame(lang, 0u);
+            li_frame(lang, SID_LUT_IMPORT, 0u);
             li_text(lang, stock_ui_string(SID_LI_BUSY, lang), 200u);
             li_text(lang, li.name[li.sel], 240u);
             stock_osd_commit();

@@ -24,6 +24,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
   - Backported Quattro & Sigma fp/BF modes, DuoTone, etc.
   - Quartz Date Back Sim
+  - Favorite color modes: mark them in **Setup page 1 > Color Modes** (On / Favorite / Off). They lead the Color Mode menu, and the QS & AEL Hold + Dial cycle only them. Reorder or remove them in **Setup page 4 > Other Settings > Favorite Color Modes**
 - Live Preview & Focusing enhancements
   - 20 Grid/HUD/Aspect modes (XPan, zebras, RGB histogram, false color, etc.) & "Night Vision"
   - Focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD

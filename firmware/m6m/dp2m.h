@@ -358,6 +358,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_AEL_CUSTOM   0x28u
 #define SCREEN_CM_FILTER    0x29u
 #define SCREEN_LUT_IMPORT   0x2Au
+#define SCREEN_CM_FAV       0x2Bu
 #define FILM_MODE0          9u
 
 struct menu_row {
@@ -559,6 +560,9 @@ uint32_t other_screen(uint32_t msg, uint32_t arg);
 void sub_nav_exit(uint32_t ev);
 uint32_t lutimp_open(void);
 uint32_t lutimp_screen(uint32_t msg, uint32_t arg);
+void li_frame(uint32_t lang, uint32_t title, uint32_t guide);
+void li_text(uint32_t lang, const char *s, uint32_t y);
+void li_ok_guide(uint32_t lang);
 
 /* shutter.c & long_exp.c */
 void shutter_boot_reset(void);
@@ -628,6 +632,18 @@ void ael_set_hold(uint32_t v);
 uint32_t cm_row_enabled(uint32_t idx);
 void cm_row_toggle(uint32_t idx);
 void cm_mask_get(uint32_t *lo, uint32_t *hi);
+#define CM_FAV_MAX 32u
+const uint8_t *cm_fav_list(void);
+uint8_t *cm_fav_buf(void);
+
+/* cmfav.c: favorite color modes (Color Mode menu order, QS / AEL dial cycle) & Favorites screen 0x2B */
+const struct menu_row *cm_filtered_table(void);
+void cm_cache_drop(void);
+void cm_fav_sanitize(void);
+uint32_t cm_row_state(uint32_t idx);
+uint32_t cm_row_cycle(uint32_t idx);
+uint32_t cm_fav_open(void);
+uint32_t cm_fav_screen(uint32_t msg, uint32_t arg);
 
 /* usb_ptp.c & usb_eos.c */
 void usb_boot_reset(void);

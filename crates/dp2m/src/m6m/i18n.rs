@@ -185,6 +185,13 @@ pub const ZH_HANS: &[(&str, &str)] = &[
     ("SD card write error", "SD 卡写入失败"),
     ("No .cube files in the SD card root", "SD 卡根目录没有 .cube 文件"),
     ("Converting...", "正在转换..."),
+    // favorite color modes (Setup P1 > Color Modes, Setup P4 > Other Settings)
+    ("Favorite Color Modes", "收藏管理"),
+    ("Favorite", "收藏"),
+    ("Move", "移动"),
+    ("Remove", "取消收藏"),
+    ("No favorite color modes", "没有收藏的色彩模式"),
+    ("Set Favorite in Color Modes", "请在“色彩模式列表”中设为收藏"),
 ];
 
 /// Stock sids on dp2m menus whose stock zh-CN text is `" "` (factory rows) or untranslated English.

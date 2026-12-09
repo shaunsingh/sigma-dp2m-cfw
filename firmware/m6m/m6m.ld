@@ -29,6 +29,7 @@ SECTIONS {
     */rt.o(.text .text.*)
     */lutfit.o(.text.lf_fit)
     */lutimp.o(.text .text.*)
+    */cmfav.o(.text .text.*)
     *(.mcas_rodata .mcas_rodata.*)
   } > MCAS
 
@@ -49,6 +50,7 @@ SECTIONS {
   .eos : {
     */nvram.o(.text .text.*)
     */lutfit.o(.text.lf_div)
+    *(.eos_text .eos_text.*)
   } > EOS
 
   .x3f : {
@@ -89,6 +91,7 @@ SECTIONS {
 
   .mbch1 : {
     *(.mbch1_rodata .mbch1_rodata.*)
+    */cmfav.o(.rodata .rodata.*)
   } > MBCH1
 
   .mbch2a : {

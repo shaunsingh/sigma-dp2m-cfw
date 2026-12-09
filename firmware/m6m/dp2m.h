@@ -96,6 +96,11 @@ void stock_pb_clear_buf(uint32_t y_base);
 void stock_rtc_get(void *rtc8); /* ARM: { u16 y; u8 m, d, H, M, S, wday; } */
 int32_t stock_mdf_create(const char *path, uint32_t flags);
 int32_t stock_mdf_write(int32_t fd, const void *buf, uint32_t len, uint32_t *got);
+/* directory walk: readdir returns 0 = entry, 1 = end, < 0 = error; entry is 0x230 B:
+ * +0x000 long name (Shift-JIS, may be empty), +0x200 8.3 name, +0x20D FAT attributes (0x10 = dir) */
+int32_t stock_mdf_opendir(const char *dir, uint32_t *handle);
+int32_t stock_mdf_readdir(uint32_t handle, void *ent);
+int32_t stock_mdf_closedir(uint32_t handle);
 const void *stock_osd_fb(void);
 void stock_osd_blit(const uint8_t *data, int32_t x, int32_t y, uint32_t w, uint32_t h,
                     uint32_t hi, uint32_t lo, uint32_t trans, uint32_t flag);
@@ -352,6 +357,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_FBRK         0x27u
 #define SCREEN_AEL_CUSTOM   0x28u
 #define SCREEN_CM_FILTER    0x29u
+#define SCREEN_LUT_IMPORT   0x2Au
 #define FILM_MODE0          9u
 
 struct menu_row {
@@ -550,6 +556,9 @@ uint32_t cm_filter_screen_open(void);
 uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
 uint32_t other_screen_open(void);
 uint32_t other_screen(uint32_t msg, uint32_t arg);
+void sub_nav_exit(uint32_t ev);
+uint32_t lutimp_open(void);
+uint32_t lutimp_screen(uint32_t msg, uint32_t arg);
 
 /* shutter.c & long_exp.c */
 void shutter_boot_reset(void);

@@ -116,6 +116,26 @@ pub(crate) struct HeapBlock {
 pub(crate) struct OpenSdFile {
     pub(crate) data: Rc<[u8]>,
     pub(crate) pos: usize,
+    /// `mdf_create` handle: (key, bytes written), stored into `sd_files` by `mdf_close`
+    pub(crate) wr: Option<(String, Vec<u8>)>,
+}
+
+/// `mdf_opendir` handle: (name, is_dir) entries snapshotted at open, next index
+pub(crate) type SdDir = (Vec<(String, bool)>, usize);
+
+/// FAT 8.3 alias the sim reports in `mdf_readdir` (+0x200) & accepts in `mdf_open`: an already-short
+/// ASCII name as is, otherwise the first 6 stem characters + `~1` (non-alphanumerics -> `_`) + 3-char ext
+pub(crate) fn sd_alias83(name: &str) -> String {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let short = |s: &str, n: usize| s.len() <= n && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if short(stem, 8) && short(ext, 3) && !stem.is_empty() {
+        return name.to_owned();
+    }
+    let clean = |s: &str, n: usize| -> String {
+        s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).take(n).collect()
+    };
+    let ext = clean(ext, 3);
+    format!("{}~1{}{ext}", clean(stem, 6), if ext.is_empty() { "" } else { "." })
 }
 
 pub(crate) type SleepHook = Box<dyn FnMut(&mut Cpu, &mut HwState, usize)>;
@@ -158,6 +178,7 @@ pub(crate) struct HwState {
     pub(crate) sleep_hook: Option<SleepHook>,
     pub(crate) sd_files: Vec<(String, Rc<[u8]>)>,
     pub(crate) sd_fds: [Option<OpenSdFile>; 16],
+    pub(crate) sd_dirs: [Option<SdDir>; 4],
     pub(crate) rtc_date: (u16, u8, u8),
     pub(crate) b2y_mcas_calls: usize,
     pub(crate) early_boot_mcas_calls: usize,
@@ -194,6 +215,7 @@ impl HwState {
             sleep_hook: None,
             sd_files: Vec::new(),
             sd_fds: std::array::from_fn(|_| None),
+            sd_dirs: std::array::from_fn(|_| None),
             rtc_date: (2026, 4, 17),
             b2y_mcas_calls: 0,
             early_boot_mcas_calls: 0,
@@ -1272,6 +1294,13 @@ impl Camera {
         for slot in &mut st.sd_fds {
             *slot = None;
         }
+        st.sd_dirs = std::array::from_fn(|_| None);
+    }
+
+    /// Contents of an SD file (mounted, or written by the firmware through `mdf_create`/`mdf_write`)
+    pub fn sd_file(&self, path: &str) -> Option<Vec<u8>> {
+        let key = normalize_sd_name(path);
+        self.hw.borrow().sd_files.iter().find(|(k, _)| k == &key).map(|(_, d)| d.to_vec())
     }
 
     pub fn live_heap_allocations(&self) -> usize {

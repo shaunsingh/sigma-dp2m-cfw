@@ -7,7 +7,7 @@ use crate::image::CameraModel;
 use super::isp::{wb_q7_matrix, ycbcr_to_rgb};
 use super::{
     CaptureFrame, HEAP_HI, HEAP_LO, HeapBlock, HwState, LCD_H, LCD_W, LV_H, OpenSdFile,
-    PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name,
+    PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name, sd_alias83,
 };
 use crate::stock::{PB_VBUF_DEFAULT_VA, PB_VBUFS, StockMap, UITRON};
 
@@ -738,6 +738,21 @@ fn read_cstr_sdram(c: &Cpu, va: u32, max_len: usize) -> Option<String> {
     std::str::from_utf8(&slice[..nul]).ok().map(str::to_owned)
 }
 
+/// SD file by exact key, else by the 8.3 alias of a name in the same directory
+fn sd_lookup(files: &[(String, Rc<[u8]>)], key: &str) -> Option<Rc<[u8]>> {
+    let (dir, leaf) = key.rsplit_once('\\').unwrap_or(("", key));
+    files
+        .iter()
+        .find(|(k, _)| k == key)
+        .or_else(|| {
+            files.iter().find(|(k, _)| {
+                let (kd, kl) = k.rsplit_once('\\').unwrap_or(("", k));
+                kd == dir && sd_alias83(kl) == leaf
+            })
+        })
+        .map(|(_, d)| Rc::clone(d))
+}
+
 fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static StockMap) {
     {
         let st = Rc::clone(hw);
@@ -747,14 +762,133 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
             };
             let key = normalize_sd_name(&raw_path);
             let mut s = st.borrow_mut();
-            let Some(data) = s.sd_files.iter().find(|(k, _)| k == &key).map(|(_, d)| Rc::clone(d)) else {
+            let Some(data) = sd_lookup(&s.sd_files, &key) else {
                 return HookAction::Return(Some(-1i32 as u32));
             };
             let Some(slot) = s.sd_fds.iter().position(Option::is_none) else {
                 return HookAction::Return(Some(-1i32 as u32));
             };
-            s.sd_fds[slot] = Some(OpenSdFile { data, pos: 0 });
+            s.sd_fds[slot] = Some(OpenSdFile { data, pos: 0, wr: None });
             HookAction::Return(Some((slot as u32) + 3))
+        });
+    }
+    {
+        // create truncates like stock (DP1M 0xA01115F1); the bytes land in sd_files at close
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_create, move |c| {
+            let Some(raw_path) = read_cstr_sdram(c, c.r[0], 128) else {
+                return HookAction::Return(Some(-22i32 as u32));
+            };
+            let key = normalize_sd_name(&raw_path);
+            let mut s = st.borrow_mut();
+            let Some(slot) = s.sd_fds.iter().position(Option::is_none) else {
+                return HookAction::Return(Some(-1i32 as u32));
+            };
+            s.sd_fds[slot] = Some(OpenSdFile { data: Rc::from(Vec::new()), pos: 0, wr: Some((key, Vec::new())) });
+            HookAction::Return(Some((slot as u32) + 3))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_write, move |c| {
+            let (fd, src, len, got_va) = (c.r[0] as i32, c.r[1], c.r[2] as usize, c.r[3]);
+            if !out_in_sdram(c, got_va, 4, 4) || (len > 0 && !out_in_sdram(c, src, len, 1)) {
+                return HookAction::Return(Some(-22i32 as u32));
+            }
+            let off = (src.wrapping_sub(SDRAM_BASE)) as usize;
+            let bytes = if len > 0 { c.sdram()[off..off + len].to_vec() } else { Vec::new() };
+            {
+                let mut s = st.borrow_mut();
+                let idx = (fd - 3) as usize;
+                let Some((_, buf)) = (if fd >= 3 { s.sd_fds.get_mut(idx).and_then(Option::as_mut) } else { None })
+                    .and_then(|f| f.wr.as_mut())
+                else {
+                    return HookAction::Return(Some(-9i32 as u32));
+                };
+                buf.extend_from_slice(&bytes);
+            }
+            c.w32(got_va, len as u32);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        // opendir(path, &handle) -> 0; readdir(handle, ent) -> 0 entry / 1 end; closedir(handle) -> 0
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_opendir, move |c| {
+            let out = c.r[1];
+            let Some(raw_path) = read_cstr_sdram(c, c.r[0], 128).filter(|_| out_in_sdram(c, out, 4, 4)) else {
+                return HookAction::Return(Some(-22i32 as u32));
+            };
+            let dir = normalize_sd_name(&raw_path);
+            let prefix = if dir.is_empty() { String::new() } else { format!("{}\\", dir.trim_end_matches('\\')) };
+            let mut s = st.borrow_mut();
+            let mut ents: Vec<(String, bool)> = Vec::new();
+            for (k, _) in &s.sd_files {
+                let Some(rest) = k.strip_prefix(&prefix) else { continue };
+                let ent = match rest.split_once('\\') {
+                    Some((d, _)) => (d.to_owned(), true),
+                    None => (rest.to_owned(), false),
+                };
+                if !ents.contains(&ent) {
+                    ents.push(ent);
+                }
+            }
+            if ents.is_empty() && !prefix.is_empty() {
+                return HookAction::Return(Some(-20i32 as u32));
+            }
+            let Some(slot) = s.sd_dirs.iter().position(Option::is_none) else {
+                return HookAction::Return(Some(-1i32 as u32));
+            };
+            s.sd_dirs[slot] = Some((ents, 0));
+            drop(s);
+            c.w32(out, slot as u32 + 1);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_readdir, move |c| {
+            let ent_va = c.r[1];
+            if !out_in_sdram(c, ent_va, 0x230, 4) {
+                return HookAction::Return(Some(-22i32 as u32));
+            }
+            let next = {
+                let mut s = st.borrow_mut();
+                let Some((ents, pos)) = (c.r[0] as usize).checked_sub(1).and_then(|i| s.sd_dirs.get_mut(i)).and_then(Option::as_mut)
+                else {
+                    return HookAction::Return(Some(-9i32 as u32));
+                };
+                let e = ents.get(*pos).cloned();
+                *pos += 1;
+                e
+            };
+            let Some((name, is_dir)) = next else {
+                return HookAction::Return(Some(1));
+            };
+            // +0 long name (left empty for a name outside the card's code page, as stock does for CP932),
+            // +0x200 8.3 alias, +0x20D FAT attributes
+            let mut ent = [0u8; 0x230];
+            if name.is_ascii() {
+                ent[..name.len().min(0x1FF)].copy_from_slice(&name.as_bytes()[..name.len().min(0x1FF)]);
+            }
+            let alias = sd_alias83(&name);
+            ent[0x200..0x200 + alias.len().min(12)].copy_from_slice(&alias.as_bytes()[..alias.len().min(12)]);
+            ent[0x20D] = if is_dir { 0x10 } else { 0x20 };
+            c.write_bytes(ent_va, &ent);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_closedir, move |c| {
+            let mut s = st.borrow_mut();
+            match (c.r[0] as usize).checked_sub(1).and_then(|i| s.sd_dirs.get_mut(i)) {
+                Some(slot @ Some(_)) => {
+                    *slot = None;
+                    HookAction::Return(Some(0))
+                }
+                _ => HookAction::Return(Some(-9i32 as u32)),
+            }
         });
     }
     {
@@ -766,7 +900,13 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
             if fd < 3 || idx >= s.sd_fds.len() || s.sd_fds[idx].is_none() {
                 return HookAction::Return(Some(-1i32 as u32));
             }
-            s.sd_fds[idx] = None;
+            if let Some((key, buf)) = s.sd_fds[idx].take().and_then(|f| f.wr) {
+                let data: Rc<[u8]> = Rc::from(buf);
+                match s.sd_files.iter_mut().find(|(k, _)| k == &key) {
+                    Some(e) => e.1 = data,
+                    None => s.sd_files.push((key, data)),
+                }
+            }
             HookAction::Return(Some(0))
         });
     }
@@ -812,7 +952,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
         cpu.add_hook(sm.mdf_fstat, move |c| {
             let fd = c.r[0] as i32;
             let stat_va = c.r[1];
-            // Stock mdf_fstat (0xA0111563) writes fields through +0x224 (0x228 B total).
+            // Stock mdf_fstat (0xA0111563) writes fields through +0x224 (0x228 B of the 0x230 B record).
             if !out_in_sdram(c, stat_va, 0x228, 4) {
                 return HookAction::Return(Some(-22i32 as u32));
             }

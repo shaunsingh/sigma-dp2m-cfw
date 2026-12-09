@@ -87,7 +87,7 @@ static void sub_draw_list(struct sub_state *st) {
     stock_osd_commit();
 }
 
-static __attribute__((noinline)) void sub_nav_exit(uint32_t ev) {
+__attribute__((noinline)) void sub_nav_exit(uint32_t ev) {
     if (ev == 6u) {
         stock_screen_post(3u, 0u);
     } else if (ev == 9u) {

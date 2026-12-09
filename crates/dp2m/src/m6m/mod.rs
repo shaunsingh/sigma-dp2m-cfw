@@ -258,6 +258,7 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let ael_scr = elf.symbol("ael_custom_screen").ok_or("payload lacks ael_custom_screen")?.value;
     let cm_filter_scr = elf.symbol("cm_filter_screen").ok_or("payload lacks cm_filter_screen")?.value;
     let other_scr = elf.symbol("other_screen").ok_or("payload lacks other_screen")?.value;
+    let lutimp_scr = elf.symbol("lutimp_screen").ok_or("payload lacks lutimp_screen")?.value;
     for slot in (spec.dead_screen_slots.0..spec.dead_screen_slots.1).step_by(4) {
         let old = be32(stock_s3, slot);
         if !(spec.regions[0].1..spec.regions[0].2).contains(&(old & !1)) {
@@ -281,6 +282,8 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             ael_scr
         } else if slot == spec.dead_screen_slots.0 + 32 {
             cm_filter_scr
+        } else if slot == spec.dead_screen_slots.0 + 36 {
+            lutimp_scr
         } else {
             ret0
         };

@@ -27,6 +27,8 @@ SECTIONS {
     */hud_arm.o(.text .text.* .lv_mcas .lv_mcas.*)
     */qs.o(.text .text.*)
     */rt.o(.text .text.*)
+    */lutfit.o(.text.lf_fit)
+    */lutimp.o(.text .text.*)
     *(.mcas_rodata .mcas_rodata.*)
   } > MCAS
 
@@ -46,6 +48,7 @@ SECTIONS {
 
   .eos : {
     */nvram.o(.text .text.*)
+    */lutfit.o(.text.lf_div)
   } > EOS
 
   .x3f : {
@@ -64,8 +67,9 @@ SECTIONS {
     */labels_arm.o(.text .text.*)
     */shutter.o(.text .text.*)
     */expcomp.o(.text .text.*)
+    */lutfit.o(.text.lf_init .text.lf_finish)
     *(.code_text .code_text.*)
-    *(.text .text.*)
+    *(EXCLUDE_FILE(*/lutfit.o) .text .text.*)
   } > CODE
 
   /* data-only caves in 0xA007_0000..0xA00B_8000 (rodata & menu tables only; never executable) */
@@ -74,11 +78,13 @@ SECTIONS {
   .lv2 : {
     *(.lv2 .lv2.*)
     */shutter.o(.rodata .rodata.*)
-    *(.rodata.dp2m_films .rodata.dp2m_qs_slot_gs .rodata.dp2m_tv_min_q16)
+    *(.rodata.dp2m_films .rodata.dp2m_qs_slot_gs .rodata.dp2m_tv_min_q16 .rodata.dp2m_zh_off)
   } > LOOKS2
 
   .hif : {
     *(.hif_rodata .hif_rodata.*)
+    */lutfit.o(.rodata .rodata.*)
+    */lutimp.o(.rodata .rodata.*)
   } > HIF
 
   .mbch1 : {
@@ -118,13 +124,27 @@ SECTIONS {
     *(.menu .menu.*)
   } > MENU
 
+  /* SD .cube fit (lutfit.c), split by reach: ARM kernels in MENU & Thumb leaves in QSMENU are called
+   * through registers from lf_fit (MCAS); the parser runs from DATA */
+  .menu_text : {
+    */lutfit.o(.text.lf_apply .text.lf_step .text.lf_dir)
+  } > MENU
+
   .qsmenu : {
     *(.qsmenu .qsmenu.*)
+  } > QSMENU
+
+  .qsmenu_text : {
+    */lutfit.o(.text.lf_eval .text.lf_ycc .text.lf_tetra)
   } > QSMENU
 
   .data : {
     *(.rodata .rodata.*)
     *(.data .data.*)
+  } > DATA
+
+  .data_text : {
+    */lutfit.o(.text .text.*)
   } > DATA
 
   .bss (NOLOAD) : {

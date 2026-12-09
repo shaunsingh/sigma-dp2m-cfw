@@ -427,6 +427,12 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let p4_ids = page_ids(&mut m, 0x17)?;
     let other_ids = page_ids(&mut m, stock::MENU_OTHER)?;
     let has_doom_ok = !b.syms.contains_key("doom_open") || other_ids.get(1) == Some(&0x114);
+    let other_tbl = m.menu_table(stock::MENU_OTHER)?;
+    let import_row = read_rows_mach(&m, other_tbl, 16).into_iter().find(|row| row.id() == 0x11D);
+    let sentinel = m.menu_table(0x114)?;
+    let import_ok = other_ids.last() == Some(&0x11D)
+        && import_row.is_some_and(|row| row.extra() == (b.sym("lutimp_open") | 1))
+        && m.menu_table(0x11D)? == sentinel;
     r.check(
         !p4_ids.contains(&0x23)
             && !p4_ids.contains(&0x114)
@@ -437,8 +443,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 0x117,
             ])
             && other_ids.first() == Some(&stock::MENU_QS_CAPTION)
-            && has_doom_ok,
-        "Setup P4 (0x17) ends with [Imager Temp, Shutter Count, AEL Screenshot, Other Settings]; Other Settings (0x187) holds [QS Caption, DOOM]",
+            && has_doom_ok
+            && import_ok,
+        "Setup P4 (0x17) ends with [Imager Temp, Shutter Count, AEL Screenshot, Other Settings]; Other Settings (0x187) holds [QS Caption, DOOM, Import .cube LUT (0x11D, lutimp_open) -> unmapped sentinel]",
     );
 
     for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {

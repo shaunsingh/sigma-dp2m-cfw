@@ -1,5 +1,6 @@
 mod common;
 
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use dp2m_emu::sim::{Camera, Key, LCD_H, LCD_W};
@@ -626,6 +627,120 @@ fn doom_missing_applet_notice_and_clean_exit() {
     let osd_after = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
     let lv_osd_nz = osd_after.iter().filter(|&&b| b != 0).count();
     assert!(lv_osd_nz > 500 && lv_osd_nz < 40_000, "Live View OSD must resume: {lv_osd_nz}");
+}
+
+/// 9^3 grade for the `.cube` import test (warm reds, lifted blues) with a TITLE, a comment & CRLF lines
+fn import_test_cube() -> String {
+    let mut s = String::from("# dp2m import test\r\nTITLE \"Test LUT\"\r\n\r\nLUT_3D_SIZE 9\r\n");
+    for b in 0..9 {
+        for g in 0..9 {
+            for r in 0..9 {
+                let (r, g, b) = (f64::from(r) / 8.0, f64::from(g) / 8.0, f64::from(b) / 8.0);
+                let l = 0.3 * r + 0.59 * g + 0.11 * b;
+                let o = [
+                    (0.92 * r + 0.08 * l + 0.06 * r * (1.0 - r)).clamp(0.0, 1.0),
+                    (0.95 * g + 0.05 * l).powf(0.95),
+                    (0.85 * b + 0.1 * l + 0.03).clamp(0.0, 1.0),
+                ];
+                let _ = write!(s, "{:.6} {:.6} {:.6}\r\n", o[0], o[1], o[2]);
+            }
+        }
+    }
+    s
+}
+
+/// `dp2m lut` output for `cube` with the camera's SD LUT defaults (dp2m.example.fnl: grain 24 negative, halo 64 crimson)
+fn pc_d2ml(cube: &str) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("dp2m-lutimp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let (src, dst) = (dir.join("FILM.cube"), dir.join("LUT.BIN"));
+    std::fs::write(&src, cube).expect("write temp cube");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dp2m"))
+        .arg("lut")
+        .arg(&src)
+        .arg(&dst)
+        .args(["--grain", "24", "--grain-profile", "0", "--halo", "64", "--halo-tint", "0"])
+        .output()
+        .expect("run dp2m lut");
+    assert!(out.status.success(), "dp2m lut failed: {}", String::from_utf8_lossy(&out.stderr));
+    let blob = std::fs::read(&dst).expect("read dp2m lut output");
+    let _ = std::fs::remove_dir_all(&dir);
+    blob
+}
+
+#[test]
+fn sd_cube_import_compiles_into_lut_slot() {
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
+    let cube = import_test_cube();
+    let want = pc_d2ml(&cube);
+    cam.mount_sd_file("DCIM\\100SIGMA\\SDIM0001.X3F", vec![0; 16]); // a directory in the root: not listed
+    cam.mount_sd_file("README.TXT", b"not a lut".to_vec());
+    cam.mount_sd_file("BAD.cube", b"TITLE \"x\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n".to_vec());
+    cam.mount_sd_file("\u{80f6}\u{7247}.cube", cube.clone().into_bytes()); // no CP932 long name: listed by its 8.3 alias
+    cam.mount_sd_file("FILM.cube", cube.into_bytes());
+    let nv_slot = cam.stock().nv_lut_slot;
+    cam.write_u8(nv_slot, 3); // the slot picker opens on the selected LUT3.BIN
+    let heap_base = cam.live_heap_allocations();
+
+    cam.press(Key::Menu);
+    cam.press(Key::Left); // Setup page 4
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24, "Setup 4 must open Other Settings (Screen 0x24)");
+    cam.press(Key::Down); // QS Caption -> DOOM
+    cam.press(Key::Down); // -> Import .cube LUT
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x2A, "Other Settings must open the .cube import screen");
+
+    // list: BAD.CUBE, the 8.3 alias of the Chinese name, FILM.CUBE
+    cam.press(Key::Ok); // slot picker
+    cam.press(Key::Ok); // BAD.CUBE (1D LUT) -> error message
+    assert!(cam.sd_file("LUT3.BIN").is_none(), "a rejected .cube must not write its slot");
+    cam.press(Key::Ok); // back to the list
+
+    let check = |cam: &Camera, name: &str| {
+        let got = cam.sd_file(name).unwrap_or_else(|| panic!("{name} not written"));
+        assert_eq!(got.len(), want.len(), "{name} size");
+        assert_eq!(got[..0x10], want[..0x10], "{name} header: magic, version, meta & TITLE tag");
+        let res = 0x10..0x10 + 4131;
+        let diffs: Vec<i32> = got[res.clone()]
+            .iter()
+            .zip(&want[res])
+            .map(|(&a, &b)| i32::from(a as i8) - i32::from(b as i8))
+            .filter(|&d| d != 0)
+            .collect();
+        assert!(diffs.iter().all(|d| d.abs() <= 1), "{name}: on-camera fit off by more than 1 LSB: {diffs:?}");
+        assert!(diffs.len() * 100 <= 4131, "{name}: {} of 4131 residuals differ from dp2m lut", diffs.len());
+        assert!(got[0x10 + 4131..].iter().all(|&b| b == 0), "{name} tail padding");
+    };
+    cam.press(Key::Down);
+    cam.press(Key::Down); // FILM.CUBE
+    cam.press(Key::Ok);
+    cam.press(Key::Ok); // -> LUT3.BIN
+    check(&cam, "LUT3.BIN");
+    cam.press(Key::Ok);
+    cam.press(Key::Up); // Chinese name via its 8.3 alias
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // LUT4.BIN
+    cam.press(Key::Ok);
+    check(&cam, "LUT4.BIN");
+    assert!(cam.cpu().last_error.is_none(), "import hit CPU error: {:?}", cam.cpu().last_error);
+    assert_eq!(cam.open_sd_fds(), 0, "import must close every SD file");
+    assert_eq!(cam.live_heap_allocations(), heap_base, "import must free its work area");
+
+    cam.press(Key::Ok); // dismiss
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x24, "MENU must return to Other Settings");
+
+    // empty card: the "no .cube files" notice shows the OK guide, and OK goes back to Other Settings
+    cam.clear_sd_files();
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x2A, "Import .cube LUT must reopen from Other Settings");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24, "OK on the empty-card notice must return to Other Settings");
 }
 
 #[test]

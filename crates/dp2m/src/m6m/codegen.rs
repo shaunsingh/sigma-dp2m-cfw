@@ -909,7 +909,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     setup_p3_rows.insert(dt_idx + 1, Row::page(MENU_QUARTZ_DATE, t_qdate));
     menus.push((0x16, ".data.menu", setup_p3_rows));
     // Setup P4 (0x17): 2 stock rows + Imager Temp / Shutter Count / AEL Screenshot + Other Settings
-    // (Screen 0x24, MENU_OTHER: QS Caption + DOOM launcher)
+    // (Screen 0x24, MENU_OTHER: QS Caption + DOOM launcher + Import .cube LUT -> Screen 0x2A)
     let doom_entry = cfg.m6m.doom;
     let t_other = st.add("Other Settings");
     let mut other_rows = vec![Row::page(MENU_QS_CAPTION, t_qs_caption)];
@@ -922,6 +922,24 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
             extra: Fp::Sym("doom_open"),
         });
     }
+    // on-camera .cube -> LUTn.BIN import (Screen 0x2A, lutimp.c); result messages are SID_LI_MSG0 + rc
+    let t_lut_import = st.add("Import .cube LUT");
+    other_rows.push(Row {
+        w: [0x11D, 0x0100_0000, 0, t_lut_import << 16, 0],
+        get: Fp::Null,
+        set: Fp::Null,
+        extra: Fp::Sym("lutimp_open"),
+    });
+    let sid_li_msg0 = st.add("Saved to");
+    for (k, m) in ["Not a valid 3D .cube file", "LUT too large (max 65^3)", "Out of memory", "SD card read error", "SD card write error"]
+        .into_iter()
+        .enumerate()
+    {
+        let sid = st.add(m);
+        debug_assert_eq!(sid, sid_li_msg0 + 1 + k as u32);
+    }
+    let sid_li_none = st.add("No .cube files in the SD card root");
+    let sid_li_busy = st.add("Converting...");
     let other_row_count = other_rows.len() as u32;
     menus.push((MENU_OTHER, ".menu", other_rows));
     let setup_p4_add = [
@@ -1112,6 +1130,10 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_FBRK", t_fbrk),
         ("SID_AEL_CUSTOM", t_ael_custom),
         ("SID_OTHER", t_other),
+        ("SID_LUT_IMPORT", t_lut_import),
+        ("SID_LI_MSG0", sid_li_msg0),
+        ("SID_LI_NONE", sid_li_none),
+        ("SID_LI_BUSY", sid_li_busy),
         ("SID_CM_FILTER", t_cm_filter),
         ("SID_CM_EFFECT", t_cm_effect),
         ("SID_PAPER_TITLE", paper_title),
@@ -1140,6 +1162,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", cfg.m6m.zebra_threshold as u32),
         ("DOOM_ENABLED", doom_entry as u32),
+        ("DP2M_SDLUT_META", u32::from_be_bytes(cfg.m5.sd_lut_defaults.meta())),
         ("DP2M_FOCUS_ROWS", focus_row_count),
         ("DP2M_LV_ROWS", lv_row_count),
         ("DP2M_LS_ROWS", ls_row_count),
@@ -1257,7 +1280,8 @@ void ael_set_hold(uint32_t);").unwrap();
         writeln!(c, "\\0\"").unwrap();
     }
     writeln!(c, ";").unwrap();
-    writeln!(c, "const uint16_t dp2m_zh_off[] __attribute__((section(\".mcas_rodata.zhoff\"))) = {{").unwrap();
+    // per-string offsets are plain data: LOOKS2 (m6m.ld), keeping the executable MCAS cave for code
+    writeln!(c, "const uint16_t dp2m_zh_off[] __attribute__((section(\".rodata.dp2m_zh_off\"))) = {{").unwrap();
     for chunk in zh_offs.chunks(16) {
         c.push_str("    ");
         for &o in chunk {
@@ -1629,9 +1653,10 @@ mod tests {
         assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + Other Settings");
         assert_eq!(parsed_all.menus["m_17"][5][7], "other_screen_open");
-        assert_eq!(parsed_all.menus["m_187"].len(), 2, "Other Settings must hold QS Caption + DOOM");
+        assert_eq!(parsed_all.menus["m_187"].len(), 3, "Other Settings must hold QS Caption + DOOM + Import .cube LUT");
         assert_eq!(parsed_all.menus["m_187"][0][0], format!("{MENU_QS_CAPTION:#X}"));
         assert_eq!(parsed_all.menus["m_187"][1][7], "doom_open");
+        assert_eq!(parsed_all.menus["m_187"][2][7], "lutimp_open");
         assert_eq!(parsed_all.menus["m_186"].len(), 3, "QS Caption must offer Below Cross / Lower Left / Upper Left");
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "default USB Mode must include MSC/PTP/EOS");
         assert!(!parsed_all.menus.contains_key("m_180"), "MENU_BW_FILTER must be retired");

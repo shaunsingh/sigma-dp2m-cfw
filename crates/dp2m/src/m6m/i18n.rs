@@ -175,6 +175,16 @@ pub const ZH_HANS: &[(&str, &str)] = &[
     ("Custom", "自定义"),
     ("Custom F1", "自定义 F1"),
     ("Custom F2", "自定义 F2"),
+    // SD .cube import (Setup P4 > Other Settings)
+    ("Import .cube LUT", "导入 .cube LUT"),
+    ("Saved to", "已保存到"),
+    ("Not a valid 3D .cube file", "无效的 3D .cube 文件"),
+    ("LUT too large (max 65^3)", "LUT 过大 (最大 65^3)"),
+    ("Out of memory", "内存不足"),
+    ("SD card read error", "SD 卡读取失败"),
+    ("SD card write error", "SD 卡写入失败"),
+    ("No .cube files in the SD card root", "SD 卡根目录没有 .cube 文件"),
+    ("Converting...", "正在转换..."),
 ];
 
 /// Stock sids on dp2m menus whose stock zh-CN text is `" "` (factory rows) or untranslated English.

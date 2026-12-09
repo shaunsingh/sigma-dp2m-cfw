@@ -4,6 +4,8 @@ use crate::image::CameraModel;
 
 // model-invariant constants
 pub const STOCK_SIDS: u32 = 672;
+/// Languages in the stock UI string table (`0` English, `1` Japanese, `7`/`8` Chinese).
+pub const UI_LANGS: u32 = 17;
 pub const ICON_MAX: u32 = 0x1A1;
 pub const CLUT_N: usize = 0xDB;
 pub const ICON_HI: u8 = 0xC8;

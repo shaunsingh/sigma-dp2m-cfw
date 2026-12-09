@@ -481,6 +481,7 @@ const struct menu_row *menu_lookup(uint32_t id) {
 
 // stock leaves 84 factory sids (e.g. Setup P4 rows 463/507/508) as " " in languages 2..16; show English instead
 #define UI_LANGS 17u
+#define UI_LANG_ZH_HANS 7u
 
 const char *dp2m_str(uint32_t sid, uint32_t lang) {
 #ifdef M_AF_LIMIT_UNLOCK
@@ -488,6 +489,9 @@ const char *dp2m_str(uint32_t sid, uint32_t lang) {
 #endif
     if (sid < DP2M_SID0) {
         if (lang - 1u >= UI_LANGS - 1u) return 0;
+        if (lang == UI_LANG_ZH_HANS)
+            for (uint32_t k = 0u; k < DP2M_ZH_STOCK_N; k++)
+                if (dp2m_zh_stock[k].sid == sid) return dp2m_zh_pool + dp2m_zh_stock[k].off;
         const char *const *row = (const char *const *)(M_UI_STR_TBL + sid * (UI_LANGS * 4u));
         const char *s = row[lang];
         return s[0] == ' ' && s[1] == '\0' ? row[0] : 0;
@@ -495,7 +499,9 @@ const char *dp2m_str(uint32_t sid, uint32_t lang) {
     if (sid == SID_PAPER_TITLE) sid += paper_cls();
     else if (sid == SID_PAPER_AUTO) sid += paper_auto_off();
     uint32_t i = sid - DP2M_SID0;
-    return i < dp2m_string_count ? dp2m_str_at(i) : 0;
+    if (i >= dp2m_string_count) return 0;
+    if (lang == UI_LANG_ZH_HANS && dp2m_zh_off[i] != 0xFFFFu) return dp2m_zh_pool + dp2m_zh_off[i];
+    return dp2m_str_at(i);
 }
 
 // ael screenshot (menu 0xca): add "I:\" and always close fd

@@ -540,7 +540,7 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     let mut bad = Vec::new();
     for (i, s) in strs.iter().enumerate() {
         let sid = sid0 + i as u32;
-        for lang in [0u32, 1, 16] {
+        for lang in [0u32, 1, 8, 16] {
             if m.ui_string(sid, lang)?.as_deref() != Some(s.as_str()) {
                 bad.push((sid, lang));
             }
@@ -550,10 +550,41 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
         bad,
         vec![],
         format!(
-            "UI string lookup of all {} dp2m strings (languages 0, 1, 16)",
+            "UI string lookup of all {} dp2m strings (languages 0, 1, 8, 16)",
             strs.len()
         ),
     );
+    // Simplified Chinese (language 7): dp2m_zh_off entry, else English
+    let zh = &b.catalog.zh_hans;
+    let mut bad_zh = Vec::new();
+    for (i, (en, t)) in strs.iter().zip(zh).enumerate() {
+        let sid = sid0 + i as u32;
+        let exp = t.as_deref().unwrap_or(en);
+        if m.ui_string(sid, 7)?.as_deref() != Some(exp) {
+            bad_zh.push(sid);
+        }
+    }
+    r.eq(
+        bad_zh,
+        vec![],
+        format!(
+            "zh-Hans lookup of all {} dp2m strings ({} translated, rest English)",
+            strs.len(),
+            zh.iter().flatten().count()
+        ),
+    );
+    for (sid, exp) in [
+        (b.cat("SID_LENS_SHUTTER"), "镜头与快门"),
+        (b.cat("SID_FOCUSING"), "对焦设定"),
+        (b.cat("SID_IQ_PIPE"), "图像处理"),
+        (b.cat("SID_CM_EFFECT"), "色彩效果"),
+    ] {
+        r.eq(
+            m.ui_string(sid, 7)?.as_deref(),
+            Some(exp),
+            format!("zh-Hans sid {sid} = {exp}"),
+        );
+    }
 
     let exp_titles = [
         "Print Paper",
@@ -641,9 +672,23 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
         (507, "Save screenshot(AEL Key)"),
     ] {
         r.eq(
-            m.ui_string(sid, 7)?.as_deref(),
+            m.ui_string(sid, 8)?.as_deref(),
             Some(exp),
-            format!("Chinese sid {sid} falls back to English {exp:?}"),
+            format!("Traditional Chinese sid {sid} falls back to English {exp:?}"),
+        );
+    }
+    // ... and zh-Hans (language 7) overrides the stock sids dp2m puts on its menus
+    let zh_stock = &b.catalog.zh_stock;
+    r.eq(
+        zh_stock.iter().map(|&(sid, _)| sid).collect::<Vec<_>>(),
+        vec![319, 463, 465, 507, 508],
+        "zh-Hans overrides USB Mode, Imager Temp, Shutter Mode, AEL Screenshot, Shutter Count",
+    );
+    for (sid, exp) in zh_stock {
+        r.eq(
+            m.ui_string(*sid, 7)?,
+            Some(exp.clone()),
+            format!("zh-Hans stock sid {sid} = {exp}"),
         );
     }
     let mut diff = Vec::new();
@@ -663,6 +708,11 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
                 exp.clone_from(&en);
                 fallback += 1;
             }
+            if lang == 7
+                && let Some((_, t)) = zh_stock.iter().find(|&&(z, _)| z == sid)
+            {
+                exp = Some(t.clone());
+            }
             if m.ui_string(sid, lang)? != exp {
                 diff.push((sid, lang));
             }
@@ -678,11 +728,11 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
         vec![],
         if s.af_limit.is_some() {
             format!(
-                "stock sids 0..{} (except 658) unchanged in all 17 languages, except the English fallback",
+                "stock sids 0..{} (except 658) unchanged in all 17 languages, except the English fallback & zh-Hans overrides",
                 sid0 - 1
             )
         } else {
-            format!("stock sids 0..{} unchanged in all 17 languages, except the English fallback", sid0 - 1)
+            format!("stock sids 0..{} unchanged in all 17 languages, except the English fallback & zh-Hans overrides", sid0 - 1)
         },
     );
     Ok(())

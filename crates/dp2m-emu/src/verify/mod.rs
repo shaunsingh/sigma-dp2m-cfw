@@ -33,6 +33,10 @@ pub struct FilmEntry {
 #[derive(Clone, Debug)]
 pub struct Generated {
     pub strings: Vec<String>,
+    /// Simplified Chinese per dp2m string (`None` keeps English), from `dp2m_zh_pool` / `dp2m_zh_off`
+    pub zh_hans: Vec<Option<String>>,
+    /// Simplified Chinese overrides for stock sids (`dp2m_zh_stock`)
+    pub zh_stock: Vec<(u32, String)>,
     pub films: Vec<FilmEntry>,
     pub looks: Vec<LookEntry>,
     pub lv_mcas: Vec<[i8; 72]>,
@@ -90,6 +94,64 @@ fn extract_block<'a>(text: &'a str, marker: &str) -> Result<Vec<&'a str>, String
     let brace = text[start..].find("{\n").ok_or_else(|| format!("missing '{{\\n' after '{marker}'"))? + start + 2;
     let end = text[brace..].find("\n};").ok_or_else(|| format!("missing '\\n}};' for '{marker}'"))? + brace;
     Ok(text[brace..end].lines().collect())
+}
+
+/// Decodes one emitted C string literal line (`"..\\ooo..\\0"`, octal escapes for non-ASCII bytes).
+fn c_literal_bytes(line: &str) -> Option<Vec<u8>> {
+    let body = line.trim().strip_prefix('"')?.strip_suffix("\\0\"")?;
+    let b = body.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' {
+            let oct = b.get(i + 1..i + 4).filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)));
+            if let Some(d) = oct {
+                out.push(d.iter().fold(0u8, |v, c| (v << 3) | (c - b'0')));
+                i += 4;
+            } else {
+                out.push(*b.get(i + 1)?);
+                i += 2;
+            }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+type ZhTables = (Vec<Option<String>>, Vec<(u32, String)>);
+
+fn parse_zh(text: &str, n_strings: usize) -> Result<ZhTables, String> {
+    let start = text.find("dp2m_zh_pool[] =").ok_or("missing 'dp2m_zh_pool[] =' in catalog.c")?;
+    let body = text[start..].find('\n').ok_or("missing newline after dp2m_zh_pool")? + start + 1;
+    let end = text[body..].find("\n;").ok_or("missing '\\n;' for dp2m_zh_pool")? + body;
+    let mut by_off: BTreeMap<u32, String> = BTreeMap::new();
+    let mut off = 0u32;
+    for line in text[body..end].lines() {
+        let bytes = c_literal_bytes(line).ok_or_else(|| format!("bad dp2m_zh_pool line {line:?}"))?;
+        let len = bytes.len() as u32;
+        let s = String::from_utf8(bytes).map_err(|e| format!("dp2m_zh_pool not UTF-8: {e}"))?;
+        by_off.insert(off, s);
+        off += len + 1;
+    }
+    let at = |o: i64| by_off.get(&(o as u32)).cloned().ok_or_else(|| format!("dp2m_zh_pool has no string at {o}"));
+    let mut zh = Vec::with_capacity(n_strings);
+    for line in extract_block(text, "dp2m_zh_off[")? {
+        for o in extract_ints(line) {
+            zh.push(if o == 0xFFFF { None } else { Some(at(o)?) });
+        }
+    }
+    if zh.len() != n_strings {
+        return Err(format!("dp2m_zh_off has {} entries for {n_strings} strings", zh.len()));
+    }
+    let mut stock = Vec::new();
+    for line in extract_block(text, "dp2m_zh_stock[")? {
+        if let [sid, o] = extract_ints(line)[..] {
+            stock.push((sid as u32, at(o)?));
+        }
+    }
+    Ok((zh, stock))
 }
 
 impl Generated {
@@ -208,7 +270,8 @@ impl Generated {
             }
         }
 
-        Ok(Self { strings, films, looks, lv_mcas, bw_tints, tv_min, menus })
+        let (zh_hans, zh_stock) = parse_zh(text, strings.len())?;
+        Ok(Self { strings, zh_hans, zh_stock, films, looks, lv_mcas, bw_tints, tv_min, menus })
     }
 }
 

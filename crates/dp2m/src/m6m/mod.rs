@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod bench;
 mod codegen;
+mod i18n;
 pub(crate) mod model;
 
 use std::fmt::Write;

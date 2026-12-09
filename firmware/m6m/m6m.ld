@@ -27,6 +27,7 @@ SECTIONS {
     */hud_arm.o(.text .text.* .lv_mcas .lv_mcas.*)
     */qs.o(.text .text.*)
     */rt.o(.text .text.*)
+    *(.mcas_rodata .mcas_rodata.*)
   } > MCAS
 
   .itcm : ALIGN(4) {

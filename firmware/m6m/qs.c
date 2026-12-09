@@ -423,7 +423,8 @@ void pic_draw_hook(void) {
     else
         stock_osd_rect(box, 0x16u, 0x16u, 0u);
     uint16_t tr[4] = { 36u, 306u, 208u, 40u };
-    stock_text(0u, "Color Effect", 12, 40u, 5u, 0u, 1u, tr, 0x21u, 0u);
+    uint32_t lang = stock_get_lang();
+    stock_text(lang, stock_ui_string(SID_CM_EFFECT, lang), -1, 40u, 5u, 0u, 1u, tr, 0x21u, 0u);
     const struct icon *ic = stock_icon(0x9Bu);
     if (ic) {
         int32_t ix = 247 + ((32 - (int32_t)ic->w) >> 1);
@@ -503,9 +504,14 @@ static const char *ael_item_name(uint32_t list_menu, uint32_t id, uint32_t lang)
     return 0;
 }
 
+// copies whole UTF-8 sequences only, so a long localized label never ends in a split character
 static char *ael_append(char *p, char *end, const char *s) {
     if (!s) return p;
-    while (*s && p < end) *p++ = *s++;
+    while (*s) {
+        uint32_t c = (uint8_t)*s, n = c < 0xC0u ? 1u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
+        if (n > (uint32_t)(end - p)) break;
+        while (n-- && *s) *p++ = *s++;
+    }
     return p;
 }
 

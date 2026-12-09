@@ -1090,6 +1090,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_FBRK", t_fbrk),
         ("SID_AEL_CUSTOM", t_ael_custom),
         ("SID_CM_FILTER", t_cm_filter),
+        ("SID_CM_EFFECT", t_cm_effect),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -1111,6 +1112,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PACKED_BTOP", PACKED_BTOP as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
+        ("DP2M_ZH_STOCK_N", super::i18n::ZH_HANS_STOCK.len() as u32),
         ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", cfg.m6m.zebra_threshold as u32),
@@ -1182,6 +1184,69 @@ void ael_set_hold(uint32_t);").unwrap();
         c.push('\n');
     }
     writeln!(c, "}};\nconst uint32_t dp2m_string_count = {};", strs.len()).unwrap();
+
+    // Simplified Chinese (stock language 7): per-string offset into dp2m_zh_pool (0xFFFF = keep English)
+    // + overrides for stock sids on dp2m menus; read only by dp2m_str, never by labels.c or EXIF
+    let mut zh_pool: Vec<String> = Vec::new();
+    let mut zh_pool_len = 0usize;
+    let mut zh_intern = |t: String| -> Result<u16, String> {
+        let mut off = 0usize;
+        for p in &zh_pool {
+            if *p == t {
+                return u16::try_from(off).map_err(|_| "dp2m_zh_pool offset overflow".to_owned());
+            }
+            off += p.len() + 1;
+        }
+        let o = u16::try_from(zh_pool_len)
+            .ok()
+            .filter(|&o| o != u16::MAX)
+            .ok_or_else(|| format!("dp2m_zh_pool exceeds 65534 B ({zh_pool_len} B)"))?;
+        zh_pool_len += t.len() + 1;
+        zh_pool.push(t);
+        Ok(o)
+    };
+    let mut zh_offs: Vec<u16> = Vec::with_capacity(strs.len());
+    for s in strs {
+        zh_offs.push(match super::i18n::zh_hans(s) {
+            Some(t) => zh_intern(t)?,
+            None => u16::MAX,
+        });
+    }
+    let mut zh_stock: Vec<(u32, u16)> = Vec::new();
+    for &(sid, t) in super::i18n::ZH_HANS_STOCK {
+        zh_stock.push((sid, zh_intern(t.to_owned())?));
+    }
+    let zh_count = zh_offs.iter().filter(|&&o| o != u16::MAX).count();
+    writeln!(c, "\nconst char __attribute__((section(\".mcas_rodata.zhpool\"))) dp2m_zh_pool[] =").unwrap();
+    for t in &zh_pool {
+        c.push_str("    \"");
+        for b in t.bytes() {
+            if b.is_ascii_graphic() || b == b' ' {
+                if b == b'\\' || b == b'"' {
+                    c.push('\\');
+                }
+                c.push(b as char);
+            } else {
+                write!(c, "\\{b:03o}").unwrap();
+            }
+        }
+        writeln!(c, "\\0\"").unwrap();
+    }
+    writeln!(c, ";").unwrap();
+    writeln!(c, "const uint16_t dp2m_zh_off[] __attribute__((section(\".mcas_rodata.zhoff\"))) = {{").unwrap();
+    for chunk in zh_offs.chunks(16) {
+        c.push_str("    ");
+        for &o in chunk {
+            write!(c, "{o}, ").unwrap();
+        }
+        c.push('\n');
+    }
+    writeln!(c, "}};").unwrap();
+    writeln!(c, "const struct zh_stock dp2m_zh_stock[] __attribute__((section(\".mcas_rodata.zhstock\"))) = {{").unwrap();
+    for &(sid, o) in &zh_stock {
+        writeln!(c, "    {{ {sid}, {o} }},").unwrap();
+    }
+    writeln!(c, "}};").unwrap();
 
     writeln!(c, "\nconst struct film_info dp2m_films[] = {{").unwrap();
     for (f, info) in FILMS.iter().zip(&films) {
@@ -1303,7 +1368,7 @@ void ael_set_hold(uint32_t);").unwrap();
     c.push_str(&hooks);
 
     let stats = format!(
-        "strings={} menus={} rows={} films={}/{} grids={}/{}",
+        "strings={} (zh-Hans {zh_count}, {zh_pool_len} B) menus={} rows={} films={}/{} grids={}/{}",
         strs.len(),
         menus.len(),
         rows_total,

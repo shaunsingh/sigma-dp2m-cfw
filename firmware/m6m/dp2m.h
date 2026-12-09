@@ -398,6 +398,11 @@ extern const uint32_t dp2m_string_count;
 static inline const char *dp2m_str_at(uint32_t i) {
     return dp2m_string_pool + dp2m_string_off[i];
 }
+/* Simplified Chinese (stock language 7) for dp2m_str only: dp2m_zh_off[i] == 0xFFFF keeps English */
+struct zh_stock { uint16_t sid; uint16_t off; };
+extern const char dp2m_zh_pool[];
+extern const uint16_t dp2m_zh_off[];
+extern const struct zh_stock dp2m_zh_stock[];
 extern const uint32_t dp2m_tv_min_q16[7];
 struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
 extern const struct menu_map dp2m_menus[];

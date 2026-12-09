@@ -479,11 +479,19 @@ const struct menu_row *menu_lookup(uint32_t id) {
     return 0;
 }
 
+// stock leaves 84 factory sids (e.g. Setup P4 rows 463/507/508) as " " in languages 2..16; show English instead
+#define UI_LANGS 17u
+
 const char *dp2m_str(uint32_t sid, uint32_t lang) {
-    (void)lang;
 #ifdef M_AF_LIMIT_UNLOCK
     if (sid == 658u) return M_AF_MFD_STR;
 #endif
+    if (sid < DP2M_SID0) {
+        if (lang - 1u >= UI_LANGS - 1u) return 0;
+        const char *const *row = (const char *const *)(M_UI_STR_TBL + sid * (UI_LANGS * 4u));
+        const char *s = row[lang];
+        return s[0] == ' ' && s[1] == '\0' ? row[0] : 0;
+    }
     if (sid == SID_PAPER_TITLE) sid += paper_cls();
     else if (sid == SID_PAPER_AUTO) sid += paper_auto_off();
     uint32_t i = sid - DP2M_SID0;

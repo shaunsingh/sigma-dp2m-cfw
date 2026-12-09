@@ -634,30 +634,55 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
             ),
         );
     }
+    // languages 2..16 leave factory sids as " " (Setup P4 Imager Temp / Shutter Count / AEL Screenshot): dp2m shows English
+    for (sid, exp) in [
+        (463, "Imager Temperature Display"),
+        (508, "Display Shutter Count"),
+        (507, "Save screenshot(AEL Key)"),
+    ] {
+        r.eq(
+            m.ui_string(sid, 7)?.as_deref(),
+            Some(exp),
+            format!("Chinese sid {sid} falls back to English {exp:?}"),
+        );
+    }
     let mut diff = Vec::new();
+    let mut fallback = 0usize;
     for sid in 0..sid0 {
         if s.af_limit.is_some() && sid == 658 {
             continue;
         }
-        for lang in [0u32, 1] {
-            let Ok(exp) = ms.ui_string(sid, lang) else {
+        let Ok(en) = ms.ui_string(sid, 0) else {
+            continue;
+        };
+        for lang in 0..stock::UI_LANGS {
+            let Ok(mut exp) = ms.ui_string(sid, lang) else {
                 continue;
             };
+            if lang != 0 && exp.as_deref() == Some(" ") && en != exp {
+                exp.clone_from(&en);
+                fallback += 1;
+            }
             if m.ui_string(sid, lang)? != exp {
                 diff.push((sid, lang));
             }
         }
     }
     r.eq(
+        fallback,
+        84 * 15,
+        "84 untranslated factory sids fall back to English in languages 2..16",
+    );
+    r.eq(
         diff,
         vec![],
         if s.af_limit.is_some() {
             format!(
-                "stock sids 0..{} (except 658) unchanged (languages 0, 1)",
+                "stock sids 0..{} (except 658) unchanged in all 17 languages, except the English fallback",
                 sid0 - 1
             )
         } else {
-            format!("stock sids 0..{} unchanged (languages 0, 1)", sid0 - 1)
+            format!("stock sids 0..{} unchanged in all 17 languages, except the English fallback", sid0 - 1)
         },
     );
     Ok(())

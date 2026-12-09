@@ -151,7 +151,235 @@ pub(super) fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), Stri
     Ok(())
 }
 
+fn check_cached_dfs(b: &Build, r: &mut Report) -> Result<(), String> {
+    use std::cell::Cell;
+
+    use crate::image::CameraModel::{Dp1m, Dp2m, Dp3m};
+
+    const EXP: u32 = 4_000_000;
+    const KEY: u32 = SCRATCH;
+    const OUT: u32 = SCRATCH + 16;
+    const OWNER: u32 = 0x1234;
+    const FREE: u32 = u32::MAX;
+    const GPIO: u32 = 0x9000_1034;
+    const MISS: u32 = u32::MAX;
+    let inv = b.sym("cached_dfs_invalidate");
+
+    let (site, commit_site, vtt_site, table) = match b.img.model {
+        Dp1m => (0xA003_BF4A, 0xA003_C100, 0xA001_3C82, 0xA07B_0F7C),
+        Dp2m => (0xA003_BD32, 0xA003_BEEE, 0xA001_3C42, 0xA07B_082C),
+        Dp3m => (0xA003_C244, 0xA003_C3FC, 0xA001_3C7A, 0xA07B_135C),
+    };
+    let hook = b.sym("dark_cache_lookup_hook");
+    let commit_hook = b.sym("dark_cache_commit_hook");
+    r.eq(b.img.bl_target(site), Some(hook), "dark-cache lookup BL points to dark_cache_lookup_hook");
+    r.eq(b.img.bl_target(commit_site), Some(commit_hook), "dark-cache commit BL points to dark_cache_commit_hook");
+    r.eq(b.img.bl_target(vtt_site), Some(inv), "FPGA VTT PWR OFF BL points to cached_dfs_invalidate");
+
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let stock_calls = Rc::new(RefCell::new(Vec::new()));
+    let commit_calls = Rc::new(Cell::new(0u32));
+    let iso = Rc::new(Cell::new(100));
+    let ms = Rc::new(Cell::new(1000u32));
+    let sem = Rc::new(RefCell::new(Vec::new()));
+    let wait_result = Rc::new(Cell::new(0));
+    let scan_locked = Rc::new(Cell::new(true));
+    {
+        let calls = Rc::clone(&stock_calls);
+        m.stub_on(b.sym("stock_dark_cache_lookup"), move |cpu| {
+            let args = [cpu.r[0], cpu.r[1], cpu.r[2]];
+            calls.borrow_mut().push(args);
+            Some(if args[0] != 0 && cpu.r32(args[0] + 8) < 2_500_000 { 7 } else { MISS })
+        });
+        let cc = Rc::clone(&commit_calls);
+        m.stub_on(b.sym("stock_dark_cache_commit"), move |_| {
+            cc.set(cc.get() + 1);
+            Some(0)
+        });
+        let cur_iso = Rc::clone(&iso);
+        m.stub_on(b.sym("stock_iso_get"), move |_| Some(cur_iso.get()));
+        let now = Rc::clone(&ms);
+        m.stub_on(b.sym("app_get_ms"), move |_| Some(now.get()));
+        let wait = Rc::clone(&sem);
+        let result = Rc::clone(&wait_result);
+        m.stub_on(b.sym("stock_wai_sem"), move |cpu| {
+            wait.borrow_mut().push((true, cpu.r[0]));
+            Some(result.get())
+        });
+        let signal = Rc::clone(&sem);
+        m.stub_on(b.sym("stock_sig_sem"), move |cpu| {
+            signal.borrow_mut().push((false, cpu.r[0]));
+            Some(0)
+        });
+        let sem = Rc::clone(&sem);
+        let locked = Rc::clone(&scan_locked);
+        m.stub_on(b.sym("stock_dark_cache_match"), move |cpu| {
+            locked.set(locked.get() && sem.borrow().last() == Some(&(true, 0x2A)));
+            let key = cpu.r[0];
+            let slot = table + cpu.r[1] * 16;
+            Some(u32::from(cpu.r32(key + 8) == cpu.r32(slot + 8) && cpu.r8(key + 13) == cpu.r8(slot + 13)))
+        });
+    }
+
+    let seed_key = |m: &mut Machine, exp, size| {
+        m.wr(KEY, &[0; 16]);
+        m.w32(KEY + 4, OWNER);
+        m.w32(KEY + 8, exp);
+        m.w8(KEY + 12, 3);
+        m.w8(KEY + 13, size);
+        m.w32(OUT, 0xABCD);
+    };
+    let seed_slot = |m: &mut Machine, i, exp, size, temp| {
+        let va = table + i * 16;
+        m.wr(va, &[0; 16]);
+        m.w8(va, temp);
+        m.w32(va + 4, FREE);
+        m.w32(va + 8, exp);
+        m.w8(va + 12, 3);
+        m.w8(va + 13, size);
+        m.w8(va + 14, 28 + i as u8);
+        m.w8(va + 15, 1);
+    };
+    let lookup = |m: &mut Machine, temp: i32| m.call(hook, &[KEY, temp as u32, OUT]);
+    let set_nr = b.sym("nv_set_long_exp_nr");
+    let reset = b.sym("lexp_boot_reset");
+
+    m.w32(GPIO, 0);
+    for nr in [0, 1] {
+        m.call(set_nr, &[nr])?;
+        seed_key(&mut m, EXP, 2);
+        let rc = lookup(&mut m, -5)?;
+        r.eq((rc, m.u32(OUT)), (MISS, 0xABCD), format!("NR {nr} delegates the 4 s miss"));
+    }
+    m.call(set_nr, &[2])?;
+    seed_key(&mut m, 2_499_999, 2);
+    r.eq(lookup(&mut m, -5)?, 7, "Cached below 2.5 s returns the stock result");
+    seed_key(&mut m, 600_000_001, 2);
+    r.eq(lookup(&mut m, -5)?, MISS, "Cached above 600 s delegates to stock");
+    r.eq(m.call(hook, &[0, 0, OUT])?, MISS, "Cached null key delegates to stock");
+    r.eq(m.call(hook, &[KEY, 0, 0])?, MISS, "Cached null output delegates to stock");
+    r.eq(
+        stock_calls.borrow().as_slice(),
+        &[[KEY, -5i32 as u32, OUT]; 4].into_iter().chain([[0, 0, OUT], [KEY, 0, 0]]).collect::<Vec<_>>(),
+        "dark-cache bypass passes arguments through unchanged",
+    );
+    r.check(sem.borrow().is_empty(), "dark-cache bypass does not take the semaphore");
+    stock_calls.borrow_mut().clear();
+
+    for (exp, size, stride, best) in [(EXP, 2, 2, 2), (2_500_000, 1, 4, 0), (600_000_000, 5, 1, 3)] {
+        m.call(reset, &[])?;
+        m.wr(table, &[0; 64]);
+        ms.set(u32::MAX - 123);
+        seed_key(&mut m, exp, size);
+        r.eq(lookup(&mut m, -5)?, MISS, format!("Cached {exp} us cold miss does not arm before commit"));
+        for i in 0..4 {
+            seed_slot(&mut m, i, exp, size, if i == best { -7i8 as u8 } else { -8i8 as u8 });
+        }
+        // aborted dark capture before dc_commit must stay uncached
+        r.eq(lookup(&mut m, -5)?, MISS, format!("Cached {exp} us uncommitted dark capture never hits"));
+        m.call(commit_hook, &[KEY, best])?;
+        // the exact idle ttl endpoint (300 s + exp_ms) remains valid across a tick wrap
+        ms.set(ms.get().wrapping_add(300_000 + exp / 1000));
+        let rc = lookup(&mut m, -5)?;
+        let va = table + best * 16;
+        let owners: Vec<_> = (0..4).map(|i| m.u32(table + i * 16 + 4)).collect();
+        let expected: Vec<_> = (0..4).map(|i| if (best..best + stride).contains(&i) { OWNER } else { FREE }).collect();
+        r.eq((rc, m.u32(OUT), owners), (0, best, expected), format!("Cached {exp} us hit claims only stride {stride}"));
+        r.eq(m.rd(KEY, 16), m.rd(va, 16), "Cached hit copies the complete descriptor");
+        r.eq(sem.take(), vec![(true, 0x2A), (false, 0x2A)], "Cached hit acquires and releases stock semaphore 0x2A");
+    }
+
+    for case in ["thermal +3 C", "thermal -3 C", "ISO", "exposure", "TTL", "busy head", "busy sibling",
+        "playback invalidate", "mode", "size", "semaphore failure", "nearest"] {
+        m.call(reset, &[])?;
+        // stock holds GPIO 0x90001034 bit 3 = 1 (0x3F DDR3 self-refresh) during long-exp dark lookup
+        m.w32(GPIO, 0x3F);
+        iso.set(100);
+        ms.set(1000);
+        wait_result.set(0);
+        seed_key(&mut m, EXP, 2);
+        lookup(&mut m, -5)?;
+        m.call(commit_hook, &[KEY, 0])?;
+        for i in 0..4 {
+            seed_slot(&mut m, i, EXP, 2, -7i8 as u8);
+        }
+        m.w8(table + 32, -8i8 as u8);
+        let mut temp = -5;
+        match case {
+            "thermal +3 C" => temp = -4,
+            "thermal -3 C" => temp = -11,
+            "ISO" => iso.set(200),
+            "exposure" => seed_key(&mut m, 8_000_000, 2),
+            "TTL" => ms.set(1000 + 300_000 + EXP / 1000 + 1),
+            "busy head" => m.w32(table + 4, 1),
+            "busy sibling" => m.w32(table + 16 + 4, 1),
+            "playback invalidate" => { m.call(inv, &[])?; }
+            "mode" => m.w8(table + 12, 4),
+            "size" => m.w8(table + 13, 5),
+            "semaphore failure" => wait_result.set(MISS),
+            "nearest" => m.w8(table + 32, -5i8 as u8),
+            _ => unreachable!(),
+        }
+        let key_before = m.rd(KEY, 16);
+        let tbl_before = m.rd(table, 64);
+        let rc = lookup(&mut m, temp)?;
+        let log = sem.take();
+        if case == "nearest" {
+            r.eq((rc, m.u32(OUT)), (0, 2), "Cached picks the nearest qualifying slot under DDR3 self-refresh (GPIO=0x3F)");
+            r.eq(log, vec![(true, 0x2A), (false, 0x2A)], "nearest hit releases semaphore");
+        } else {
+            r.eq((rc, m.u32(OUT), m.rd(KEY, 16), m.rd(table, 64)), (MISS, 0xABCD, key_before, tbl_before),
+                format!("Cached {case} fails closed without changing the descriptor or owners"));
+            let expected = match case {
+                "ISO" | "exposure" | "TTL" | "playback invalidate" => vec![],
+                "semaphore failure" => vec![(true, 0x2A)],
+                _ => vec![(true, 0x2A), (false, 0x2A)],
+            };
+            r.eq(log, expected, format!("Cached {case} semaphore discipline"));
+            if case == "playback invalidate" {
+                // re-committing after invalidation arms the cache again
+                m.call(commit_hook, &[KEY, 0])?;
+                r.eq(lookup(&mut m, -5)?, 0, "lookup after re-commit hits");
+                let _ = sem.take();
+            }
+        }
+    }
+    r.check(commit_calls.get() > 0, "dark_cache_commit_hook forwards every commit to stock");
+    r.check(stock_calls.borrow().is_empty(), "Cached in-range lookups never delegate");
+    r.check(scan_locked.get(), "all cache scans run under stock semaphore 0x2A");
+    Ok(())
+}
+
+fn check_cached_dfs_exif(b: &Build, r: &mut Report) -> Result<(), String> {
+    let mut m = Machine::new(&b.img, 0);
+    m.load_nv_defaults();
+    let nv = b.img.stock().nv_block;
+    let job = SCRATCH;
+    m.wr(job, &[0; 0xE0]);
+    let meta = SCRATCH + 0x240;
+    let desc = b.sym("g_exif_buf");
+    for snap in [false, true] {
+        let mut got = Vec::new();
+        for extra in [0x73, 0xF3] {
+            m.w8(nv + 0x13, if snap { 0 } else { extra });
+            if snap {
+                m.call(b.sym("exif_snap_record"), &[meta, 0, u32::from(extra) << 16])?;
+            }
+            let mode = m.call(b.sym("exif_prepare"), &[job, 1])?;
+            got.push((mode, m.cstr(desc, 120)));
+            m.call(b.sym("exif_restore"), &[mode])?;
+        }
+        r.eq(&got[0], &got[1], format!("Cached bit does not change EXIF description (snapshot={snap})"));
+        r.check(got[0].0 == 1 && ["HDF 1/2", "Vig +3", "Date "].iter().all(|tag| got[0].1.contains(tag)),
+            format!("EXIF retains HDF, Quartz Date and Vignette: {:?}", got[0].1));
+    }
+    Ok(())
+}
+
 pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), String> {
+    check_cached_dfs(b, r)?;
+    check_cached_dfs_exif(b, r)?;
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     m.call(b.sym("shoot_tools_boot_reset"), &[])?;

@@ -16,7 +16,7 @@ struct ev_str_entry {
     const char *s;
 };
 
-static int32_t ev_steps(uint32_t idx) {
+static __attribute__((noinline)) int32_t ev_steps(uint32_t idx) {
     if (idx <= 24u) return (int32_t)idx - 9;
     if (idx <= 30u) return (int32_t)idx - 40;
     return 0;

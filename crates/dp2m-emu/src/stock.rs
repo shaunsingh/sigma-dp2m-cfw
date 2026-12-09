@@ -4,6 +4,8 @@ use crate::image::CameraModel;
 
 // model-invariant constants
 pub const STOCK_SIDS: u32 = 672;
+/// Languages in the stock UI string table (`0` English, `1` Japanese, `7`/`8` Chinese).
+pub const UI_LANGS: u32 = 17;
 pub const ICON_MAX: u32 = 0x1A1;
 pub const CLUT_N: usize = 0xDB;
 pub const ICON_HI: u8 = 0xC8;
@@ -72,6 +74,7 @@ pub const MENU_AEL_TAP: u32 = 0x182;
 pub const MENU_AEL_HOLD: u32 = 0x183;
 pub const MENU_POCKET_LOCK: u32 = 0x184;
 pub const MENU_SNAP_FOCUS: u32 = 0x185;
+pub const MENU_OTHER: u32 = 0x187;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 
@@ -248,6 +251,9 @@ pub struct StockMap {
     pub mdf_lseek: u32,
     pub mdf_create: u32,
     pub mdf_write: u32,
+    pub mdf_opendir: u32,
+    pub mdf_readdir: u32,
+    pub mdf_closedir: u32,
     pub ref_cyc: u32,
     pub sta_cyc: u32,
     pub stp_cyc: u32,
@@ -919,6 +925,9 @@ pub static DP1M: StockMap = StockMap {
     mdf_lseek: 0xA012_F064,
     mdf_create: 0xA011_15F0,
     mdf_write: 0xA011_1504,
+    mdf_opendir: 0xA011_1800,
+    mdf_readdir: 0xA011_1864,
+    mdf_closedir: 0xA011_188E,
     ref_cyc: 0xA007_4B08,
     sta_cyc: 0xA007_4CD4,
     stp_cyc: 0xA007_4E64,
@@ -1412,6 +1421,9 @@ pub static DP2M: StockMap = StockMap {
     mdf_lseek: 0xA012_EE4C,
     mdf_create: 0xA011_13D8,
     mdf_write: 0xA011_12EC,
+    mdf_opendir: 0xA011_15E8,
+    mdf_readdir: 0xA011_164C,
+    mdf_closedir: 0xA011_1676,
     ref_cyc: 0xA007_48F4,
     sta_cyc: 0xA007_4AC0,
     stp_cyc: 0xA007_4C50,
@@ -1905,6 +1917,9 @@ pub static DP3M: StockMap = StockMap {
     mdf_lseek: 0xA012_F36C,
     mdf_create: 0xA011_18F8,
     mdf_write: 0xA011_180C,
+    mdf_opendir: 0xA011_1B08,
+    mdf_readdir: 0xA011_1B6C,
+    mdf_closedir: 0xA011_1B96,
     ref_cyc: 0xA007_4E10,
     sta_cyc: 0xA007_4FDC,
     stp_cyc: 0xA007_516C,

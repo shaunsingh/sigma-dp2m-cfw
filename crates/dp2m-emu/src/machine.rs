@@ -48,6 +48,7 @@ impl Machine {
 
         let s = img.stock();
         cpu.stub_range(stock::UITRON.0, stock::UITRON.1, Some(0));
+        crate::sim::install_im_rec(&mut cpu, &crate::sim::im_rec_fns(img.model));
         for va in [s.get_mpf, s.pget_mpf, s.tget_mpf] {
             let b = bump.clone();
             cpu.add_hook(va, move |c| {

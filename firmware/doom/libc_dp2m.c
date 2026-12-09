@@ -44,7 +44,7 @@ static struct _dp2m_file g_files[MAX_OPEN_FILES];
 static int32_t g_raw_fds[MAX_RAW_FDS];
 static uint32_t g_libc_magic = 0u;
 
-/* ---------- Tracked Heap Allocator (Zero-Leak Shutdown Guarantee) ---------- */
+// tracked heap allocator (zero-leak shutdown guarantee)
 
 #define ALLOC_MAGIC 0x44324D41u /* "D2MA" */
 
@@ -152,7 +152,7 @@ void dp2m_free_all(void) {
     g_doom_tel.heap_blocks = 0u;
 }
 
-/* ---------- String Functions ---------- */
+// string functions
 
 size_t strlen(const char *s) {
     const char *p = s;
@@ -256,7 +256,7 @@ char *strerror(int errnum) {
     return "error";
 }
 
-/* ---------- Conversions, Sort, Exit & Misc ---------- */
+// conversions, sort, exit & misc
 
 int abs(int x) { return x < 0 ? -x : x; }
 long labs(long x) { return x < 0 ? -x : x; }
@@ -388,7 +388,7 @@ int usleep(unsigned int usec) {
     return 0;
 }
 
-/* ---------- MDF SD Card File Helpers & stdio Streams ---------- */
+// MDF SD card file helpers & stdio streams
 
 static void track_raw_fd(int32_t fd) {
     if (fd < 0) return;
@@ -663,7 +663,7 @@ char *fgets(char *s, int size, FILE *stream) {
     return s;
 }
 
-/* ---------- Compact vsnprintf / snprintf / sscanf ---------- */
+// compact vsnprintf / snprintf / sscanf
 
 static void out_ch(char *buf, size_t size, size_t *idx, char c) {
     if (buf && *idx + 1 < size) buf[*idx] = c;

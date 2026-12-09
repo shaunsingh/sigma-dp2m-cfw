@@ -1800,9 +1800,9 @@ fn red_neon_halation_triggers_without_skin_false_positive_or_seams() {
 
 #[test]
 fn m5_strength_preserves_neutral_gain_and_lv_parity_all_132_color_recipes() {
-    // Regression test for low-gain CMCM exposure collapse at nonzero Color Effect strength (-5 / 0 / +5).
+    // Regression test for low-gain CMCM exposure collapse at nonzero Color Effect strength (-5 / 0 / +5)
     // Across all 132 color recipes (packed 19..=150), M5 blended CMCM must preserve mean row gain G
-    // and M5 (blended CMCM -> blended 1D LUT) on a neutral ramp must match the LV gain-normalized curve.
+    // and M5 (blended CMCM -> blended 1D LUT) on a neutral ramp must match the LV gain-normalized curve
     let s2 = &*FIRM;
     let base_lut = &s2[va_off(0x0054_CC94)..va_off(0x0054_CC94) + 4096];
     let mut worst_diff = 0i32;
@@ -2129,8 +2129,18 @@ fn afn_golden(shot: &AfnShot, model: CameraModel) -> (f64, i32, f64) {
 fn afn_golden_all_models_sizes_and_two_pass_rotation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pack = FilmPack::load(&root.join("data/film_pack.bin")).unwrap();
-    for (model, file) in [(CameraModel::Dp1m, "DP1MV104.bin"), (CameraModel::Dp2m, "../DP2MV105.bin"), (CameraModel::Dp3m, "DP3MV102.bin")] {
-        let fw = std::fs::read(root.join("data/ref").join(file)).unwrap();
+    // DP2M is vendored; DP1M/DP3M are optional (env override or data/ref), as in the other multi-model tests
+    for (model, env_key, rel) in [
+        (CameraModel::Dp1m, Some("DP1M_FW"), "data/ref/DP1MV104.bin"),
+        (CameraModel::Dp2m, None, "data/DP2MV105.bin"),
+        (CameraModel::Dp3m, Some("DP3M_FW"), "data/ref/DP3MV102.bin"),
+    ] {
+        let path = env_key.and_then(std::env::var_os).map_or_else(|| root.join(rel), std::path::PathBuf::from);
+        if env_key.is_some() && !path.is_file() {
+            println!("AFN_GOLDEN {} skipped: {} not found", model.name(), path.display());
+            continue;
+        }
+        let fw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let s2 = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default()).unwrap();
         for mode in [1, 3, 4, 5] {
             let mut shot = afn_new_shot(&s2, mode);

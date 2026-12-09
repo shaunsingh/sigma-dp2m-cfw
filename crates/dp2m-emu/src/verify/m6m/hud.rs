@@ -35,6 +35,22 @@ pub(super) fn check_hud(
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
+    let rec_fns: crate::sim::ImRecFns = [
+        "stock_rec_open",
+        "stock_rec_init",
+        "stock_rec_ctrl_common",
+        "stock_rec_ctrl_edge_out",
+        "stock_rec_set_lut_tbl",
+        "stock_rec_start_sync",
+        "stock_rec_close",
+    ]
+    .map(|n| b.sym(n));
+    r.eq(
+        rec_fns,
+        crate::sim::im_rec_fns(b.pkg.model),
+        "stock_rec_* symbols match the simulator Im_REC0 entry points",
+    );
+    let mut rec = crate::sim::install_im_rec(&mut m.cpu, &rec_fns);
     let st = Rc::new(RefCell::new((
         0x15u32,
         1u32,
@@ -152,10 +168,10 @@ pub(super) fn check_hud(
     let mut fkeys = Vec::new();
     let mut fexp = Vec::new();
     for mode in [11u32, 12, 13, 14, 17, 20] {
-        let sh = if mode == 13 || mode == 14 || mode == 20 {
-            2u32
-        } else {
-            1u32
+        let sh = match mode {
+            13 | 14 | 20 => 2u32,
+            17 => 1,
+            _ => 0,
         };
         m.w8(s.nv_grid, mode as u8);
         for fc in [4u32, 5, 6, 8] {
@@ -167,7 +183,7 @@ pub(super) fn check_hud(
     r.eq(
         fkeys,
         fexp,
-        "grid_widget_get: 11/12/17 key on fcnt >> 1 (15 Hz), 13/14/20 key on fcnt >> 2 (7.5 Hz)",
+        "grid_widget_get: 11/12 key on fcnt (30 Hz), 17 on fcnt >> 1 (15 Hz), 13/14/20 on fcnt >> 2 (7.5 Hz)",
     );
 
     // DISP == 3 (LCD Off): widget returns raw mode m and grid_draw_hook writes zero ARGB
@@ -372,52 +388,125 @@ pub(super) fn check_hud(
 
     m.w16(stock::ARGB_FB, 0xDEAD);
     m.w16(stock::ARGB_FB + ((423 * 640 + 10) * 2) as u32, 0xDEAD);
-    let mut got_cols = Vec::new();
-    for c in 0..4u8 {
-        m.w8(peakcol_addr, c);
-        draw(&mut m, 11)?;
-        got_cols.push(px(&m, 160, 120));
-    }
+    let colors_case = |m: &mut Machine| -> Result<Vec<u16>, String> {
+        let mut got = Vec::new();
+        for c in 0..4u8 {
+            m.w8(peakcol_addr, c);
+            draw(m, 11)?;
+            got.push(px(m, 160, 120));
+        }
+        m.w8(peakcol_addr, 0);
+        Ok(got)
+    };
+    let runs0 = rec.borrow().runs;
+    let got_cols = colors_case(&mut m)?;
+    let hw_runs = rec.borrow().runs - runs0;
     r.eq(
-        got_cols,
-        vec![0xF11E, 0xFE1E, 0xFFFE, 0x111E],
-        "grid 11 focus peaking: edge detected across all 4 peaking colors",
+        (got_cols, hw_runs),
+        (vec![0xF11E, 0xFE1E, 0xFFFE, 0x111E], 4),
+        "grid 11 focus peaking: Im_REC0 Edge_Out edge detected across all 4 peaking colors",
     );
     r.check(
-        px(&m, 0, 0) == 0 && px(&m, 10, 423) == 0 && px(&m, 300, 120) == 0,
+        px(&m, 0, 0) == 0 && px(&m, 10, 423) == 0 && px(&m, 300, 120) == 0 && px(&m, 1, 120) == 0,
         "grid 11 focus peaking: 2px border clear & flat background = 0",
     );
-    m.w8(peakcol_addr, 0);
-    // Runtime peaking sensitivity: High (24) detects soft 30-step edge, Med (44) skips it, Low (72) skips 56-step edge, Auto boosts on MF_SPOT
-    let mut soft_y = vec![80u8; 640 * 424];
-    for y in 0..424usize {
-        let row = y * 640;
-        soft_y[row + 160..row + 200].fill(110); // step = 30
-        soft_y[row + 320..row + 360].fill(136); // step = 56
+    {
+        let st = rec.borrow();
+        r.check(
+            !st.open && st.opens == st.closes && st.rejects == 0,
+            format!(
+                "grid 11 Im_REC0: every open paired with close ({} / {}), 0 rejected setups",
+                st.opens, st.closes
+            ),
+        );
     }
-    m.wr(yv, &soft_y);
-    m.w8(s.mf_spot_active, 0); // MF_SPOT_ACTIVE = 0
-    m.w8(peaksens_addr, 0); // Med (44)
+    // sensitivity cases: (High, Med, Low, Auto 1x, Auto MF) -> expected hit at each probe column
+    let sens_case = |m: &mut Machine, cols: [usize; 3]| -> Result<Vec<[bool; 3]>, String> {
+        let mut out = Vec::new();
+        for (sens, mf) in [(1u8, 0u8), (0, 0), (2, 0), (3, 0), (3, 1)] {
+            m.w8(s.mf_spot_active, mf);
+            m.w8(peaksens_addr, sens);
+            draw(m, 11)?;
+            out.push(cols.map(|x| px(m, x, 120) == 0xF11E));
+        }
+        m.w8(s.mf_spot_active, 0);
+        m.w8(peaksens_addr, 0);
+        Ok(out)
+    };
+    // Edge_Out |Laplacian| of a vertical step h is 1.125h: h = 10 / 15 / 22 straddle thresholds 10 / 15 / 22
+    let mut soft_hw = vec![80u8; 640 * 424];
+    for row in soft_hw.as_chunks_mut::<640>().0 {
+        row[160..200].fill(90);
+        row[320..360].fill(95);
+        row[480..520].fill(102);
+    }
+    m.wr(yv, &soft_hw);
+    let runs0 = rec.borrow().runs;
+    let got = sens_case(&mut m, [160, 320, 480])?;
+    let hw_runs = rec.borrow().runs - runs0;
+    let (hi, med, lo) = ([true; 3], [false, true, true], [false, false, true]);
+    r.eq(
+        (got, hw_runs),
+        (vec![hi, med, lo, med, hi], 5),
+        "grid 11 Im_REC0 sensitivity: High(10)/Med(15)/Low(22) on 10/15/22 steps & Auto MF-magnify boost",
+    );
+    // REC0ch held by Playback/QV: stock_rec_open times out and draw_peaking_arm renders the same frame
+    let mut soft_sw = vec![80u8; 640 * 424];
+    for row in soft_sw.as_chunks_mut::<640>().0 {
+        row[160..200].fill(110); // step = 30
+        row[320..360].fill(136); // step = 56
+    }
+    rec.borrow_mut().busy_inject = true;
+    let (o0, c0, r0) = {
+        let st = rec.borrow();
+        (st.opens, st.closes, st.runs)
+    };
+    m.wr(yv, &y_plane);
+    let busy_cols = colors_case(&mut m)?;
+    m.wr(yv, &soft_sw);
+    let busy_sens = sens_case(&mut m, [160, 320, 0])?;
+    let busy_untouched = {
+        let st = rec.borrow();
+        (st.opens, st.closes, st.runs, st.open) == (o0, c0, r0, false)
+    };
+    rec.borrow_mut().busy_inject = false;
+    let (hi2, med2, lo2) = ([true, true, false], [false, true, false], [false; 3]);
+    r.eq(
+        (busy_cols, busy_sens, busy_untouched),
+        (
+            vec![0xF11E, 0xFE1E, 0xFFFE, 0x111E],
+            vec![hi2, med2, lo2, med2, hi2],
+            true,
+        ),
+        format!(
+            "grid 11 Im_REC0 busy ({:#x}): falls back to draw_peaking_arm colors & Med(44)/High(24)/Low(72), no close on failed open",
+            crate::sim::REC_E_BUSY
+        ),
+    );
+    // unaligned Y never opens REC0ch; a failed start_sync still closes it before the software fallback
+    m.wr(yv, &y_plane);
+    let o0 = rec.borrow().opens;
+    m.w32(lp, yv + 4);
+    m.wr(yv + 4, &y_plane);
     draw(&mut m, 11)?;
-    let med_ok = px(&m, 160, 120) == 0 && px(&m, 320, 120) == 0xF11E;
-    m.w8(peaksens_addr, 1); // High (24)
+    let unaligned_ok = rec.borrow().opens == o0 && px(&m, 160, 120) == 0xF11E;
+    m.w32(lp, yv);
+    m.wr(yv, &y_plane);
+    m.stub_on(rec_fns[5], |_| Some(0x0C00_0099));
+    let (o0, c0) = {
+        let st = rec.borrow();
+        (st.opens, st.closes)
+    };
+    m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
     draw(&mut m, 11)?;
-    let high_ok = px(&m, 160, 120) == 0xF11E && px(&m, 320, 120) == 0xF11E;
-    m.w8(peaksens_addr, 2); // Low (72)
-    draw(&mut m, 11)?;
-    let low_ok = px(&m, 160, 120) == 0 && px(&m, 320, 120) == 0;
-    m.w8(peaksens_addr, 3); // Auto (MF High)
-    m.w8(s.mf_spot_active, 0);
-    draw(&mut m, 11)?;
-    let auto_1x = px(&m, 160, 120) == 0 && px(&m, 320, 120) == 0xF11E;
-    m.w8(s.mf_spot_active, 1); // MF magnification engaged
-    draw(&mut m, 11)?;
-    let auto_mf = px(&m, 160, 120) == 0xF11E && px(&m, 320, 120) == 0xF11E;
-    m.w8(s.mf_spot_active, 0);
-    m.w8(peaksens_addr, 0);
+    let start_fail_ok = {
+        let st = rec.borrow();
+        st.opens == o0 + 1 && st.closes == c0 + 1 && !st.open && px(&m, 160, 120) == 0xF11E
+    };
+    rec = crate::sim::install_im_rec(&mut m.cpu, &rec_fns);
     r.check(
-        med_ok && high_ok && low_ok && auto_1x && auto_mf,
-        "grid 11 peaking sensitivity: Med(44)/High(24)/Low(72) & Auto MF-magnify boost",
+        unaligned_ok && start_fail_ok,
+        "grid 11 Im_REC0: unaligned Y skips open, failed start_sync closes REC0ch, both fall back to software edges",
     );
     // Legacy scalar full-frame peaking oracle (note: `borders` below indexes +1/+5, whereas
     // big-endian `draw_peaking_arm` samples even offsets 0, 2, 4, 6; the three frames below
@@ -779,6 +868,142 @@ pub(super) fn check_hud(
             ),
         );
     }
+    // ARM steps per frame, Im_REC0 mask blit vs draw_peaking_arm, kernels alone and through grid_draw_hook
+    {
+        // out-of-focus texture: 0..3 LSB noise on a smooth ramp plus one sharp bar (about 6% Edge_Out hits)
+        let texture: Vec<u8> = (0..640 * 424u32)
+            .map(|i| {
+                let (x, y) = (i % 640, i / 640);
+                let mut n = i.wrapping_mul(0x9E37_79B9);
+                n ^= n >> 13;
+                let bar = if (300..340).contains(&x) { 60 } else { 0 };
+                (60 + x / 8 + y / 16 + bar + (n & 3)) as u8
+            })
+            .collect();
+        let steps = |m: &mut Machine| -> Result<u64, String> {
+            m.call(gdraw, &[SCRATCH])?;
+            Ok(m.cpu.call(gdraw | 1, &[SCRATCH], &[], STACK.1, 200_000_000)?.1)
+        };
+        let mask_va = b.sym_info("hw_peak_mask").va();
+        m.w8(s.nv_grid, 11);
+        let mut counts = Vec::new();
+        for (name, frame) in [("flat bars", &y_plane), ("texture", &texture), ("dense PRNG", &dense_y)] {
+            m.wr(yv, frame);
+            let r0 = rec.borrow().runs;
+            let hw = steps(&mut m)?;
+            let hw_ran = rec.borrow().runs == r0 + 2;
+            let hits = m.rd(mask_va, 640 * 212).iter().filter(|&&v| v != 0).count();
+            let (_, hw_k) = m.cpu.call(
+                b.sym("peaking_blit_mask_arm"),
+                &[mask_va, stock::ARGB_FB, 0xF11E_F11E],
+                &[],
+                STACK.1,
+                100_000_000,
+            )?;
+            let (_, sw_k) = m.cpu.call(
+                b.sym("draw_peaking_arm"),
+                &[yv, 0xF11E_F11E, 44],
+                &[],
+                STACK.1,
+                200_000_000,
+            )?;
+            rec.borrow_mut().busy_inject = true;
+            let sw = steps(&mut m)?;
+            rec.borrow_mut().busy_inject = false;
+            counts.push((name, hits * 1000 / (640 * 212), hw_k, sw_k, hw, sw, hw_ran));
+        }
+        let tex = counts[1];
+        r.check(
+            counts.iter().all(|c| c.6 && c.2 < c.3 && c.4 < c.5) && tex.2 * 2 < tex.3 && tex.4 * 2 < tex.5,
+            format!(
+                "grid 11 Im_REC0 ARM steps (frame, mask hits per mille, blit, draw_peaking_arm, hook hw, hook sw): {:?}",
+                counts.iter().map(|c| (c.0, c.1, c.2, c.3, c.4, c.5)).collect::<Vec<_>>()
+            ),
+        );
+    }
+
+    // peaking_blit_mask_arm vs scalar oracle on a poisoned ARGB plane: rows 1..210 only, x in 2..638, 2px tall
+    {
+        let mask_va = 0xA250_0000u32;
+        let blit_ref = |mask: &[u8], on: u16, poison: u8| -> (Vec<u8>, u32) {
+            let mut out = vec![poison; 640 * 424 * 2];
+            let (mut y0, mut y1) = (0u32, 0u32);
+            for r in 1..211usize {
+                let mut hit = false;
+                for x in 2..638usize {
+                    if mask[r * 640 + x] != 0 {
+                        hit = true;
+                        for yy in [2 * r, 2 * r + 1] {
+                            let o = (yy * 640 + x) * 2;
+                            out[o..o + 2].copy_from_slice(&on.to_be_bytes());
+                        }
+                    }
+                }
+                if hit {
+                    if y1 == 0 {
+                        y0 = 2 * r as u32;
+                    }
+                    y1 = 2 * r as u32 + 2;
+                }
+            }
+            (out, (y0 << 16) | y1)
+        };
+        let mut sparse = vec![0u8; 640 * 212];
+        for &(x, y) in &[(2usize, 1usize), (3, 1), (33, 5), (64, 9), (95, 9), (100, 100), (101, 101), (319, 120), (637, 210)] {
+            sparse[y * 640 + x] = 0xFF;
+        }
+        let dense: Vec<u8> = (0..640 * 212u32)
+            .map(|i| {
+                let mut n = i.wrapping_mul(0x9E37_79B9);
+                n ^= n >> 15;
+                if n & 1 == 0 { 0 } else { (n >> 8) as u8 | 1 }
+            })
+            .collect();
+        let mut boundary = vec![0u8; 640 * 212];
+        boundary[..640].fill(0xFF);
+        boundary[211 * 640..].fill(0xFF);
+        for row in boundary.as_chunks_mut::<640>().0 {
+            row[0] = 0xFF;
+            row[1] = 0xFF;
+            row[638] = 0xFF;
+            row[639] = 0xFF;
+        }
+        let mut edge_lanes = vec![0u8; 640 * 212];
+        for r in 1..211usize {
+            edge_lanes[r * 640 + 2 + (r % 4)] = 0x80;
+            edge_lanes[r * 640 + 634 + (r % 4)] = 0x01;
+        }
+        let empty = vec![0u8; 640 * 212];
+        let mut bad = Vec::new();
+        for (name, mask) in [
+            ("sparse", &sparse),
+            ("dense", &dense),
+            ("borders", &boundary),
+            ("edge lanes", &edge_lanes),
+            ("empty", &empty),
+        ] {
+            m.wr(mask_va, mask);
+            m.cpu.fill_bytes(stock::ARGB_FB, 0x5A, 640 * 424 * 2);
+            let (band, _) = m.cpu.call(
+                b.sym("peaking_blit_mask_arm"),
+                &[mask_va, stock::ARGB_FB, 0xFE1E_FE1E],
+                &[],
+                STACK.1,
+                100_000_000,
+            )?;
+            let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
+            let (exp, exp_band) = blit_ref(mask, 0xFE1E, 0x5A);
+            if got != exp || band != exp_band {
+                bad.push((name, band, exp_band, got.iter().zip(&exp).position(|(g, e)| g != e)));
+            }
+        }
+        r.eq(
+            bad,
+            vec![],
+            "peaking_blit_mask_arm sparse/dense/border/lane/empty masks match scalar oracle & band",
+        );
+    }
+
     m.wr(yv, &y_plane);
 
     draw(&mut m, 12)?;
@@ -2029,6 +2254,7 @@ pub(super) fn check_hud(
     {
         let mut ms = Machine::new(&b.img, 0);
         ms.load_nv_defaults();
+        let ms_rec = crate::sim::install_im_rec(&mut ms.cpu, &rec_fns);
         let fills: Rc<RefCell<Vec<[u16; 4]>>> = Rc::new(RefCell::new(Vec::new()));
         let flushes: Rc<RefCell<Vec<[i32; 4]>>> = Rc::new(RefCell::new(Vec::new()));
         ms.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
@@ -2144,8 +2370,8 @@ pub(super) fn check_hud(
         ms.call(gdraw, &[SCRATCH])?;
         let p_vanish_clean = ms.rd(stock::ARGB_FB, 640 * 424 * 2).iter().all(|&v| v == 0);
         r.check(
-            p_hi_clean && p_lo_active && p_sparse_clr && p_vanish_clean,
-            "Peaking sparse row-band: moving/vanishing edges leave zero ghosts with clipped DMA clear",
+            p_hi_clean && p_lo_active && p_sparse_clr && p_vanish_clean && ms_rec.borrow().runs == 3,
+            "Peaking sparse row-band: moving/vanishing Im_REC0 edges leave zero ghosts with clipped DMA clear",
         );
 
         // 3. False Color (mode 17): top zone -> bottom zone -> vanish (only legend 114..310 remains)

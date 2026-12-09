@@ -317,7 +317,7 @@ static int poll_and_translate_controls(uint32_t sim_arg) {
     return 0;
 }
 
-/* ---------- doomgeneric Platform Callbacks ---------- */
+// doomgeneric platform callbacks
 
 void DG_Init(void) {
     (void)I_GetTime();

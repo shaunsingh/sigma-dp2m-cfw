@@ -111,6 +111,9 @@ pub(super) fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     let fbrk_scr = b.syms.get("fbrk_screen").map(|s| s.va() | 1);
     let ael_custom_scr = b.syms.get("ael_custom_screen").map(|s| s.va() | 1);
     let cm_filter_scr = b.syms.get("cm_filter_screen").map(|s| s.va() | 1);
+    let other_scr = b.syms.get("other_screen").map(|s| s.va() | 1);
+    let lutimp_scr = b.syms.get("lutimp_screen").map(|s| s.va() | 1);
+    let cm_fav_scr = b.syms.get("cm_fav_screen").map(|s| s.va() | 1);
     let dead_ok = (s.dead_screen_slots.0..s.dead_screen_slots.1)
         .step_by(4)
         .all(|slot| {
@@ -121,6 +124,8 @@ pub(super) fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 focus_scr.unwrap_or(ret0)
             } else if slot == s.dead_screen_slots.0 + 8 {
                 overlay_scr.unwrap_or(ret0)
+            } else if slot == s.dead_screen_slots.0 + 12 {
+                other_scr.unwrap_or(ret0)
             } else if slot == s.dead_screen_slots.0 + 16 {
                 lens_shutter_scr.unwrap_or(ret0)
             } else if slot == s.dead_screen_slots.0 + 20 {
@@ -131,12 +136,16 @@ pub(super) fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
                 ael_custom_scr.unwrap_or(ret0)
             } else if slot == s.dead_screen_slots.0 + 32 {
                 cm_filter_scr.unwrap_or(ret0)
+            } else if slot == s.dead_screen_slots.0 + 36 {
+                lutimp_scr.unwrap_or(ret0)
+            } else if slot == s.dead_screen_slots.0 + 40 {
+                cm_fav_scr.unwrap_or(ret0)
             } else {
                 ret0
             };
             (s.code_cave.0..s.code_cave.1).contains(&st) && b.img.u32(slot) == exp
         });
-    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / display / lens_shutter / iq / fbrk / ael_custom / cm_filter / dp2m_ret0");
+    r.check(dead_ok, "retired factory screen vtable slots 33..49 -> doom / focus / overlay / other / lens_shutter / iq / fbrk / ael_custom / cm_filter / lutimp / cm_fav / dp2m_ret0");
     r.check(
         b.img.rd(s.screen_vt, 0x84) == b.stock.rd(s.screen_vt, 0x84)
             && b.img.u32(s.dead_screen_slots.1) == b.stock.u32(s.dead_screen_slots.1)

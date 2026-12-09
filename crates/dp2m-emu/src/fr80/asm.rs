@@ -554,8 +554,8 @@ fn assemble_lines(
     }
 
     let mut labels: HashMap<String, u32> = HashMap::new();
-    // Monotone relaxation: start at worst-case .far sizes and shrink in-range jumps/calls to 2 B until fixpoint.
-    // Shrinking only decreases distances between any two addresses, so convergence is guaranteed.
+    // Monotone relaxation: start at worst-case .far sizes and shrink in-range jumps/calls to 2 B until fixpoint
+    // Shrinking only decreases distances between any two addresses, so convergence is guaranteed
     loop {
         labels.clear();
         let mut pos = base_va;

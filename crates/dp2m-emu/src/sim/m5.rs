@@ -72,7 +72,7 @@ pub(crate) fn run_m5_capture(
 
         emu.map_sdram(M5_SCRATCH_BASE, M5_SCRATCH_LEN);
 
-        // M5 job slot: +0x150 is color mode, +0x14C is p1d.
+        // M5 job slot: +0x150 is color mode, +0x14C is p1d
         let ipc_va: u32 = 0x8008_1000;
         let slot_va: u32 = 0x8008_1200;
         for i in 0..CMD20_LEN as u32 {

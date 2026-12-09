@@ -105,11 +105,11 @@ static __attribute__((noinline)) void qs_draw_slot_icon(uint32_t bank, uint32_t 
     if (ic) stock_osd_blit(ic->data, 12, 439, ic->w, ic->h, 0xC8u, 0xB9u, 1u, 1u);
 }
 
-static uint32_t cm_effect_to_pos(uint32_t v) {
+static __attribute__((noinline)) uint32_t cm_effect_to_pos(uint32_t v) {
     return v <= 5u ? 5u + v : v <= 10u ? 10u - v : 5u;
 }
 
-static uint32_t pos_to_cm_effect(uint32_t pos) {
+static __attribute__((noinline)) uint32_t pos_to_cm_effect(uint32_t pos) {
     return pos >= 5u ? pos - 5u : 10u - pos;
 }
 

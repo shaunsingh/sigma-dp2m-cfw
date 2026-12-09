@@ -49,7 +49,7 @@ struct IconBand {
 
 fn write_sheet(dir: &Path, img: &Image, bands: &[IconBand]) -> Result<(), String> {
     // Stock references on the left; rendered samples on the right. Each band
-    // is one class, ordered as in DIMS, with native pixels sampled at 2x.
+    // is one class, ordered as in DIMS, with native pixels sampled at 2x
     const STOCK_COLS: usize = 4;
     const LABEL_COLS: usize = 8;
     const PAD: usize = 8;
@@ -460,7 +460,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         );
     }
 
-    // Every scroll-routed table must have eight drawable rows and a null getter after its terminator.
+    // Every scroll-routed table must have eight drawable rows and a null getter after its terminator
     for (&slot, &(initial_rows, getter)) in slots.iter().filter(|&(_, &(_, g))| g == get_cm || g == get_iso) {
         for step in if getter == get_iso { &[0u8, 1][..] } else { &[0u8][..] } {
             m.w8(s.nv_iso_step, *step);
@@ -474,7 +474,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     }
 
     // Colour Mode leaves its long-list scroll in shared state. Focusing ISO must clamp it before
-    // the stock eight-iteration draw loop reaches the shorter table's null getter (blx 0).
+    // the stock eight-iteration draw loop reaches the shorter table's null getter (blx 0)
     let iso_slot = slots.iter().find(|&(_, &(_, g))| g == get_iso).map(|(&k, _)| k);
     if !r.check(iso_slot.is_some(), "QS ISO slot found") {
         return Ok(true);
@@ -521,7 +521,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     // narrow QS strip clamp (qs_sel_clamp): stock menu_sel stays unmodified
     // (returning row count n on no-match for callers like QS slot icons), while
-    // the strip clamps sel >= n to n-1 so the 8-tile loop never dereferences the terminator.
+    // the strip clamps sel >= n to n-1 so the 8-tile loop never dereferences the terminator
     let menu_sel = s.menu_sel;
     let qs_slot_icons = s.qs_slot_icons;
     let qs_sel_clamp = b.sym("qs_sel_clamp");
@@ -534,7 +534,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         "qs_sel_clamp preserves -1 on NULL and passes through valid selection",
     );
 
-    // Valid selections (first, middle, last row) keep exact stock scroll and highlight the right tile.
+    // Valid selections (first, middle, last row) keep exact stock scroll and highlight the right tile
     for sel in [0usize, mid_idx, n_rows - 1] {
         let mut ok = true;
         for init_scroll in [0u16, (n_rows - 8) as u16] {

@@ -192,7 +192,7 @@ static inline uint32_t rd_sp(void) {
     return v;
 }
 
-/* ---------- Fast 32-bit Word Rect & 5x7 Text Primitives ---------- */
+// fast 32-bit word rect & 5x7 text primitives
 
 static void fb_fill_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t col) {
     if (x < 0) { w += x; x = 0; }
@@ -264,7 +264,7 @@ static int fb_draw_pill(uint16_t *fb, int x, int y, const char *label, int activ
     return x + pw + 2;
 }
 
-/* ---------- Boot Progress Splash Screen ---------- */
+// boot progress splash screen
 
 void dp2m_draw_boot_progress(const char *stage, uint32_t done, uint32_t total) {
     if (!g_dp2m_api || !g_dp2m_api->argb_fb || !g_dp2m_api->present_argb) return;
@@ -300,7 +300,7 @@ void dp2m_draw_boot_progress(const char *stage, uint32_t done, uint32_t total) {
     g_dp2m_api->present_argb();
 }
 
-/* ---------- 2x2 Bayer Ordered-Dithered RGBA4444 Palette & Blitters ---------- */
+// 2x2 bayer ordered-dithered RGBA4444 palette & blitters
 
 static inline uint16_t quant_rgba4444(uint32_t r, uint32_t g, uint32_t b, uint32_t bias) {
     uint32_t rq = r * 15u + bias; rq = (rq + (rq >> 8)) >> 8;
@@ -389,7 +389,7 @@ static void blit_640x480_crt43(const uint8_t *src, uint16_t *fb) {
     }
 }
 
-/* ---------- Tech Demo Dashboard & Live Hardware Explorer Overlays ---------- */
+// tech demo dashboard & live hardware explorer overlays
 
 static void draw_dashboard_bars(uint16_t *fb) {
     uint32_t pc_here = (uint32_t)(uintptr_t)&draw_dashboard_bars;
@@ -634,7 +634,7 @@ void dp2m_video_present_frame(void) {
     g_dp2m_api->present_argb();
 }
 
-/* ---------- doomgeneric I_* Video Hooks ---------- */
+// doomgeneric I_* video hooks
 
 void I_InitGraphics(void) {
     I_VideoBuffer = (byte *)Z_Malloc(SCREENWIDTH * SCREENHEIGHT, PU_STATIC, NULL);

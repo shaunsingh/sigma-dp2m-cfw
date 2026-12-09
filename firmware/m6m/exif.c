@@ -99,7 +99,7 @@ static EXIF_NOINL void snap_lookup(const uint8_t *job, struct dev_snap *out) {
     out->grain     = clamp_nv(NV_GRAIN - M_NV_BLOCK, 4u);
     out->halation  = clamp_nv(NV_HALATION - M_NV_BLOCK, 4u);
     out->fill      = clamp_nv(NV_FILL - M_NV_BLOCK, 3u);
-    out->extra_fx  = clamp_nv(NV_EXTRA_FX - M_NV_BLOCK, NV_EXTRA_FX_MAX);
+    out->extra_fx  = (uint8_t)extra_fx_byte();
 }
 
 // derive aspect crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3, 6=A Size) from synced SOF0 dimensions
@@ -182,7 +182,7 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     uint32_t no_paper = is_neg && (snap.paper == 9u || snap.paper == 10u);
     uint32_t raw_neg  = is_neg && (snap.paper == 10u);
     uint32_t efx_raw  = snap.extra_fx;
-    if (efx_raw > NV_EXTRA_FX_MAX || ((efx_raw >> 2) & 7u) > 4u)
+    if ((efx_raw & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((efx_raw >> 2) & 7u) > 4u)
         efx_raw = 0u;
     uint32_t hdf      = efx_raw & 3u;
     uint32_t qdate    = (efx_raw >> 2) & 7u;

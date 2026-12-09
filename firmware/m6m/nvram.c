@@ -76,9 +76,17 @@ void nv_set_usb_mode(uint32_t v) {
 
 uint32_t nv_get_exif_meta(void) { return nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 0u, 1u); }
 void nv_set_exif_meta(uint32_t v) { nv_bits_set(NV_EXIF_META, NV_EXIF_META_MAX, 0u, 1u, v); }
-uint32_t nv_get_long_exp_nr(void) { return nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 1u, 1u); }
-void df_nr_sync(void) { REG8(NV_DF_NR_STOCK) = nv_get_long_exp_nr() ? 3u : 0u; }
-void nv_set_long_exp_nr(uint32_t v) { nv_bits_set(NV_EXIF_META, NV_EXIF_META_MAX, 1u, 1u, v); df_nr_sync(); }
+uint32_t nv_get_long_exp_nr(void) {
+    if (nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 1u, 1u)) return 1u;
+    return (extra_fx_byte() & 0x80u) ? 2u : 0u;
+}
+void df_nr_sync(void) { REG8(NV_DF_NR_STOCK) = nv_get_long_exp_nr() == 1u ? 3u : 0u; }
+void nv_set_long_exp_nr(uint32_t v) {
+    if (v != nv_get_long_exp_nr()) cached_dfs_invalidate();
+    nv_bits_set(NV_EXIF_META, NV_EXIF_META_MAX, 1u, 1u, v == 1u);
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0x7Fu) | (v == 2u ? 0x80u : 0u));
+    df_nr_sync();
+}
 uint32_t nv_get_lens_dist(void) { return nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 2u, 1u); }
 void nv_set_lens_dist(uint32_t v) { nv_bits_set(NV_EXIF_META, NV_EXIF_META_MAX, 2u, 1u, v); }
 uint32_t nv_get_shutter_type(void) { return nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 3u, 1u); }
@@ -89,9 +97,9 @@ void nv_set_shutter_type(uint32_t v) {
 uint32_t nv_get_snap_focus(void) { uint32_t v = nv_bits_get(NV_EXIF_META, NV_EXIF_META_MAX, 4u, 0xFu); return v <= 8u ? v : 0u; }
 void nv_set_snap_focus(uint32_t v) { nv_bits_set(NV_EXIF_META, NV_EXIF_META_MAX, 4u, 0xFu, v <= 8u ? v : 0u); }
 
-uint32_t extra_fx_byte(void) {
+__attribute__((noinline)) uint32_t extra_fx_byte(void) {
     uint32_t v = REG8(NV_EXTRA_FX);
-    if (v > NV_EXTRA_FX_MAX || ((v >> 2) & 7u) > 4u) return 0u;
+    if ((v & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((v >> 2) & 7u) > 4u) return 0u;
     return v;
 }
 
@@ -105,7 +113,7 @@ void nv_set_quartz_date(uint32_t v) {
 uint32_t nv_get_vignette(void) { return (extra_fx_byte() >> 5) & 3u; }
 void nv_set_vignette(uint32_t v) {
     if (v > 3u) v = 0u;
-    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0x1Fu) | (v << 5));
+    REG8(NV_EXTRA_FX) = (uint8_t)((extra_fx_byte() & 0x9Fu) | (v << 5));
 }
 
 uint32_t qs_slot_valid(uint32_t v) {
@@ -133,6 +141,6 @@ void qs_sanitize_nv(uint8_t *nv_base) {
     else if ((zl & 7u) > 4u) nv_base[0x0Eu] = (uint8_t)(zl & 0xF8u);
     if (nv_base[0x12u] > NV_EXIF_META_MAX) nv_base[0x12u] = 0u;
     uint32_t efx = nv_base[0x13u];
-    if (efx > NV_EXTRA_FX_MAX) nv_base[0x13u] = (efx <= 0xD3u) ? (uint8_t)(efx & 0x1Fu) : 0u;
-    if (((nv_base[0x13u] >> 2) & 7u) > 4u) nv_base[0x13u] &= 0xE3u;
+    if ((efx & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((efx >> 2) & 7u) > 4u)
+        nv_base[0x13u] = 0u;
 }

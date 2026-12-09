@@ -15,7 +15,7 @@ pub(crate) fn wb_q7_matrix(c: &Cpu, s: &StockMap) -> [i32; 9] {
         7 => (138, 128, 116), // Flash (~5800K)
         8..=10 => (130, 128, 126),
         11 => {
-            // The host approximation uses 0xA09396DC, also the stock Auto-ISO maximum field.
+            // The host approximation uses 0xA09396DC, also the stock Auto-ISO maximum field
             let step = c.r8(s.nv_auto_iso_max).min(75) as i32;
             let r = (86 + step * 80 / 75).clamp(72, 180);
             let b = (184 - step * 92 / 75).clamp(80, 196);

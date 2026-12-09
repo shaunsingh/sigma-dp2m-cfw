@@ -10,7 +10,7 @@ use dp2m_emu::image::CameraModel;
 use crate::cam::{
     decode_fw_upd_err, parse_fw_upd_state, parse_u32_or_sym, ptp_resp_name, BridgeInfo, CamSession, PTP_OK,
 };
-use crate::{read, write, Args};
+use crate::{read, write, Args, CliError};
 
 pub(crate) const HIL_USAGE: &str = "usage: dp2m cam hil [--profile readonly|smoke|fpga|peaking] [--json <out.json>] \
 [--baseline <base.json>] [--syms <m6m.syms>] [--expect-model dp1m|dp2m|dp3m] [--expect-ver <M.mm>] \
@@ -42,7 +42,7 @@ const F20_REG_COUNT: usize = 0xFB;
 const CS_STRUCT_SIZE: u32 = 0x1B0;
 
 const NV_EXIF_META_MAX: u8 = 0x8F;
-const NV_EXTRA_FX_MAX: u8 = 0x73;
+const NV_EXTRA_FX_MAX: u8 = 0xF3;
 
 /// hard battery floor that no `--min-bat` override may go below (mV)
 pub const BAT_FLOOR_MV: u32 = 3200;
@@ -50,8 +50,17 @@ pub const BAT_FLOOR_MV: u32 = 3200;
 pub const BAT_WARN_MV: u32 = 3450;
 /// default floor for profiles that drive the UI or run longer (mV)
 pub const BAT_ACTIVE_MV: u32 = 3650;
+/// live-view sag floor accepted when the gas gauge reports SOC above `SOC_LEVEL4_PCT` (mV)
+pub const BAT_LV_SAG_MV: u32 = 3400;
+/// stock FW Update screen 0x3B gate (DP2M `0xA004_0CE0` / `0xA005_FD6A`): SOC > 60% = level 4, 3 bars
+pub const SOC_LEVEL4_PCT: u8 = 60;
 /// imager temperature ceiling (C); `--max-temp` may only tighten it
 pub const DEFAULT_MAX_TEMP_C: i32 = 55;
+
+/// `dp2m cam hil` process exit status (0 = PASS, 1 = FAIL or runtime error)
+pub const HIL_EXIT_FAIL: u8 = 1;
+pub const HIL_EXIT_DIFF: u8 = 2;
+pub const HIL_EXIT_PREFLIGHT: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HilProfile {
@@ -204,6 +213,7 @@ pub struct HilModelSpec {
     pub gpio_fpga_ack: u32,
     pub gpio_vtt: u32,
     pub gpio_f20_pwr: u32,
+    pub power_mgr: u32,
     pub fpga_mirror: Option<u32>,
     pub fpga_clients: Option<u32>,
     pub dark_cache: Option<u32>,
@@ -215,6 +225,7 @@ pub struct HilModelSpec {
 /// - `fpga_clients` 0xA07A_EB26 @ 0xA001_2298 / 0xA001_3D8C
 /// - `dark_cache` 0xA07B_0F7C @ 0xA003_5510 (cutoff 0x0026_25A0 @ 0xA003_5514)
 /// - `rec_refcnt` 0xA07F_40E0 @ 0xA00A_7B8C / 0xA00A_8F18
+/// - `power_mgr` 0xA07D_DE9C (BQ27xxx SOC/OCV/load mirror)
 const HIL_DP1M: HilModelSpec = HilModelSpec {
     model: CameraModel::Dp1m,
     model_digit: b'1',
@@ -229,6 +240,7 @@ const HIL_DP1M: HilModelSpec = HilModelSpec {
     gpio_fpga_ack: MMIO_GPIO_FPGA_ACK,
     gpio_vtt: MMIO_GPIO_VTT,
     gpio_f20_pwr: MMIO_GPIO_F20_PWR,
+    power_mgr: 0xA07D_DE9C,
     fpga_mirror: Some(0xA080_74B8),
     fpga_clients: Some(0xA07A_EB26),
     dark_cache: Some(0xA07B_0F7C),
@@ -240,6 +252,7 @@ const HIL_DP1M: HilModelSpec = HilModelSpec {
 /// - `fpga_clients` 0xA07A_E3DE @ 0xA001_2258 / 0xA001_3D4C
 /// - `dark_cache` 0xA07B_082C @ 0xA003_52DC (cutoff 0x0026_25A0 @ 0xA003_52E0)
 /// - `rec_refcnt` 0xA07F_3990 @ 0xA00A_7978 / 0xA00A_8D04
+/// - `power_mgr` 0xA07D_D74C (live: `54 01 0f90 0de9` = 84%, 3984 mV OCV, 3561 mV under LV load)
 const HIL_DP2M: HilModelSpec = HilModelSpec {
     model: CameraModel::Dp2m,
     model_digit: b'2',
@@ -254,6 +267,7 @@ const HIL_DP2M: HilModelSpec = HilModelSpec {
     gpio_fpga_ack: MMIO_GPIO_FPGA_ACK,
     gpio_vtt: MMIO_GPIO_VTT,
     gpio_f20_pwr: MMIO_GPIO_F20_PWR,
+    power_mgr: 0xA07D_D74C,
     fpga_mirror: Some(0xA080_6E50),
     fpga_clients: Some(0xA07A_E3DE),
     dark_cache: Some(0xA07B_082C),
@@ -265,6 +279,7 @@ const HIL_DP2M: HilModelSpec = HilModelSpec {
 /// - `fpga_clients` 0xA07A_EF06 @ 0xA001_2290 / 0xA001_3D84
 /// - `dark_cache` 0xA07B_135C @ 0xA003_57F4 (cutoff 0x0026_25A0 @ 0xA003_57F8)
 /// - `rec_refcnt` 0xA07F_44C0 @ 0xA00A_7E94 / 0xA00A_9220
+/// - `power_mgr` 0xA07D_E27C (BQ27xxx SOC/OCV/load mirror)
 const HIL_DP3M: HilModelSpec = HilModelSpec {
     model: CameraModel::Dp3m,
     model_digit: b'3',
@@ -279,6 +294,7 @@ const HIL_DP3M: HilModelSpec = HilModelSpec {
     gpio_fpga_ack: MMIO_GPIO_FPGA_ACK,
     gpio_vtt: MMIO_GPIO_VTT,
     gpio_f20_pwr: MMIO_GPIO_F20_PWR,
+    power_mgr: 0xA07D_E27C,
     fpga_mirror: Some(0xA080_9AD8),
     fpga_clients: Some(0xA07A_EF06),
     dark_cache: Some(0xA07B_135C),
@@ -293,6 +309,40 @@ impl HilModelSpec {
             b'3' => Some(&HIL_DP3M),
             _ => None,
         }
+    }
+
+    /// spec for a live bridge, only when its `nv_block` matches so model RAM offsets are trusted
+    pub(crate) fn for_bridge(info: &BridgeInfo) -> Option<&'static Self> {
+        Self::for_digit(info.model_digit).filter(|s| s.nv_block == info.nv_block)
+    }
+}
+
+/// gas-gauge mirror at `HilModelSpec::power_mgr`: `+0x00` u8 SOC %, `+0x02` BE u16 boot/OCV mV,
+/// `+0x04` BE u16 live load mV
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PowerTelemetry {
+    pub soc_pct: u8,
+    pub boot_mv: u16,
+    pub live_mv: u16,
+}
+
+impl PowerTelemetry {
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < 6 {
+            return None;
+        }
+        let p = Self {
+            soc_pct: b[0],
+            boot_mv: u16::from_be_bytes([b[2], b[3]]),
+            live_mv: u16::from_be_bytes([b[4], b[5]]),
+        };
+        (p.soc_pct <= 100 && (2500..=4500).contains(&p.boot_mv)).then_some(p)
+    }
+
+    /// best-effort read; `None` on any USB/PTP error or implausible gauge data
+    pub fn read(cam: &mut CamSession, spec: &HilModelSpec) -> Option<Self> {
+        let b = cam.read_mem(spec.power_mgr, 8, false).ok()?;
+        Self::decode(&b)
     }
 }
 
@@ -352,6 +402,14 @@ impl HilVerdict {
             Self::Pass => "PASS",
             Self::Diff => "DIFF",
             Self::Fail => "FAIL",
+        }
+    }
+
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Pass => 0,
+            Self::Diff => HIL_EXIT_DIFF,
+            Self::Fail => HIL_EXIT_FAIL,
         }
     }
 }
@@ -501,7 +559,11 @@ pub fn bridge_ver(info: &BridgeInfo) -> String {
 }
 
 /// fail-closed pre-flight guard validation (zero camera writes)
-pub fn check_preflight_guards(info: &BridgeInfo, opts: &HilOpts) -> Result<&'static HilModelSpec, String> {
+pub(crate) fn check_preflight_guards(
+    info: &BridgeInfo,
+    power: Option<PowerTelemetry>,
+    opts: &HilOpts,
+) -> Result<&'static HilModelSpec, String> {
     let spec = HilModelSpec::for_digit(info.model_digit).ok_or_else(|| {
         format!("PREFLIGHT_ABORT: unrecognized model digit {:#04x}", info.model_digit)
     })?;
@@ -531,15 +593,25 @@ pub fn check_preflight_guards(info: &BridgeInfo, opts: &HilOpts) -> Result<&'sta
             spec.nv_block
         ));
     }
-    let min_bat = opts
-        .min_bat_mv
-        .unwrap_or_else(|| opts.profile.default_min_bat_mv(opts.interactive))
-        .max(BAT_FLOOR_MV);
+    let default_floor = opts.profile.default_min_bat_mv(opts.interactive);
+    let min_bat = opts.min_bat_mv.unwrap_or(default_floor).max(BAT_FLOOR_MV);
+    let soc = power.map(|p| p.soc_pct);
+    // a healthy pack sags ~400 mV under the 1.2 A live-view load; trust the gauge like stock screen 0x3B does
+    let lv_sag_ok = |mv: u32| {
+        opts.min_bat_mv.is_none()
+            && default_floor == BAT_ACTIVE_MV
+            && soc.is_some_and(|s| s > SOC_LEVEL4_PCT)
+            && mv >= BAT_LV_SAG_MV
+    };
     match info.bat_mv {
-        Some(mv) if mv >= min_bat => {}
+        Some(mv) if mv < BAT_FLOOR_MV => {
+            return Err(format!("PREFLIGHT_ABORT: battery {mv} mV < hard floor {BAT_FLOOR_MV} mV"));
+        }
+        Some(mv) if mv >= min_bat || lv_sag_ok(mv) => {}
         Some(mv) => {
+            let soc_s = soc.map_or_else(|| "soc n/a".into(), |s| format!("soc {s}%"));
             return Err(format!(
-                "PREFLIGHT_ABORT: battery {mv} mV < floor {min_bat} mV for profile '{}'",
+                "PREFLIGHT_ABORT: battery {mv} mV ({soc_s}) < floor {min_bat} mV for profile '{}'",
                 opts.profile.as_str()
             ));
         }
@@ -597,8 +669,8 @@ pub fn check_nvram_hygiene(nv: &[u8]) -> Vec<CheckRow> {
     }
     // a plain <= 0x73 bound still admits QuartzDate 5..7 in [4:2]
     let xfx = nv[0x13];
-    if xfx > NV_EXTRA_FX_MAX || ((xfx >> 2) & 7) > 4 {
-        bad.push(format!("nv_extra_fx(0x13)={xfx:#04x} (bit7=0, QuartzDate<=4)"));
+    if (xfx & 0x7F) > (NV_EXTRA_FX_MAX & 0x7F) || ((xfx >> 2) & 7) > 4 {
+        bad.push(format!("nv_extra_fx(0x13)={xfx:#04x} (low 7 bits <=0x73, QuartzDate<=4)"));
     }
     rows.push(CheckRow::new(
         "nvram_custom_bounds",
@@ -633,6 +705,8 @@ pub struct HilSnapshot {
     pub bridge_ver: String,
     pub uptime_ms: u32,
     pub battery_mv: u32,
+    pub battery_soc_pct: Option<u8>,
+    pub battery_boot_mv: Option<u16>,
     pub temp_c: i32,
     pub shutter_count: u32,
     pub screen_id: u32,
@@ -673,6 +747,16 @@ impl HilSnapshot {
         let _ = writeln!(s, "  \"bridge_ver\": {},", json_str(&self.bridge_ver));
         let _ = writeln!(s, "  \"uptime_ms\": {},", self.uptime_ms);
         let _ = writeln!(s, "  \"battery_mv\": {},", self.battery_mv);
+        let _ = writeln!(
+            s,
+            "  \"battery_soc_pct\": {},",
+            self.battery_soc_pct.map_or_else(|| "null".into(), |v| v.to_string())
+        );
+        let _ = writeln!(
+            s,
+            "  \"battery_boot_mv\": {},",
+            self.battery_boot_mv.map_or_else(|| "null".into(), |v| v.to_string())
+        );
         let _ = writeln!(s, "  \"temp_c\": {},", self.temp_c);
         let _ = writeln!(s, "  \"shutter_count\": {},", self.shutter_count);
         let _ = writeln!(s, "  \"screen_id\": {},", json_hex32(self.screen_id));
@@ -825,6 +909,8 @@ impl HilSnapshot {
             bridge_ver: obj.req_str("bridge_ver")?.to_owned(),
             uptime_ms: obj.req_int("uptime_ms")?,
             battery_mv: obj.req_int("battery_mv")?,
+            battery_soc_pct: obj.opt_int("battery_soc_pct")?,
+            battery_boot_mv: obj.opt_int("battery_boot_mv")?,
             temp_c: obj.req_int("temp_c")?,
             shutter_count: obj.req_int("shutter_count")?,
             screen_id: obj.req_hex_u32("screen_id")?,
@@ -864,9 +950,31 @@ pub struct BaselineDiff {
     pub verdict: HilVerdict,
     pub regressions: Vec<String>,
     pub drifts: Vec<String>,
+    /// live-AE/clock changes that are reported but never affect the verdict
+    pub volatile_notes: Vec<String>,
 }
 
-fn diff_dump(drifts: &mut Vec<String>, name: &str, base: Option<&str>, cur: Option<&str>) {
+/// `0x9000_0120` bit 14 toggles on its own in live view (`0xc14b4db6 <-> 0xc14b0db6` on DP2M)
+const CLK_120_VOLATILE: u32 = 0x0000_4000;
+
+/// F20 exposure/AE registers that legitimately move between two healthy Still LV captures
+const fn f20_reg_volatile(reg: usize) -> bool {
+    matches!(reg, 0x03 | 0x27 | 0x32..=0x34 | 0x78..=0x83 | 0xB6..=0xBF)
+}
+
+/// FPGA `0x20` is a live status/AE byte (`0xa1 -> 0x00` between healthy captures)
+const fn fpga_reg_volatile(reg: usize) -> bool {
+    reg == 0x20
+}
+
+fn diff_dump(
+    drifts: &mut Vec<String>,
+    notes: &mut Vec<String>,
+    name: &str,
+    base: Option<&str>,
+    cur: Option<&str>,
+    volatile: fn(usize) -> bool,
+) {
     let (Some(bd), Some(cd)) = (base, cur) else { return };
     if bd == cd {
         return;
@@ -880,16 +988,19 @@ fn diff_dump(drifts: &mut Vec<String>, name: &str, base: Option<&str>, cur: Opti
     }
     for (idx, (&x, &y)) in bb.iter().zip(&cb).enumerate() {
         if x != y {
-            drifts.push(format!("{name}[{idx:#04x}]: {x:#04x} -> {y:#04x}"));
+            let line = format!("{name}[{idx:#04x}]: {x:#04x} -> {y:#04x}");
+            if volatile(idx) { notes.push(line) } else { drifts.push(line) }
         }
     }
 }
 
-/// semantic baseline comparison ignoring volatile telemetry (`timestamp_utc`, `uptime_ms`, `battery_mv`, `temp_c`,
-/// `shutter_count`, `fcnt`), with `fps` only failing on a > 10% drop at the same screen
+/// semantic baseline comparison ignoring volatile telemetry (`timestamp_utc`, `uptime_ms`, `battery_*`, `temp_c`,
+/// `shutter_count`, `fcnt`, live-AE registers, `clk_120` bit 14), with `fps` only failing on a > 10% drop at the
+/// same screen
 pub fn diff_baseline(cur: &HilSnapshot, base: &HilSnapshot) -> BaselineDiff {
     let mut regressions = Vec::new();
     let mut drifts = Vec::new();
+    let mut volatile_notes = Vec::new();
 
     if cur.model != base.model {
         regressions.push(format!("model changed: {} -> {}", base.model, cur.model));
@@ -928,7 +1039,12 @@ pub fn diff_baseline(cur: &HilSnapshot, base: &HilSnapshot) -> BaselineDiff {
             drifts.push(format!("{name}: {bv:#010x} -> {cv:#010x}"));
         }
     };
-    cmp_opt_hex(&mut drifts, "clk_120", base.clk_120, cur.clk_120);
+    if let (Some(bv), Some(cv)) = (base.clk_120, cur.clk_120)
+        && bv != cv
+    {
+        let line = format!("clk_120: {bv:#010x} -> {cv:#010x}");
+        if (bv ^ cv) & !CLK_120_VOLATILE == 0 { volatile_notes.push(line) } else { drifts.push(line) }
+    }
     cmp_opt_hex(&mut drifts, "clk_12c", base.clk_12c, cur.clk_12c);
     cmp_opt_hex(&mut drifts, "gpio_fpga_susp", base.gpio_fpga_susp, cur.gpio_fpga_susp);
     cmp_opt_hex(&mut drifts, "gpio_fpga_ack", base.gpio_fpga_ack, cur.gpio_fpga_ack);
@@ -956,11 +1072,27 @@ pub fn diff_baseline(cur: &HilSnapshot, base: &HilSnapshot) -> BaselineDiff {
         if let Some(cv) = cur.f20_anchors.get(k)
             && bv != cv
         {
-            drifts.push(format!("f20[{k}]: {bv} -> {cv}"));
+            let line = format!("f20[{k}]: {bv} -> {cv}");
+            let reg = k.strip_prefix("0x").and_then(|h| usize::from_str_radix(h, 16).ok());
+            if reg.is_some_and(f20_reg_volatile) { volatile_notes.push(line) } else { drifts.push(line) }
         }
     }
-    diff_dump(&mut drifts, "fpga_dump", base.fpga_dump_hex.as_deref(), cur.fpga_dump_hex.as_deref());
-    diff_dump(&mut drifts, "f20_dump", base.f20_dump_hex.as_deref(), cur.f20_dump_hex.as_deref());
+    diff_dump(
+        &mut drifts,
+        &mut volatile_notes,
+        "fpga_dump",
+        base.fpga_dump_hex.as_deref(),
+        cur.fpga_dump_hex.as_deref(),
+        fpga_reg_volatile,
+    );
+    diff_dump(
+        &mut drifts,
+        &mut volatile_notes,
+        "f20_dump",
+        base.f20_dump_hex.as_deref(),
+        cur.f20_dump_hex.as_deref(),
+        f20_reg_volatile,
+    );
     if base.dark_cache.len() != cur.dark_cache.len() {
         drifts.push(format!("dark_cache: {} -> {} descriptors", base.dark_cache.len(), cur.dark_cache.len()));
     }
@@ -995,7 +1127,7 @@ pub fn diff_baseline(cur: &HilSnapshot, base: &HilSnapshot) -> BaselineDiff {
     } else {
         HilVerdict::Pass
     };
-    BaselineDiff { verdict, regressions, drifts }
+    BaselineDiff { verdict, regressions, drifts, volatile_notes }
 }
 
 fn read_mmio_u32(cam: &mut CamSession, va: u32) -> Result<u32, u16> {
@@ -1048,15 +1180,25 @@ fn dump_reg_bank(cam: &mut CamSession, sub: u32, expected_len: usize) -> Result<
     Ok(r.data)
 }
 
-fn sample_lv_fps(cam: &mut CamSession, fcnt0: u32) -> (u32, f64) {
+/// LV frame rate over the camera RTOS clock, falling back to host time when the uptime delta is 0 or > 10 s
+pub(crate) fn compute_lv_fps(fcnt0: u32, up0_ms: u32, fcnt1: u32, up1_ms: u32, host_dt_s: f64) -> f64 {
+    let up_dt_ms = up1_ms.wrapping_sub(up0_ms);
+    let dt = if up_dt_ms == 0 || up_dt_ms > 10_000 { host_dt_s } else { f64::from(up_dt_ms) / 1000.0 };
+    f64::from(fcnt1.wrapping_sub(fcnt0)) / dt.max(1e-3)
+}
+
+// both counter samples bracket the sleep; reusing the preflight `lv_fcnt` counted ~1.2 s of frames as 1 s
+fn sample_lv_fps(cam: &mut CamSession, fallback_fcnt: u32) -> (u32, f64) {
+    let Ok(info0) = cam.bridge_info() else {
+        return (fallback_fcnt, 0.0);
+    };
     let t0 = Instant::now();
     std::thread::sleep(Duration::from_millis(1000));
     let Ok(info1) = cam.bridge_info() else {
-        return (fcnt0, 0.0);
+        return (info0.lv_fcnt, 0.0);
     };
-    let dt = t0.elapsed().as_secs_f64().max(1e-3);
-    let df = info1.lv_fcnt.wrapping_sub(fcnt0);
-    (info1.lv_fcnt, f64::from(df) / dt)
+    let host_dt = t0.elapsed().as_secs_f64();
+    (info1.lv_fcnt, compute_lv_fps(info0.lv_fcnt, info0.uptime_ms, info1.lv_fcnt, info1.uptime_ms, host_dt))
 }
 
 fn collect_fpga_anchors(fpga: &[u8]) -> BTreeMap<String, String> {
@@ -1104,7 +1246,7 @@ fn parse_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
 }
 
 /// execute `dp2m cam hil` on a connected Merrill camera (never writes NOR/flash)
-pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Result<(), String> {
+pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Result<(), CliError> {
     // a bad baseline should fail before any camera traffic
     let base = match &opts.baseline {
         Some(p) => {
@@ -1114,14 +1256,21 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
         None => None,
     };
     let info = cam.bridge_info()?;
-    let spec = check_preflight_guards(&info, opts)?;
+    let power = HilModelSpec::for_bridge(&info).and_then(|s| PowerTelemetry::read(cam, s));
+    let spec = check_preflight_guards(&info, power, opts).map_err(|e| CliError::with_code(HIL_EXIT_PREFLIGHT, e))?;
 
     let mut checks = Vec::new();
     let bat_mv = info.bat_mv.unwrap_or(0);
+    let soc_s = power.map_or_else(|| "n/a".into(), |p| format!("{}%", p.soc_pct));
     checks.push(CheckRow::new(
         "bridge_preflight",
         CheckStatus::Pass,
-        format!("{} v{} bat={bat_mv}mV temp={}C", spec.model.name(), bridge_ver(&info), info.imager_temp.unwrap_or(-128)),
+        format!(
+            "{} v{} bat={bat_mv}mV soc={soc_s} temp={}C",
+            spec.model.name(),
+            bridge_ver(&info),
+            info.imager_temp.unwrap_or(-128)
+        ),
         "D2M1 + model/nv_block/battery/temp guards OK",
     ));
     if opts.profile == HilProfile::Readonly {
@@ -1362,6 +1511,8 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
         bridge_ver: bridge_ver(&info),
         uptime_ms: info.uptime_ms,
         battery_mv: info.bat_mv.unwrap_or(0),
+        battery_soc_pct: power.map(|p| p.soc_pct),
+        battery_boot_mv: power.map(|p| p.boot_mv),
         temp_c: info.imager_temp.unwrap_or(-128),
         shutter_count: info.shutter_cnt.unwrap_or(0),
         screen_id: info.screen_id,
@@ -1411,10 +1562,17 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
                 println!("  [DIFF] {d}");
             }
         }
+        if !diff.volatile_notes.is_empty() {
+            println!("Baseline volatile (live AE/clock, informational):");
+            for n in &diff.volatile_notes {
+                println!("  [VOL ] {n}");
+            }
+        }
     }
 
+    let soc_sum = snap.battery_soc_pct.map_or_else(String::new, |s| format!(" soc {s}%"));
     println!(
-        "HIL [{}] {} v{} | bat {} mV | temp {} C | LV {:.2} fps | verdict {}",
+        "HIL [{}] {} v{} | bat {} mV{soc_sum} | temp {} C | LV {:.2} fps | verdict {}",
         snap.profile, snap.model, snap.bridge_ver, snap.battery_mv, snap.temp_c, snap.fps, snap.verdict
     );
     for c in &snap.checks {
@@ -1425,11 +1583,12 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
         println!("wrote HIL ledger -> {}", jp.display());
     }
 
-    match final_verdict {
-        HilVerdict::Pass => Ok(()),
-        HilVerdict::Diff => Err("HIL verdict DIFF: register/state drift detected vs baseline".into()),
-        HilVerdict::Fail => Err("HIL verdict FAIL: one or more invariants or regressions failed".into()),
-    }
+    let msg = match final_verdict {
+        HilVerdict::Pass => return Ok(()),
+        HilVerdict::Diff => "HIL verdict DIFF: register/state drift detected vs baseline",
+        HilVerdict::Fail => "HIL verdict FAIL: one or more invariants or regressions failed",
+    };
+    Err(CliError::with_code(final_verdict.exit_code(), msg))
 }
 
 // minimal zero-dependency JSON writer and parser for `dp2m-hil-v1`
@@ -1810,6 +1969,8 @@ mod tests {
             bridge_ver: "1.05".into(),
             uptime_ms: 453_710,
             battery_mv: 3434,
+            battery_soc_pct: Some(84),
+            battery_boot_mv: Some(3984),
             temp_c: 29,
             shutter_count: 6992,
             screen_id: 0x15,
@@ -1869,28 +2030,114 @@ mod tests {
         assert_eq!(s3.rec_refcnt.unwrap() - s2.rec_refcnt.unwrap(), 0xB30);
         assert_eq!(s1.fpga_clients.unwrap() - s2.fpga_clients.unwrap(), 0x748);
         assert_eq!(s3.fpga_clients.unwrap() - s2.fpga_clients.unwrap(), 0xB28);
+        assert_eq!(s1.power_mgr - s2.power_mgr, 0x750);
+        assert_eq!(s3.power_mgr - s2.power_mgr, 0xB30);
+        assert_eq!((s1.power_mgr, s2.power_mgr, s3.power_mgr), (0xA07D_DE9C, 0xA07D_D74C, 0xA07D_E27C));
+
+        let mut wrong_nv = sample_bridge_info(b'2', Some(3800), Some(29));
+        assert_eq!(HilModelSpec::for_bridge(&wrong_nv), Some(s2));
+        wrong_nv.nv_block = s1.nv_block;
+        assert_eq!(HilModelSpec::for_bridge(&wrong_nv), None);
+    }
+
+    #[test]
+    fn lv_fps_uses_rtos_uptime_handles_wrap_and_falls_back_to_host() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // 30 frames over exactly 1000 ms of camera uptime
+        assert!(close(compute_lv_fps(12_351, 453_710, 12_381, 454_710, 1.0), 30.0));
+        // RTOS clock wins over a slow host (USB round trips stretch host dt to 1.2 s)
+        assert!(close(compute_lv_fps(100, 5_000, 130, 6_000, 1.2), 30.0));
+        assert!(close(compute_lv_fps(0, 0, 29, 1_000, 0.97), 29.0));
+        // frame counter and uptime both wrap
+        assert!(close(compute_lv_fps(u32::MAX - 9, u32::MAX - 499, 20, 500, 1.0), 30.0));
+        // zero or > 10 s uptime delta uses host time
+        assert!(close(compute_lv_fps(0, 7_000, 30, 7_000, 1.0), 30.0));
+        assert!(close(compute_lv_fps(0, 7_000, 30, 17_001, 1.0), 30.0));
+        assert!(close(compute_lv_fps(0, 7_000, 30, 6_000, 1.0), 30.0), "backwards uptime wraps > 10 s");
+        assert!(close(compute_lv_fps(0, 7_000, 300, 17_000, 2.0), 30.0), "exactly 10 s stays on RTOS clock");
+        // degenerate host dt never divides by zero
+        assert!(compute_lv_fps(0, 0, 0, 0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn power_telemetry_decodes_live_dp2m_gauge_and_rejects_garbage() {
+        let live = [0x54, 0x01, 0x0F, 0x90, 0x0D, 0xE9, 0x00, 0x00];
+        assert_eq!(
+            PowerTelemetry::decode(&live),
+            Some(PowerTelemetry { soc_pct: 84, boot_mv: 3984, live_mv: 3561 })
+        );
+        assert_eq!(PowerTelemetry::decode(&live[..6]).map(|p| p.live_mv), Some(3561));
+        assert!(PowerTelemetry::decode(&live[..5]).is_none());
+        let mut b = live;
+        b[0] = 100;
+        assert!(PowerTelemetry::decode(&b).is_some());
+        b[0] = 101;
+        assert!(PowerTelemetry::decode(&b).is_none());
+        for (mv, ok) in [(2499u16, false), (2500, true), (4500, true), (4501, false), (0, false), (0xFFFF, false)] {
+            let mut b = live;
+            b[2..4].copy_from_slice(&mv.to_be_bytes());
+            assert_eq!(PowerTelemetry::decode(&b).is_some(), ok, "boot_mv={mv}");
+        }
+    }
+
+    #[test]
+    fn preflight_allows_lv_sag_only_with_gauge_soc_above_level4() {
+        let p = |soc: u8| Some(PowerTelemetry { soc_pct: soc, boot_mv: 3984, live_mv: 3561 });
+        let lv = |mv: u32| sample_bridge_info(b'2', Some(mv), Some(29));
+        let smoke = HilOpts { profile: HilProfile::Smoke, ..HilOpts::default() };
+        assert!(check_preflight_guards(&lv(3561), p(84), &smoke).is_ok(), "live DP2M LV sag at 84% SOC");
+        assert!(check_preflight_guards(&lv(3400), p(61), &smoke).is_ok());
+        assert!(check_preflight_guards(&lv(3399), p(84), &smoke).is_err());
+        assert!(check_preflight_guards(&lv(3561), p(60), &smoke).is_err(), "level 4 is strictly > 60%");
+        let e = check_preflight_guards(&lv(3561), None, &smoke).unwrap_err();
+        assert!(e.contains("soc n/a") && e.contains("3650"), "{e}");
+        assert!(check_preflight_guards(&lv(3199), p(100), &smoke).is_err(), "hard floor");
+
+        // an explicit --min-bat is always enforced, even with a full gauge
+        let pinned = HilOpts { min_bat_mv: Some(3650), ..smoke };
+        assert!(check_preflight_guards(&lv(3561), p(84), &pinned).is_err());
+        assert!(check_preflight_guards(&lv(3650), p(84), &pinned).is_ok());
+
+        // readonly interactive also defaults to the 3650 mV floor and gets the same allowance
+        let ro_int = HilOpts { interactive: true, ..HilOpts::default() };
+        assert!(check_preflight_guards(&lv(3561), p(84), &ro_int).is_ok());
+        assert!(check_preflight_guards(&lv(3561), None, &ro_int).is_err());
+        // plain readonly keeps its 3200 mV floor regardless of SOC
+        let ro = HilOpts::default();
+        assert!(check_preflight_guards(&lv(3200), p(5), &ro).is_ok());
+        assert!(check_preflight_guards(&lv(3199), p(100), &ro).is_err());
+    }
+
+    #[test]
+    fn verdict_exit_codes_are_distinct() {
+        assert_eq!(HilVerdict::Pass.exit_code(), 0);
+        assert_eq!(HilVerdict::Fail.exit_code(), HIL_EXIT_FAIL);
+        assert_eq!(HilVerdict::Diff.exit_code(), HIL_EXIT_DIFF);
+        assert_eq!((HIL_EXIT_FAIL, HIL_EXIT_DIFF, HIL_EXIT_PREFLIGHT), (1, 2, 3));
+        assert_eq!(CliError::from("x".to_owned()).code, 1);
+        assert_eq!(CliError::with_code(HIL_EXIT_PREFLIGHT, "PREFLIGHT_ABORT").code, 3);
     }
 
     #[test]
     fn preflight_guards_fail_closed_on_battery_temp_model_and_nv_mismatch() {
         let ro = HilOpts::default();
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3200), Some(55)), &ro).is_ok());
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3199), Some(29)), &ro).is_err());
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', None, Some(29)), &ro).is_err());
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(56)), &ro).is_err());
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(-128)), &ro).is_err());
-        assert!(check_preflight_guards(&sample_bridge_info(b'9', Some(3800), Some(29)), &ro).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3200), Some(55)), None, &ro).is_ok());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3199), Some(29)), None, &ro).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', None, Some(29)), None, &ro).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(56)), None, &ro).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(-128)), None, &ro).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'9', Some(3800), Some(29)), None, &ro).is_err());
 
         let smoke = HilOpts { profile: HilProfile::Smoke, ..HilOpts::default() };
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3649), Some(29)), &smoke).is_err());
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3650), Some(29)), &smoke).is_ok());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3649), Some(29)), None, &smoke).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3650), Some(29)), None, &smoke).is_ok());
 
         let mut bad_nv = sample_bridge_info(b'1', Some(3800), Some(29));
         bad_nv.nv_block = HIL_DP2M.nv_block;
-        assert!(check_preflight_guards(&bad_nv, &ro).is_err());
+        assert!(check_preflight_guards(&bad_nv, None, &ro).is_err());
 
         let exp_dp3 = HilOpts { expect_model: Some(CameraModel::Dp3m), ..HilOpts::default() };
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(29)), &exp_dp3).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(29)), None, &exp_dp3).is_err());
     }
 
     #[test]
@@ -1983,9 +2230,11 @@ mod tests {
         volatile.shutter_count += 12;
         volatile.fcnt += 5000;
         volatile.fps = 28.40;
+        volatile.battery_soc_pct = Some(41);
+        volatile.battery_boot_mv = None;
         let d_ok = diff_baseline(&volatile, &base);
         assert_eq!(d_ok.verdict, HilVerdict::Pass);
-        assert!(d_ok.regressions.is_empty() && d_ok.drifts.is_empty());
+        assert!(d_ok.regressions.is_empty() && d_ok.drifts.is_empty() && d_ok.volatile_notes.is_empty());
 
         // FPGA anchor register drift must report DIFF
         let mut drifted = volatile.clone();
@@ -2059,25 +2308,26 @@ mod tests {
         let info = sample_bridge_info(b'2', Some(3800), Some(29));
         assert_eq!(bridge_ver(&info), "1.05");
         let ok_ver = HilOpts { expect_ver: Some("1.05".into()), ..HilOpts::default() };
-        assert!(check_preflight_guards(&info, &ok_ver).is_ok());
+        assert!(check_preflight_guards(&info, None, &ok_ver).is_ok());
         let bad_ver = HilOpts { expect_ver: Some("1.04".into()), ..HilOpts::default() };
-        assert!(check_preflight_guards(&info, &bad_ver).is_err());
+        assert!(check_preflight_guards(&info, None, &bad_ver).is_err());
 
         let mut raw_minor = sample_bridge_info(b'2', Some(3800), Some(29));
         raw_minor.ver_minor = 5;
-        assert!(check_preflight_guards(&raw_minor, &HilOpts::default()).is_err());
+        assert!(check_preflight_guards(&raw_minor, None, &HilOpts::default()).is_err());
 
         // a struct-built override below the floor must still refuse a 3199 mV pack
         let lowered = HilOpts { min_bat_mv: Some(1000), ..HilOpts::default() };
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3199), Some(29)), &lowered).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3199), Some(29)), None, &lowered).is_err());
         let raised = HilOpts { min_bat_mv: Some(3900), ..HilOpts::default() };
-        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(29)), &raised).is_err());
+        assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3800), Some(29)), None, &raised).is_err());
     }
 
     #[test]
     fn nvram_extra_fx_and_cs_sanitizer_mirror_firmware_clamps() {
         let mut nv = vec![0u8; 0x3C4];
-        for (v, ok) in [(0x73u8, true), (0x10, true), (0x14, false), (0x1C, false), (0x80, false)] {
+        for v in 0..=u8::MAX {
+            let ok = matches!(v & 0x1C, 0 | 4 | 8 | 12 | 16);
             nv[0x13] = v;
             let rows = check_nvram_hygiene(&nv);
             assert_eq!(rows[0].status == CheckStatus::Pass, ok, "nv_extra_fx={v:#04x}");
@@ -2132,6 +2382,115 @@ mod tests {
         assert!(diff_baseline(&c2, &b2).drifts.iter().any(|s| s.contains("unparseable")));
         c2.f20_dump_hex = Some("140000".into());
         assert!(diff_baseline(&c2, &b2).drifts.iter().any(|s| s.contains("length 2 -> 3")));
+    }
+
+    #[test]
+    fn older_v1_ledgers_without_battery_gauge_fields_still_parse() {
+        let base = sample_snapshot();
+        let json = base.to_json();
+        assert!(json.contains("\"battery_soc_pct\": 84,") && json.contains("\"battery_boot_mv\": 3984,"));
+        let old = json.replace("  \"battery_soc_pct\": 84,\n", "").replace("  \"battery_boot_mv\": 3984,\n", "");
+        assert!(!old.contains("battery_soc_pct") && !old.contains("battery_boot_mv"));
+        let parsed = HilSnapshot::from_json(&old).expect("pre-gauge dp2m-hil-v1 ledger");
+        assert_eq!((parsed.battery_soc_pct, parsed.battery_boot_mv), (None, None));
+        assert_eq!(parsed, HilSnapshot { battery_soc_pct: None, battery_boot_mv: None, ..base.clone() });
+
+        let none = HilSnapshot { battery_soc_pct: None, battery_boot_mv: None, ..base };
+        let nj = none.to_json();
+        assert!(nj.contains("\"battery_soc_pct\": null,"));
+        assert_eq!(HilSnapshot::from_json(&nj).expect("null gauge fields"), none);
+        assert!(HilSnapshot::from_json(&json.replace("\"battery_soc_pct\": 84,", "\"battery_soc_pct\": 256,")).is_err());
+    }
+
+    #[test]
+    fn baseline_diff_treats_live_ae_and_clk120_bit14_as_volatile() {
+        // healthy Still LV captures minutes apart on real DP2M silicon
+        let mut base = sample_snapshot();
+        base.clk_120 = Some(0xC14B_4DB6);
+        let mut f20 = vec![0u8; F20_REG_COUNT];
+        f20[0x00] = 0x14;
+        let mut fpga = vec![0u8; FPGA_REG_COUNT];
+        fpga[0x00] = 0x10;
+        fpga[0x0C] = 0x21;
+        fpga[0x20] = 0xA1;
+        base.f20_dump_hex = Some(encode_hex(&f20));
+        base.fpga_dump_hex = Some(encode_hex(&fpga));
+
+        let mut cur = base.clone();
+        cur.clk_120 = Some(0xC14B_0DB6);
+        let mut f20c = f20.clone();
+        for reg in [0x03usize, 0x27, 0x32, 0x33, 0x34, 0x78, 0x7F, 0x83, 0xB6, 0xBA, 0xBF] {
+            f20c[reg] ^= 0x5A;
+        }
+        cur.f20_dump_hex = Some(encode_hex(&f20c));
+        cur.f20_anchors = collect_f20_anchors(&f20c);
+        base.f20_anchors = collect_f20_anchors(&f20);
+        let mut fpgac = fpga.clone();
+        fpgac[0x20] = 0x00;
+        cur.fpga_dump_hex = Some(encode_hex(&fpgac));
+
+        let d = diff_baseline(&cur, &base);
+        assert_eq!(d.verdict, HilVerdict::Pass, "drifts: {:?}", d.drifts);
+        assert!(d.drifts.is_empty() && d.regressions.is_empty());
+        assert!(d.volatile_notes.iter().any(|s| s == "clk_120: 0xc14b4db6 -> 0xc14b0db6"));
+        assert!(d.volatile_notes.iter().any(|s| s == "fpga_dump[0x20]: 0xa1 -> 0x00"));
+        assert!(d.volatile_notes.iter().any(|s| s.starts_with("f20[0x33]")));
+        assert!(d.volatile_notes.iter().any(|s| s.starts_with("f20_dump[0xbf]")));
+        // 11 dump bytes + 3 anchors + clk_120 + fpga 0x20
+        assert_eq!(d.volatile_notes.len(), 16);
+
+        // REC0 AXI gate bit 8 is structural even when bit 14 also toggles
+        let mut rec0 = cur.clone();
+        rec0.clk_120 = Some(0xC14B_0CB6);
+        let d = diff_baseline(&rec0, &base);
+        assert_eq!(d.verdict, HilVerdict::Diff);
+        assert!(d.drifts.iter().any(|s| s.starts_with("clk_120")));
+        let mut rec1 = cur.clone();
+        rec1.clk_120 = Some(0xC14B_45B6);
+        assert_eq!(diff_baseline(&rec1, &base).verdict, HilVerdict::Diff, "REC1 bit 11");
+        let mut other = cur.clone();
+        other.clk_120 = Some(0xC14B_4DB7);
+        assert_eq!(diff_baseline(&other, &base).verdict, HilVerdict::Diff, "bit 0");
+
+        // F20 sensor ID stays a strict anchor in both the anchor map and the dump
+        let mut sensor = cur.clone();
+        let mut f20s = f20c.clone();
+        f20s[0x00] = 0x15;
+        sensor.f20_dump_hex = Some(encode_hex(&f20s));
+        sensor.f20_anchors = collect_f20_anchors(&f20s);
+        let d = diff_baseline(&sensor, &base);
+        assert_eq!(d.verdict, HilVerdict::Diff);
+        assert!(d.drifts.iter().any(|s| s == "f20[0x00]: 0x14 -> 0x15"));
+        assert!(d.drifts.iter().any(|s| s == "f20_dump[0x00]: 0x14 -> 0x15"));
+        // neighbours of the volatile ranges are structural
+        for reg in [0x02usize, 0x26, 0x35, 0x77, 0x84, 0xB5, 0xC0] {
+            let mut n = cur.clone();
+            let mut f = f20c.clone();
+            f[reg] ^= 1;
+            n.f20_dump_hex = Some(encode_hex(&f));
+            assert_eq!(diff_baseline(&n, &base).verdict, HilVerdict::Diff, "f20 reg {reg:#04x}");
+        }
+
+        // FPGA reset/anchor byte 0x0c stays strict in the dump and the anchor map
+        let mut rst = cur.clone();
+        let mut fr = fpgac.clone();
+        fr[0x0C] = 0x20;
+        rst.fpga_dump_hex = Some(encode_hex(&fr));
+        rst.fpga_anchors.insert("0x0c".into(), "0x20".into());
+        let d = diff_baseline(&rst, &base);
+        assert_eq!(d.verdict, HilVerdict::Diff);
+        assert!(d.drifts.iter().any(|s| s == "fpga_dump[0x0c]: 0x21 -> 0x20"));
+        assert!(d.drifts.iter().any(|s| s == "fpga[0x0c]: 0x21 -> 0x20"));
+        let mut fneigh = cur.clone();
+        let mut fnb = fpgac.clone();
+        fnb[0x21] = 1;
+        fneigh.fpga_dump_hex = Some(encode_hex(&fnb));
+        assert_eq!(diff_baseline(&fneigh, &base).verdict, HilVerdict::Diff, "fpga 0x21");
+
+        // a check flipping to fail on top of volatile noise is still FAIL
+        let mut failed = cur;
+        failed.checks[1].status = CheckStatus::Fail;
+        assert_eq!(diff_baseline(&failed, &base).verdict, HilVerdict::Fail);
     }
 
     #[test]

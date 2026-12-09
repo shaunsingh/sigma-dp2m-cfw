@@ -27,6 +27,7 @@ uint32_t *hist_fill_col_arm(uint32_t *col, uint32_t n, uint32_t px);
 void hud_hist_accum(uint32_t *hist_buf, const uint8_t *Yp, const uint8_t *Cb, const uint8_t *Cr);
 void peaking_pair_slow(const uint8_t *r0, uint32_t *o0a, uint32_t on, uint32_t thresh);
 uint32_t peaking_scan_row_arm(const uint32_t *r0, uint32_t *f0a, const uint32_t *state);
+uint32_t peaking_blit_mask_arm(const uint8_t *mask, uint32_t *argb_fb, uint32_t on_pair);
 uint32_t draw_zebras_arm(const uint8_t *Y, uint32_t phase, uint32_t thresh, uint32_t col);
 uint32_t draw_zebras_dual_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
 uint32_t draw_zebras_band_arm(const uint8_t *Y, uint32_t phase, uint32_t col);
@@ -152,7 +153,7 @@ static MCAS_TEXT HUD_CTRL struct tilt read_tilt(void) {
     return (struct tilt){ portrait, slope };
 }
 
-// widget 0x14 dirty key: tilt for level, 15 Hz peaking/false-color, 7.5 Hz zebra/hist, 0 Hz suppressed MF-only peaking, static diagonal
+// widget 0x14 dirty key: tilt for level, 30 Hz peaking, 15 Hz false color, 7.5 Hz zebra/hist/waveform, 0 Hz suppressed MF-only peaking, static diagonal
 MCAS_TEXT __attribute__((minsize))
 uint32_t grid_widget_get(void) {
     uint32_t m = stock_get_grid();
@@ -167,7 +168,7 @@ uint32_t grid_widget_get(void) {
         if ((m == GRID_PEAK || m == GRID_PEAK_LVL) && peak_suppressed()) {
             if (m == GRID_PEAK) return (cm << 24) | (m << 16) | 0x8000u;
         } else {
-            uint32_t sh = (m == GRID_ZEBRA || m == GRID_HIST || m == GRID_WAVEFORM) ? 2u : 1u;
+            uint32_t sh = (m == GRID_ZEBRA || m == GRID_HIST || m == GRID_WAVEFORM) ? 2u : m == GRID_FALSE_COLOR ? 1u : 0u;
             return (cm << 24) | (m << 16) | ((lv_planes.fcnt >> sh) & 0x7FFFu);
         }
     }
@@ -250,8 +251,6 @@ static HUD_CTRL uint32_t draw_level(uint32_t clear, uint32_t force) {
     }
     return 1u;
 }
-
-
 
 /* static non-reentrant histogram scratch in .bss (528 words, 8-word aligned for stmia zeroing)
  * exact BT.601 unclipped bin ranges for Y,Cb,Cr in 0..255 (cb,cr in -128..127, >>8 then >>2):
@@ -498,6 +497,58 @@ uint32_t draw_peaking_arm(const uint8_t *Y, uint32_t on, uint32_t thresh) {
     return (cur_y0 << 16) | cur_y1;
 }
 
+// Im_REC0 Edge_Out writes a 640x212 signed 3x3 Laplacian (rows 0, 2, 4, ... via src pitch 1280) through
+// a 256-entry threshold LUT; the CPU only reads hw_peak_mask so no dirty line can overwrite DMA output
+#define PEAK_HW_FAIL 0xFFFFFFFFu
+#define REC_K(v)     ((uint16_t)((uint32_t)(v) & 0x3FFu))
+
+static uint8_t hw_peak_mask[FB_W * (LV_H / 2u)] __attribute__((aligned(32)));
+static uint8_t hw_peak_lut[256] __attribute__((aligned(4)));
+static uint8_t hw_peak_lut_thr;
+
+static LV_TEXT HUD_CTRL uint32_t draw_peaking_hw(const uint8_t *Y, uint32_t on_pair, uint32_t thr) {
+    if ((uint32_t)Y & 15u) return PEAK_HW_FAIL;
+    /* tmout 0 polls REC0ch; Playback/QV ownership leaves it busy */
+    if (stock_rec_open(0u, 0) != 0) return PEAK_HW_FAIL;
+    int32_t err = stock_rec_init(0u);
+    if (!err) {
+        const struct im_rec_cmn cmn = {
+            .mode = 7u, .src_fmt = 2u, .dst_fmt = 0u, .opt = 0x4000u,
+            .hstep = 0x1000u, .vstep = 0x1000u, .w = FB_W, .h = LV_H / 2u,
+            .src_pit0 = FB_W * 2u, .dst_pit0 = FB_W,
+        };
+        err = stock_rec_ctrl_common(0u, &cmn);
+    }
+    if (!err) {
+        /* mode 7 scales kern[5] by 4: +4*384 vs 8 * -192 sums to 0 on flat luma */
+        const uint16_t n = REC_K(-192);
+        const struct im_rec_edge_out eo = {
+            .kern = { n, n, n, 0, n, 384u, n, 0, n, n, n, 0, 0, 0, 0, 0 },
+            .src_addr = (uint32_t)Y & 0x7FFFFFFFu,
+            .dst_addr = (uint32_t)hw_peak_mask & 0x7FFFFFFFu,
+            .p0 = 0xFFu, .p1 = 0xFFu, .bias = 0x80u,
+        };
+        err = stock_rec_ctrl_edge_out(0u, &eo);
+    }
+    if (!err) {
+        if (hw_peak_lut_thr != thr) {
+            for (uint32_t i = 0; i < 256u; i++) {
+                uint32_t d = i >= 128u ? i - 128u : 128u - i;
+                hw_peak_lut[i] = d >= thr ? 0xFFu : 0x00u;
+            }
+            hw_peak_lut_thr = (uint8_t)thr;
+        }
+        /* stock_rec_init resets LUT SRAM; Set_Lut_Tbl copies by CPU load */
+        const uint8_t *const tbls[4] = { hw_peak_lut, 0, 0, 0 };
+        err = stock_rec_set_lut_tbl(0u, tbls);
+    }
+    if (!err) err = stock_rec_start_sync(0u);
+    stock_rec_close(0u);
+    if (err) return PEAK_HW_FAIL;
+    hw_dcache_sync();
+    return peaking_blit_mask_arm(hw_peak_mask, (uint32_t *)(void *)ARGB_FB, on_pair);
+}
+
 static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
     if (peak_suppressed())
         return 0u;
@@ -508,6 +559,12 @@ static LV_TEXT HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
     uint32_t sens_raw = REG8(NV_PEAKSENS);
     uint32_t sens = sens_raw <= 0x7Fu ? (sens_raw & 3u) : 0u;
     if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u; /* auto: high in 4x/8x MF magnify, med at 1x */
+    /* hw thresholds are |Laplacian| in Edge_Out LSBs (calibrated on DP2M LV silicon: 44 -> 10/15/22), sw are |gx| + |gy| */
+    uint32_t hw_thr = (PEAKING_THRESH * (sens == 1u ? 10u : sens == 2u ? 22u : 15u) + 22u) / 44u;
+    if (hw_thr < 2u) hw_thr = 2u;
+    else if (hw_thr > 120u) hw_thr = 120u;
+    uint32_t band = draw_peaking_hw(Y, on | on << 16, hw_thr);
+    if (band != PEAK_HW_FAIL) return band;
     uint32_t thresh = sens == 1u ? 24u : sens == 2u ? 72u : PEAKING_THRESH;
     return draw_peaking_arm(Y, on | on << 16, thresh);
 }
@@ -693,6 +750,7 @@ static MCAS_TEXT HUD_CTRL void grid_draw(uint32_t m, uint32_t changed, uint32_t 
 APPLET_TEXT __attribute__((minsize))
 void hud_boot_reset(void) {
     prev_grid = 0xFFu;
+    hw_peak_lut_thr = 0u;
     hud_reset_state();
 }
 

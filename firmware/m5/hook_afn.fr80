@@ -102,7 +102,7 @@ afn_size_sel:
     stage_load 160, r0
     st      r0, @(r14, #-8)
 
-    // Validate all source allocations before deriving a destination plan.
+    // Validate all source allocations before deriving a destination plan
     ld      @(r14, #-4), r6
     ld      @(r14, #-16), r4
     ldi:8   #20, r13
@@ -129,7 +129,7 @@ afn_size_sel:
     cmp     #5, r0
     beq.far afn_plan_single
 
-    // HI/mode 4: Y -> set-2 F, then Cb/Cr -> dead set-1 Y storage.
+    // HI/mode 4: Y -> set-2 F, then Cb/Cr -> dead set-1 Y storage
     ldi:8   #1, r0
     st      r0, @(r14, #-32)
     ld      @(r14, #-16), r0
@@ -144,7 +144,7 @@ afn_size_sel:
     add     r1, r0
     st      r0, @(r14, #-20)            // B + Csize
 
-    // Pass 1 must not overwrite any source, including chroma needed by pass 2.
+    // Pass 1 must not overwrite any source, including chroma needed by pass 2
     ld      @(r14, #-28), r4
     ldi:8   #20, r13
     ld      @(r13, r6), r5
@@ -154,7 +154,7 @@ afn_size_sel:
     cmp     #0, r4
     bne.far afn_out
 
-    // Pass 2 may overlap old Y, but never either chroma source.
+    // Pass 2 may overlap old Y, but never either chroma source
     ld      @(r14, #-4), r6
     ldi:8   #24, r13
     ld      @(r13, r6), r5
@@ -204,7 +204,7 @@ afn_size_sel:
     bra.far afn_plan_pairwise
 
 afn_plan_single:
-    // MED/LOW: set 1 is dead, and the complete three-plane output fits below set 2.
+    // MED/LOW: set 1 is dead, and the complete three-plane output fits below set 2
     ldi:8   #0, r0
     st      r0, @(r14, #-32)
     ld      @(r14, #-16), r0
@@ -249,7 +249,7 @@ afn_plan_single:
     bne.far afn_out
 
 afn_plan_pairwise:
-    // Destination planes themselves must be disjoint.
+    // Destination planes themselves must be disjoint
     ld      @(r14, #-4), r6
     ld      @(r14, #-28), r4
     ldi:8   #20, r13
@@ -285,7 +285,7 @@ afn_plan_cbcr_disjoint:
     cmp     #0, r4
     bne.far afn_out
 
-    // Atomic stock clock-gate bracket: bit 15 = 1 means stopped.
+    // Atomic stock clock-gate bracket: bit 15 = 1 means stopped
     ldi:32  #AFN_CLKSTOP, r0
     ldi:32  #0xFFFF7FFF, r1
     .hword  0x8510
@@ -398,8 +398,8 @@ afn_out:
     ld      @r15+, RP
     ret
 
-// r4=base, r5=len -> r4=0 for a mapped, non-reserved SDRAM range (unsigned pointer compares!).
-// Stock JPEG output buffer occupies 0x8050E000..0x8104B580; stock bank[0] starts at 0x8104B580.
+// r4=base, r5=len -> r4=0 for a mapped, non-reserved SDRAM range (unsigned pointer compares!)
+// Stock JPEG output buffer occupies 0x8050E000..0x8104B580; stock bank[0] starts at 0x8104B580
 afn_guard_range:
     ldi:32  #0x80200000, r0
     cmp     r0, r4
@@ -428,7 +428,7 @@ afn_guard_ok:
     ldi:8   #0, r4
     ret
 
-// r4/r5 and r6/r7 are base/len pairs -> r4=1 when the ranges intersect (unsigned pointer compares!).
+// r4/r5 and r6/r7 are base/len pairs -> r4=1 when the ranges intersect (unsigned pointer compares!)
 afn_overlap:
     mov     r4, r0
     add     r5, r0
@@ -449,7 +449,7 @@ afn_overlap_no:
     ldi:8   #0, r4
     ret
 
-// r4=destination, r5=len, r6=size record, r7=source triple.
+// r4=destination, r5=len, r6=size record, r7=source triple
 afn_dst_sources:
     st      RP, @-r15
     st      r8, @-r15
@@ -496,7 +496,7 @@ afn_ds_out:
     ld      @r15+, RP
     ret
 
-// r4=size record, r5=size_mode, r6=afn_key. Rebuild only on a geometry/profile/key miss.
+// r4=size record, r5=size_mode, r6=afn_key. Rebuild only on a geometry/profile/key miss
 afn_prepare:
     st      RP, @-r15
     st      r8, @-r15
@@ -684,7 +684,7 @@ afn_bm_y_ok:
     ldi:8   #28, r13
     st      r5, @(r13, r8)
 
-    // Destination tile offset and fixed per-descriptor fields.
+    // Destination tile offset and fixed per-descriptor fields
     ld      @(r14, #-8), r0
     ld      @r9, r1
     cmp     #0, r10
@@ -721,7 +721,7 @@ afn_bm_logw:
     ldi:8   #60, r13
     st      r0, @(r13, r8)
 
-    // Full 4-corner bounding box (exact under both radial warp and +-5 deg rotation).
+    // Full 4-corner bounding box (exact under both radial warp and +-5 deg rotation)
     // min_x = min(TL.x, TR.x, BL.x, BR.x), max_x = max(TL.x, TR.x, BL.x, BR.x)
     ld      @r8, r0                     // min_x
     mov     r0, r2                      // max_x
@@ -803,7 +803,7 @@ afn_by6:
     add     #2, r2
     st      r2, @(r14, #-36)            // window height
 
-    // Clamp windows to the source plane, leaving both bilinear taps in bounds.
+    // Clamp windows to the source plane, leaving both bilinear taps in bounds
     ld      @r9, r1
     cmp     #0, r10
     beq     afn_bm_wp_ok
@@ -856,7 +856,7 @@ afn_bm_ds_ok:
     ldi:8   #50, r13
     sth     r2, @(r13, r8)
 
-    // Convert absolute Q8 corners to window-relative Q14.8.
+    // Convert absolute Q8 corners to window-relative Q14.8
     ld      @(r14, #-16), r0
     lsl     #8, r0
     ld      @(r14, #-20), r1
@@ -901,7 +901,7 @@ afn_bm_rel_loop:
     ld      @r15+, RP
     ret
 
-// r4=x, r5=y, r6=size record, r7=plane_idx (0=Y, 1=Cb, 2=Cr) -> r4/r5 = clamped Q8 source.
+// r4=x, r5=y, r6=size record, r7=plane_idx (0=Y, 1=Cb, 2=Cr) -> r4/r5 = clamped Q8 source
 afn_map:
     st      RP, @-r15
     enter   #32
@@ -1120,7 +1120,7 @@ afn_rb_store:
     ld      @r15+, RP
     ret
 
-// r4=descriptor base, r5=count -> r4=0 on completion, 1 on timeout.
+// r4=descriptor base, r5=count -> r4=0 on completion, 1 on timeout
 afn_run:
     ldi:32  #AFN_MMIO, r0
     ldi:8   #0, r1

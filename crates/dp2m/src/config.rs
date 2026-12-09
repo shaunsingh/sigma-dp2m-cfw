@@ -326,9 +326,11 @@ mod tests {
     use super::*;
 
     fn load_str(src: &str) -> Result<Config, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("dp2m-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join(format!("{:x}.fnl", src.len() ^ src.as_ptr() as usize));
+        let p = dir.join(format!("{}.fnl", SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(&p, src).unwrap();
         let r = Config::load(&p);
         let _ = std::fs::remove_file(&p);

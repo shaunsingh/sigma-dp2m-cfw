@@ -149,7 +149,7 @@ uint32_t fbrk_lv_key_abort_hook(void) {
 }
 HOOK_CALL(M_LV_KEY_ABORT_SITE, fbrk_lv_key_abort_hook, M_LV_ACTIVE_OLD);
 
-static int32_t fbrk_clamp_pos(int32_t p) {
+static __attribute__((noinline)) int32_t fbrk_clamp_pos(int32_t p) {
     if (p < FBRK_SAFE_NEAR) return FBRK_SAFE_NEAR;
     if (p > FBRK_SAFE_FAR) return FBRK_SAFE_FAR;
     return p;
@@ -330,8 +330,6 @@ int8_t auto_horizon_sample_roll_q(void) {
     return (int8_t)(neg ? -(int32_t)q : (int32_t)q);
 }
 
-
-
 // hardware 256-bin Y-histogram highlight protect (downward-only [0, +3.0 EV] clip guard)
 #define ETTR_MAGIC        0x45545452u /* "ETTR" */
 #define ETTR_TARGET       240u
@@ -348,7 +346,7 @@ static struct {
     uint8_t _pad[3];
 } ettr;
 
-static void ettr_ensure(void) {
+static __attribute__((noinline)) void ettr_ensure(void) {
     if (ettr.magic != ETTR_MAGIC) {
         ettr.trim_q16 = 0;
         ettr.p995 = 0u;

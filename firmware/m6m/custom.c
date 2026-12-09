@@ -23,6 +23,7 @@
 #define GL_MAGIC   0x474C3031u /* "GL01" active iq_cur[2] + global prefs[16] */
 #define AEL_MAGIC  0x41453031u /* "AE01" */
 #define CM_MAGIC   0x434D3031u /* "CM01" */
+#define FV_MAGIC   0x46563031u /* "FV01" */
 #define AEL_TAP_DEF  MENU_SHUTTER_TYPE
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
@@ -75,10 +76,12 @@ static struct {
     volatile uint32_t cm_magic;   /* "CM01" */
     uint32_t cm_mask_lo;
     uint32_t cm_mask_hi;
+    volatile uint32_t fav_magic;  /* "FV01" */
+    uint8_t fav[CM_FAV_MAX];      /* favorite color modes in display order, 0-terminated */
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
-static uint32_t cslot(uint32_t mode) {
+static __attribute__((noinline)) uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
 }
 
@@ -99,7 +102,7 @@ static void fx_sanitize(void) {
         uint8_t *s = i < 5u ? cs.fx[i] : cs.fx_bak;
         for (uint32_t j = 0u; j < FX_RAW_N; j++)
             if (s[j] > fx_max[j]) s[j] = 0u;
-        if (((s[12] >> 2) & 7u) > 4u) s[12] = 0u;
+        if ((s[12] & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((s[12] >> 2) & 7u) > 4u) s[12] = 0u;
         if (((s[FX_FOCUS_IDX] >> 4) & 7u) > 4u) s[FX_FOCUS_IDX] &= (uint8_t)~0x70u;
         iq_pair_sanitize(&s[FX_IQ0_IDX]);
     }
@@ -119,7 +122,7 @@ static void qs_ext_sanitize(void) {
         if (!qs_slot_valid(cs.qs[i])) cs.qs[i] = qs_ext_def[i];
 }
 
-static void gl_reset(void) {
+static __attribute__((noinline)) void gl_reset(void) {
     cs.gl_magic = GL_MAGIC;
     cs.iq_cur[0] = 0u;
     cs.iq_cur[1] = 0u;
@@ -145,7 +148,7 @@ static uint32_t ael_id_valid(uint32_t list_menu, uint32_t id) {
     return 0u;
 }
 
-static void ael_reset(void) {
+static __attribute__((noinline)) void ael_reset(void) {
     cs.ael_magic = AEL_MAGIC;
     cs.ael_tap = (uint16_t)AEL_TAP_DEF;
     cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
@@ -160,7 +163,7 @@ static void ael_sanitize(void) {
     if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
 }
 
-static void cm_reset(void) {
+static __attribute__((noinline)) void cm_reset(void) {
     cs.cm_magic = CM_MAGIC;
     cs.cm_mask_lo = 0xFFFFFFFFu;
     cs.cm_mask_hi = 0xFFFFFFFFu;
@@ -174,6 +177,11 @@ static void cm_sanitize(void) {
     if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
 }
 
+static __attribute__((noinline)) void fav_reset(void) {
+    cs.fav_magic = FV_MAGIC;
+    memset(cs.fav, 0, sizeof cs.fav);
+}
+
 static void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
@@ -184,6 +192,7 @@ static void cs_reset(void) {
     gl_reset();
     ael_reset();
     cm_reset();
+    fav_reset();
 }
 
 // payload SDRAM .bss is not zeroed across resets and boot load can skip copy; re-init on magic mismatch
@@ -197,6 +206,7 @@ static void cs_ready(void) {
     if (cs.gl_magic != GL_MAGIC) gl_reset();
     if (cs.ael_magic != AEL_MAGIC) ael_reset();
     if (cs.cm_magic != CM_MAGIC) cm_reset();
+    if (cs.fav_magic != FV_MAGIC) fav_reset();
 }
 
 // per-slot shooting IQ bits [5:0]: chroma_nr[1:0] | luma_nr[3:2] | sharp[5:4]
@@ -251,7 +261,7 @@ void iq_set_fbrk_dir(uint32_t v) { gl_pref_set(7u, 3u, v <= 2u ? v : 0u); }
 uint32_t iq_get_pocket_lock(void) { return gl_pref_get(9u, 1u); }
 void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
 
-void cm_mask_get(uint32_t *lo, uint32_t *hi) {
+__attribute__((noinline)) void cm_mask_get(uint32_t *lo, uint32_t *hi) {
     uint32_t ok = (cs.magic == CS_MAGIC && cs.cm_magic == CM_MAGIC);
     *lo = ok ? cs.cm_mask_lo : 0xFFFFFFFFu;
     *hi = ok ? cs.cm_mask_hi : 0xFFFFFFFFu;
@@ -270,6 +280,16 @@ void cm_row_toggle(uint32_t idx) {
     cs_ready();
     if (idx < 32u) cs.cm_mask_lo ^= 1u << idx;
     else cs.cm_mask_hi ^= 1u << (idx - 32u);
+}
+
+const uint8_t *cm_fav_list(void) {
+    static const uint8_t none[CM_FAV_MAX];
+    return cs.magic == CS_MAGIC && cs.fav_magic == FV_MAGIC ? cs.fav : none;
+}
+
+uint8_t *cm_fav_buf(void) {
+    cs_ready();
+    return cs.fav;
 }
 
 // pocket lock: runs in BootMain right after nv_load_copy and before LCD/lens/FPGA bringup;
@@ -315,11 +335,11 @@ void ael_set_hold(uint32_t v) {
     cs.ael_hold = ael_id_valid(MENU_AEL_HOLD, v) ? (uint16_t)v : (uint16_t)AEL_HOLD_DEF;
 }
 
-uint32_t qs_ext_get(uint32_t i) {
+__attribute__((noinline)) uint32_t qs_ext_get(uint32_t i) {
     cs_ready();
     return i < 8u ? (uint32_t)cs.qs[i] : 0u;
 }
-void qs_ext_set(uint32_t i, uint32_t v) {
+__attribute__((noinline)) void qs_ext_set(uint32_t i, uint32_t v) {
     cs_ready();
     if (i < 8u) cs.qs[i] = (uint16_t)v;
 }
@@ -365,6 +385,7 @@ static void fx_capture(uint8_t *dst) {
 }
 
 static void fx_apply(const uint8_t *src) {
+    cached_dfs_invalidate();
     for (uint32_t i = 0u; i < FX_RAW_N; i++) REG8(NV_COLOR_PAPER + fx_off[i]) = src[i];
     focus_apply_byte(src[FX_FOCUS_IDX]);
     cs.iq_cur[0] = src[FX_IQ0_IDX];
@@ -542,7 +563,11 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
             memcpy(slot_dst, raw + 0x120u + i * old_n, old_n);
             /* old fx04/05/06 inverted distortion bit (0=on) -> clear to default off (0) on migration */
             if (old_n >= 12u) slot_dst[11] &= (uint8_t)~0x04u;
-            if (old_n >= 13u && slot_dst[12] > NV_EXTRA_FX_MAX) slot_dst[12] &= 0x1Fu;
+            if (old_n >= 13u) {
+                uint32_t efx = slot_dst[12];
+                if ((efx & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((efx >> 2) & 7u) > 4u)
+                    slot_dst[12] = 0u;
+            }
         }
         if (n > 0x12u) ((uint8_t *)dst)[0x12u] &= (uint8_t)~0x04u;
         cs.qs_magic = old_qsm;
@@ -589,6 +614,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     gl_sanitize();
     ael_sanitize();
     cm_sanitize();
+    cm_fav_sanitize();
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

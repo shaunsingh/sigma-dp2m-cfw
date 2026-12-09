@@ -9,7 +9,7 @@ use dp2m_emu::stock::{
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
     MENU_LCD_WAKE, MENU_LONG_EXP, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
-    MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_OTHER, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
     MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
@@ -332,7 +332,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     .map(|(sid, val)| value_row(sid, val, Fp::Sym(nv_get("vignette")), Fp::Sym(nv_set("vignette"))))
     .collect();
     menus.push((MENU_VIGNETTE, ".mbch2b_rodata.menu", vig_rows));
-    let long_exp_nr_rows: Vec<Row> = [SID_AUTO, SID_OFF]
+    let long_exp_nr_rows: Vec<Row> = [SID_AUTO, SID_OFF, st.add("Cached")]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym(nv_get("long_exp_nr")), Fp::Sym(nv_set("long_exp_nr"))))
@@ -900,21 +900,63 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .ok_or("missing Date / Time row in Setup P3")?;
     setup_p3_rows.insert(dt_idx + 1, Row::page(MENU_QUARTZ_DATE, t_qdate));
     menus.push((0x16, ".data.menu", setup_p3_rows));
+    // Setup P4 (0x17): 2 stock rows + Imager Temp / Shutter Count / AEL Screenshot + Other Settings
+    // (Screen 0x24, MENU_OTHER: Favorite Color Modes -> 0x2B, Import .cube LUT -> 0x2A, DOOM -> 0x21)
     let doom_entry = cfg.m6m.doom;
-    let mut setup_p4_add = vec![
-        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
-        Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
-        Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
+    let t_other = st.add("Other Settings");
+    let t_favs = st.add("Favorite Color Modes");
+    let sid_cm_fav = st.add("Favorite");
+    let sid_fav_move = st.add("Move");
+    let sid_fav_del = st.add("Remove");
+    let sid_fav_none = st.add("No favorite color modes");
+    let sid_fav_hint = st.add("Set Favorite in Color Modes");
+    let t_lut_import = st.add("Import .cube LUT");
+    let sid_li_msg0 = st.add("Saved to");
+    for (k, m) in ["Not a valid 3D .cube file", "LUT too large (max 65^3)", "Out of memory", "SD card read error", "SD card write error"]
+        .into_iter()
+        .enumerate()
+    {
+        let sid = st.add(m);
+        debug_assert_eq!(sid, sid_li_msg0 + 1 + k as u32);
+    }
+    let sid_li_none = st.add("No .cube files in the SD card root");
+    let sid_li_busy = st.add("Converting...");
+    let mut other_rows = vec![
+        Row {
+            w: [0x11E, 0x0100_0000, 0, t_favs << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("cm_fav_open"),
+        },
+        Row {
+            w: [0x11D, 0x0100_0000, 0, t_lut_import << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("lutimp_open"),
+        },
     ];
     if doom_entry {
         let t_doom = st.add("DOOM");
-        setup_p4_add.push(Row {
+        other_rows.push(Row {
             w: [0x114, 0x0100_0000, 0, t_doom << 16, 0],
             get: Fp::Null,
             set: Fp::Null,
             extra: Fp::Sym("doom_open"),
         });
     }
+    let other_row_count = other_rows.len() as u32;
+    menus.push((MENU_OTHER, ".menu", other_rows));
+    let setup_p4_add = [
+        Row::page(spec.menu_imager_temp, SID_IMAGER_TEMP),
+        Row::page(spec.menu_shutter_count, SID_SHUTTER_COUNT),
+        Row::page(spec.menu_screenshot_ael, SID_SCREENSHOT_AEL),
+        Row {
+            w: [0x117, 0x0100_0000, 0, t_other << 16, 0],
+            get: Fp::Null,
+            set: Fp::Null,
+            extra: Fp::Sym("other_screen_open"),
+        },
+    ];
     menus.push((0x17, ".data.menu", page(sm.setup_p4, &setup_p4_add)?));
     menus.push((
         spec.menu_iso_auto,
@@ -1081,6 +1123,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_AEL_TAP", MENU_AEL_TAP),
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
         ("MENU_POCKET_LOCK", MENU_POCKET_LOCK),
+        ("MENU_OTHER", MENU_OTHER),
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
@@ -1089,7 +1132,18 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
         ("SID_AEL_CUSTOM", t_ael_custom),
+        ("SID_OTHER", t_other),
+        ("SID_LUT_IMPORT", t_lut_import),
+        ("SID_LI_MSG0", sid_li_msg0),
+        ("SID_LI_NONE", sid_li_none),
+        ("SID_LI_BUSY", sid_li_busy),
         ("SID_CM_FILTER", t_cm_filter),
+        ("SID_FAVS", t_favs),
+        ("SID_CM_FAV", sid_cm_fav),
+        ("SID_FAV_MOVE", sid_fav_move),
+        ("SID_FAV_DEL", sid_fav_del),
+        ("SID_FAV_NONE", sid_fav_none),
+        ("SID_FAV_HINT", sid_fav_hint),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),
@@ -1111,16 +1165,20 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("PACKED_BTOP", PACKED_BTOP as u32),
         ("PACKED_MAX", PACKED_MAX as u32),
         ("DP2M_N_STRINGS", st.0.len() as u32),
+        ("DP2M_VALUE_ROW_ID", gt[0]),
+        ("DP2M_VALUE_ROW_FLAGS", gt[1]),
         ("DP2M_QS_SLOT_LEN", qs_slot_len as u32),
         ("PEAKING_THRESH", cfg.m6m.peaking_threshold),
         ("ZEBRA_THRESH", cfg.m6m.zebra_threshold as u32),
         ("DOOM_ENABLED", doom_entry as u32),
+        ("DP2M_SDLUT_META", u32::from_be_bytes(cfg.m5.sd_lut_defaults.meta())),
         ("DP2M_FOCUS_ROWS", focus_row_count),
         ("DP2M_LV_ROWS", lv_row_count),
         ("DP2M_LS_ROWS", ls_row_count),
         ("DP2M_IQ_ROWS", iq_row_count),
         ("DP2M_FBRK_ROWS", fbrk_row_count),
         ("DP2M_AEL_ROWS", ael_row_count),
+        ("DP2M_OTHER_ROWS", other_row_count),
         ("DP2M_QS_COPY_COUNT", qs_copy_descs.len() as u32),
         ("DP2M_QS_COPY_MAX_ROWS", qs_copy_max_rows as u32),
         ("EXIF_STR_COLOR_PAPER0", paper_str0[0]),
@@ -1149,6 +1207,9 @@ uint32_t fbrk_get_armed(void);
 void fbrk_set_armed(uint32_t);
 uint32_t ael_custom_screen_open(void);
 uint32_t cm_filter_screen_open(void);
+uint32_t other_screen_open(void);
+uint32_t lutimp_open(void);
+uint32_t cm_fav_open(void);
 uint32_t ael_get_tap(void);
 void ael_set_tap(uint32_t);
 uint32_t ael_get_hold(void);
@@ -1163,14 +1224,9 @@ void ael_set_hold(uint32_t);").unwrap();
         return Err(format!("{} strings overflow the label icon index (class << 10 | string index)", strs.len()));
     }
     writeln!(c, "\nconst char __attribute__((section(\".mbch1_rodata.strpool\"))) dp2m_string_pool[] =").unwrap();
-    let mut str_offs: Vec<u16> = Vec::with_capacity(strs.len());
-    let mut pool_off: usize = 0;
-    for s in strs {
-        let off = u16::try_from(pool_off)
-            .map_err(|_| format!("dp2m_string_pool exceeds 65535 B ({pool_off} B)"))?;
-        str_offs.push(off);
+    let (pool, str_offs) = suffix_pool(strs.iter().map(String::as_str), "dp2m_string_pool", 0xFFFF)?;
+    for s in &pool {
         writeln!(c, "    \"{}\\0\"", s.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
-        pool_off += s.len() + 1;
     }
     writeln!(c, ";").unwrap();
     writeln!(c, "const uint16_t dp2m_string_off[] __attribute__((section(\".hif_rodata.stroff\"))) = {{").unwrap();
@@ -1188,7 +1244,6 @@ void ael_set_hold(uint32_t);").unwrap();
         writeln!(c, "    {{ {}, {}, {}, {} }}, /* {} */", info[0], info[1], info[2], info[3], f.slug).unwrap();
     }
     writeln!(c, "}};\nconst uint32_t dp2m_film_count = {};", FILMS.len()).unwrap();
-
 
     writeln!(c, "\nconst struct lv_look dp2m_lv_looks[] __attribute__((section(\".lv\"))) = {{").unwrap();
     for (p, l) in looks.iter().enumerate() {
@@ -1349,6 +1404,36 @@ const NV_SETTINGS: &[(&str, &str, &str)] = &[
     ("usb_mode", "nv_get_usb_mode", "nv_set_usb_mode"),
     ("none", "nv_get_none", "nv_set_none"),
 ];
+
+/// String pool with suffix sharing: longest strings placed first, any string ending an already-placed string shares its tail
+fn suffix_pool<'a>(
+    strs: impl Iterator<Item = &'a str>,
+    what: &str,
+    max_off: usize,
+) -> Result<(Vec<&'a str>, Vec<u16>), String> {
+    let strs: Vec<&str> = strs.collect();
+    let mut order: Vec<usize> = (0..strs.len()).collect();
+    order.sort_by(|&a, &b| strs[b].len().cmp(&strs[a].len()).then(a.cmp(&b)));
+    let mut placed: Vec<(usize, &str)> = Vec::new();
+    let mut offs = vec![0u16; strs.len()];
+    let mut len = 0usize;
+    for i in order {
+        let s = strs[i];
+        let off = if let Some(&(o, p)) = placed.iter().find(|(_, p)| p.ends_with(s)) {
+            o + p.len() - s.len()
+        } else {
+            let start = len;
+            placed.push((start, s));
+            len += s.len() + 1;
+            start
+        };
+        offs[i] = u16::try_from(off)
+            .ok()
+            .filter(|&o| usize::from(o) <= max_off)
+            .ok_or_else(|| format!("{what} exceeds {max_off} B ({off} B)"))?;
+    }
+    Ok((placed.into_iter().map(|(_, s)| s).collect(), offs))
+}
 
 fn nv_get(nv: &str) -> &'static str {
     NV_SETTINGS.iter().find(|&&(k, _, _)| k == nv).unwrap_or_else(|| panic!("unknown NV setting: {nv}")).1
@@ -1541,6 +1626,12 @@ mod tests {
         assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
         assert_eq!(parsed_all.menus["m_140"].len(), 6, "MENU_LENS_SHUTTER must have 6 rows");
         assert_eq!(parsed_all.menus["m_135"].len(), 9, "MENU_LV_OVERLAYS must have 9 rows");
+        assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + Other Settings");
+        assert_eq!(parsed_all.menus["m_17"][5][7], "other_screen_open");
+        assert_eq!(parsed_all.menus["m_187"].len(), 3, "Other Settings must hold Favorite Color Modes + Import .cube LUT + DOOM");
+        assert_eq!(parsed_all.menus["m_187"][0][7], "cm_fav_open");
+        assert_eq!(parsed_all.menus["m_187"][1][7], "lutimp_open");
+        assert_eq!(parsed_all.menus["m_187"][2][7], "doom_open");
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "default USB Mode must include MSC/PTP/EOS");
         assert!(!parsed_all.menus.contains_key("m_180"), "MENU_BW_FILTER must be retired");
         assert!(!parsed_all.menus.contains_key("m_174"), "MENU_RGB_LUT must be retired");
@@ -1601,4 +1692,5 @@ mod tests {
                 assert_eq!(d, q, "packed {} changed with bw-black-point", i + FILM_MODE0 as usize);
             }
         }
-    }}
+    }
+}

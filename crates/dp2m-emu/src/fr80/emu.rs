@@ -180,7 +180,7 @@ impl AfnDevice {
                     let p10 = if wx == 0 { 0 } else { at(sx + 1, sy)? };
                     let p01 = if wy == 0 { 0 } else { at(sx, sy + 1)? };
                     let p11 = if wx == 0 || wy == 0 { 0 } else { at(sx + 1, sy + 1)? };
-                    // The inverse map is ROM-verified; round-half-up sampling is inferred pending silicon measurement.
+                    // The inverse map is ROM-verified; round-half-up sampling is inferred pending silicon measurement
                     let value = (p00 * (256 - wx) * (256 - wy)
                         + p10 * wx * (256 - wy)
                         + p01 * (256 - wx) * wy
@@ -522,7 +522,7 @@ impl<'a> Emulator<'a> {
         })
     }
 
-    // Keep the sparse/MMIO search out of the instruction decoder's hot paths.
+    // Keep the sparse/MMIO search out of the instruction decoder's hot paths
     #[cold]
     #[inline(never)]
     fn read_sparse<const N: usize>(&self, addr: u32) -> [u8; N] {
@@ -1186,7 +1186,7 @@ impl<'a> Emulator<'a> {
                         flush_state!();
                         return Err(format!("unsupported REALOS syscall {:#X} @ 0x{:06X}", r[12], pc.wrapping_sub(2)));
                     }
-                    // dly_tsk(ticks): there is one emulated task, so only virtual time advances.
+                    // dly_tsk(ticks): there is one emulated task, so only virtual time advances
                     virtual_ticks = virtual_ticks.wrapping_add(u64::from(r[4]));
                 }
                 0x82 => {
@@ -1534,7 +1534,7 @@ mod tests {
         assert_eq!(emu.r16(BASE), 0xFFFF); // Data reads prefer SDRAM.
         assert_eq!(emu.run(BASE, 2).unwrap(), 1); // Fetch prefers ROM.
 
-        // An access straddling a region end goes entirely to sparse memory.
+        // An access straddling a region end goes entirely to sparse memory
         emu.w32(BASE + 3, 0xABCD_EF01);
         assert_eq!(emu.r32(BASE + 3), 0xABCD_EF01);
         assert_eq!(emu.r8(BASE + 3), 0x12);

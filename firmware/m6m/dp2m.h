@@ -96,6 +96,9 @@ void stock_pb_clear_buf(uint32_t y_base);
 void stock_rtc_get(void *rtc8); /* ARM: { u16 y; u8 m, d, H, M, S, wday; } */
 int32_t stock_mdf_create(const char *path, uint32_t flags);
 int32_t stock_mdf_write(int32_t fd, const void *buf, uint32_t len, uint32_t *got);
+int32_t stock_mdf_opendir(const char *path, uint32_t *handle_out);
+int32_t stock_mdf_readdir(uint32_t handle, void *dirent_out);
+int32_t stock_mdf_closedir(uint32_t handle);
 const void *stock_osd_fb(void);
 void stock_osd_blit(const uint8_t *data, int32_t x, int32_t y, uint32_t w, uint32_t h,
                     uint32_t hi, uint32_t lo, uint32_t trans, uint32_t flag);
@@ -247,6 +250,39 @@ void stock_alarm_stop(uint32_t id);
 void stock_shutter_close_isr(void);
 void stock_tmr32_stop(uint32_t ch);                                  /* ARM */
 int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out); /* ARM */
+int32_t stock_wai_sem(int32_t semid);                                           /* ARM */
+int32_t stock_sig_sem(int32_t semid);                                           /* ARM */
+
+/* stock Milbeaut Im_REC hardware 2D filter + LUT DMA driver (ARM) */
+struct im_rec_cmn {
+    uint8_t  mode, src_fmt, dst_fmt, pad0;
+    uint16_t opt, sx, sy, hstep, vstep, w, h, src_pit0, dx, dst_pit0, dy, pad1;
+    uint32_t callback;
+};
+struct im_rec_edge_out {
+    uint16_t kern[16];
+    uint32_t src_addr, dst_addr;
+    uint16_t p0, p1, p2, p3, bias, pad;
+};
+int32_t stock_rec_open(uint32_t ch, int32_t tmout);                             /* ARM */
+int32_t stock_rec_init(uint32_t ch);                                            /* ARM */
+int32_t stock_rec_ctrl_common(uint32_t ch, const struct im_rec_cmn *cmn);       /* ARM */
+int32_t stock_rec_ctrl_edge_out(uint32_t ch, const struct im_rec_edge_out *eo); /* ARM */
+int32_t stock_rec_set_lut_tbl(uint32_t ch, const uint8_t *const tbl[4]);        /* ARM */
+int32_t stock_rec_start_sync(uint32_t ch);                                      /* ARM */
+int32_t stock_rec_close(uint32_t ch);                                           /* ARM */
+
+/* stock dark-frame cache (4 x 16B descriptors at M_DARK_CACHE_TABLE) */
+struct dark_cache_slot {
+    int8_t   temp_c;
+    uint8_t  pad[3];
+    uint32_t owner;
+    uint32_t exp_us;
+    uint8_t  rmode, size, fbid, cacheable;
+};
+int32_t stock_dark_cache_lookup(struct dark_cache_slot *key, int32_t cur_temp, uint32_t *slot_out);
+void stock_dark_cache_commit(struct dark_cache_slot *key, uint32_t slot);
+uint32_t stock_dark_cache_match(const struct dark_cache_slot *key, uint32_t slot_idx);
 #ifdef M_AF_LIMIT_UNLOCK
 int32_t stock_get_custom_near(void);
 int32_t stock_get_custom_far(void);
@@ -321,8 +357,8 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_DUOTONE_PAL (M_NV_BLOCK + 0x11u) /* 0=Auto, 1..8=DuoTone palette */
 #define NV_EXIF_META   (M_NV_BLOCK + 0x12u) /* bit0=ExtEXIF(0=On,1=Off), bit1=LongExpNR(0=Auto,1=Off), bit2=Distortion(0=Off,1=On), bit3=Shutter(0=Mech,1=Elec), [7:4]=SnapFocus(0..8) */
 #define NV_EXIF_META_MAX 0x8Fu
-#define NV_EXTRA_FX    (M_NV_BLOCK + 0x13u) /* [1:0]=HDF(0..3), [4:2]=QuartzDate(0..4), [6:5]=Vignette(0=Off,1..3=+1..+3), bit7=0 */
-#define NV_EXTRA_FX_MAX 0x73u
+#define NV_EXTRA_FX    (M_NV_BLOCK + 0x13u) /* [1:0]=HDF(0..3), [4:2]=QuartzDate(0..4), [6:5]=Vignette(0=Off,1..3=+1..+3), bit7=Cached DFS */
+#define NV_EXTRA_FX_MAX 0xF3u
 #define NV_DF_NR_STOCK (M_NV_BLOCK + 0x40Bu) /* factory Dark-Frame NR override (0=Auto, 3=Off) */
 #define NV_QS_SLOTS_OFF 0x108u
 #define ROM_QS_SLOTS   (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
@@ -346,12 +382,16 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_DOOM         0x21u
 #define SCREEN_FOCUSING     0x22u
 #define SCREEN_LV_OVERLAYS  0x23u
+#define SCREEN_OTHER        0x24u
 #define SCREEN_LENS_SHUTTER 0x25u
 #define SCREEN_IQ_PIPE      0x26u
 #define SCREEN_FBRK         0x27u
 #define SCREEN_AEL_CUSTOM   0x28u
 #define SCREEN_CM_FILTER    0x29u
+#define SCREEN_LUT_IMPORT   0x2Au
+#define SCREEN_CM_FAV       0x2Bu
 #define FILM_MODE0          9u
+#define CM_FAV_MAX          32u
 
 struct menu_row {
     uint32_t id;
@@ -528,10 +568,13 @@ void focus_boot_reset(void);
 
 /* submenu.c */
 void submenu_boot_reset(void);
+void sub_nav_exit(uint32_t ev);
 uint32_t focus_screen_open(void);
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
 uint32_t overlay_screen_open(void);
 uint32_t overlay_screen(uint32_t msg, uint32_t arg);
+uint32_t other_screen_open(void);
+uint32_t other_screen(uint32_t msg, uint32_t arg);
 uint32_t lens_shutter_screen_open(void);
 uint32_t lens_shutter_screen(uint32_t msg, uint32_t arg);
 uint32_t iq_screen_open(void);
@@ -542,6 +585,20 @@ uint32_t ael_custom_screen_open(void);
 uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
 uint32_t cm_filter_screen_open(void);
 uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
+
+/* lutimp.c & cmfav.c */
+void li_text(uint32_t lang, const char *s, uint32_t y);
+void li_frame(uint32_t lang, uint32_t title, uint32_t guide);
+void li_ok_guide(uint32_t lang);
+uint32_t lutimp_open(void);
+uint32_t lutimp_screen(uint32_t msg, uint32_t arg);
+void cm_cache_drop(void);
+const struct menu_row *cm_filtered_table(void);
+void cm_fav_sanitize(void);
+uint32_t cm_row_state(uint32_t idx);
+uint32_t cm_row_cycle(uint32_t idx);
+uint32_t cm_fav_open(void);
+uint32_t cm_fav_screen(uint32_t msg, uint32_t arg);
 
 /* shutter.c & long_exp.c */
 void shutter_boot_reset(void);
@@ -554,6 +611,7 @@ uint32_t shutter_mode_impl(void);
 uint32_t roll_close_impl(uint32_t wait_flag);
 void dark_pre_close_impl(uint32_t busy);
 void lexp_boot_reset(void);
+void cached_dfs_invalidate(void);
 uint32_t long_exp_active_idx(void);
 uint32_t long_exp_f32_for(uint32_t idx);
 uint16_t long_exp_secs_for(uint32_t idx);
@@ -609,6 +667,8 @@ void ael_set_hold(uint32_t v);
 uint32_t cm_row_enabled(uint32_t idx);
 void cm_row_toggle(uint32_t idx);
 void cm_mask_get(uint32_t *lo, uint32_t *hi);
+const uint8_t *cm_fav_list(void);
+uint8_t *cm_fav_buf(void);
 
 /* usb_ptp.c & usb_eos.c */
 void usb_boot_reset(void);

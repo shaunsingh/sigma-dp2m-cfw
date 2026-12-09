@@ -7,13 +7,14 @@ use crate::image::CameraModel;
 use super::isp::{wb_q7_matrix, ycbcr_to_rgb};
 use super::{
     CaptureFrame, HEAP_HI, HEAP_LO, HeapBlock, HwState, LCD_H, LCD_W, LV_H, OpenSdFile,
-    PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name,
+    PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name, sd_alias83,
 };
 use crate::stock::{PB_VBUF_DEFAULT_VA, PB_VBUFS, StockMap, UITRON};
 
 pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model: CameraModel) {
     let sm = model.stock();
     cpu.stub_range(UITRON.0, 0xA00B_8000, Some(0));
+    install_im_rec(cpu, &im_rec_fns(model));
     install_kernel_hooks(cpu, hw, sm);
     cpu.stub(sm.diag_log_a, Some(0));
     cpu.stub(sm.diag_log_b, Some(0));
@@ -212,7 +213,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         });
     }
 
-    // At 0xA0042B4E, r6/r5 are the event type/value and r7 is the return code.
+    // At 0xA0042B4E, r6/r5 are the event type/value and r7 is the return code
     {
         let st = Rc::clone(hw);
         cpu.add_hook(sm.screen_post_mbox, move |c| {
@@ -241,7 +242,7 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         cpu.add_hook(sm.accel_y, move |_| HookAction::Return(Some((st.borrow().accel_y as u8) as u32)));
     }
 
-    // Firmware reads signed Q7 coefficients at offsets +10..+27 of the returned CC packet.
+    // Firmware reads signed Q7 coefficients at offsets +10..+27 of the returned CC packet
     for &va in &[sm.get_lv_cc7, sm.get_lv_ccn] {
         cpu.add_hook(va, move |c| {
             let dst = c.r[0];
@@ -738,6 +739,21 @@ fn read_cstr_sdram(c: &Cpu, va: u32, max_len: usize) -> Option<String> {
     std::str::from_utf8(&slice[..nul]).ok().map(str::to_owned)
 }
 
+/// SD file by exact key, else by the 8.3 alias of a name in the same directory
+fn sd_lookup(files: &[(String, Rc<[u8]>)], key: &str) -> Option<Rc<[u8]>> {
+    let (dir, leaf) = key.rsplit_once('\\').unwrap_or(("", key));
+    files
+        .iter()
+        .find(|(k, _)| k == key)
+        .or_else(|| {
+            files.iter().find(|(k, _)| {
+                let (kd, kl) = k.rsplit_once('\\').unwrap_or(("", k));
+                kd == dir && sd_alias83(kl) == leaf
+            })
+        })
+        .map(|(_, d)| Rc::clone(d))
+}
+
 fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static StockMap) {
     {
         let st = Rc::clone(hw);
@@ -747,14 +763,132 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
             };
             let key = normalize_sd_name(&raw_path);
             let mut s = st.borrow_mut();
-            let Some(data) = s.sd_files.iter().find(|(k, _)| k == &key).map(|(_, d)| Rc::clone(d)) else {
+            let Some(data) = sd_lookup(&s.sd_files, &key) else {
                 return HookAction::Return(Some(-1i32 as u32));
             };
             let Some(slot) = s.sd_fds.iter().position(Option::is_none) else {
                 return HookAction::Return(Some(-1i32 as u32));
             };
-            s.sd_fds[slot] = Some(OpenSdFile { data, pos: 0 });
+            s.sd_fds[slot] = Some(OpenSdFile { data, pos: 0, wr: None });
             HookAction::Return(Some((slot as u32) + 3))
+        });
+    }
+    {
+        // create truncates like stock; written bytes commit to sd_files on close
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_create, move |c| {
+            let Some(raw_path) = read_cstr_sdram(c, c.r[0], 128) else {
+                return HookAction::Return(Some(-22i32 as u32));
+            };
+            let key = normalize_sd_name(&raw_path);
+            let mut s = st.borrow_mut();
+            let Some(slot) = s.sd_fds.iter().position(Option::is_none) else {
+                return HookAction::Return(Some(-1i32 as u32));
+            };
+            s.sd_fds[slot] = Some(OpenSdFile { data: Rc::from(Vec::new()), pos: 0, wr: Some((key, Vec::new())) });
+            HookAction::Return(Some((slot as u32) + 3))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_write, move |c| {
+            let (fd, src, len, got_va) = (c.r[0] as i32, c.r[1], c.r[2] as usize, c.r[3]);
+            if !out_in_sdram(c, got_va, 4, 4) || (len > 0 && !out_in_sdram(c, src, len, 1)) {
+                return HookAction::Return(Some(-22i32 as u32));
+            }
+            let off = (src.wrapping_sub(SDRAM_BASE)) as usize;
+            let bytes = if len > 0 { c.sdram()[off..off + len].to_vec() } else { Vec::new() };
+            {
+                let mut s = st.borrow_mut();
+                let idx = (fd - 3) as usize;
+                let Some((_, buf)) = (if fd >= 3 { s.sd_fds.get_mut(idx).and_then(Option::as_mut) } else { None })
+                    .and_then(|f| f.wr.as_mut())
+                else {
+                    return HookAction::Return(Some(-9i32 as u32));
+                };
+                buf.extend_from_slice(&bytes);
+            }
+            c.w32(got_va, len as u32);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        // opendir(path, &handle) -> 0; readdir(handle, ent) -> 0 entry / 1 end; closedir(handle) -> 0
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_opendir, move |c| {
+            let out = c.r[1];
+            let Some(raw_path) = read_cstr_sdram(c, c.r[0], 128).filter(|_| out_in_sdram(c, out, 4, 4)) else {
+                return HookAction::Return(Some(-22i32 as u32));
+            };
+            let dir = normalize_sd_name(&raw_path);
+            let prefix = if dir.is_empty() { String::new() } else { format!("{}\\", dir.trim_end_matches('\\')) };
+            let mut s = st.borrow_mut();
+            let mut ents: Vec<(String, bool)> = Vec::new();
+            for (k, _) in &s.sd_files {
+                let Some(rest) = k.strip_prefix(&prefix) else { continue };
+                let ent = match rest.split_once('\\') {
+                    Some((d, _)) => (d.to_owned(), true),
+                    None => (rest.to_owned(), false),
+                };
+                if !ents.contains(&ent) {
+                    ents.push(ent);
+                }
+            }
+            if ents.is_empty() && !prefix.is_empty() {
+                return HookAction::Return(Some(-20i32 as u32));
+            }
+            let Some(slot) = s.sd_dirs.iter().position(Option::is_none) else {
+                return HookAction::Return(Some(-1i32 as u32));
+            };
+            s.sd_dirs[slot] = Some((ents, 0));
+            drop(s);
+            c.w32(out, slot as u32 + 1);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_readdir, move |c| {
+            let ent_va = c.r[1];
+            if !out_in_sdram(c, ent_va, 0x230, 4) {
+                return HookAction::Return(Some(-22i32 as u32));
+            }
+            let next = {
+                let mut s = st.borrow_mut();
+                let Some((ents, pos)) = (c.r[0] as usize).checked_sub(1).and_then(|i| s.sd_dirs.get_mut(i)).and_then(Option::as_mut)
+                else {
+                    return HookAction::Return(Some(-9i32 as u32));
+                };
+                let e = ents.get(*pos).cloned();
+                *pos += 1;
+                e
+            };
+            let Some((name, is_dir)) = next else {
+                return HookAction::Return(Some(1));
+            };
+            // +0 long name (empty for non-ASCII names outside CP932), +0x200 8.3 alias, +0x20D FAT attributes
+            let mut ent = [0u8; 0x230];
+            if name.is_ascii() {
+                ent[..name.len().min(0x1FF)].copy_from_slice(&name.as_bytes()[..name.len().min(0x1FF)]);
+            }
+            let alias = sd_alias83(&name);
+            ent[0x200..0x200 + alias.len().min(12)].copy_from_slice(&alias.as_bytes()[..alias.len().min(12)]);
+            ent[0x20D] = if is_dir { 0x10 } else { 0x20 };
+            c.write_bytes(ent_va, &ent);
+            HookAction::Return(Some(0))
+        });
+    }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_closedir, move |c| {
+            let mut s = st.borrow_mut();
+            match (c.r[0] as usize).checked_sub(1).and_then(|i| s.sd_dirs.get_mut(i)) {
+                Some(slot @ Some(_)) => {
+                    *slot = None;
+                    HookAction::Return(Some(0))
+                }
+                _ => HookAction::Return(Some(-9i32 as u32)),
+            }
         });
     }
     {
@@ -766,7 +900,13 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
             if fd < 3 || idx >= s.sd_fds.len() || s.sd_fds[idx].is_none() {
                 return HookAction::Return(Some(-1i32 as u32));
             }
-            s.sd_fds[idx] = None;
+            if let Some((key, buf)) = s.sd_fds[idx].take().and_then(|f| f.wr) {
+                let data: Rc<[u8]> = Rc::from(buf);
+                match s.sd_files.iter_mut().find(|(k, _)| k == &key) {
+                    Some(e) => e.1 = data,
+                    None => s.sd_files.push((key, data)),
+                }
+            }
             HookAction::Return(Some(0))
         });
     }
@@ -790,7 +930,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
                 let Some(f) = (if fd >= 3 { s.sd_fds.get_mut(idx).and_then(Option::as_mut) } else { None }) else {
                     return HookAction::Return(Some(-9i32 as u32));
                 };
-                // Real silicon FAT read (DP2M 0xA00B8674..0xA00B869C): returns -501 (MDF_ERR_EOF) when cur_pos >= file_size.
+                // Real silicon FAT read (DP2M 0xA00B8674..0xA00B869C): returns -501 (MDF_ERR_EOF) when cur_pos >= file_size
                 if f.pos >= f.data.len() {
                     return HookAction::Return(Some(-501i32 as u32));
                 }
@@ -812,7 +952,7 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
         cpu.add_hook(sm.mdf_fstat, move |c| {
             let fd = c.r[0] as i32;
             let stat_va = c.r[1];
-            // Stock mdf_fstat (0xA0111563) writes fields through +0x224 (0x228 B total).
+            // Stock mdf_fstat (0xA0111563) writes fields through +0x224 (0x228 B total)
             if !out_in_sdram(c, stat_va, 0x228, 4) {
                 return HookAction::Return(Some(-22i32 as u32));
             }
@@ -903,7 +1043,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static S
             HookAction::Return(Some(0))
         });
     }
-    // 0xA0071A3C and 0xA00722A0: no waiters; both report the simulator's shared heap.
+    // 0xA0071A3C and 0xA00722A0: no waiters; both report the simulator's shared heap
     for (va, fixed) in [(sm.ref_mpf, true), (sm.ref_mpl, false)] {
         let st = Rc::clone(hw);
         cpu.add_hook(va, move |c| {
@@ -925,7 +1065,7 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static S
             HookAction::Return(Some(0))
         });
     }
-    // 0xA0072Bxx..0xA00749xx status packets store a halfword and a word, not two words.
+    // 0xA0072Bxx..0xA00749xx status packets store a halfword and a word, not two words
     for va in [sm.ref_flg, sm.ref_mbx, sm.ref_sem, sm.ref_alm, sm.ref_cyc] {
         cpu.add_hook(va, |c| {
             let out = c.r[1];
@@ -1039,13 +1179,13 @@ fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static S
         if !out_in_sdram(c, out, 0x24, 4) {
             return HookAction::Return(Some(E_PAR));
         }
-        // T_RTSK starts with a 16-bit tskstat (0xA0075374).
+        // T_RTSK starts with a 16-bit tskstat (0xA0075374)
         c.fill_bytes(out, 0, 0x24);
         c.w16(out, 0x10); // TTS_DMT
         HookAction::Return(Some(0))
     });
     cpu.stub(sm.get_pri, Some(E_OBJ)); // 0xA0075294 rejects dormant tasks
-    // Without a scheduler, release indefinite waits instead of returning success without data.
+    // Without a scheduler, release indefinite waits instead of returning success without data
     for va in [sm.wai_flg, sm.rcv_mbx] {
         cpu.stub(va, Some(E_RLWAI));
     }
@@ -1203,6 +1343,196 @@ fn heap_alloc(st: &mut HwState, sz: u32, is_c_heap: bool) -> u32 {
     base
 }
 
+/// stock `rec_open`, `rec_init`, `rec_ctrl_common`, `rec_ctrl_edge_out`, `rec_set_lut_tbl`, `rec_start_sync`, `rec_close`
+pub(crate) type ImRecFns = [u32; 7];
+
+// mode 7 Edge_Out: bias + (sum(kern * Y) >> 9) with kern[5] scaled by 4; 9 is the closest power of two to the
+// live DP2M w=192 window-edge slice (+10/+43/+7/-19/-21 vs 2c-L-R of 12/25/12/-18/-22 on one captured row)
+pub(crate) const REC_EDGE_SHIFT: u32 = 9;
+pub(crate) const REC_OPT_LUT: u16 = 0x4000;
+/// `stock_rec_open` result when its `pol_sem` on REC0ch times out (Playback/QV owner)
+pub(crate) const REC_E_BUSY: u32 = 0x0C00_0011;
+pub(crate) const REC_E_PARAM: u32 = 0x0C00_0099;
+
+pub(crate) fn im_rec_fns(model: CameraModel) -> ImRecFns {
+    match model {
+        CameraModel::Dp1m => [0xA00A_A45C, 0xA00A_A4D8, 0xA00A_A518, 0xA00A_AA24, 0xA00A_AD74, 0xA00A_B148, 0xA00A_B24C],
+        CameraModel::Dp2m => [0xA00A_A248, 0xA00A_A2C4, 0xA00A_A304, 0xA00A_A810, 0xA00A_AB60, 0xA00A_AF34, 0xA00A_B038],
+        CameraModel::Dp3m => [0xA00A_A764, 0xA00A_A7E0, 0xA00A_A820, 0xA00A_AD2C, 0xA00A_B07C, 0xA00A_B450, 0xA00A_B554],
+    }
+}
+
+/// Im_REC0 (`0x600B_0000`) channel 0 state behind the stock driver entry points
+pub(crate) struct ImRec {
+    pub open: bool,
+    pub busy_inject: bool,
+    pub cmn: [u8; 32],
+    pub eo: [u8; 52],
+    pub lut0: [u8; 256],
+    pub lut_loaded: bool,
+    pub runs: u32,
+    pub opens: u32,
+    pub closes: u32,
+    pub rejects: u32,
+}
+
+impl Default for ImRec {
+    fn default() -> Self {
+        Self {
+            open: false,
+            busy_inject: false,
+            cmn: [0; 32],
+            eo: [0; 52],
+            lut0: [0; 256],
+            lut_loaded: false,
+            runs: 0,
+            opens: 0,
+            closes: 0,
+            rejects: 0,
+        }
+    }
+}
+
+fn be16(b: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+
+fn be32(b: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+impl ImRec {
+    /// 10-bit two's complement coefficient at `kern[i]`
+    pub fn kern(&self, i: usize) -> i32 {
+        let v = i32::from(be16(&self.eo, 2 * i) & 0x3FF);
+        if v >= 512 { v - 1024 } else { v }
+    }
+
+    /// pre-LUT Edge_Out value of 3x3 window `win` (rows top to bottom)
+    pub fn edge(&self, win: [[u8; 3]; 3]) -> u8 {
+        let mut acc = 0i32;
+        for (dy, row) in win.iter().enumerate() {
+            for (dx, &v) in row.iter().enumerate() {
+                let k = if dy == 1 && dx == 1 { 4 * self.kern(5) } else { self.kern(dy * 4 + dx) };
+                acc += k * i32::from(v);
+            }
+        }
+        (i32::from(be16(&self.eo, 48)) + (acc >> REC_EDGE_SHIFT)).clamp(0, 255) as u8
+    }
+
+    // only the 640x212 1-plane 8-bit Edge_Out + LUT setup that hud.c programs is modelled; anything else is rejected
+    fn start_sync(&self, c: &mut Cpu) -> bool {
+        let (cm, eo) = (&self.cmn, &self.eo);
+        let (opt, w, h) = (be16(cm, 4), be16(cm, 14) as usize, be16(cm, 16) as usize);
+        let (sp, dp) = (be16(cm, 18) as usize, be16(cm, 22) as usize);
+        let (src, dst) = (be32(eo, 32) | 0x8000_0000, be32(eo, 36) | 0x8000_0000);
+        let ok = self.open
+            && (cm[0], cm[1], cm[2]) == (7, 2, 0)
+            && (w, h, sp, dp) == (640, 212, 1280, 640)
+            && (opt & REC_OPT_LUT == 0 || self.lut_loaded)
+            && out_in_sdram(c, src, (h - 1) * sp + w, 16)
+            && out_in_sdram(c, dst, h * dp, 16);
+        if !ok {
+            return false;
+        }
+        let mut y = vec![0u8; (h - 1) * sp + w];
+        c.read_bytes(src, &mut y);
+        let bias = be16(eo, 48).min(255) as u8;
+        let mut out = vec![bias; h * dp];
+        for r in 1..h - 1 {
+            for x in 1..w - 1 {
+                let win = [-1isize, 0, 1].map(|dy| {
+                    let o = (r as isize + dy) as usize * sp + x;
+                    [y[o - 1], y[o], y[o + 1]]
+                });
+                out[r * dp + x] = self.edge(win);
+            }
+        }
+        if opt & REC_OPT_LUT != 0 {
+            for v in &mut out {
+                *v = self.lut0[*v as usize];
+            }
+        }
+        c.write_bytes(dst, &out);
+        true
+    }
+}
+
+pub(crate) fn install_im_rec(cpu: &mut Cpu, fns: &ImRecFns) -> Rc<RefCell<ImRec>> {
+    let st = Rc::new(RefCell::new(ImRec::default()));
+    let [open, init, common, edge_out, lut, start, close] = *fns;
+    let hook = |cpu: &mut Cpu, va: u32, f: fn(&mut ImRec, &mut Cpu) -> u32| {
+        let st = Rc::clone(&st);
+        cpu.add_hook(va, move |c| {
+            let ret = if c.r[0] == 0 { f(&mut st.borrow_mut(), c) } else { REC_E_PARAM };
+            HookAction::Return(Some(ret))
+        });
+    };
+    hook(cpu, open, |s, _| {
+        if s.busy_inject || s.open {
+            return REC_E_BUSY;
+        }
+        s.open = true;
+        s.opens += 1;
+        0
+    });
+    hook(cpu, init, |s, _| {
+        if !s.open {
+            return REC_E_PARAM;
+        }
+        s.cmn = [0; 32];
+        s.eo = [0; 52];
+        s.lut_loaded = false;
+        0
+    });
+    hook(cpu, common, |s, c| {
+        if !s.open || !out_in_sdram(c, c.r[1], 32, 4) {
+            return REC_E_PARAM;
+        }
+        c.read_bytes(c.r[1], &mut s.cmn);
+        0
+    });
+    hook(cpu, edge_out, |s, c| {
+        if !s.open || !out_in_sdram(c, c.r[1], 52, 4) {
+            return REC_E_PARAM;
+        }
+        c.read_bytes(c.r[1], &mut s.eo);
+        0
+    });
+    hook(cpu, lut, |s, c| {
+        if !s.open || !out_in_sdram(c, c.r[1], 16, 4) {
+            return REC_E_PARAM;
+        }
+        let t0 = c.r32_be(c.r[1]);
+        if t0 != 0 {
+            if !out_in_sdram(c, t0, 256, 1) {
+                return REC_E_PARAM;
+            }
+            c.read_bytes(t0, &mut s.lut0);
+            s.lut_loaded = true;
+        }
+        0
+    });
+    hook(cpu, start, |s, c| {
+        if s.start_sync(c) {
+            s.runs += 1;
+            0
+        } else {
+            s.rejects += 1;
+            REC_E_PARAM
+        }
+    });
+    hook(cpu, close, |s, _| {
+        if !s.open {
+            return REC_E_PARAM;
+        }
+        s.open = false;
+        s.closes += 1;
+        0
+    });
+    st
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1276,6 +1606,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn im_rec_edge_out_lut_and_channel_contract() {
+        let fns: ImRecFns = std::array::from_fn(|i| 0xA010_0000 + 0x40 * i as u32);
+        let [open, init, common, edge_out, lut, start, close] = fns;
+        let mut c = Cpu::new();
+        let rec = install_im_rec(&mut c, &fns);
+        let call = |c: &mut Cpu, va: u32, args: &[u32]| c.call(va, args, &[], CALL_SP, 16).unwrap().0;
+        let (y_va, dst, cmn_va, eo_va, tbl_va, lut_va) =
+            (0xA240_0000u32, 0xA250_0000u32, SCRATCH_VA, SCRATCH_VA + 0x40, SCRATCH_VA + 0x80, SCRATCH_VA + 0x100);
+        // vertical step of height 9 at x = 320, rows identical
+        let mut y = vec![80u8; 640 * 424];
+        for row in y.chunks_mut(640) {
+            row[320..].fill(89);
+        }
+        c.write_bytes(y_va, &y);
+        let mut cmn = [0u8; 32];
+        cmn[..3].copy_from_slice(&[7, 2, 0]);
+        for (o, v) in [(4, 0x4000u16), (10, 0x1000), (12, 0x1000), (14, 640), (16, 212), (18, 1280), (22, 640)] {
+            cmn[o..o + 2].copy_from_slice(&v.to_be_bytes());
+        }
+        c.write_bytes(cmn_va, &cmn);
+        let mut eo = [0u8; 52];
+        for i in [0usize, 1, 2, 4, 6, 8, 9, 10] {
+            eo[2 * i..2 * i + 2].copy_from_slice(&0x0340u16.to_be_bytes());
+        }
+        eo[10..12].copy_from_slice(&384u16.to_be_bytes());
+        eo[32..36].copy_from_slice(&(y_va & 0x7FFF_FFFF).to_be_bytes());
+        eo[36..40].copy_from_slice(&(dst & 0x7FFF_FFFF).to_be_bytes());
+        eo[48..50].copy_from_slice(&0x80u16.to_be_bytes());
+        c.write_bytes(eo_va, &eo);
+        let lut0: Vec<u8> = (0..256u32).map(|i| if i.abs_diff(128) >= 7 { 0xFF } else { 0 }).collect();
+        c.write_bytes(lut_va, &lut0);
+        c.write_bytes(tbl_va, &[lut_va.to_be_bytes(), [0; 4], [0; 4], [0; 4]].concat());
+
+        assert_eq!(call(&mut c, open, &[1, 0]), REC_E_PARAM);
+        assert_eq!(call(&mut c, open, &[0, 0]), 0);
+        assert_eq!(call(&mut c, open, &[0, 0]), REC_E_BUSY);
+        assert_eq!(call(&mut c, init, &[0]), 0);
+        assert_eq!(call(&mut c, common, &[0, cmn_va]), 0);
+        assert_eq!(call(&mut c, edge_out, &[0, eo_va]), 0);
+        assert_eq!(call(&mut c, start, &[0]), REC_E_PARAM, "LUT enabled but not uploaded since init");
+        assert_eq!(call(&mut c, lut, &[0, tbl_va]), 0);
+        assert_eq!(call(&mut c, start, &[0]), 0);
+        assert_eq!(call(&mut c, close, &[0]), 0);
+        assert_eq!(call(&mut c, close, &[0]), REC_E_PARAM);
+        let s = rec.borrow();
+        assert_eq!((s.opens, s.closes, s.runs, s.rejects), (1, 1, 1, 1));
+        // 1536c - 192 * 8 neighbours: -576 * 9 >> 9 = -11 left of the step, +576 * 9 >> 9 = +10 right of it
+        assert_eq!(s.edge([[80, 80, 89]; 3]), 128 - 11);
+        assert_eq!(s.edge([[80, 89, 89]; 3]), 128 + 10);
+        assert_eq!(s.edge([[200; 3]; 3]), 128);
+        let mut out = vec![0u8; 640 * 212];
+        c.read_bytes(dst, &mut out);
+        for (r, row) in out.chunks(640).enumerate() {
+            for (x, &v) in row.iter().enumerate() {
+                let want = if r == 0 || r == 211 || x == 0 || x == 639 { lut0[128] } else if x == 319 || x == 320 { 0xFF } else { 0 };
+                assert_eq!(v, want, "mask ({x}, {r})");
+            }
+        }
+        drop(s);
+        rec.borrow_mut().busy_inject = true;
+        assert_eq!(call(&mut c, open, &[0, 0]), REC_E_BUSY);
+        assert!(!rec.borrow().open);
+    }
+
+    #[test]
+    fn im_rec_fns_match_model_stock_syms_order() {
+        for model in [CameraModel::Dp1m, CameraModel::Dp2m, CameraModel::Dp3m] {
+            let f = im_rec_fns(model);
+            assert!(f.windows(2).all(|p| p[0] < p[1]) && f.iter().all(|&v| v.is_multiple_of(4)), "{model:?}");
+            assert!(f.iter().all(|&v| v >= UITRON.1 && v < 0xA00B_8000));
+        }
+    }
     #[test]
     fn bump_allocator_clears_dp3m_bss_and_skips_payload_bss_on_exact_end() {
         let mut st = HwState::new(&[0; 1024]);

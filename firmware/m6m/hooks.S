@@ -39,7 +39,7 @@ m6m_idle_wfi:
 // Cold-boot ITCM loader: runs once in privileged mode right after __scatterload
 // before stock_mpu_init enables caches & MPU. Copies .itcm (LMA in flash) -> 0x00000400,
 // then tail-calls stock_mpu_init (with Region 1 AP patched 5 -> 6: Priv+User RO/Exec,
-// preserving NULL-write Data Abort), invalidates I/D caches, enables MPU, and returns via bx lr.
+// preserving NULL-write Data Abort), invalidates I/D caches, enables MPU, and returns via bx lr
     .section .code_text.dp2m_itcm_boot, "ax", %progbits
     .thumb
     .thumb_func
@@ -174,6 +174,8 @@ fn ipc_fx23_hook
     orrs r0, r1
     ldr  r1, =M_NV_BLOCK + 0x13
     ldrb r1, [r1]
+    lsls r1, r1, #25
+    lsrs r1, r1, #25
     cmp  r1, #0x73
     bhi  3f
     push {r2}
@@ -418,7 +420,10 @@ fn sw28_guard_hook
 2:  movs r4, r0
     bl   ael_leave_lv
     bl   fbrk_leave_lv
-    cmp  r4, #0x1A
+    cmp  r4, #0x19
+    bne  4f
+    bl   cached_dfs_invalidate
+4:  cmp  r4, #0x1A
     bne  3f
     bl   qs_idle_poll
 3:  bl   stock_busy_check

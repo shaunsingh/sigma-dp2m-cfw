@@ -345,6 +345,12 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
         "Setup P2 (0x15) keeps 5 stock rows + Pocket Lock; Image Processing has 6 rows; Lens & Shutter has 6 rows",
     );
+    let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
+    r.eq(
+        nr_rows.iter().map(|row| row.value()).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "Long Exposure NR rows are ordered Auto, Off, Cached",
+    );
     let retired_lookups = [
         m.call(b.sym("menu_lookup") | 1, &[0x13D])?,
         m.call(b.sym("menu_lookup") | 1, &[0x174])?,
@@ -425,18 +431,30 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Color Effect (0x12B) rows map -5..0..+5 to NVRAM [10..6, 0, 1..5]",
     );
     let p4_ids = page_ids(&mut m, 0x17)?;
-    let has_doom_ok = !b.syms.contains_key("doom_open") || p4_ids.contains(&0x114);
+    let other_ids = page_ids(&mut m, stock::MENU_OTHER)?;
+    let other_tbl = m.menu_table(stock::MENU_OTHER)?;
+    let other_rows = read_rows_mach(&m, other_tbl, 16);
+    let fav_row = other_rows.iter().find(|row| row.id() == 0x11E);
+    let import_row = other_rows.iter().find(|row| row.id() == 0x11D);
+    let sentinel = m.menu_table(0x114)?;
+    let has_doom_ok = !b.syms.contains_key("doom_open") || other_ids.get(2) == Some(&0x114);
+    let other_ok = other_ids.starts_with(&[0x11E, 0x11D])
+        && fav_row.is_some_and(|row| row.extra() == (b.sym("cm_fav_open") | 1))
+        && import_row.is_some_and(|row| row.extra() == (b.sym("lutimp_open") | 1))
+        && m.menu_table(0x11E)? == sentinel
+        && m.menu_table(0x11D)? == sentinel
+        && has_doom_ok;
     r.check(
         !p4_ids.contains(&0x23)
-            && p4_ids.windows(3).any(|w| {
-                w == [
-                    s.menu_imager_temp,
-                    s.menu_shutter_count,
-                    s.menu_screenshot_ael,
-                ]
-            })
-            && has_doom_ok,
-        "Setup P4 (0x17) has [Imager Temp, Shutter Count, AEL Screenshot] and DOOM",
+            && !p4_ids.contains(&0x114)
+            && p4_ids.ends_with(&[
+                s.menu_imager_temp,
+                s.menu_shutter_count,
+                s.menu_screenshot_ael,
+                0x117,
+            ])
+            && other_ok,
+        "Setup P4 (0x17) ends with [Imager Temp, Shutter Count, AEL Screenshot, Other Settings]; Other Settings (0x187) holds [Favorite Color Modes, Import .cube LUT, DOOM]",
     );
 
     for mid in s.menu_qs_slot0..s.menu_qs_slot0 + 8 {
@@ -634,30 +652,55 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
             ),
         );
     }
+    // languages 2..16 leave factory sids as " " (Setup P4 Imager Temp / Shutter Count / AEL Screenshot): show English
+    for (sid, exp) in [
+        (463, "Imager Temperature Display"),
+        (508, "Display Shutter Count"),
+        (507, "Save screenshot(AEL Key)"),
+    ] {
+        r.eq(
+            m.ui_string(sid, 7)?.as_deref(),
+            Some(exp),
+            format!("Chinese sid {sid} falls back to English {exp:?}"),
+        );
+    }
     let mut diff = Vec::new();
+    let mut fallback = 0usize;
     for sid in 0..sid0 {
         if s.af_limit.is_some() && sid == 658 {
             continue;
         }
-        for lang in [0u32, 1] {
-            let Ok(exp) = ms.ui_string(sid, lang) else {
+        let Ok(en) = ms.ui_string(sid, 0) else {
+            continue;
+        };
+        for lang in 0..stock::UI_LANGS {
+            let Ok(mut exp) = ms.ui_string(sid, lang) else {
                 continue;
             };
+            if lang != 0 && exp.as_deref() == Some(" ") && en != exp {
+                exp.clone_from(&en);
+                fallback += 1;
+            }
             if m.ui_string(sid, lang)? != exp {
                 diff.push((sid, lang));
             }
         }
     }
     r.eq(
+        fallback,
+        84 * 15,
+        "84 untranslated factory sids fall back to English in languages 2..16",
+    );
+    r.eq(
         diff,
         vec![],
         if s.af_limit.is_some() {
             format!(
-                "stock sids 0..{} (except 658) unchanged (languages 0, 1)",
+                "stock sids 0..{} (except 658) unchanged in all 17 languages, except the English fallback",
                 sid0 - 1
             )
         } else {
-            format!("stock sids 0..{} unchanged (languages 0, 1)", sid0 - 1)
+            format!("stock sids 0..{} unchanged in all 17 languages, except the English fallback", sid0 - 1)
         },
     );
     Ok(())
@@ -699,29 +742,23 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
             continue;
         }
         let before = m.rd(s.nv_block, stock::NV_LEN);
+        let is_nr = name == "long_exp_nr";
+        let df_nr_addr = s.nv_block + 0x40B;
+        let exif_addr = s.nv_block + 0x12;
+        let extra_addr = s.nv_block + 0x13;
         m.cpu.start_write_log(&[STACK, s.lv_dirty]);
-        m.call(put, &[*vs.last().unwrap()])?;
+        m.call(put, &[if is_nr { 1 } else { *vs.last().unwrap() }])?;
         let log = m.cpu.stop_write_log();
         let after = m.rd(s.nv_block, stock::NV_LEN);
         let changed: Vec<u32> = (0..stock::NV_LEN)
             .filter(|&i| before[i] != after[i])
             .map(|i| s.nv_block + i as u32)
             .collect();
-        let df_nr_addr = s.nv_block + 0x40B;
-        let (addr, ok) = if name == "long_exp_nr" {
-            let res_chg: Vec<u32> = changed
-                .iter()
-                .copied()
-                .filter(|&a| a != df_nr_addr)
-                .collect();
-            let a = (res_chg.len() == 1).then(|| res_chg[0]);
-            let ok = a.is_some_and(|a| {
-                a >= nv_reserved.0
-                    && a < nv_reserved.1
-                    && m.u8(df_nr_addr) == 3
-                    && outside(&log, &[(a, a + 1), (df_nr_addr, df_nr_addr + 1)]).is_empty()
-            });
-            (a, ok)
+        let (addr, ok) = if is_nr {
+            let magic = b.sym("cached_dfs");
+            let allowed = [(exif_addr, exif_addr + 1), (extra_addr, extra_addr + 1), (df_nr_addr, df_nr_addr + 1), (magic, magic + 4)];
+            (Some(exif_addr), changed.contains(&exif_addr) && m.u8(df_nr_addr) == 3
+                && outside(&log, &allowed).is_empty())
         } else {
             let a = (changed.len() == 1).then(|| changed[0]);
             let ok = a.is_some_and(|a| {
@@ -741,20 +778,24 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         for &v in &vs {
             m.call(put, &[v])?;
             if m.call(get, &[])? != v
-                || (name == "long_exp_nr" && m.u8(df_nr_addr) != if v != 0 { 3 } else { 0 })
+                || (is_nr && (m.u8(df_nr_addr), m.u8(exif_addr) & 2, m.u8(extra_addr) & 0x80)
+                    != (if v == 1 { 3 } else { 0 }, if v == 1 { 2 } else { 0 }, if v == 2 { 0x80 } else { 0 }))
             {
                 rt.push(v);
             }
         }
         let oob = *vs.last().unwrap() + 1;
         // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E), NV_EXIF_META (+0x12), NV_EXTRA_FX (+0x13)
-        let oob_raw = if name == "quartz_date" || name == "mf_enlarge" {
+        let oob_raw = if is_nr {
+            m.w8(extra_addr, 0xF4);
+            0x90 // invalid NV_EXIF_META and invalid Cached packed byte
+        } else if name == "quartz_date" || name == "mf_enlarge" {
             (oob << 2) as u8
         } else if matches!(name.as_str(), "diffusion" | "vignette") {
-            0xE0u8 // vig==7 (> 0xD3) -> entire NV_EXTRA_FX reads as 0
+            0xF4u8 // invalid quartz date even with cached enabled
         } else if matches!(
             name.as_str(),
-            "exif_meta" | "long_exp_nr" | "lens_dist" | "shutter_type"
+            "exif_meta" | "lens_dist" | "shutter_type"
         ) {
             0x10u8 // > 0x0F -> entire NV_EXIF_META reads as 0
         } else if matches!(
@@ -785,7 +826,8 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
             ),
         );
         m.w8(a, 0);
-        if name == "long_exp_nr" {
+        if is_nr {
+            m.w8(extra_addr, 0);
             m.w8(df_nr_addr, 0);
         }
         addrs.insert(name.clone(), a);
@@ -796,6 +838,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         && addrs.contains_key("vignette")
     {
         let mut cross_bad = Vec::new();
+        m.call(b.sym("nv_set_long_exp_nr"), &[2])?;
         for d in 0..=3u32 {
             for q in 0..=4u32 {
                 for v in 0..=3u32 {
@@ -805,13 +848,14 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                     let gd = m.call(b.sym("nv_get_diffusion"), &[])?;
                     let gq = m.call(b.sym("nv_get_quartz_date"), &[])?;
                     let gv = m.call(b.sym("nv_get_vignette"), &[])?;
-                    if (gd, gq, gv) != (d, q, v) {
+                    let nr = m.call(b.sym("nv_get_long_exp_nr"), &[])?;
+                    if (gd, gq, gv, nr) != (d, q, v, 2) {
                         cross_bad.push((d, q, v, gd, gq, gv));
                     }
                 }
             }
         }
-        r.eq(cross_bad, vec![], "NV_EXTRA_FX packed diffusion[1:0] + quartz_date[4:2] + vignette[6:5] 4x5x4 cross-product");
+        r.eq(cross_bad, vec![], "NV_EXTRA_FX diffusion, quartz date and vignette 4x5x4 cross-product preserves Cached NR");
     }
     if addrs.contains_key("exif_meta")
         && addrs.contains_key("long_exp_nr")
@@ -822,7 +866,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         let shut_stock_va = s.nv_block + 0x411;
         m.w8(shut_stock_va, 0x02);
         for em in 0..=1u32 {
-            for nr in 0..=1u32 {
+            for nr in [2u32, 1, 0] {
                 for ld in 0..=1u32 {
                     for st in 0..=1u32 {
                         m.call(b.sym("nv_set_exif_meta"), &[em])?;
@@ -835,10 +879,12 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                         let gst = m.call(b.sym("nv_get_shutter_type"), &[])?;
                         let df = m.u8(s.nv_block + 0x40B);
                         let raw411 = m.u8(shut_stock_va);
-                        if (gem, gnr, gld, gst, df, raw411)
-                            != (em, nr, ld, st, if nr != 0 { 3 } else { 0 }, 0x02)
+                        let extra = m.u8(s.nv_block + 0x13);
+                        if (gem, gnr, gld, gst, df, raw411, extra & 0x80)
+                            != (em, nr, ld, st, if nr == 1 { 3 } else { 0 }, 0x02, if nr == 2 { 0x80 } else { 0 })
+                            || extra & 0x7F != 0x73
                         {
-                            cross_bad.push((em, nr, ld, st, gem, gnr, gld, gst, df, raw411));
+                            cross_bad.push((em, nr, ld, st, gem, gnr, gld, gst, df, raw411, extra));
                         }
                     }
                 }
@@ -848,7 +894,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         r.eq(
             cross_bad,
             vec![],
-            "NV_EXIF_META packed exif_meta[0] + long_exp_nr[1] + lens_dist[2] + shutter_type[3] 2x2x2x2 cross-product (NV+0x40B sync, NV+0x411 untouched)",
+            "NV_EXIF_META and Cached NR 2x3x2x2 cross-product (other FX preserved, NV+0x40B synced, NV+0x411 untouched)",
         );
     }
     if addrs.contains_key("peakcol")
@@ -985,7 +1031,10 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
             let raw = buf[0x18 + (a - s.nv_block) as usize] as u32;
             let unpacked = match name.as_str() {
                 "exif_meta" => raw & 1,
-                "long_exp_nr" => (raw >> 1) & 1,
+                "long_exp_nr" => {
+                    let cached = buf[0x18 + 0x13] & 0x80 != 0;
+                    if raw & 2 != 0 { 1 } else if cached { 2 } else { 0 }
+                }
                 "lens_dist" => (raw >> 2) & 1,
                 "shutter_type" => (raw >> 3) & 1,
                 "snap_focus" => raw >> 4,

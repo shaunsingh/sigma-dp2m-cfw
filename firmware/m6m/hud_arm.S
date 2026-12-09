@@ -1,6 +1,6 @@
 // ARM946E-S (ARMv5TE BE) LV HUD kernels:
 // 32-byte burst fill_argb, zero-stack run-length BT.601 DSP histogram accumulator,
-// const-span + carry-over SWAR peaking, 8-word OR-reject zebras, and 8-word fast-skip false color
+// const-span + carry-over SWAR peaking, Im_REC0 peaking mask blit, 8-word OR-reject zebras, and 8-word fast-skip false color
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -88,7 +88,7 @@
 .endm
 
 // Exported zero-wait-state ITCM kernel: 8-byte ARM tail-trampoline in SDRAM (zero linker veneer,
-// zero stack/register clobber) jumping to the body placed in .itcm.<name> (0x00000400..0x00003FFF).
+// zero stack/register clobber) jumping to the body placed in .itcm.<name> (0x00000400..0x00003FFF)
 .macro itcm_fn name, tramp_sec=
     .ifb \tramp_sec
         .section .text.\name, "ax", %progbits
@@ -774,6 +774,134 @@ itcm_fn peaking_scan_row_arm
     b       .Lpk_ls_row
     .size peaking_scan_row_arm_itcm, . - peaking_scan_row_arm_itcm
 
+// uint32_t peaking_blit_mask_arm(const uint8_t *mask, uint32_t *argb_fb, uint32_t on_pair)
+// Im_REC0 640x212 byte mask -> 2px-tall RGBA4444 highlight at rows 2r, 2r+1 for r = 1..210
+// 8-word OR-reject fast path with 16B half-chunk skip and shared 4px blitter; x < 2 and x >= 638 stay clear
+itcm_fn peaking_blit_mask_arm, .lv_mcas.peaking_blit_mask_arm
+    stmfd   sp!, {r4-r11, lr}       // 36 B
+    sub     sp, sp, #20             // +0 y0, +4 y1, +8 chunk_cnt, +12 row_argb (56 B total, 8B aligned)
+    mov     r4, #0
+    mov     r5, #0
+    stmia   sp, {r4, r5}
+    add     r0, r0, #FB_W           // mask row 1
+    add     r1, r1, #0xA00          // ARGB row 2 (2 * 1280 B)
+    mov     r3, #(LV_H / 2 - 2)     // 210 rows; bit 31 = row painted
+.Lbm_row:
+    mov     lr, #(FB_W / 32)
+.Lbm_blk:
+    ldmia   r0!, {r4-r11}
+    orr     r12, r4, r5
+    orr     r12, r12, r6
+    orr     r12, r12, r7
+    orr     r12, r12, r8
+    orr     r12, r12, r9
+    orr     r12, r12, r10
+    orrs    r12, r12, r11
+    bne     .Lbm_hit
+.Lbm_next:
+    subs    lr, lr, #1
+    bne     .Lbm_blk
+    tst     r3, #0x80000000
+    beq     .Lbm_nohit
+    bic     r3, r3, #0x80000000
+    rsb     r4, r3, #(LV_H / 2 - 1) // r = 211 - remaining
+    mov     r4, r4, lsl #1          // y = 2r
+    ldr     r5, [sp, #4]
+    cmp     r5, #0
+    streq   r4, [sp, #0]
+    add     r4, r4, #2
+    str     r4, [sp, #4]
+.Lbm_nohit:
+    add     r1, r1, #0xA00
+    subs    r3, r3, #1
+    bne     .Lbm_row
+    ldmia   sp, {r0, r1}
+    orr     r0, r1, r0, lsl #16
+    add     sp, sp, #20
+    ldmfd   sp!, {r4-r11, pc}
+.Lbm_hit:
+    str     lr, [sp, #8]
+    str     r1, [sp, #12]
+    cmp     lr, #(FB_W / 32)        // chunk 0 drops x = 0, 1
+    biceq   r4, r4, #0xFF000000
+    biceq   r4, r4, #0x00FF0000
+    cmp     lr, #1                  // chunk 19 drops x = 638, 639
+    biceq   r11, r11, #0x0000FF00
+    biceq   r11, r11, #0x000000FF
+    rsb     r12, lr, #(FB_W / 32)
+    add     r12, r1, r12, lsl #6    // &ARGB[2r][32 * chunk]
+    add     r1, r12, #0x500         // &ARGB[2r + 1][32 * chunk]
+    orr     lr, r4, r5
+    orr     lr, lr, r6
+    orrs    lr, lr, r7
+    beq     .Lbm_hi
+    cmp     r4, #0
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    cmp     r5, #0
+    movne   r4, r5
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    cmp     r6, #0
+    movne   r4, r6
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    cmp     r7, #0
+    movne   r4, r7
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    b       .Lbm_hi_go
+.Lbm_hi:
+    add     r12, r12, #32
+    add     r1, r1, #32
+.Lbm_hi_go:
+    orr     lr, r8, r9
+    orr     lr, lr, r10
+    orrs    lr, lr, r11
+    beq     .Lbm_done
+    cmp     r8, #0
+    movne   r4, r8
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    cmp     r9, #0
+    movne   r4, r9
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    cmp     r10, #0
+    movne   r4, r10
+    blne    .Lbm_w4
+    add     r12, r12, #8
+    add     r1, r1, #8
+    cmp     r11, #0
+    movne   r4, r11
+    blne    .Lbm_w4
+.Lbm_done:
+    ldr     r1, [sp, #12]
+    ldr     lr, [sp, #8]
+    b       .Lbm_next
+.Lbm_w4:
+    orr     r3, r3, #0x80000000
+    tst     r4, #0xFF000000
+    strhne  r2, [r12, #0]
+    strhne  r2, [r1, #0]
+    tst     r4, #0x00FF0000
+    strhne  r2, [r12, #2]
+    strhne  r2, [r1, #2]
+    tst     r4, #0x0000FF00
+    strhne  r2, [r12, #4]
+    strhne  r2, [r1, #4]
+    tst     r4, #0x000000FF
+    strhne  r2, [r12, #6]
+    strhne  r2, [r1, #6]
+    bx      lr
+    .size peaking_blit_mask_arm_itcm, . - peaking_blit_mask_arm_itcm
+
     .section .bss.zebra_stripe_buf, "aw", %nobits
     .balign 4
 zebra_stripe_buf:
@@ -1058,6 +1186,40 @@ arm_fn draw_zebras_dual_arm_itcm, .itcm.draw_zebras_dual_arm
     b       .Lzd_next
 .Lzd_hit:
     str     lr, [sp, #12]
+    and     r9, r0, r1
+    and     r9, r9, r2
+    and     r9, r9, r3
+    tst     r9, #0x01000000
+    tstne   r9, #0x00000100
+    bne     .Lzd_all_hi
+    tst     r10, #0x01000000
+    tsteq   r10, #0x00000100
+    bne     .Lzd_mix
+    sub     r9, r6, r0
+    sub     r10, r6, r1
+    and     r9, r9, r10
+    sub     r10, r6, r2
+    and     r9, r9, r10
+    sub     r10, r6, r3
+    and     r9, r9, r10
+    tst     r9, #0x01000000
+    tstne   r9, #0x00000100
+    beq     .Lzd_mix
+    mov     r9, r8
+    b       .Lzd_burst
+.Lzd_all_hi:
+    mov     r9, r7
+.Lzd_burst:
+    ldmia   r9, {r0, r1, r2, r3}
+    add     r10, r11, #0x500
+    stmia   r11!, {r0, r1, r2, r3}
+    stmia   r11!, {r0, r1, r2, r3}
+    stmia   r10!, {r0, r1, r2, r3}
+    stmia   r10,  {r0, r1, r2, r3}
+    subs    lr, lr, #1
+    bne     .Lzd_blk
+    b       .Lzd_next
+.Lzd_mix:
     stmfd   sp!, {r0, r1, r2, r3, r4, r5, r6}
     mov     r4, sp
     mov     r5, #0

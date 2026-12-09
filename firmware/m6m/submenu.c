@@ -2,7 +2,7 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define SUB_SLOTS 6u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom */
+#define SUB_SLOTS 7u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom, 6=other */
 #define SUB_MAGIC 0x53554231u /* "SUB1" */
 
 struct sub_state {
@@ -87,7 +87,7 @@ static void sub_draw_list(struct sub_state *st) {
     stock_osd_commit();
 }
 
-static __attribute__((noinline)) void sub_nav_exit(uint32_t ev) {
+__attribute__((noinline)) void sub_nav_exit(uint32_t ev) {
     if (ev == 6u) {
         stock_screen_post(3u, 0u);
     } else if (ev == 9u) {
@@ -202,8 +202,9 @@ SUB_SCREEN_DEF(lens_shutter_screen_open, lens_shutter_screen, SCREEN_LENS_SHUTTE
 SUB_SCREEN_DEF(iq_screen_open,           iq_screen,           SCREEN_IQ_PIPE,      3u, MENU_IQ_PIPE,      SID_IQ_PIPE,      DP2M_IQ_ROWS)
 SUB_SCREEN_DEF(fbrk_screen_open,         fbrk_screen,         SCREEN_FBRK,         4u, MENU_FBRK,         SID_FBRK,         DP2M_FBRK_ROWS)
 SUB_SCREEN_DEF(ael_custom_screen_open,   ael_custom_screen,   SCREEN_AEL_CUSTOM,   5u, MENU_AEL_CUSTOM,   SID_AEL_CUSTOM,   DP2M_AEL_ROWS)
+SUB_SCREEN_DEF(other_screen_open,        other_screen,        SCREEN_OTHER,        6u, MENU_OTHER,        SID_OTHER,        DP2M_OTHER_ROWS)
 
-// color modes visibility toggle screen (screen 0x29)
+// color modes visibility & favorites screen (screen 0x29): OK cycles On -> Favorite -> Off (cmfav.c)
 static void cm_filter_draw(uint32_t force_cur) {
     uint32_t n = cm_scr.n_rows;
     if (!n) return;
@@ -228,8 +229,9 @@ static void cm_filter_draw(uint32_t force_cur) {
         uint32_t i = top + slot;
         if (!full && !(force_cur && i == cm_scr.sel) && i != cm_scr.sel && i != cm_scr.prev_sel) continue;
         const char *lbl = stock_ui_string(m_9[i].sid >> 16, lang);
-        const char *val = stock_ui_string(cm_row_enabled(i) ? 0x06u : 0x05u, lang);
-        stock_draw_menu_row(slot, i == cm_scr.sel ? 1u : 0u, m_9[i].value != 3u ? 1u : 0u, 1u, lbl, val, 0u, 4u, 0u);
+        uint32_t st = cm_row_state(i);
+        const char *val = stock_ui_string(st == 2u ? SID_CM_FAV : st ? 0x06u : 0x05u, lang);
+        stock_draw_menu_row(slot, i == cm_scr.sel ? 1u : 0u, 1u, 1u, lbl, val, 0u, 4u, 0u);
     }
     cm_scr.prev_sel = cm_scr.sel;
     stock_osd_commit();
@@ -251,13 +253,9 @@ uint32_t cm_filter_screen(uint32_t msg, uint32_t arg) {
         if (cm_scr.sel >= n) cm_scr.sel = 0u;
         if (arg == 1u || arg == 5u) {
             uint32_t idx = cm_scr.sel;
-            if (m_9[idx].value != 3u) {
-                uint32_t was_on = cm_row_enabled(idx);
-                cm_row_toggle(idx);
-                if (was_on && stock_get_cm() == m_9[idx].value && m_9[idx].set)
-                    m_9[idx].set(3u);
-                cm_filter_draw(1u);
-            }
+            if (cm_row_cycle(idx) && stock_get_cm() == m_9[idx].value && m_9[idx].set)
+                m_9[idx].set(3u);
+            cm_filter_draw(1u);
         } else if (arg == 2u) {
             cm_scr.sel = cm_scr.sel ? (uint16_t)(cm_scr.sel - 1u) : (uint16_t)(n - 1u);
             cm_filter_draw(0u);

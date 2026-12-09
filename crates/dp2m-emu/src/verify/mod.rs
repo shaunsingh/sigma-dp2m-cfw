@@ -94,7 +94,6 @@ fn extract_block<'a>(text: &'a str, marker: &str) -> Result<Vec<&'a str>, String
 
 impl Generated {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut strings = Vec::new();
         let pool_start = text
             .find("dp2m_string_pool[] =")
             .ok_or_else(|| "missing 'dp2m_string_pool[] =' in catalog.c".to_owned())?;
@@ -107,22 +106,34 @@ impl Generated {
             .find("\n;")
             .ok_or_else(|| "missing '\\n;' for dp2m_string_pool".to_owned())?
             + pool_body;
+        let mut pool = Vec::new();
         for line in text[pool_body..pool_end].lines() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix('"')
                 && let Some(end) = rest.rfind("\\0\"")
             {
-                let mut s = String::new();
                 let mut chars = rest[..end].chars();
                 while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        if let Some(n) = chars.next() {
-                            s.push(n);
-                        }
-                    } else {
-                        s.push(c);
-                    }
+                    let ch = if c == '\\' { chars.next().unwrap_or(c) } else { c };
+                    let mut b = [0u8; 4];
+                    pool.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
                 }
+                pool.push(0);
+            }
+        }
+        let mut strings = Vec::new();
+        for line in extract_block(text, "dp2m_string_off[")? {
+            for off in extract_ints(line) {
+                let tail = usize::try_from(off)
+                    .ok()
+                    .and_then(|o| pool.get(o..))
+                    .ok_or_else(|| format!("dp2m_string_pool has no string at {off}"))?;
+                let n = tail
+                    .iter()
+                    .position(|&b| b == 0)
+                    .ok_or_else(|| format!("dp2m_string_pool string at {off} is not terminated"))?;
+                let s = String::from_utf8(tail[..n].to_vec())
+                    .map_err(|e| format!("dp2m_string_pool not UTF-8 at {off}: {e}"))?;
                 strings.push(s);
             }
         }
@@ -456,7 +467,7 @@ pub fn run_suites_with_artifacts(
             fails: r.fails,
         }
     };
-    // Artifact writers must not race if a suite was explicitly selected twice.
+    // Artifact writers must not race if a suite was explicitly selected twice
     if !verbose && selected.len() > 1 && !(artifacts.is_some() && selected.iter().filter(|&&s| s == "labels").count() > 1) {
         return std::thread::scope(|s| {
             let handles: Vec<_> = selected.iter().map(|&n| s.spawn(move || run_one(n))).collect();

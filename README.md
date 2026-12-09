@@ -19,18 +19,19 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 
 - Support for the full Merrill lineup
 - 40+ built-in color & film modes w/ physically accurate emulation
-  - Custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled from `.cube`)
+  - Custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, compiled on-camera or via CLI from `.cube`)
+  - Favorite Color Modes (pin/reorder favorite looks in `Setup > Color Modes` & `Other Settings`)
   - Print/Darkroom Papers + `Flat Scan` & `Raw Negative`
   - HW-accelerated authentic spectral processing (Film Grain, Halation, Highlight Diffusion, etc.)
   - Backported Quattro & Sigma fp/BF modes, DuoTone, etc.
   - Quartz Date Back Sim
 - Live Preview & Focusing enhancements
   - 20 Grid/HUD/Aspect modes (XPan, zebras, RGB histogram, false color, etc.) & "Night Vision"
-  - Focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
+  - HW-accelerated 30 fps focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
   - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400`), & Highlight Protect
   - Distortion correction, vignetting, & auto-horizon
-  - Electronic shutter (up to `1/8000s`), long(er) exposures, focus bracketing, interval timer
+  - Electronic shutter (up to `1/8000s`), long(er) exposures (w/ opt-in Cached dark-frame NR), focus bracketing, interval timer
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
 - Revised USB stack
@@ -142,7 +143,7 @@ Hold **PLAY** while powering on to boot straight into Playback, then **MENU > Se
 
 ## DOOM
 
-Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > DOOM**.
+Uses [doomgeneric](https://github.com/ozkl/doomgeneric). Pass `--doomgeneric <dir>` or set `DOOMGENERIC_DIR` if cloned elsewhere. Launch from **Setup page 4 > Other Settings > DOOM**.
 
 ```sh
 git clone https://github.com/ozkl/doomgeneric vendor/doomgeneric

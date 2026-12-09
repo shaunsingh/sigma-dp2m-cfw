@@ -22,7 +22,11 @@ static const int16_t stock_cmcm_q10[5][9] = {
     { 1591,  366, -933,  376, 1529, -881,  126,  181,  717 },
 };
 
-static inline uint32_t lv_effect_str(void) {
+static __attribute__((noinline)) const struct film_info *lv_film(uint32_t cm) {
+    return film_of(cm);
+}
+
+static __attribute__((noinline)) uint32_t lv_effect_str(void) {
     uint32_t s = REG8(NV_CM_EFFECT);
     return s <= 10u ? s : 0u;
 }
@@ -96,7 +100,7 @@ void lv_mark_ready(void) {
     if (was_early) stock_lv_refresh();
 }
 
-static const struct lv_look *look_of(uint32_t packed) {
+static __attribute__((noinline)) const struct lv_look *look_of(uint32_t packed) {
     return (packed - FILM_MODE0 <= PACKED_MAX - FILM_MODE0) ? &dp2m_lv_looks[packed - FILM_MODE0] : 0;
 }
 
@@ -258,7 +262,7 @@ void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     uint32_t orig_cm = cm;
-    const struct film_info *f = film_of(cm);
+    const struct film_info *f = lv_film(cm);
     if (f) cm = f->mono ? 2u : 3u;
     stock_lv_mono(lv_mode, cm);
     if (lv_boot_state != 3u) return;
@@ -350,7 +354,7 @@ __attribute__((minsize))
 void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     boot_mark(4u);
     if (lv_boot_state != 3u) {
-        const struct film_info *f = film_of(cm);
+        const struct film_info *f = lv_film(cm);
         if (f) cm = f->mono ? 2u : 3u;
         cmcm_cache.mat_key = 0u;
         stock_lv_cmcm(lv_mode, cm);
@@ -359,7 +363,7 @@ void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
     uint32_t str = lv_effect_str();
     uint32_t packed = packed_cm(cm);
     const struct lv_look *l = look_of(packed);
-    const struct film_info *fm = film_of(cm);
+    const struct film_info *fm = lv_film(cm);
     const int16_t *cmcm_src = 0;
     uint32_t is_mono_cmcm = 0u;
     uint32_t is_stock = 0u;

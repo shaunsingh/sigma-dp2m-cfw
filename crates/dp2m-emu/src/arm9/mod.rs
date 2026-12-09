@@ -844,19 +844,19 @@ impl Cpu {
     fn stock_swi(&mut self, number: u32) {
         const IRQ_MASK: u32 = 0x80;
         match number {
-            // 0x1C8 restores SPSR.I from r0; 0x1E4 returns the old SPSR in r0.
+            // 0x1C8 restores SPSR.I from r0; 0x1E4 returns the old SPSR in r0
             6 => self.cpsr_low = (self.cpsr_low & !IRQ_MASK) | (self.r[0] & IRQ_MASK),
             7 => {
                 self.r[0] = self.cpsr();
                 self.cpsr_low |= IRQ_MASK;
             }
-            // ITCM 0x1FC..0x31C preserves r0/r1; caches and write buffers are not modeled.
+            // ITCM 0x1FC..0x31C preserves r0/r1; caches and write buffers are not modeled
             8..=15 => {
                 if let Some(log) = &mut self.cache_log {
                     log.push((number, self.r[0], self.r[1]));
                 }
             }
-            // The kernel vector at 0xA01728C8 is not modeled.
+            // The kernel vector at 0xA01728C8 is not modeled
             _ => self.r[0] = 0,
         }
     }
@@ -1481,7 +1481,7 @@ impl Cpu {
         Ok(())
     }
 
-    // On success, indicate whether the instruction left the CPU in Thumb mode.
+    // On success, indicate whether the instruction left the CPU in Thumb mode
     #[inline(always)]
     fn step_thumb_op<const WATCH: bool>(&mut self, pc: u32, op: u32) -> Result<bool, ()> {
         self.r[15] = pc.wrapping_add(2);
@@ -1963,7 +1963,7 @@ mod tests {
         assert_eq!(cpu.total_steps, 4);
 
         // A limit reached on the last instruction is still a limit error,
-        // even when that instruction's successor is the exit address.
+        // even when that instruction's successor is the exit address
         cpu.branch_exchange(a | 1);
         assert!(cpu.run(a + 2, 1).unwrap_err().contains("step limit"));
         assert_eq!(cpu.total_steps, 5);

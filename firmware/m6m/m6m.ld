@@ -1,7 +1,7 @@
 /* M6M payload placement; MEMORY (regions.ld) is generated from ModelSpec in crates/dp2m/src/m6m/model.rs
  * data-only caves (0xA007_0000..0xA00B_8000): LOOKS, LOOKS2, HIF, MBCH1, MBCH2A, MBCH2B, REC1
- * executable caves: CODE, APPLET, LVCODE, MCAS (+ITCM LMA), FOCUS, EOS, X3F
- * general menu & data caves: MENU, QSMENU, DATA
+ * executable caves: CODE, APPLET, LVCODE, MCAS, FOCUS, EOS, X3F
+ * general menu & data caves: MENU, QSMENU, DATA (+ITCM LMA: copied as data by dp2m_itcm_boot, never executed in place)
  */
 
 INCLUDE regions.ld
@@ -26,7 +26,9 @@ SECTIONS {
     */hud.o(.text .text.*)
     */hud_arm.o(.text .text.* .lv_mcas .lv_mcas.*)
     */qs.o(.text .text.*)
-    */rt.o(.text .text.*)
+    */lutfit.o(.text .text.*)
+    */lutimp.o(.text .text.*)
+    */cmfav.o(.text .text.*)
   } > MCAS
 
   .itcm : ALIGN(4) {
@@ -34,7 +36,7 @@ SECTIONS {
     *(.itcm .itcm.*)
     . = ALIGN(4);
     PROVIDE(__itcm_end = .);
-  } > ITCM AT> MCAS
+  } > ITCM AT> DATA
   PROVIDE(__itcm_lma = LOADADDR(.itcm));
 
   .focus : {
@@ -45,6 +47,7 @@ SECTIONS {
 
   .eos : {
     */nvram.o(.text .text.*)
+    */expcomp.o(.text .text.*)
   } > EOS
 
   .x3f : {
@@ -62,7 +65,7 @@ SECTIONS {
     */labels.o(.text .text.*)
     */labels_arm.o(.text .text.*)
     */shutter.o(.text .text.*)
-    */expcomp.o(.text .text.*)
+    */rt.o(.text .text.*)
     *(.code_text .code_text.*)
     *(.text .text.*)
   } > CODE
@@ -82,6 +85,9 @@ SECTIONS {
 
   .mbch1 : {
     *(.mbch1_rodata .mbch1_rodata.*)
+    */lutfit.o(.rodata .rodata.*)
+    */lutimp.o(.rodata .rodata.*)
+    */cmfav.o(.rodata .rodata.*)
   } > MBCH1
 
   .mbch2a : {

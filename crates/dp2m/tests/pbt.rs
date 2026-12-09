@@ -376,24 +376,27 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         assert!(qd <= 4, "byte {b:#04x}: nv_get_quartz_date returned bogus {qd}");
         assert!(vig <= 3, "byte {b:#04x}: nv_get_vignette returned bogus {vig}");
         assert!(
-            exif <= 1 && nr <= 1 && dist <= 1 && shut <= 1 && snap <= 8,
+            exif <= 1 && nr <= 2 && dist <= 1 && shut <= 1 && snap <= 8,
             "byte {b:#04x}: exif/nr/dist/shut/snap returned bogus ({exif},{nr},{dist},{shut},{snap})"
         );
-        if b > 0x73 || ((b >> 2) & 7) > 4 || ((b >> 5) & 7) > 3 {
+        let efx_bad = (b & 0x7F) > 0x73 || ((b >> 2) & 7) > 4;
+        if efx_bad {
             assert_eq!((diff, qd, vig), (0, 0, 0), "corrupt NV_EXTRA_FX {b:#04x} must sanitize all 3 fields to 0");
         }
+        let exp_cached = !efx_bad && (b & 0x80) != 0;
         if b > 0x8F {
             assert_eq!(
                 (exif, nr, dist, shut, snap),
-                (0, 0, 0, 0, 0),
-                "corrupt NV_EXIF_META {b:#04x} must sanitize all 5 fields to 0"
+                (0, if exp_cached { 2 } else { 0 }, 0, 0, 0),
+                "corrupt NV_EXIF_META {b:#04x} must sanitize meta fields while respecting valid Cached NR"
             );
         } else {
+            let exp_nr = if (b & 2) != 0 { 1 } else if exp_cached { 2 } else { 0 };
             assert_eq!(
                 (exif, nr, dist, shut, snap),
                 (
                     u32::from(b & 1),
-                    u32::from((b >> 1) & 1),
+                    exp_nr,
                     u32::from((b >> 2) & 1),
                     u32::from((b >> 3) & 1),
                     u32::from(b >> 4),
@@ -681,7 +684,7 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     const NV_ZEBRALVL_VA: u32 = 0xA093_9692;
 
     // verify dp2m cam flash --confirm contract against real DP2M stock screen 0x3B ROM handler
-    // posting event (4, 0x12) must enforce stock can_update == 1 before launching start_fw_update(3).
+    // posting event (4, 0x12) must enforce stock can_update == 1 before launching start_fw_update(3)
     let img = built_dp2m();
     let mut cam = Camera::from_package(&img.pkg).expect("boot DP2M");
 
@@ -750,7 +753,7 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     // 3. Real stock pre-flight routine (0xA005_FD1D) with fw_upd_cable_flags_hook:
     //    MSC mode (usb_mode=0) MUST refuse when USB cable bit 31 is set (err 0x08 "Connecting cable.");
     //    PTP/EOS mode (usb_mode=1/2) MUST clear only bit 31 (allowing can_update=1) while still
-    //    rejecting AV (bit 26 -> err 0x10) and Remote (bit 27 -> err 0x20) cables.
+    //    rejecting AV (bit 26 -> err 0x10) and Remote (bit 27 -> err 0x20) cables
     cam.cpu_mut().add_hook(0xA016_809A, |_| HookAction::Return(Some(2))); // SD card mounted
     cam.cpu_mut().add_hook(0xA005_FB04, |_| HookAction::Return(Some(1))); // fw_kind = 1 (DP2MVxxx.bin)
     cam.cpu_mut().add_hook(0xA004_0CC0, |_| HookAction::Return(Some(1))); // battery present

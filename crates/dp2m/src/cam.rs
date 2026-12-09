@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use dp2m_emu::image::{load_syms, write_rgb_png};
 
-use crate::hil::HilModelSpec;
-use crate::{parse_hex, read, write, Args};
+use crate::hil::{HilModelSpec, PowerTelemetry, BAT_ACTIVE_MV, BAT_LV_SAG_MV, SOC_LEVEL4_PCT};
+use crate::{parse_hex, read, write, Args, CliError};
 
 const CAM_USAGE: &str = "usage:
   dp2m cam info [--device <name>]
@@ -473,7 +473,12 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
                 info.nv_block, info.clut, info.osd_fb, info.argb_fb, info.lv_y, info.lv_cb, info.lv_cr, info.lv_fcnt
             );
             if let (Some(mv), Some(tc), Some(sc)) = (info.bat_mv, info.imager_temp, info.shutter_cnt) {
-                println!("Camera : battery {:.2} V ({mv} mV) | imager {tc} C | shutter {sc}", mv as f64 / 1000.0);
+                let soc = HilModelSpec::for_bridge(&info)
+                    .and_then(|s| PowerTelemetry::read(cam, s))
+                    .map_or_else(String::new, |p| {
+                        format!(" | soc {}% (ocv {:.2} V)", p.soc_pct, f64::from(p.boot_mv) / 1000.0)
+                    });
+                println!("Camera : battery {:.2} V ({mv} mV) | imager {tc} C | shutter {sc}{soc}", mv as f64 / 1000.0);
             }
         }
         Err(e) => println!("Bridge : unavailable ({e})"),
@@ -696,14 +701,19 @@ fn cmd_bench(cam: &mut CamSession, handle_opt: Option<&str>, max_bytes: u32) -> 
 }
 
 fn decode_nv_exif_meta(b: u8) -> String {
-    if b > 0x0F {
-        return "invalid >0x0f -> sanitized to 0 (EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical)".into();
+    if b > 0x8F {
+        return "invalid >0x8f -> sanitized to 0 (EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical, Snap=Off)".into();
     }
     let exif = if b & 0x01 == 0 { "On" } else { "Off" };
     let nr = if b & 0x02 == 0 { "Auto" } else { "Off" };
-    let dist = if b & 0x04 == 0 { "On" } else { "Off" };
+    let dist = if b & 0x04 != 0 { "On" } else { "Off" };
     let shutter = if b & 0x08 == 0 { "Mechanical" } else { "Electronic" };
-    format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}")
+    let snap = (b >> 4) & 0x0F;
+    if snap == 0 {
+        format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}")
+    } else {
+        format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}, Snap={snap}")
+    }
 }
 
 fn decode_shutter_mode_stock(b: u8) -> &'static str {
@@ -741,11 +751,19 @@ fn cmd_nvram(cam: &mut CamSession, out_opt: Option<PathBuf>, diff_opt: Option<Pa
         (0x12, "exif_meta/nr/dist/shutter"),
         (0x13, "extra_fx(hdf/qd/vig)"),
     ];
+    let extra_fx = nv[0x13];
+    let cached_dfs = extra_fx & 0x80 != 0;
     for (off, name) in labels {
-        if off == 0x12 {
-            println!("  +{off:#04x}  {:<26} = {:#04x} ({}) [{}]", name, nv[off], nv[off], decode_nv_exif_meta(nv[off]));
-        } else {
-            println!("  +{off:#04x}  {:<26} = {:#04x} ({})", name, nv[off], nv[off]);
+        match off {
+            0x12 => {
+                let mut desc = decode_nv_exif_meta(nv[off]);
+                if cached_dfs && (extra_fx & 0x7F) <= 0x73 && ((extra_fx >> 2) & 7) <= 4 {
+                    desc = desc.replace("LongExpNR=Auto", "LongExpNR=Cached");
+                }
+                println!("  +{off:#04x}  {:<26} = {:#04x} ({}) [{desc}]", name, nv[off], nv[off]);
+            }
+            0x13 if cached_dfs => println!("  +{off:#04x}  {name:<26} = {extra_fx:#04x} ({extra_fx}) [CachedDFS]"),
+            _ => println!("  +{off:#04x}  {:<26} = {:#04x} ({})", name, nv[off], nv[off]),
         }
     }
     if let Ok(df) = cam.read_mem(info.nv_block + 0x40B, 1, false) {
@@ -853,6 +871,41 @@ struct FlashOpts {
     stage_only: bool,
     confirm: bool,
     force_battery: bool,
+}
+
+/// minimum gauge OCV for the SOC-based live-view sag allowance (mV)
+const FLASH_MIN_OCV_MV: u16 = 3700;
+
+/// flash battery gate: plain voltage, or stock-style SOC > 60% with bounded live-view sag
+fn check_flash_battery_gate(bat_mv: Option<u32>, power: Option<PowerTelemetry>, force: bool) -> Result<(), String> {
+    if force {
+        return Ok(());
+    }
+    let Some(mv) = bat_mv else {
+        return Err("REFUSING flash without valid battery telemetry; charge battery or pass --force-battery".into());
+    };
+    if mv >= BAT_ACTIVE_MV {
+        return Ok(());
+    }
+    if let Some(p) = power
+        && p.soc_pct > SOC_LEVEL4_PCT
+        && mv >= BAT_LV_SAG_MV
+        && p.boot_mv >= FLASH_MIN_OCV_MV
+    {
+        return Ok(());
+    }
+    let soc = power.map_or_else(
+        || "SOC n/a".into(),
+        |p| format!("SOC {}%, OCV {:.2} V", p.soc_pct, f64::from(p.boot_mv) / 1000.0),
+    );
+    Err(format!(
+        "REFUSING flash on low battery ({:.2} V < {:.2} V, {soc}; or need SOC > {SOC_LEVEL4_PCT}% with >= {:.2} V \
+         load and >= {:.2} V OCV); charge battery, switch to Playback to cut live-view draw, or pass --force-battery",
+        f64::from(mv) / 1000.0,
+        f64::from(BAT_ACTIVE_MV) / 1000.0,
+        f64::from(BAT_LV_SAG_MV) / 1000.0,
+        f64::from(FLASH_MIN_OCV_MV) / 1000.0,
+    ))
 }
 
 fn validate_flash_opts(opts: FlashOpts) -> Result<(), String> {
@@ -1026,26 +1079,15 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
             char::from(info.model_digit)
         ));
     }
-    if !opts.force_battery {
-        match info.bat_mv {
-            Some(mv) if mv >= 3650 => {}
-            Some(mv) => {
-                return Err(format!(
-                    "REFUSING flash on low battery ({:.2} V < 3.65 V); charge battery or pass --force-battery",
-                    f64::from(mv) / 1000.0
-                ));
-            }
-            None => {
-                return Err("REFUSING flash without valid battery telemetry; charge battery or pass --force-battery".into());
-            }
-        }
-    }
+    let power = HilModelSpec::for_bridge(&info).and_then(|s| PowerTelemetry::read(cam, s));
+    check_flash_battery_gate(info.bat_mv, power, opts.force_battery)?;
 
     let sd_name = format!("I:\\DP{}MV{:03}.bin", char::from(meta.model_digit), meta.ver_num);
+    let soc_str = power.map_or_else(String::new, |p| format!(", SOC {}%", p.soc_pct));
     let bat_str = info
         .bat_mv
         .filter(|&mv| mv != 0)
-        .map_or_else(|| "n/a".into(), |mv| format!("{:.2} V", f64::from(mv) / 1000.0));
+        .map_or_else(|| "n/a".into(), |mv| format!("{:.2} V{soc_str}", f64::from(mv) / 1000.0));
     println!(
         "Flashing {} -> {} (DP{}M v{}, {:.2} MB, CRC-32 {host_crc:#010x}, battery {bat_str})",
         fw_path.display(),
@@ -1179,7 +1221,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     }
 
     // On can_update == 0, screen 0x3B immediately pops back via screen_back(); on can_update == 1 it stays on 0x3B
-    // showing Updating... and reboots (dropping USB).
+    // showing Updating... and reboots (dropping USB)
     std::thread::sleep(std::time::Duration::from_millis(500));
     if let Ok(after) = cam.bridge_info()
         && after.screen_id != FW_UPDATER_SCREEN
@@ -1206,7 +1248,7 @@ fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {
             break;
         }
         // Match firmware/m6m/usb.c (libgphoto2 PTP_cee_OI_* layout):
-        // +0x08 handle, +0x0C format (0x3801), +0x10 reserved (0), +0x14 ObjectSize, +0x18 reserved (0), +0x1C name.
+        // +0x08 handle, +0x0C format (0x3801), +0x10 reserved (0), +0x14 ObjectSize, +0x18 reserved (0), +0x1C name
         if code == 0xC186 && sz >= 24 {
             let handle = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
             let obj_sz = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
@@ -1347,7 +1389,16 @@ fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -
     Ok(())
 }
 
-pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
+pub fn run(root: &Path, args: &[String]) -> Result<(), CliError> {
+    if args.first().map(String::as_str) == Some("hil") {
+        let (device, opts) = crate::hil::parse_hil_args(&args[1..])?;
+        let mut cam = CamSession::open(&device, 6.0)?;
+        return crate::hil::cmd_hil(root, &mut cam, &opts);
+    }
+    run_cmd(root, args).map_err(CliError::from)
+}
+
+fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(CAM_USAGE.into());
     };
@@ -1478,11 +1529,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
             cmd_flash(&mut cam, &fw, opts)
         }
-        "hil" => {
-            let (device, opts) = crate::hil::parse_hil_args(rest)?;
-            let mut cam = CamSession::open(&device, 6.0)?;
-            crate::hil::cmd_hil(root, &mut cam, &opts)
-        }
         "raw" => {
             let a = Args::parse(rest, &["--device", "--out"], &[])?;
             let op_s = a.positional.first().ok_or("usage: dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>]")?;
@@ -1607,6 +1653,28 @@ mod tests {
     }
 
     #[test]
+    fn flash_battery_gate_voltage_or_level4_soc_with_bounded_sag() {
+        let p = |soc: u8, boot_mv: u16| Some(PowerTelemetry { soc_pct: soc, boot_mv, live_mv: 3561 });
+        assert!(check_flash_battery_gate(None, None, true).is_ok());
+        assert!(check_flash_battery_gate(Some(0), None, true).is_ok());
+        assert!(check_flash_battery_gate(None, p(84, 3984), false).unwrap_err().contains("without valid battery telemetry"));
+        assert!(check_flash_battery_gate(Some(3650), None, false).is_ok());
+        assert!(check_flash_battery_gate(Some(4100), p(5, 2600), false).is_ok(), "voltage alone suffices");
+        let e = check_flash_battery_gate(Some(3649), None, false).unwrap_err();
+        assert!(e.contains("3.65 V") && e.contains("SOC n/a") && e.contains("Playback"), "{e}");
+
+        // live DP2M: 84% SOC, 3984 mV OCV, 3561 mV under live-view load
+        assert!(check_flash_battery_gate(Some(3561), p(84, 3984), false).is_ok());
+        assert!(check_flash_battery_gate(Some(3400), p(61, 3700), false).is_ok());
+        assert!(check_flash_battery_gate(Some(3561), p(60, 3984), false).is_err(), "SOC must be > 60%");
+        assert!(check_flash_battery_gate(Some(3399), p(84, 3984), false).is_err());
+        assert!(check_flash_battery_gate(Some(3561), p(84, 3699), false).is_err());
+        let e = check_flash_battery_gate(Some(3561), p(55, 3800), false).unwrap_err();
+        assert!(e.contains("3.56 V") && e.contains("SOC 55%") && e.contains("OCV 3.80 V") && e.contains("--force-battery"), "{e}");
+        assert!(check_flash_battery_gate(Some(3000), p(55, 3800), true).is_ok());
+    }
+
+    #[test]
     fn eos_transfer_event_parser_extracts_c186() {
         let mut buf = Vec::new();
         // unrelated 0xC189 event (16 B)
@@ -1629,26 +1697,31 @@ mod tests {
     fn decode_nv_exif_meta_and_shutter_stock() {
         assert_eq!(
             decode_nv_exif_meta(0x00),
-            "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical"
-        );
-        assert_eq!(
-            decode_nv_exif_meta(0x04),
             "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical"
         );
         assert_eq!(
+            decode_nv_exif_meta(0x04),
+            "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical"
+        );
+        assert_eq!(
             decode_nv_exif_meta(0x08),
-            "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Electronic"
+            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Electronic"
         );
         assert_eq!(
             decode_nv_exif_meta(0x0F),
-            "EXIF=Off, LongExpNR=Off, LensDist=Off, Shutter=Electronic"
+            "EXIF=Off, LongExpNR=Off, LensDist=On, Shutter=Electronic"
         );
-        for b in 0u8..=0x0Fu8 {
+        assert_eq!(
+            decode_nv_exif_meta(0x30),
+            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical, Snap=3"
+        );
+        assert!(decode_nv_exif_meta(0x90).contains("LensDist=Off"), "sanitized default is Off");
+        for b in 0u8..=0x8Fu8 {
             let s = decode_nv_exif_meta(b);
             assert!(!s.contains("invalid"), "valid byte {b:#04x} must decode cleanly: {s}");
         }
-        assert!(decode_nv_exif_meta(0x10).contains("invalid >0x0f"));
-        assert!(decode_nv_exif_meta(0xFF).contains("invalid >0x0f"));
+        assert!(decode_nv_exif_meta(0x90).contains("invalid >0x8f"));
+        assert!(decode_nv_exif_meta(0xFF).contains("invalid >0x8f"));
         assert_eq!(decode_shutter_mode_stock(0), "Auto (Mechanical)");
         assert_eq!(decode_shutter_mode_stock(1), "ForceMechSM2");
         assert_eq!(decode_shutter_mode_stock(2), "ForceMechSM5");

@@ -20,6 +20,7 @@ const IQ_MAGIC: u32 = 0x4951_3031;
 const GL_MAGIC: u32 = 0x474C_3031;
 const AEL_MAGIC: u32 = 0x4145_3031;
 const CM_MAGIC: u32 = 0x434D_3031;
+const FV_MAGIC: u32 = 0x4656_3031;
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -136,6 +137,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let nv = (s.nv_block, s.nv_block + stock::NV_LEN as u32);
     let csr = (cs, cs_end);
     let ettr_r = b.syms.get("ettr").map_or((0, 0), |e| (e.va(), e.va() + e.size.max(12)));
+    let dfs_r = b.syms.get("cached_dfs").map_or((0, 0), |e| (e.va(), e.va() + 4));
     let sh = (s.expo_prev, s.expo_shadow + 1);
     let buf = (Nor::BUF, Nor::BUF + 0x800);
 
@@ -186,6 +188,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&CM_MAGIC.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+    cs_rom.extend_from_slice(&FV_MAGIC.to_be_bytes());
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -218,6 +221,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&CM_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&0xFFFF_FFFBu32.to_be_bytes());
     cs_test.extend_from_slice(&0xFFFF_FEFFu32.to_be_bytes());
+    cs_test.extend_from_slice(&FV_MAGIC.to_be_bytes());
+    cs_test.extend_from_slice(&[9, 3, 4]);
     cs_test.resize(cs_sz, 0);
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {
@@ -499,7 +504,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             m.rd(s.nv_backup, SZ) == exp_b,
             seq(),
             (m.u8(s.nv_expo), m.u8(s.expo_shadow), m.u8(s.expo_prev)),
-            outside(m.cpu.write_log(), &[nv, csr, ettr_r, sh, s.lv_dirty]),
+            outside(m.cpu.write_log(), &[nv, csr, ettr_r, dfs_r, sh, s.lv_dirty]),
         );
         r.eq(got, (true, true, exp_seq.to_vec(), (new, new, old), vec![]), format!("setter {label}"));
         Ok(())
@@ -612,7 +617,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         let exp = slot_of(mode).map_or_else(|| p_set.clone(), |i| slot_rd(&m, i));
         let exp_fx = slot_of(mode).map_or(p_fx, |i| fx_slot_rd(&m, i));
         r.check(
-            m.rd(s.nv_cur, SZ) == exp && fx_rd(&m) == exp_fx && outside(m.cpu.write_log(), &[nv, csr, ettr_r]).is_empty(),
+            m.rd(s.nv_cur, SZ) == exp && fx_rd(&m) == exp_fx && outside(m.cpu.write_log(), &[nv, csr, ettr_r, dfs_r]).is_empty(),
             format!("boot reload mode {mode} -> slot {:?} + film FX", slot_of(mode)),
         );
     }
@@ -790,7 +795,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.eq(key(&mut m, 0x40, 8, 9)?, (9, vec![10]), "MODE key 0x40: F1 -> F2");
     r.eq(key(&mut m, 0x40, 9, 10)?, (0, vec![4]), "MODE key 0x40: F2 -> Movie (wrap)");
     r.eq(key(&mut m, 0x20, 0, 4)?, (9, vec![10]), "MODE key 0x20: Movie -> F2 (wrap)");
-    r.eq(outside(m.cpu.write_log(), &[nv, csr, ettr_r, sh, s.lv_dirty, (ms, ms + 2)]), vec![], "MODE keys: no stray writes");
+    r.eq(outside(m.cpu.write_log(), &[nv, csr, ettr_r, dfs_r, sh, s.lv_dirty, (ms, ms + 2)]), vec![], "MODE keys: no stray writes");
 
     m.w8(s.nv_expo, 10);
     m.w16(ms, 0);

@@ -819,11 +819,36 @@ fn lut_cmd(args: &[String]) -> Result<(), String> {
     lut::compile_file(&input, &output, a.get("--grain", 28)?, a.get("--grain-profile", 0)?, a.get("--halo", 64)?, a.get("--halo-tint", 0)?, a.value("--tag"))
 }
 
-fn run() -> Result<(), String> {
+/// top-level error carrying its process exit status (1 unless a subcommand defines its own codes)
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CliError {
+    pub(crate) code: u8,
+    pub(crate) msg: String,
+}
+
+impl CliError {
+    pub(crate) fn with_code(code: u8, msg: impl Into<String>) -> Self {
+        Self { code, msg: msg.into() }
+    }
+}
+
+impl From<String> for CliError {
+    fn from(msg: String) -> Self {
+        Self { code: 1, msg }
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(msg: &str) -> Self {
+        Self { code: 1, msg: msg.to_owned() }
+    }
+}
+
+fn run() -> Result<(), CliError> {
     let args = env::args_os().skip(1).map(|a| a.into_string().map_err(|_| "argument is not valid UTF-8"))
         .collect::<Result<Vec<_>, _>>()?;
     let root = repo_root();
-    match args.first().map(String::as_str) {
+    let r = match args.first().map(String::as_str) {
         Some("build") => build(&root, &args[1..]),
         Some("build-doom") => build_doom_cmd(&root, &args[1..]),
         Some("verify") => verify_cmd(&root, &args[1..]),
@@ -835,7 +860,7 @@ fn run() -> Result<(), String> {
         Some("sim-trace") => sim_trace(&root, &args[1..]),
         Some("audit") => audit::run(&root, &args[1..]),
         Some("bench") => bench::run(&root, &args[1..]),
-        Some("cam") => cam::run(&root, &args[1..]),
+        Some("cam") => return cam::run(&root, &args[1..]),
         Some("disasm-fr80") if args.len() == 4 => {
             let buf = read(Path::new(&args[1]))?;
             for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&args[2])?, parse_hex(&args[3])?, m5::DELTA) {
@@ -845,12 +870,13 @@ fn run() -> Result<(), String> {
         }
         Some("inspect") if args.len() == 2 => inspect(&args[1]),
         _ => Err(USAGE.into()),
-    }
+    };
+    r.map_err(CliError::from)
 }
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("error: {e}");
-        process::exit(1);
+        eprintln!("error: {}", e.msg);
+        process::exit(i32::from(e.code));
     }
 }

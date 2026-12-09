@@ -13,7 +13,7 @@ type PtpQueryResult = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>);
 pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
 
-    // usb msc-bot phase 1: descriptor fixes (ep3 hidden without nulling ptrs, bulk-in bInterval=0, hs-out kept 0x0A)
+    // usb msc-bot: descriptor fixes (ep3 hidden without nulling ptrs, bulk-in bInterval=0, hs-out kept 0x0A)
     let ep3_ptrs_kept = s
         .usb_msc_ep3_ptrs
         .iter()
@@ -32,7 +32,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         "USB MSC-BOT descriptors hide EP3 (wTotalLength=32, bNumEndpoints=2), zero Bulk-IN bInterval, keep HS-OUT=0x0A & EP3 ptrs intact",
     );
 
-    // usb msc-bot phase 1: default unsupported-opcode hook (BOT 6.7.1 Case 1 Hn/Hi/Ho) & 0x1E PREVENT/ALLOW
+    // usb msc-bot: default unsupported-opcode hook (BOT 6.7.1 Case 1 Hn/Hi/Ho) & 0x1E PREVENT/ALLOW
     let usb_def_fn = b.sym("usb_scsi_default_hook");
     let usb_prev_fn = b.sym("usb_scsi_prevent_hook");
     let prev_vt_ok = (0..4u32).all(|i| {

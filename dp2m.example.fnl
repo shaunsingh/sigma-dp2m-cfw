@@ -37,7 +37,7 @@
        :bkt5  true
        :doom  true
        :eos-tether true       ;; Canon EOS USB live tethering (set false to reclaim ~20 KB flash)
-       :peaking-threshold 44  ;; sobel thresh (lower = more sensitive)
+       :peaking-threshold 44  ;; edge thresh (lower = more sensitive; scales HW & SW peaking)
        :zebra-threshold   242 ;; ~95% ire
        ;; apex q16 slowest shutter limit: Auto(1/50.8), 1/15, 1/30, 1/60, 1/125, 1/250, 1/500
        :min-shutter-q16 [0x0005AAAA 0x00040000 0x00050000 0x00060000 0x00070000 0x00080000 0x00090000]

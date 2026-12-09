@@ -207,11 +207,11 @@ pub(super) fn check_ipc(
         for eff in [0u8, 1, 2, 5, 6, 10, 11, 255] {
             m.w8(ce_addr, eff);
             let exp_s = if eff <= 10 { eff } else { 0 };
-            for extra in [0x00u8, 0x01, 0x02, 0x03, 0x13, 0x23, 0x73, 0x74, 0x80, 0xD3, 0xFF] {
+            for extra in [0x00u8, 0x01, 0x02, 0x03, 0x13, 0x23, 0x73, 0x74, 0x80, 0xD3, 0xF3, 0xF4, 0xFF] {
                 if let Some(da) = diff_addr {
                     m.w8(da, extra);
                 }
-                let exp_d = if diff_addr.is_some() && extra <= 0x73 && ((extra >> 2) & 7) <= 4 {
+                let exp_d = if diff_addr.is_some() && (extra & 0x7F) <= 0x73 && ((extra >> 2) & 7) <= 4 {
                     extra & 3
                 } else {
                     0
@@ -375,10 +375,17 @@ pub(super) fn check_ipc(
                 }
             }
         }
-        // corrupt NV_EXIF_META (> 0x8F) and out-of-range vignette (>= 4) sanitize to 0 with bits 5 and 7 clear
-        for (bad_em, raw_vig, exp_vig) in [(0x94u8, 3u8, 3u8), (0xFFu8, 5u8, 0u8), (0x00u8, 6u8, 0u8)] {
+        // corrupt NV_EXIF_META (> 0x8F) and invalid NV_EXTRA_FX sanitize to 0 while valid Cached bit7 preserves vignette
+        for (bad_em, raw_efx, exp_vig) in [
+            (0x94u8, 0x60u8, 3u8),
+            (0xFFu8, 0xA0u8, 1u8),
+            (0x00u8, 0xC0u8, 2u8),
+            (0x00u8, 0x74u8, 0u8),
+            (0x00u8, 0xF4u8, 0u8),
+            (0xFFu8, 0xFFu8, 0u8),
+        ] {
             m.w8(nv_em, bad_em);
-            m.w8(nv_efx, raw_vig << 5);
+            m.w8(nv_efx, raw_efx);
             m.w32(STACK.1 + 0x04, 0);
             m.w32(STACK.1 + 0x14, meta);
             m.wr(cmd, &[0xFFu8; 0x32]);
@@ -393,7 +400,7 @@ pub(super) fn check_ipc(
             if (c30 & 0xE0) != 0 || ((c30 >> 3) & 3) != exp_vig {
                 bad_dist.push((
                     bad_em,
-                    raw_vig,
+                    raw_efx,
                     0,
                     0xFF,
                     c30 as u32,

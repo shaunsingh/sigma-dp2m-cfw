@@ -1,5 +1,6 @@
 mod common;
 
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use dp2m_emu::sim::{Camera, Key, LCD_H, LCD_W};
@@ -601,10 +602,14 @@ fn doom_missing_applet_notice_and_clean_exit() {
     cam.press(Key::Menu);
     cam.press(Key::Left); // Setup page 4
     for _ in 0..6 {
-        cam.press(Key::Down); // Firmware Update, Camera Reset, Imager Temp, Shutter Count, AEL Screenshot, DOOM
+        cam.press(Key::Down); // Firmware Update, Camera Reset, Imager Temp, Shutter Count, AEL Screenshot, Other Settings
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 33, "Setup 4 must open SCREEN_DOOM");
+    assert_eq!(cam.screen_id(), 0x24, "Setup 4 must open Other Settings (Screen 0x24)");
+    cam.press(Key::Down); // Favorite Color Modes -> Import .cube LUT
+    cam.press(Key::Down); // -> DOOM
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 33, "Other Settings must open SCREEN_DOOM");
     assert!(cam.cpu().last_error.is_none(), "DOOM open hit CPU error: {:?}", cam.cpu().last_error);
 
     let osd = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
@@ -623,6 +628,119 @@ fn doom_missing_applet_notice_and_clean_exit() {
     let osd_after = &cam.cpu().sdram()[0x0213_0000..0x0213_0000 + LCD_W * LCD_H];
     let lv_osd_nz = osd_after.iter().filter(|&&b| b != 0).count();
     assert!(lv_osd_nz > 500 && lv_osd_nz < 40_000, "Live View OSD must resume: {lv_osd_nz}");
+}
+
+/// 9^3 grade for the `.cube` import test (warm reds, lifted blues) with TITLE, comment & CRLF lines
+fn import_test_cube() -> String {
+    let mut s = String::from("# dp2m import test\r\nTITLE \"Test LUT\"\r\n\r\nLUT_3D_SIZE 9\r\n");
+    for b in 0..9 {
+        for g in 0..9 {
+            for r in 0..9 {
+                let (r, g, b) = (f64::from(r) / 8.0, f64::from(g) / 8.0, f64::from(b) / 8.0);
+                let l = 0.3 * r + 0.59 * g + 0.11 * b;
+                let o = [
+                    (0.92 * r + 0.08 * l + 0.06 * r * (1.0 - r)).clamp(0.0, 1.0),
+                    (0.95 * g + 0.05 * l).powf(0.95),
+                    (0.85 * b + 0.1 * l + 0.03).clamp(0.0, 1.0),
+                ];
+                let _ = write!(s, "{:.6} {:.6} {:.6}\r\n", o[0], o[1], o[2]);
+            }
+        }
+    }
+    s
+}
+
+/// `dp2m lut` output for `cube` with the camera's SD LUT defaults (grain 24 negative, halo 64 crimson)
+fn pc_d2ml(cube: &str) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("dp2m-lutimp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let (src, dst) = (dir.join("FILM.cube"), dir.join("LUT.BIN"));
+    std::fs::write(&src, cube).expect("write temp cube");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dp2m"))
+        .arg("lut")
+        .arg(&src)
+        .arg(&dst)
+        .args(["--grain", "24", "--grain-profile", "0", "--halo", "64", "--halo-tint", "0"])
+        .output()
+        .expect("run dp2m lut");
+    assert!(out.status.success(), "dp2m lut failed: {}", String::from_utf8_lossy(&out.stderr));
+    let blob = std::fs::read(&dst).expect("read dp2m lut output");
+    let _ = std::fs::remove_dir_all(&dir);
+    blob
+}
+
+#[test]
+fn sd_cube_import_compiles_into_lut_slot() {
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
+    let cube = import_test_cube();
+    let want = pc_d2ml(&cube);
+    cam.mount_sd_file("DCIM\\100SIGMA\\SDIM0001.X3F", vec![0; 16]);
+    cam.mount_sd_file("README.TXT", b"not a lut".to_vec());
+    cam.mount_sd_file("BAD.cube", b"TITLE \"x\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n".to_vec());
+    cam.mount_sd_file("\u{80f6}\u{7247}.cube", cube.clone().into_bytes());
+    cam.mount_sd_file("FILM.cube", cube.into_bytes());
+    let nv_slot = cam.stock().nv_lut_slot;
+    cam.write_u8(nv_slot, 3);
+    let heap_base = cam.live_heap_allocations();
+
+    cam.press(Key::Menu);
+    cam.press(Key::Left); // Setup page 4
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24, "Setup 4 must open Other Settings (Screen 0x24)");
+    cam.press(Key::Down); // Favorite Color Modes -> Import .cube LUT
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x2A, "Other Settings must open Import .cube LUT");
+
+    // list: BAD.CUBE, 8.3 alias of non-ASCII name, FILM.CUBE
+    cam.press(Key::Ok);
+    cam.press(Key::Ok); // BAD.CUBE (1D LUT) -> error notice
+    assert!(cam.sd_file("LUT3.BIN").is_none(), "a rejected .cube must not write its slot");
+    cam.press(Key::Ok);
+
+    let check = |cam: &Camera, name: &str| {
+        let got = cam.sd_file(name).unwrap_or_else(|| panic!("{name} not written"));
+        assert_eq!(got.len(), want.len(), "{name} size");
+        assert_eq!(got[..0x10], want[..0x10], "{name} header: magic, version, meta & TITLE tag");
+        let res = 0x10..0x10 + 4131;
+        let diffs: Vec<i32> = got[res.clone()]
+            .iter()
+            .zip(&want[res])
+            .map(|(&a, &b)| i32::from(a as i8) - i32::from(b as i8))
+            .filter(|&d| d != 0)
+            .collect();
+        assert!(diffs.iter().all(|d| d.abs() <= 1), "{name}: on-camera fit off by >1 LSB: {diffs:?}");
+        assert!(diffs.len() * 100 <= 4131, "{name}: {} of 4131 residuals differ from dp2m lut", diffs.len());
+        assert!(got[0x10 + 4131..].iter().all(|&b| b == 0), "{name} tail padding");
+    };
+    cam.press(Key::Down);
+    cam.press(Key::Down); // FILM.CUBE
+    cam.press(Key::Ok);
+    cam.press(Key::Ok); // -> LUT3.BIN
+    check(&cam, "LUT3.BIN");
+    cam.press(Key::Ok);
+    cam.press(Key::Up); // non-ASCII file via 8.3 alias
+    cam.press(Key::Ok);
+    cam.press(Key::Down); // LUT4.BIN
+    cam.press(Key::Ok);
+    check(&cam, "LUT4.BIN");
+    assert!(cam.cpu().last_error.is_none(), "import hit CPU error: {:?}", cam.cpu().last_error);
+    assert_eq!(cam.open_sd_fds(), 0, "import must close every SD file");
+    assert_eq!(cam.live_heap_allocations(), heap_base, "import must free its work area");
+
+    cam.press(Key::Ok);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x24, "MENU must return to Other Settings");
+
+    // empty card: notice dismisses back to Other Settings on OK
+    cam.clear_sd_files();
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x2A, "Import .cube LUT must reopen from Other Settings");
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24, "OK on empty-card notice must return to Other Settings");
 }
 
 #[test]
@@ -2147,6 +2265,7 @@ fn lens_vignette_and_long_exp_nr_flow() {
     let nv_shutter_stock = nv + 0x411;
 
     // Fresh boot: Long Exposure NR = Auto -> factory NV+0x40B == 0; NV+0x411 == 0; NV_EXIF_META == 0
+    assert_eq!(cam.cpu().r8(nv_extra) & 0x80, 0, "fresh boot must not opt into Cached NR");
     assert_eq!(cam.cpu().r8(nv_exif), 0, "fresh boot must default NV_EXIF_META to 0");
     assert_eq!(cam.cpu().r8(nv_df_nr), 0, "fresh boot must default factory DF-NR byte to 0 (Auto)");
     assert_eq!(cam.cpu().r8(nv_shutter_stock), 0, "fresh boot must default factory NV+0x411 to 0");
@@ -2234,6 +2353,23 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!(cam.screen_id(), 0x25, "Long Exposure NR picker commit must stay on Screen 0x25");
     assert_eq!(cam.cpu().r8(nv_exif), 0x0E, "Screen 0x25 row 3 -> Long Exposure NR Off must set NV_EXIF_META bit 1 (0x02) while preserving bits 2 & 3");
     assert_eq!(cam.cpu().r8(nv_df_nr), 3, "Long Exposure NR Off must immediately write factory NV+0x40B = 3");
+    let fx = (2u8 << 5) | (3u8 << 2) | 2;
+    assert_eq!(cam.cpu().r8(nv_extra), fx, "Off must clear Cached without changing other effects");
+    for (name, exif, extra) in [("Cached", 0x0C, fx | 0x80), ("Auto", 0x0C, fx), ("Cached", 0x0C, fx | 0x80)] {
+        cam.press(Key::Ok);
+        if name == "Auto" {
+            cam.press(Key::Down); // cached wraps to auto
+        } else if cam.cpu().r8(nv_exif) & 2 != 0 {
+            cam.press(Key::Down); // off to cached
+        } else {
+            cam.press(Key::Up); // auto wraps to cached
+        }
+        cam.press(Key::Ok);
+        assert_eq!(cam.screen_id(), 0x25);
+        assert_eq!((cam.cpu().r8(nv_exif), cam.cpu().r8(nv_extra), cam.cpu().r8(nv_df_nr)),
+            (exif, extra, 0), "Long Exposure NR {name} must keep stock DFS enabled and preserve other effects");
+    }
+
 
     // Verify rendered Screen 0x25 OSD has crisp non-blank text pixels and pops back to Menu 0x1B
     let s25_lcd = cam.render_lcd();
@@ -2291,7 +2427,7 @@ fn lens_vignette_and_long_exp_nr_flow() {
     // Open QS1 (Screen 0x1A) and toggle Shutter Mode (Up) and Quartz Date (Left) via DialRight
     cam.press(Key::Qs);
     assert_eq!(cam.screen_id(), 0x1A, "Key::Qs must open QS1");
-    // QS1 opens with Up focused; an extra Up key would step the value before the dial.
+    // QS1 opens with Up focused; an extra Up key would step the value before the dial
     cam.press(Key::DialRight); // wrap Electronic(1) -> Mechanical(0)
     assert_eq!((cam.cpu().r8(nv_exif) >> 3) & 1, 0, "QS1 Up DialRight must toggle Shutter Mode to Mechanical (0)");
     cam.press(Key::DialRight); // Mechanical(0) -> Electronic(1)
@@ -2309,15 +2445,14 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.flush_nvram();
     let nor = cam.nor_bytes();
     let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
-    assert_eq!(cold.cpu().r8(nv_extra), (2u8 << 5) | (3u8 << 2) | 2u8, "cold boot must preserve NV_EXTRA_FX (vig+qd+hdf)");
-    assert_eq!(cold.cpu().r8(nv_exif), 0x0E, "cold boot must preserve NV_EXIF_META bits 1, 2, and 3");
-    assert_eq!(cold.cpu().r8(nv_df_nr), 3, "cold boot must sync factory NV+0x40B = 3 when Long Exposure NR = Off");
+    assert_eq!(cold.cpu().r8(nv_extra), fx | 0x80, "cold boot must preserve Cached DFS and all effects");
+    assert_eq!(cold.cpu().r8(nv_exif), 0x0C, "cold boot must preserve NV_EXIF_META bits 2 and 3");
+    assert_eq!(cold.cpu().r8(nv_df_nr), 0, "cold boot must leave stock DFS enabled in Cached mode");
     assert_eq!(cold.cpu().r8(nv_shutter_stock), 0, "cold boot must keep factory NV+0x411 untouched");
     assert_eq!(cold.cpu().r32(nv_qs_slots), 0x33F, "cold boot must preserve QS1 Up = Shutter Mode (0x33F)");
     assert_eq!(cold.cpu().r32(nv_qs_slots + 4), 0x32E, "cold boot must preserve QS1 Left = Quartz Date (0x32E)");
 
-    // 5. Capture with Vignetting = +2 (2), Distortion Correction = On (bit 2 = 1), Long Exposure NR = Off (bit 1), Shutter Mode = Electronic (bit 3)
-    cold.write_u8(nv_extra, 2u8 << 5);
+    // Capture with Cached NR and all three packed effects enabled
     cold.press(Key::Shutter);
     assert!(cold.in_playback(), "capture with Vignetting = +2 and Distortion Correction = On failed");
     let cmd_va = 0xA2B0_0100u32;
@@ -2328,14 +2463,15 @@ fn lens_vignette_and_long_exp_nr_flow() {
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x40, "Distortion Correction On (bit 2=1) must set IPC cmd[0x30] bit 6");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x80, 0x00, "IPC cmd[0x30] bit 7 must stay 0");
     assert_eq!(cold.cpu().r8(cmd_va + 0x33), 0x00, "Auto-Horizon Off must leave IPC cmd[0x33] == 0");
-    assert_eq!(ipc_word & 0x7FFFF, 0, "Quartz Date=Off must leave cmd[0x2E..=0x30][18:0] == 0, got {ipc_word:#x}");
-    assert_eq!(cold.cpu().r8(nv_df_nr), 3, "capture must keep factory DF-NR byte = 3");
+    assert_eq!(cold.cpu().r8(cmd_va + 0x23) & 6, 4, "Cached NR must not change HDF=2 in capture IPC");
+    assert_eq!(ipc_word & 7, 3, "Cached NR must not change Quartz Date format 3 in capture IPC");
+    assert_eq!(cold.cpu().r8(nv_df_nr), 0, "capture must keep stock DFS enabled");
     assert_eq!(cold.cpu().r8(nv_shutter_stock), 0, "capture must keep factory NV+0x411 untouched");
 
     // 6. Toggle Distortion Correction Off (bit 2 = 0, default) and capture again -> verify cmd[0x30] bit 6 clears while vignette stays 2
     cold.press(Key::Play);
     assert_eq!(cold.screen_id(), 0x15);
-    cold.write_u8(nv_exif, 0x0A); // Long Exposure NR Off (bit 1) + Shutter Electronic (bit 3), Distortion Correction Off (bit 2 = 0)
+    cold.write_u8(nv_exif, 0x08); // keep Electronic; clear Distortion Correction
     cold.press(Key::Shutter);
     assert!(cold.in_playback(), "capture with Distortion Correction = Off failed");
     assert_eq!(cold.cpu().r8(cmd_va + 0x30) & 0x40, 0x00, "Distortion Correction Off (bit 2=0) must clear IPC cmd[0x30] bit 6");
@@ -2460,7 +2596,8 @@ fn ael_custom_remap_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x29);
     cam.press(Key::Down); // row 0 (Standard) -> row 1 (Vivid)
-    cam.press(Key::Ok);   // hide Vivid
+    cam.press(Key::Ok);   // Vivid On -> Favorite
+    cam.press(Key::Ok);   // Favorite -> Off (hidden)
     cam.press(Key::Menu); // -> Menu 0x1B
     cam.press(Key::Menu); // -> LV 0x15
     assert_eq!(cam.screen_id(), 0x15);
@@ -2530,10 +2667,13 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     }
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x29);
-    // Row 0 = Standard stays locked On when OK is pressed
+    // Row 0 = Standard is never hidden: OK toggles Favorite and back to On
     cam.press(Key::Ok);
-    // Row 1 = Vivid (currently active): disabling it switches active Color Mode back to Standard (3)
+    cam.press(Key::Ok);
+    // Row 1 = Vivid (currently active): On -> Favorite keeps it, Favorite -> Off switches back to Standard (3)
     cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.color_mode(), 4, "marking the active Color Mode as Favorite must keep it");
     cam.press(Key::Ok);
     assert_eq!(cam.color_mode(), 3, "disabling currently active Color Mode must switch active mode to Standard (3)");
     cam.press(Key::Menu);
@@ -2577,6 +2717,129 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     cold.press(Key::Up); // 1 -> 0 (Off)
     cold.press(Key::Ok);
     assert_eq!(cold.screen_id(), 0x1B);
+    assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
+}
+
+/// QS Color Mode dial steps from the current mode, returning the modes it lands on
+fn qs_cm_steps(cam: &mut Camera, open: &[Key], dial: Key, n: usize) -> Vec<u32> {
+    for &key in open {
+        cam.press(key);
+    }
+    assert_eq!(cam.screen_id(), 0x1A, "QS must be open on the Color Mode slot");
+    let seen = std::iter::repeat_with(|| {
+        cam.press(dial);
+        cam.color_mode()
+    })
+    .take(n)
+    .collect();
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x15);
+    seen
+}
+
+#[test]
+fn color_mode_favorites_flow() {
+    let pkg = pkg_bytes();
+    let mut cam = Camera::from_package(pkg).expect("boot DP2M simulator");
+
+    // Setup P1 row 4 -> Color Modes (Screen 0x29): OK cycles On -> Favorite -> Off
+    cam.press(Key::Menu);
+    for _ in 0..7 {
+        cam.press(Key::Right);
+    }
+    for _ in 0..5 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x29);
+    cam.press(Key::Ok); // Standard (3) -> Favorite
+    cam.press(Key::Down);
+    cam.press(Key::Ok); // Vivid (4) -> Favorite
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok); // Landscape (7) -> Favorite
+    cam.press(Key::Up);
+    cam.press(Key::Ok);
+    cam.press(Key::Ok); // Portrait (6) -> Favorite -> Off
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+
+    // QS cycles only the favorites in their order (both ways, wrapping)
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Qs, Key::Right, Key::Down], Key::DialRight, 4), [4, 7, 3, 4]);
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialLeft, 2), [3, 7]);
+    // current mode outside favorites is a one-way stop: Neutral (5) -> first favorite, then favorites only
+    cam.set_color_mode(5);
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [3, 4, 7]);
+
+    // Setup P4 > Other Settings > row 0 Favorite Color Modes (Screen 0x2B): [Standard, Vivid, Landscape]
+    cam.press(Key::Menu); // remembers Setup P1 row 4
+    for _ in 0..5 {
+        cam.press(Key::Up);
+    }
+    for _ in 0..3 {
+        cam.press(Key::Right); // Setup P4
+    }
+    for _ in 0..6 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24);
+    cam.press(Key::Ok); // row 0 = Favorite Color Modes
+    assert_eq!(cam.screen_id(), 0x2B, "Other Settings row 0 must open Favorite Color Modes");
+    cam.press(Key::Ok); // [Move, Remove]
+    cam.press(Key::Ok); // Move Standard
+    cam.press(Key::Down); // -> [Vivid, Standard, Landscape]
+    cam.press(Key::Down); // -> [Vivid, Landscape, Standard]
+    cam.press(Key::Down); // last row: stays
+    cam.press(Key::Ok); // drop
+    cam.press(Key::Up); // Landscape
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok); // Remove -> [Vivid, Standard]
+    assert_eq!(cam.screen_id(), 0x2B);
+    assert!(cam.cpu().last_error.is_none(), "favorites screen hit CPU error: {:?}", cam.cpu().last_error);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x24, "MENU must return to Other Settings");
+    cam.press(Key::Menu);
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x15);
+    assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [4, 3, 4]);
+
+    // NOR "FV01": order survives cold boot; duplicates & unknown modes are dropped on load
+    cam.flush_nvram();
+    let mut nor = cam.nor_bytes();
+    let fv = nor.windows(4).position(|w| w == b"FV01").expect("FV01 record in NOR") + 4;
+    assert_eq!(nor[fv..fv + 3], [4, 3, 0], "favorites saved in order");
+    let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(cold.color_mode(), 4);
+    assert_eq!(qs_cm_steps(&mut cold, &[Key::Qs, Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [3, 4, 3]);
+    nor[fv..fv + 5].copy_from_slice(&[4, 4, 99, 7, 0]);
+    let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
+    assert_eq!(qs_cm_steps(&mut cold, &[Key::Qs, Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [7, 4, 7]);
+
+    // hiding a favorite drops it; with no favorites left the dial walks every visible mode again
+    cold.press(Key::Menu);
+    for _ in 0..7 {
+        cold.press(Key::Right);
+    }
+    for _ in 0..5 {
+        cold.press(Key::Down);
+    }
+    cold.press(Key::Ok);
+    assert_eq!(cold.screen_id(), 0x29);
+    cold.press(Key::Down);
+    cold.press(Key::Ok); // Vivid Favorite -> Off
+    assert_eq!(cold.color_mode(), 7);
+    for _ in 0..3 {
+        cold.press(Key::Down);
+    }
+    cold.press(Key::Ok); // Landscape Favorite -> Off; active -> Standard
+    assert_eq!(cold.color_mode(), 3);
+    cold.press(Key::Menu);
+    cold.press(Key::Menu);
+    assert_eq!(qs_cm_steps(&mut cold, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 2), [5, 8]);
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }
 

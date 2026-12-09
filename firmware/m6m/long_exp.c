@@ -3,6 +3,9 @@
 
 #define LEXP_MAGIC      0x4C455850u /* "LEXP" */
 #define LEXP_EXIF_MAGIC 0x4C455846u /* "LEXF" */
+#define CACHED_DFS_MAGIC 0x43444653u
+#define CACHED_DFS_TTL_MS 300000u
+#define DARK_CACHE_SEM 0x2A
 #define PSAVE_LEXP_MASK 0x20000000u
 #define LEXP_FB_W       640u
 #define LEXP_PILL_X     120u
@@ -27,7 +30,88 @@ static struct {
     uint8_t *exif_rat;   /* meta + 0xF70 saved by exif_tv_rat_hook */
 } lexp;
 
+struct {
+    uint32_t magic;
+    uint32_t exp_us;
+    uint32_t iso;
+    uint32_t ms;
+} cached_dfs;
+
+void cached_dfs_invalidate(void) {
+    cached_dfs.magic = 0u;
+}
+
+// stock asserts GPIO 0x90001034 bit 3 (DDR3 self-refresh) during long-exposure dark lookup itself;
+// FPGA DDR3 VTT power-off (M_FPGA_VTT_OFF_SITE), Playback, mode, boot & NR changes invalidate cached_dfs
+HOOK_CALL(M_FPGA_VTT_OFF_SITE, cached_dfs_invalidate, M_FPGA_VTT_OFF_OLD);
+
+__attribute__((minsize))
+void dark_cache_commit_hook(struct dark_cache_slot *key, uint32_t slot) {
+    stock_dark_cache_commit(key, slot);
+    if (nv_get_long_exp_nr() == 2u && key &&
+        key->exp_us >= 2500000u && key->exp_us <= 600000000u) {
+        cached_dfs.exp_us = key->exp_us;
+        cached_dfs.iso = stock_iso_get();
+        cached_dfs.ms = app_get_ms();
+        cached_dfs.magic = CACHED_DFS_MAGIC;
+    } else {
+        cached_dfs_invalidate();
+    }
+}
+HOOK_CALL(M_DARK_CACHE_COMMIT_SITE, dark_cache_commit_hook, M_DARK_CACHE_COMMIT_OLD);
+
+__attribute__((section(".code_text"), minsize))
+int32_t dark_cache_lookup_hook(struct dark_cache_slot *key, int32_t cur_temp, uint32_t *slot_out) {
+    if (nv_get_long_exp_nr() != 2u || !key || !slot_out ||
+        key->exp_us < 2500000u || key->exp_us > 600000000u) {
+        cached_dfs_invalidate();
+        return stock_dark_cache_lookup(key, cur_temp, slot_out);
+    }
+
+    uint32_t iso = stock_iso_get();
+    uint32_t now = app_get_ms();
+    uint32_t ttl_ms = CACHED_DFS_TTL_MS + (key->exp_us / 1000u);
+    uint32_t stride = key->size == 1u ? 4u : key->size == 5u ? 1u : 2u;
+    if (cached_dfs.magic == CACHED_DFS_MAGIC && cached_dfs.exp_us == key->exp_us &&
+        cached_dfs.iso == iso && (uint32_t)(now - cached_dfs.ms) <= ttl_ms) {
+        if (stock_wai_sem(DARK_CACHE_SEM) != 0) {
+            cached_dfs_invalidate();
+            return -1;
+        }
+
+        struct dark_cache_slot *tbl = (struct dark_cache_slot *)M_DARK_CACHE_TABLE;
+        uint32_t best = 4u, best_dt = 3u;
+        for (uint32_t i = 0u; i < 4u; i += stride) {
+            if (!stock_dark_cache_match(key, i) || tbl[i].rmode != key->rmode) continue;
+            uint32_t k = 0u;
+            while (k < stride && tbl[i + k].owner == 0xFFFFFFFFu) k++;
+            if (k != stride) continue;
+
+            int32_t temp = tbl[i].temp_c;
+            if (cur_temp < temp - 2 || cur_temp > temp + 2) continue;
+            uint32_t dt = (uint32_t)(cur_temp < temp ? temp - cur_temp : cur_temp - temp);
+            if (dt < best_dt) {
+                best_dt = dt;
+                best = i;
+            }
+        }
+        if (best < 4u) {
+            for (uint32_t k = 0u; k < stride; k++) tbl[best + k].owner = key->owner;
+            memcpy(key, &tbl[best], 16u);
+            *slot_out = best;
+            stock_sig_sem(DARK_CACHE_SEM);
+            return 0;
+        }
+        stock_sig_sem(DARK_CACHE_SEM);
+    }
+
+    cached_dfs_invalidate();
+    return -1;
+}
+HOOK_CALL(M_DARK_CACHE_SITE, dark_cache_lookup_hook, M_DARK_CACHE_OLD);
+
 void lexp_boot_reset(void) {
+    cached_dfs_invalidate();
     lexp.magic = 0u;
     lexp.exif_magic = 0u;
     lexp.exif_rat = 0;

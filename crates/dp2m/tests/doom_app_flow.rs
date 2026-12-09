@@ -14,6 +14,7 @@ const APP_ABI_VER: u32 = 1;
 const APP_LOAD_VA: u32 = 0xA1CC_0000;
 const SCREEN_LV: u32 = 0x15;
 const SCREEN_DOOM: u32 = 0x21;
+const SCREEN_OTHER: u32 = 0x24;
 
 fn pkg_bytes() -> &'static [u8] {
     static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -43,6 +44,22 @@ const K0_PLAY: u32 = key0_bit(11);
 const SIM_CALL_SP_OFF: usize = 0x0200_1000;
 const STACK_PROBE_LEN: usize = 0x0010_0000;
 const STACK_PROBE_FILL: u8 = 0xC5;
+
+// MENU -> Setup P4 row 5 Other Settings (Screen 0x24) -> row 2 DOOM
+fn open_doom(cam: &mut Camera, remembered: bool) -> u64 {
+    cam.press(Key::Menu);
+    cam.press(if remembered { Key::Ok } else { Key::Left });
+    if cam.screen_id() != SCREEN_OTHER {
+        for _ in 0..6 {
+            cam.press(Key::Down);
+        }
+        cam.press(Key::Ok);
+    }
+    assert_eq!(cam.screen_id(), SCREEN_OTHER, "Setup P4 must open Other Settings");
+    cam.press(Key::Down); // Favorite Color Modes -> Import .cube LUT
+    cam.press(Key::Down); // -> DOOM
+    cam.press(Key::Ok)
+}
 
 fn stack_probe_arm(cam: &mut Camera) {
     cam.cpu_mut().sdram_mut()[SIM_CALL_SP_OFF - STACK_PROBE_LEN..SIM_CALL_SP_OFF].fill(STACK_PROBE_FILL);
@@ -121,7 +138,7 @@ fn app_stack_probe_arm(cam: &mut Camera, stack_va: u32) {
 
 fn app_stack_probe_high_water(cam: &mut Camera, stack_va: u32) -> usize {
     let off = (stack_va - 0xA000_0000) as usize;
-    // Skip the permanently non-fill guard word at the bottom of the stack.
+    // Skip the permanently non-fill guard word at the bottom of the stack
     let probe = &cam.cpu_mut().sdram_mut()[off + 4..off + APP_STACK_LEN];
     let untouched = probe.iter().take_while(|&&b| b == STACK_PROBE_FILL).count();
     probe.len() - untouched
@@ -212,7 +229,7 @@ fn autonomous_missing_applet_notice_controls_psave_mbx_and_input_sync() {
     let mut cam = Camera::from_package(pkg_bytes()).expect("boot simulator");
     cam.cpu_mut().set_write_watch(Some((0xA000_0000, 0xA017_9000)));
 
-    // The notice still owns the UI task: drain UI packets, inhibit power saving, and resync input on exit.
+    // The notice still owns the UI task: drain UI packets, inhibit power saving, and resync input on exit
     cam.enqueue_mbx_packet(0xA080_2000);
     cam.enqueue_mbx_packet(0xA080_2040);
     cam.enqueue_mbx_packet(0xA080_2080);
@@ -245,14 +262,14 @@ fn autonomous_missing_applet_notice_controls_psave_mbx_and_input_sync() {
     assert_eq!(cam.cpu().r32_be(0xA07F_AB20), SW28_CHANGED, "SW28 edge snapshot must sync on exit");
     assert_eq!(cam.cpu().r32_be(0xA07F_AB24), K0_PLAY, "key edge snapshot must sync on exit");
 
-    // Clear held registers and verify normal camera Shutter capture works again in Live View.
+    // Clear held registers and verify normal camera Shutter capture works again in Live View
     cam.cpu_mut().w32(0xA07F_AA1C, 0);
     cam.cpu_mut().w32(0xA07F_AA28, 0);
     cam.cpu_mut().w32(RLS_PORT, RLS_PORT_IDLE);
     cam.press(Key::Shutter);
     assert_eq!(cam.capture_count(), 1, "Live View shutter capture must work normally after DOOM exit");
 
-    // A system power-off packet breaks before the first notice sleep and is re-queued for the UI task.
+    // A system power-off packet breaks before the first notice sleep and is re-queued for the UI task
     let sys_pkt = 0xA080_2100;
     cam.cpu_mut().fill_bytes(sys_pkt, 0, 16);
     cam.cpu_mut().w8(sys_pkt + 8, 6);
@@ -280,12 +297,7 @@ fn synthetic_d2ap_applet_and_bad_header_notice_zero_leak() {
     bad[0..4].copy_from_slice(b"NOPE");
     cam.mount_sd_file("DOOM.BIN", bad);
 
-    cam.press(Key::Menu);
-    cam.press(Key::Left);
-    for _ in 0..6 {
-        cam.press(Key::Down);
-    }
-    cam.press(Key::Ok);
+    open_doom(&mut cam, false);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert_eq!(cam.live_heap_allocations(), heap_base, "rejected header must not leak heap");
     assert_eq!(cam.cpu().r16_be(0xA21D_8C00), 0x111F, "bad header must show the notice");
@@ -386,14 +398,9 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     let heap_base = cam.live_heap_allocations();
 
     // A) DOOM.BIN mounted WITHOUT DOOM1.WAD must fail INIT cleanly with zero leaked heap
-    //    and show the missing/invalid-applet notice.
+    //    and show the missing/invalid-applet notice
     cam.mount_sd_file("DOOM.BIN", doom_std.clone());
-    cam.press(Key::Menu);
-    cam.press(Key::Left);
-    for _ in 0..6 {
-        cam.press(Key::Down);
-    }
-    cam.press(Key::Ok);
+    open_doom(&mut cam, false);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert_eq!(
         cam.live_heap_allocations(),
@@ -411,14 +418,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
 
     // Re-open DOOM (SCREEN_MENU remembers Setup Page 4 from step A)
     stack_probe_arm(&mut cam);
-    cam.press(Key::Menu);
-    let mut boot_insns = cam.press(Key::Ok);
-    if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        boot_insns = cam.press(Key::Ok);
-    }
+    let boot_insns = open_doom(&mut cam, true);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert!(
         cam.live_heap_allocations() > heap_base + 5,
@@ -489,7 +489,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     cam.cpu_mut().w8(0xA07A_F38C, 1);
     stack_probe_arm(&mut cam);
 
-    // Active while DOOM opens: OK, MODE and the release lines must all stay inert until they go idle.
+    // Active while DOOM opens: OK, MODE and the release lines must all stay inert until they go idle
     cam.cpu_mut().w32(0xA07F_AA1C, K0_OK | K0_MODE);
     cam.cpu_mut().w32(RLS_PORT, RLS_PORT_FULL);
     let stage = Rc::new(Cell::new(0usize));
@@ -589,14 +589,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     big_wad.resize(6 * 1024 * 1024 + 4096, 0);
     cam.mount_sd_file("DOOM.BIN", doom_warp.clone());
     cam.mount_sd_file("DOOM1.WAD", big_wad);
-    cam.press(Key::Menu);
-    cam.press(Key::Ok);
-    if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        cam.press(Key::Ok);
-    }
+    open_doom(&mut cam, true);
     assert_eq!(cam.screen_id(), SCREEN_DOOM);
     assert_eq!(
         cam.open_sd_fds(),
@@ -617,7 +610,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
         "streaming WAD exit must free 100% of heap allocations"
     );
 
-    // E) A directory entry beyond EOF must fail INIT instead of parsing recycled memory.
+    // E) A directory entry beyond EOF must fail INIT instead of parsing recycled memory
     let mut bad_wad = wad_bytes;
     let dir_ofs = u32::from_le_bytes(bad_wad[8..12].try_into().unwrap()) as usize;
     let bad_pos = bad_wad.len() as u32 - 4;
@@ -625,14 +618,7 @@ fn standalone_doom_bin_and_shareware_wad_full_demo_flow() {
     bad_wad[dir_ofs + 4..dir_ofs + 8].copy_from_slice(&0x100u32.to_le_bytes());
     cam.mount_sd_file("DOOM.BIN", doom_warp);
     cam.mount_sd_file("DOOM1.WAD", bad_wad);
-    cam.press(Key::Menu);
-    cam.press(Key::Ok);
-    if cam.screen_id() != SCREEN_DOOM {
-        for _ in 0..6 {
-            cam.press(Key::Down);
-        }
-        cam.press(Key::Ok);
-    }
+    open_doom(&mut cam, true);
     assert_eq!(cam.screen_id(), SCREEN_DOOM, "bad WAD must leave the notice open");
     assert_eq!(cam.cpu().r16_be(0xA21D_8C00), 0x111F, "bad WAD must show the notice");
     assert_eq!(cam.open_sd_fds(), 0, "bad WAD must close all SD descriptors");

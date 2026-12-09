@@ -607,6 +607,8 @@ uint32_t iq_get_fbrk_dir(void);
 void iq_set_fbrk_dir(uint32_t v);
 uint32_t iq_get_pocket_lock(void);
 void iq_set_pocket_lock(uint32_t v);
+uint32_t iq_get_qs_cap_pos(void);
+void iq_set_qs_cap_pos(uint32_t v);
 uint32_t ael_get_tap(void);
 void ael_set_tap(uint32_t v);
 uint32_t ael_get_hold(void);

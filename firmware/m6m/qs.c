@@ -116,18 +116,22 @@ static char *ael_append(char *p, char *end, const char *s) {
     return p;
 }
 
-// Simplified Chinese caption under the QS cross ("<item>: <value>" of the focused slot) between the
-// down-slot value (y <= 355) & the bank tabs (y >= 391), clear of stock's QS1 "Further Options" hint (x >= 500);
-// English label icons & every other language keep the stock icon-only QS
+// Simplified Chinese caption of the focused QS slot, in the overview & the hidden dial-adjust view, at the
+// QS Caption position: 0 one "<item>: <value>" line under the cross, between the down-slot value (y <= 355) & the
+// bank tabs (y >= 391), clear of stock's QS1 "Further Options" hint (x >= 500); 1 lower-left / 2 upper-left
+// corner, item over value, left of the slot values; English label icons & every other language keep the stock QS
 #define QS_CAP_LANG 7u
-static const uint16_t qs_cap_box[4] = { 150u, 358u, 340u, 32u };
-static const uint16_t qs_cap_in[4]  = { 152u, 360u, 336u, 28u };
-static const uint16_t qs_cap_txt[4] = { 156u, 360u, 328u, 28u };
+static const uint16_t qs_cap_geo[3][4] = {
+    { 150u, 358u, 340u, 32u },
+    { 6u, 318u, 224u, 64u },
+    { 6u, 8u, 224u, 64u },
+};
 
 static const char *qs_cur_str(const struct menu_row *t, uint32_t lang) {
     int32_t i = t ? stock_menu_cur_idx(t) : -1;
     uint32_t sid = i >= 0 ? t[i].sid >> 16 : 0u;
-    return sid ? stock_ui_string(sid, lang) : 0;
+    const char *s = sid ? stock_ui_string(sid, lang) : 0;
+    return s && *s ? s : 0;
 }
 
 static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
@@ -135,17 +139,28 @@ static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t sl
     if (lang != QS_CAP_LANG || bank > 3u || slot > 3u) return;
     const char *name = qs_cur_str(qs_slot_table(bank * 4u + qs_slot_to_k[slot]), lang);
     const char *val = qs_cur_str(stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu), lang);
-    char buf[52];
-    char *p = ael_append(buf, buf + sizeof buf - 1u, name);
-    if (val && *val) {
-        if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
-        p = ael_append(p, buf + sizeof buf - 1u, val);
+    if (!name && !val) return;
+    uint32_t pos = iq_get_qs_cap_pos();
+    const uint16_t *g = qs_cap_geo[pos];
+    uint16_t in[4] = { (uint16_t)(g[0] + 2u), (uint16_t)(g[1] + 2u), (uint16_t)(g[2] - 4u), (uint16_t)(g[3] - 4u) };
+    stock_osd_rect(g, qs_accent[bank], qs_accent[bank], 0u);
+    stock_osd_rect(in, 0x98u, 0x98u, 0u);
+    if (pos == 0u) {
+        char buf[52];
+        char *p = ael_append(buf, buf + sizeof buf - 1u, name);
+        if (val) {
+            if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
+            p = ael_append(p, buf + sizeof buf - 1u, val);
+        }
+        *p = 0;
+        uint16_t tr[4] = { (uint16_t)(g[0] + 6u), (uint16_t)(g[1] + 2u), (uint16_t)(g[2] - 12u), 28u };
+        stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, tr, 0x22u, 0u);
+        return;
     }
-    *p = 0;
-    if (p == buf) return;
-    stock_osd_rect(qs_cap_box, qs_accent[bank], qs_accent[bank], 0u);
-    stock_osd_rect(qs_cap_in, 0x98u, 0x98u, 0u);
-    stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, qs_cap_txt, 0x22u, 0u);
+    uint16_t tr[4] = { (uint16_t)(g[0] + 10u), (uint16_t)(g[1] + 4u), (uint16_t)(g[2] - 20u), 28u };
+    if (name) stock_text(lang, name, -1, 24u, 5u, 0u, 1u, tr, 0x21u, 0u);
+    tr[1] = (uint16_t)(tr[1] + 28u);
+    if (val) stock_text(lang, val, -1, 24u, 5u, 0u, 1u, tr, 0x21u, 0u);
 }
 
 static uint32_t cm_effect_to_pos(uint32_t v) {
@@ -376,6 +391,7 @@ void qs_draw_hook(void) {
             if (id < 0x0Au || id > 0x0Cu) qs_draw_slot_icon(bank, slot);
         }
         qs_draw_mini_cross(bank, slot);
+        qs_draw_caption(bank, slot);
         if (id == M_MENU_GRID) {
             hud_qs_preview();
             qs_ui.hud_active = 1u;

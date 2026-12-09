@@ -31,7 +31,7 @@
 #define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9) */
 #define FX_N         16u
 #define FOCUS_MASK   0x3Cu
-#define GL_PREFS_MASK 0x03FFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock */
+#define GL_PREFS_MASK 0x0FFFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [11:10]=qs_cap_pos */
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
 static const uint8_t fx_off[FX_RAW_N] = {
@@ -68,7 +68,7 @@ static struct {
     uint16_t qs[8];               /* QS3 (0..3) & QS4 (4..7) */
     volatile uint32_t gl_magic;   /* "GL01" */
     uint8_t iq_cur[2];            /* active shooting IQ/DR/Horizon/HL/LongExp */
-    uint16_t prefs;               /* global camera prefs (night_lv, fbrk, pocket_lock) */
+    uint16_t prefs;               /* global camera prefs (night_lv, fbrk, pocket_lock, qs_cap_pos) */
     volatile uint32_t ael_magic;  /* "AE01" */
     uint16_t ael_tap;
     uint16_t ael_hold;
@@ -135,6 +135,7 @@ static void gl_sanitize(void) {
     cs.prefs &= GL_PREFS_MASK;
     if (((cs.prefs >> 4) & 7u) > 4u) cs.prefs &= (uint16_t)~(7u << 4);
     if (((cs.prefs >> 7) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 7);
+    if (((cs.prefs >> 10) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 10);
 }
 
 static uint32_t ael_id_valid(uint32_t list_menu, uint32_t id) {
@@ -250,6 +251,8 @@ uint32_t iq_get_fbrk_dir(void) { uint32_t v = gl_pref_get(7u, 3u); return v <= 2
 void iq_set_fbrk_dir(uint32_t v) { gl_pref_set(7u, 3u, v <= 2u ? v : 0u); }
 uint32_t iq_get_pocket_lock(void) { return gl_pref_get(9u, 1u); }
 void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
+uint32_t iq_get_qs_cap_pos(void) { uint32_t v = gl_pref_get(10u, 3u); return v <= 2u ? v : 0u; }
+void iq_set_qs_cap_pos(uint32_t v) { gl_pref_set(10u, 3u, v <= 2u ? v : 0u); }
 
 void cm_mask_get(uint32_t *lo, uint32_t *hi) {
     uint32_t ok = (cs.magic == CS_MAGIC && cs.cm_magic == CM_MAGIC);

@@ -432,14 +432,14 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
         ))
     };
     // raw_gl = (iq0 << 24) | (iq1 << 16) | prefs
-    // valid: iq0=0x80 (dr=2), iq1=0xE4 (hi bits stripped + long_exp=9), prefs=0xFE00 (hi bits stripped, pocket_lock=1)
-    let san_valid = test_sanitize(&mut m, 0x80E4_FE00)?;
-    // bad: iq0=0xC0 (dr=3 -> 0), iq1=0x28 (long_exp=10 -> 0), prefs=0x01F0 (fbrk_cnt=7->0, fbrk_dir=3->0)
-    let san_bad = test_sanitize(&mut m, 0xC028_01F0)?;
+    // valid: iq0=0x80 (dr=2), iq1=0xE4 (hi bits stripped + long_exp=9), prefs=0xFA00 (hi bits stripped, qs_cap_pos=2, pocket_lock=1)
+    let san_valid = test_sanitize(&mut m, 0x80E4_FA00)?;
+    // bad: iq0=0xC0 (dr=3 -> 0), iq1=0x28 (long_exp=10 -> 0), prefs=0x0DF0 (qs_cap_pos=3->0, fbrk_cnt=7->0, fbrk_dir=3->0)
+    let san_bad = test_sanitize(&mut m, 0xC028_0DF0)?;
     r.eq(
         (san_valid, san_bad),
-        ((2, 9, 0x8024_0200), (0, 0, 0x0000_0000)),
-        "gl_sanitize preserves dr=2 + long_exp=9 + pocket_lock and strips OOB dr=3, long_exp>9, fbrk_cnt>4, fbrk_dir>2, and reserved bits",
+        ((2, 9, 0x8024_0A00), (0, 0, 0x0000_0000)),
+        "gl_sanitize preserves dr=2 + long_exp=9 + qs_cap_pos=2 + pocket_lock and strips OOB dr=3, long_exp>9, fbrk_cnt>4, fbrk_dir>2, qs_cap_pos=3, and reserved bits",
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching

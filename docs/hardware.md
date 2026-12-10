@@ -224,7 +224,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | Region | Range | Size | Sections | Origin |
 | --- | --- | --- | --- | --- |
 | `CODE` | `0xA0059D50..0xA005D924` | 15,316 B | `.text` | factory screens 33..49 |
-| `DATA` | `0xA0265670..0xA0268870` | 12,800 B | `.rodata`, `.data`, `.itcm` LMA | f64 table used only by orphaned code |
+| `DATA` | `0xA0265670..0xA0268870` | 12,800 B | `.rodata`, `.data`, `.itcm` LMA, `.data_text*` boot-only code (`menus_unpack`, `nv_load_copy`) | f64 table used only by orphaned code |
 | `LOOKS` | `0xA0094658..0xA009688C` | 8,756 B | `.lv` (data only) | orphaned Im_TFR driver |
 | `LOOKS2` | `0xA0085B38..0xA0086F00` | 5,064 B | `.lv2`, `hud/expcomp/exif/labels` `.rodata` (data only) | orphaned Milbeaut `Im_VLD` / `Im_DISP` driver |
 | `HIF` | `0xA0087F7C..0xA008AB90` | 11,284 B | `.hif_rodata*` (data only) | dead HDMI `Im_HIF` (`DP1M 0xA0088190`, `DP3M 0xA0088498`) |
@@ -232,7 +232,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `MBCH2A` | `0xA0091B9C..0xA0092008` | 1,132 B | `.mbch2a_rodata*` (data only) | second `Im_MBch` table cave (`DP1M 0xA0091DB0`, `DP3M 0xA00920B8`) |
 | `MBCH2B` | `0xA0092038..0xA0092AC4` | 2,700 B | `.mbch2b_rodata*` (data only) | `applet`/`custom`/`tools`/`exif`/`labels`/`lv` rodata (`DP1M 0xA009224C`, `DP3M 0xA0092554`) |
 | `REC1` | `0xA00AC868..0xA00AD83C` | 4,052 B | `.rec1_rodata*` (data only) | `hud`/`arm/hud`/`catalog` rodata (`DP1M 0xA00ACA7C`, `DP3M 0xA00ACD84`) |
-| `MENU` | `0xA07EC9CC..0xA07EDC0C` | 4,672 B | `.menu` | factory service menus 0x18..0x22 |
+| `MENU` | `0xA07EC9CC..0xA07EDC0C` | 4,672 B | `.menu` (incl. `dp2m_zh_pool`) | factory service menus 0x18..0x22 |
 | `APPLET` | `0xA002A834..0xA002B5E0` | 3,500 B | `.applet` | zero-xref orphaned S3 code |
 | `LVCODE` | `0xA0140CB0..0xA01415B0` | 2,304 B | `.lv_text` | zero-xref orphaned S3 code |
 | `MCAS` | `0xA0109240..0xA010E038` | 19,960 B | `.lv_mcas` (`lv/hud/arm/hud/qs/lutfit/lutimp/cmfav`), `.cqs_text` | uncalled `fj_gpio_*_ex` / HAL fns |
@@ -241,12 +241,13 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `EOS` | `0xA005DADC..0xA005E344` | 2,152 B | `.eos` (`nvram.c` helpers, `expcomp.c`) | unused screen 51 (`0x33`) factory code |
 | `X3F` | `0xA002D504..0xA0030024` | 11,040 B | `.x3f_text`, `.x3f_rodata`, `.x3f.menu` (`ptp.c`, `eos.c`, `0x9505`/`0x9506`, `Screen 0x25..0x29`, silent shutter) | dead stock X3F/service block (`DP1M 0xA002D738`, `DP3M 0xA002D9F4`) |
 | `ITCM` | `0x00000400..0x00004000` | 15,360 B | `.itcm_text` (code only, loaded via boot copy) | free zero-wait-state ARM946E-S ITCM above vectors/SWI |
-| `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss`, zeroed in 16 B bursts by `dp2m_itcm_boot` | unreferenced SDRAM |
+| `RAM` | `0xA1C00000..0xA1E00000` | 2 MB | `.bss` (incl. the decoded menu tables `m_*`), zeroed in 16 B bursts by `dp2m_itcm_boot` | unreferenced SDRAM |
 
 - `REGIONS` in `crates/dp2m/src/m6m/model.rs` generates the linker `MEMORY` block (`out/m6m/regions.ld`); `firmware/m6m/m6m.ld` maps sections to regions across 17 S3 caves (`119,752 B` total) + `15,360 B` ITCM (`dp2m audit` enforces exact per-region budgets, `0` linker veneers, `0` forbidden ARMv6+ opcodes, `0` `$d` literal pools/data objects inside ITCM, 8-byte SP alignment across every `.dp2m.hooks` code target, and a strict `<= 256 B` call-chain stack depth ceiling). The builder & `dp2m audit` reject any `SHF_ALLOC` section outside declared caves & reject executable (`SHF_EXECINSTR`) sections inside `0xA0070000..0xA00B8000` (`LOOKS`, `LOOKS2`, & `HIF` overlap `Camera`'s HLE driver stub range)
 - Screen vtable slots: `0x21` (`0xA07DEBAC`) hosts `SCREEN_DOOM` (`doom_screen`) when `:doom` is enabled; `0x22` `SCREEN_FOCUSING` (`focus_screen`); `0x23` `SCREEN_LV_OVERLAYS` (`overlay_screen`, "Grid Segment Display"); `0x24` `SCREEN_LV_SETTINGS` (`lv_settings_screen`, "Live View"); `0x25` `SCREEN_LENS_SHUTTER` (`lens_shutter_screen`, "Lens & Shutter"); `0x26` `SCREEN_IQ_PIPE` (`iq_screen`, "Image Processing"); `0x27` `SCREEN_FBRK` (`fbrk_screen`, "Focus Bracketing"); `0x28` `SCREEN_AEL_CUSTOM` (`ael_custom_screen`, "AEL Custom"); `0x29` `SCREEN_CM_FILTER` (`cm_filter_screen`, "Color Mode"); `0x2A` `SCREEN_LUT_IMPORT` (`lutimp_screen`, "Import .cube LUT"); `0x2B` `SCREEN_DISP_POWER` (`disp_power_screen`, "Display & Power"); unused slots (`44..49`) are set to `dp2m_ret0`, after checking that each still points into `CODE`
 - Stock functions are absolute symbols in `firmware/m6m/stock.S` w/ bit 0 set for Thumb, so lld picks BL or BLX
 - `crates/dp2m/src/m6m/codegen.rs` generates `catalog.c` / `catalog.h`: strings, menu tables, the film table & the live-view looks
+- Menu tables ship packed (`pack_menu` in `codegen.rs`; DP1M: 4,046 B of records + 468 B `dp2m_menu_fn` + 616 B `dp2m_menu_packs` index vs 18,176 B of 32-byte rows). Each `mp_*` record stays in its menu's cave; the format is documented above `menus_unpack` in `ui/ui.c`. `menus_unpack` (in `DATA`) decodes every record into its RAM table `m_*` (+ zero row) at the start of `nv_load_copy` & again in `labels_boot`, since `.bss` can come back decayed after a short power cycle. `dp2m_menus`, the ISO `HOOK_WORD` pool words, `m_9` & `m_qs_slot_tmpl` point at the RAM tables. `catalog.c` keeps the readable rows as comments & `verify` checks the decoded tables against them row by row (`Build::mach` decodes before each check)
 
 Every patch to stock code is a 16-byte record `{kind, site, target, expect}` (BE) in the non-allocated section `.dp2m.hooks`, written w/ the `HOOK_*` macros (`firmware/m6m/dp2m.h`) or the `hook` assembler macro (`firmware/m6m/hooks.S`). The builder checks `expect` against the stock bytes, fails on a mismatch, then applies:
 

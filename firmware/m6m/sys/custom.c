@@ -502,7 +502,9 @@ static uint32_t boot_recovery_mode(void) {
     return (keys & BOOT_SAFE_MASK) == BOOT_SAFE_MASK ? 1u : 0u;
 }
 
-void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+// boot-only -> DATA (.data_text) to keep CODE free
+__attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+    menus_unpack(); // menu tables ship packed; the sanitizers below (& the recovery cs_reset) run after this
     boot_mark(0u);
     // skip redundant store on power-wake so nv_load_copy stays write-silent outside NVRAM/cs
     uint8_t pw = stock_boot_mode_get() != 0u;

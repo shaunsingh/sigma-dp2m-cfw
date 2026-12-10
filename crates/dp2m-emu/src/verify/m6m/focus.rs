@@ -15,7 +15,7 @@ pub(super) fn check_af_limit(b: &Build, r: &mut Report) -> Result<(), String> {
             0xA004_3109,
             "DP3M stock AF Limit Mode -> On poster untouched",
         );
-        let mut m = Machine::new(&b.img, 0);
+        let mut m = b.mach(0);
         m.load_nv_defaults();
         r.eq(
             m.ui_string(658, 0)?.as_deref(),
@@ -60,7 +60,7 @@ pub(super) fn check_af_limit(b: &Build, r: &mut Report) -> Result<(), String> {
         "AF Limit NVRAM fields lie inside custom slot NV_CUR (+0x3C..+0xC8)",
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let mfd = af.mfd_pulse;
 
@@ -137,7 +137,7 @@ pub(super) fn check_af_limit(b: &Build, r: &mut Report) -> Result<(), String> {
 pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let f = s.focus;
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
 
     // 1. Shoot P5 (0x11) and MENU_FOCUSING (0x12F) layout
@@ -1037,7 +1037,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     // Unstubbed real-ROM stock_lv_disp_get check across disp modes 0..3 on a fresh Machine (m has stock_mf_tick_mode stubbed at the same ROM address)
     let disp_get_sym = b.sym("stock_lv_disp_get");
     {
-        let mut mu = Machine::new(&b.img, 0);
+        let mut mu = b.mach(0);
         mu.load_nv_defaults();
         let mut bad_disp = Vec::new();
         for d in 0..4u8 {
@@ -1100,7 +1100,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     let set_snap = b.sym("nv_set_snap_focus");
     let get_snap = b.sym("nv_get_snap_focus");
     {
-        let mut mu = Machine::new(&b.img, 0);
+        let mut mu = b.mach(0);
         mu.load_nv_defaults();
         // Exercise real unstubbed stock_i2d + stock_lens_dist_to_pulse binary search across 1.0m..5.0m
         let dists = [1000u32, 1500, 2000, 2500, 3000, 5000];

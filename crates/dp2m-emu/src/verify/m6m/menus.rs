@@ -6,12 +6,12 @@ use crate::image::CameraModel;
 use crate::machine::{Machine, Nor, SCRATCH, STACK, outside};
 use crate::stock;
 
-use super::super::{Build, Report, menu_tables, read_rows_img, read_rows_mach};
+use super::super::{Build, Report, menu_tables, read_rows_mach};
 use super::{MENU_LENS_DIST, MENU_LENS_SHUTTER, MENU_SHUTTER_TYPE, menu_map, model_addrs, qs_slot_of};
 
 pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -39,7 +39,8 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         );
     }
     for (name, rows) in &b.catalog.menus {
-        let got: Vec<[u32; 8]> = read_rows_img(&b.img, b.sym(name), 128)
+        // RAM tables from menus_unpack must match the readable rows in catalog.c
+        let got: Vec<[u32; 8]> = read_rows_mach(&m, b.sym(name), 128)
             .into_iter()
             .map(|x| x.w)
             .collect();
@@ -523,7 +524,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
 
 pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -712,11 +713,11 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
 pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<String, u32>, String> {
     let s = b.img.stock();
     let nv_reserved = (s.nv_block + 0x04, s.nv_block + 0x14);
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let mut values: HashMap<u32, BTreeSet<u32>> = HashMap::new();
     for &rows in menu_map(b).values() {
-        for row in read_rows_img(&b.img, rows, 128) {
+        for row in read_rows_mach(&m, rows, 128) {
             values
                 .entry(row.get() & !1)
                 .or_default()
@@ -1089,7 +1090,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
 
 pub(super) fn check_bracketing(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     for idx in [1u16, 3] {
         m.w16(s.bkt_step_idx, idx);
         let step = b.img.u32(s.bkt_step_tbl + 4 * idx as u32) as i32;
@@ -1121,7 +1122,7 @@ pub(super) fn check_bracketing(b: &Build, r: &mut Report) -> Result<(), String> 
 
 pub(super) fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let tv = &b.catalog.tv_min;
     let a_stop = s.autoiso_a
         + if b.img.model == CameraModel::Dp1m {
@@ -1172,7 +1173,7 @@ pub(super) fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> 
         return Ok(());
     }
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -1373,7 +1374,7 @@ pub(super) fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> 
 
 pub(super) fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
 
     let auto_tbl = m.menu_table(s.menu_iso_auto)?;
@@ -1416,7 +1417,7 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
         ),
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32))); // (osd_clr, full_draw, bottom_draw, blit, rect, close_sub, bar_bg)
     {
@@ -1565,7 +1566,7 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
 
     // 3b. Verify 4-bank slot lookup (QS3 & QS4 defaults) on an unstubbed machine with real stock_get_menu_table
     {
-        let mut m4 = Machine::new(&b.img, 0);
+        let mut m4 = b.mach(0);
         m4.load_nv_defaults();
         let qs_rows_fn = b.sym("qs_slot_rows_hook");
         let qs_ext_set0 = m4.u32(b.sym("qs_ext_set_fn"));
@@ -1649,7 +1650,7 @@ pub(super) fn check_qs_sanitize(b: &Build, r: &mut Report) -> Result<(), String>
     let sanitize = b.sym("qs_sanitize_nv");
     let qs_slots = s.nv_block + 0x108;
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let rom_defs: Vec<u32> = (0..8u32)
         .map(|k| m.u32(s.nv_defaults + 0x108 + k * 4))
@@ -1696,7 +1697,7 @@ pub(super) fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Resu
         ),
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32))); // (pic_draw, pic_key, lv_refresh, focus_box, osd_commit)
     m.stub_on(b.sym("stock_pic_open"), |_| None);
@@ -1818,7 +1819,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     );
 
     // Pocket Lock boot hook: Off, AEL held, PLAY recovery, retry-pass, and locked power-off
-    let mut pm = Machine::new(&b.img, 0);
+    let mut pm = b.mach(0);
     pm.load_nv_defaults();
     let boot_mode = Rc::new(std::cell::Cell::new(0u32));
     let keys_seq = Rc::new(RefCell::new(Vec::<u32>::new()));
@@ -2038,7 +2039,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     );
 
     // Color Mode enable/disable filtering + active-mode & Standard guards
-    let mut cm_m = Machine::new(&b.img, 0);
+    let mut cm_m = b.mach(0);
     cm_m.load_nv_defaults();
     cm_m.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
     let active_cm = Rc::new(std::cell::Cell::new(3u32));

@@ -77,7 +77,7 @@ pub(super) fn check_invariants(b: &Build, r: &mut Report) {
 }
 
 pub(super) fn check_rt(b: &Build, r: &mut Report) -> Result<(), String> {
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let memset_fn = b.sym("memset");
     let aeabi_memset = b.sym("__aeabi_memset");
     let aeabi_memclr = b.sym("__aeabi_memclr");

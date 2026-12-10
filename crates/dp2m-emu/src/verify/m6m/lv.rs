@@ -103,7 +103,7 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         "dp2m_bw_tint (8 x 2 B) matches catalog.c",
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let calls: Rc<RefCell<Vec<LvCall>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -524,7 +524,7 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 
     // execute unmodified stock ARM B2Y drivers (Im_B2Y_Ctrl_Multi_Axis + Im_B2Y_Ctrl_Tone) against virtual MMIO
     {
-        let mut hw = Machine::new(&b.img, 0);
+        let mut hw = b.mach(0);
         hw.stub_on(b.sym("stock_disp_init"), |_| None);
         hw.stub_on(b.sym("stock_lv_mono"), |_| None);
         hw.stub_on(b.sym("stock_b2y_set_gamma"), |_| None);
@@ -921,7 +921,7 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
 
 pub(super) fn check_ycap(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let lp = b.sym_info("lv_planes");
     r.check(
         !(s.nv_block..s.nv_block + stock::NV_LEN as u32).contains(&lp.va()),

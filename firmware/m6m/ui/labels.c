@@ -361,6 +361,7 @@ HOOK_CALL(M_BOOT_SD_SITE, boot_sd_hook, M_BOOT_SD_OLD);
 // boot init 0xA01689BC: sanitize NVRAM state & release LV/label boot gates after stock_disp_init
 void labels_boot(void) {
     boot_mark(6u);
+    menus_unpack(); // again, see ui.c
     qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
     shutter_boot_sync();
     df_nr_sync();

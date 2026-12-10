@@ -843,19 +843,15 @@ const FW_UPDATER_EVT_CONFIRM: u32 = 0x12; // dialog "Yes" confirm; screen 0x3B s
 struct FlashOpts {
     stage_only: bool,
     confirm: bool,
-    force_battery: bool,
 }
 
 /// minimum gauge OCV for the SOC-based live-view sag allowance (mV)
 const FLASH_MIN_OCV_MV: u16 = 3700;
 
-/// flash battery gate: plain voltage, or stock-style SOC > 60% with bounded live-view sag
-fn check_flash_battery_gate(bat_mv: Option<u32>, power: Option<PowerTelemetry>, force: bool) -> Result<(), String> {
-    if force {
-        return Ok(());
-    }
+/// flash battery gate matching stock pre-flight (voltage or high SOC w/ bounded live-view sag)
+fn check_flash_battery_gate(bat_mv: Option<u32>, power: Option<PowerTelemetry>) -> Result<(), String> {
     let Some(mv) = bat_mv else {
-        return Err("REFUSING flash without valid battery telemetry; charge battery or pass --force-battery".into());
+        return Err("REFUSING flash without valid battery telemetry; charge battery".into());
     };
     if mv >= BAT_ACTIVE_MV {
         return Ok(());
@@ -872,8 +868,8 @@ fn check_flash_battery_gate(bat_mv: Option<u32>, power: Option<PowerTelemetry>, 
         |p| format!("SOC {}%, OCV {:.2} V", p.soc_pct, f64::from(p.boot_mv) / 1000.0),
     );
     Err(format!(
-        "REFUSING flash on low battery ({:.2} V < {:.2} V, {soc}; or need SOC > {SOC_LEVEL4_PCT}% with >= {:.2} V \
-         load and >= {:.2} V OCV); charge battery, switch to Playback to cut live-view draw, or pass --force-battery",
+        "REFUSING flash on low battery ({:.2} V < {:.2} V, {soc}; or need SOC > {SOC_LEVEL4_PCT}% w/ >= {:.2} V \
+         load & >= {:.2} V OCV); charge battery or switch to Playback to cut live-view draw",
         f64::from(mv) / 1000.0,
         f64::from(BAT_ACTIVE_MV) / 1000.0,
         f64::from(BAT_LV_SAG_MV) / 1000.0,
@@ -1042,7 +1038,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
         ));
     }
     let power = HilModelSpec::for_bridge(&info).and_then(|s| PowerTelemetry::read(cam, s));
-    check_flash_battery_gate(info.bat_mv, power, opts.force_battery)?;
+    check_flash_battery_gate(info.bat_mv, power)?;
 
     let sd_name = format!("I:\\DP{}MV{:03}.bin", char::from(meta.model_digit), meta.ver_num);
     let soc_str = power.map_or_else(String::new, |p| format!(", SOC {}%", p.soc_pct));
@@ -1454,8 +1450,6 @@ pub(crate) enum CamCmd {
         stage_only: bool,
         #[arg(long)]
         confirm: bool,
-        #[arg(long)]
-        force_battery: bool,
     },
     /// automated HIL telemetry & regression ledger
     Hil(crate::hil::HilCliArgs),
@@ -1569,8 +1563,8 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
             let mut cam = CamSession::open(&device, 6.0)?;
             cmd_screen(&mut cam, &out, osd_only).map_err(CliError::from)
         }
-        CamCmd::Flash { fw, stage_only, confirm, force_battery } => {
-            let opts = FlashOpts { stage_only, confirm, force_battery };
+        CamCmd::Flash { fw, stage_only, confirm } => {
+            let opts = FlashOpts { stage_only, confirm };
             validate_flash_opts(opts)?;
             let mut cam = CamSession::open(&device, 6.0)?;
             cmd_flash(&mut cam, &fw, opts).map_err(CliError::from)
@@ -1683,35 +1677,31 @@ mod tests {
             }
         }
 
-        // --stage-only and --confirm are mutually exclusive; all other flag combos are accepted
-        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: true, force_battery: false }).is_err());
-        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: true, force_battery: true }).is_err());
-        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: true, force_battery: false }).is_ok());
-        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: false, force_battery: false }).is_ok());
-        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: false, force_battery: false }).is_ok());
+        // --stage-only & --confirm are mutually exclusive; all other combos are accepted
+        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: true }).is_err());
+        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: true }).is_ok());
+        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: false }).is_ok());
+        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: false }).is_ok());
         assert_eq!((FW_UPDATER_SCREEN, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM), (0x3B, 4, 0x12));
     }
 
     #[test]
     fn flash_battery_gate_voltage_or_level4_soc_with_bounded_sag() {
         let p = |soc: u8, boot_mv: u16| Some(PowerTelemetry { soc_pct: soc, boot_mv, live_mv: 3561 });
-        assert!(check_flash_battery_gate(None, None, true).is_ok());
-        assert!(check_flash_battery_gate(Some(0), None, true).is_ok());
-        assert!(check_flash_battery_gate(None, p(84, 3984), false).unwrap_err().contains("without valid battery telemetry"));
-        assert!(check_flash_battery_gate(Some(3650), None, false).is_ok());
-        assert!(check_flash_battery_gate(Some(4100), p(5, 2600), false).is_ok(), "voltage alone suffices");
-        let e = check_flash_battery_gate(Some(3649), None, false).unwrap_err();
+        assert!(check_flash_battery_gate(None, p(84, 3984)).unwrap_err().contains("without valid battery telemetry"));
+        assert!(check_flash_battery_gate(Some(3650), None).is_ok());
+        assert!(check_flash_battery_gate(Some(4100), p(5, 2600)).is_ok(), "voltage alone suffices");
+        let e = check_flash_battery_gate(Some(3649), None).unwrap_err();
         assert!(e.contains("3.65 V") && e.contains("SOC n/a") && e.contains("Playback"), "{e}");
 
         // live DP2M: 84% SOC, 3984 mV OCV, 3561 mV under live-view load
-        assert!(check_flash_battery_gate(Some(3561), p(84, 3984), false).is_ok());
-        assert!(check_flash_battery_gate(Some(3400), p(61, 3700), false).is_ok());
-        assert!(check_flash_battery_gate(Some(3561), p(60, 3984), false).is_err(), "SOC must be > 60%");
-        assert!(check_flash_battery_gate(Some(3399), p(84, 3984), false).is_err());
-        assert!(check_flash_battery_gate(Some(3561), p(84, 3699), false).is_err());
-        let e = check_flash_battery_gate(Some(3561), p(55, 3800), false).unwrap_err();
-        assert!(e.contains("3.56 V") && e.contains("SOC 55%") && e.contains("OCV 3.80 V") && e.contains("--force-battery"), "{e}");
-        assert!(check_flash_battery_gate(Some(3000), p(55, 3800), true).is_ok());
+        assert!(check_flash_battery_gate(Some(3561), p(84, 3984)).is_ok());
+        assert!(check_flash_battery_gate(Some(3400), p(61, 3700)).is_ok());
+        assert!(check_flash_battery_gate(Some(3561), p(60, 3984)).is_err(), "SOC must be > 60%");
+        assert!(check_flash_battery_gate(Some(3399), p(84, 3984)).is_err());
+        assert!(check_flash_battery_gate(Some(3561), p(84, 3699)).is_err());
+        let e = check_flash_battery_gate(Some(3561), p(55, 3800)).unwrap_err();
+        assert!(e.contains("3.56 V") && e.contains("SOC 55%") && e.contains("OCV 3.80 V") && e.contains("Playback"), "{e}");
     }
 
     #[test]

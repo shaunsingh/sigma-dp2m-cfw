@@ -940,7 +940,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let w1_resp = gno_resps.borrow().last().copied();
 
             // Finish CRC-32 verify on the 1200B written slice (override fw_stage.expected so verify stays fast)
-            pm.cpu.w32(b.sym("fw_stage") + 8, 1200);
+            pm.cpu.w32(b.sym("fw_stage") + 4, 1200);
             let (fv_lens, fv_resps) = call_dbg(&mut pm, 0x9505, &[3])?;
             let fv_bytes = u32::from_le_bytes([
                 pm.u8(tx_va + 12),
@@ -1677,20 +1677,19 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             Ok((ur, ar, vr))
         };
 
-        // Dirty-SDRAM warm-boot guard: poison entire payload .bss with 0xFF before first call
+        // Poison entire payload .bss with 0xFF, then run dp2m_itcm_boot (matching real boot)
         let bss_end = b.sym("__bss_end");
         for va in (0xA1C0_0000u32..bss_end).step_by(4) {
             cm.cpu.w32(va, 0xFFFF_FFFF);
         }
-        // Read-only usb_vbus_hook must NOT trust garbage usb_latched=0xFF when magic != USB1
+        crate::stock::boot_itcm(&mut cm.cpu, b.img.s3(), s, STACK.1);
         *raw_vbus.borrow_mut() = 0;
         let dirty_vbus = cm.call(usb_vbus_fn, &[])?;
-        // First cable tick self-initializes via USB_CABLE_MAGIC (no false AV or USB)
         let dirty_tick = tick(&mut cm, 0, 0, 0)?;
         r.eq(
             (dirty_vbus, dirty_tick),
             (0, (0, 0, 0)),
-            "USB/AV debouncer: dirty-SDRAM warm boot (0xFF .bss) never fires false USB/AV or VBUS",
+            "USB/AV debouncer: boot .bss zeroing prevents false USB/AV or VBUS",
         );
 
         // Early-boot unlatched VBUS pass-through
@@ -1754,12 +1753,12 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         }
         let _ = tick(&mut cm, 1, 0, 1)?;
         let latched = tick(&mut cm, 1, 0, 1)?;
-        cm.call(b.sym("usb_boot_reset"), &[])?;
+        crate::stock::boot_itcm(&mut cm.cpu, b.img.s3(), s, STACK.1);
         let after_reset = tick(&mut cm, 0, 0, 0)?;
         r.eq(
             (av_ever, latched, after_reset),
             (false, (1, 0, 1), (0, 0, 0)),
-            "av_cable_hook: permanently suppresses composite TV-out on unpowered USB cables; usb_boot_reset clears USB latch",
+            "av_cable_hook: permanently suppresses composite TV-out on unpowered USB cables; boot .bss zeroing clears USB latch",
         );
     }
 

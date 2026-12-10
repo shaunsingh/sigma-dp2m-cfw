@@ -2191,7 +2191,7 @@ pub(super) fn check_hud(
             }
         }
         m.wr(yv, &w_y);
-        m.call(b.sym("shoot_tools_boot_reset"), &[])?;
+        m.call(b.sym("ettr_reset"), &[])?;
         m.call(b.sym("iq_set_hl_protect"), &[0])?;
         draw(&mut m, 20)?;
         let (exp_scope, exp_clip) = wave_expected(&w_y);
@@ -2276,16 +2276,7 @@ pub(super) fn check_hud(
         "HUD transition 7 -> 0 clears entire 640x424 RGBA4444 plane",
     );
 
-    // warm boot: labels_boot() resets hud.prev_sig so stale overlay state does not skip cleanup on next draw
-    let prev_sig_addr = b.sym_info("hud").addr + 4;
-    m.w32(prev_sig_addr, 7);
-    m.stub_on(b.sym("stock_disp_init"), |_| None);
-    m.call(b.sym("labels_boot"), &[])?;
-    r.eq(
-        m.cpu.r32(prev_sig_addr),
-        0xFFFF_FFFF,
-        "labels_boot resets HUD prev_sig to 0xFFFFFFFF",
-    );
+
 
     // sparse row-band clearing leaves zero stale ghost pixels when highlights/edges move or vanish,
     // skips DMA on empty zebra frames, handles dirty .bss cleanly, and uses tight landscape level clear bands
@@ -2328,9 +2319,9 @@ pub(super) fn check_hud(
         }
         ms.wr(lp, &lp_init);
 
-        // Poison hud .bss to simulate dirty cold boot before first draw
+        // Zero hud .bss (matching dp2m_itcm_boot) before first draw
         let hud_sym = b.sym_info("hud");
-        ms.wr(hud_sym.va(), &vec![0xFFu8; hud_sym.size as usize]);
+        ms.wr(hud_sym.va(), &vec![0u8; hud_sym.size as usize]);
 
         // 1. Zebras (mode 13): top band -> bottom band -> vanish -> stay empty (0 DMA)
         let mut z_top = vec![80u8; 640 * 424];

@@ -14,7 +14,6 @@ use crate::stock;
 
 use super::{Build, Report};
 
-const LABEL_MAGIC: u32 = 0x4C41_424C;
 
 const DIMS: &[(&str, usize, usize, &[u32])] = &[
     ("L", 110, 70, &[0x10E, 0x10F, 0x115, 0x113]),
@@ -165,19 +164,13 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let mut m = Machine::new(&b.img, 0);
     let arena = b.sym_info("arena");
     let (a0, a1) = (arena.va(), arena.va() + arena.size);
-    let bss_lo = b.sym("cache");
-    let bss_hi = b
-        .syms
-        .values()
-        .filter(|s| (0xA1C0_0000..0xA1E0_0000).contains(&s.va()))
-        .map(|s| s.va() + s.size)
-        .max()
-        .unwrap_or(bss_lo);
+    let bss_lo = b.sym("__bss_start");
+    let bss_hi = b.sym("__bss_end");
     let bss = (bss_lo, bss_hi);
 
-    // Seed deterministic garbage across payload RAM (never zeroed on camera)
+    // Poison payload .bss, then run dp2m_itcm_boot to verify cold-boot zeroing & pre-disp_init gate
     let mut rng = 0x1357_9BDFu32;
-    let mut garbage = vec![0u8; 0x6000];
+    let mut garbage = vec![0u8; (bss_hi - bss_lo) as usize];
     for g in &mut garbage {
         rng ^= rng << 13;
         rng ^= rng >> 17;
@@ -185,14 +178,10 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         *g = rng as u8;
     }
     m.wr(bss.0, &garbage);
-    // before labels_boot() runs, label_icon() must refuse to render even if cache retained LABEL_MAGIC
+    stock::boot_itcm(&mut m.cpu, b.img.s3(), s, STACK.1);
     if b.syms.contains_key("labels_boot") {
-        let cache = b.sym("cache");
-        m.w32(cache, LABEL_MAGIC);
-        m.w32(cache + 4, 0x1234);
-        m.w32(cache + 8, 0xDEAD_BEEF);
         let pre = m.call(b.sym("label_icon"), &[b.cat("ICON_LABEL_L")])?;
-        r.eq(pre, 0, "cold-boot guard: label_icon returns NULL before labels_boot even with retained magic");
+        r.eq(pre, 0, "cold-boot guard: label_icon returns NULL before labels_boot");
         if let Some(orig) = b.stock.bl_target(labels_boot_site) {
             m.stub(orig, None);
         }
@@ -307,8 +296,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         }
         cache_m.call(b.sym("labels_boot"), &[])?;
     }
-    cache_m.w32(b.sym("cache"), LABEL_MAGIC);
-    cache_m.w32(b.sym("cache") + 4, 4u32.wrapping_sub(a0) & 31);
+    cache_m.w32(b.sym("cache"), 4u32.wrapping_sub(a0) & 31);
     cache_m.cpu.start_cache_log();
     let cold = render_icon(&mut cache_m, b.cat("ICON_LABEL_L"))?.ok_or("cold cache-test label did not render")?;
     let cached = render_icon(&mut cache_m, b.cat("ICON_LABEL_L"))?.ok_or("cached cache-test label did not render")?;
@@ -338,27 +326,10 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     if b.syms.contains_key("labels_boot") {
         r.eq(b.img.bl_target(labels_boot_site), Some(b.sym("labels_boot")), format!("BL @ {labels_boot_site:#x} -> labels_boot"));
-        let cache = b.sym("cache");
-        if let Some(orig) = b.stock.bl_target(labels_boot_site) {
-            m.stub(orig, None);
-        }
-        let mut seed = Vec::with_capacity(72);
-        seed.extend_from_slice(&LABEL_MAGIC.to_be_bytes());
-        seed.extend_from_slice(&0x1234u32.to_be_bytes());
-        for _ in 0..16 {
-            seed.extend_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
-        }
-        m.wr(cache, &seed);
-        m.call(b.sym("labels_boot"), &[])?;
-        let words: Vec<u32> = (0..18u32).map(|k| m.u32(cache + 4 * k)).collect();
-        r.check(
-            words[0] == LABEL_MAGIC && words[1..].iter().all(|&w| w == 0),
-            "labels_boot resets a cache that kept its magic over a power cycle",
-        );
     }
 
     m.cpu.start_write_log(&allowed);
-    m.w32(b.sym("cache") + 4, arena.size - 100);
+    m.w32(b.sym("cache"), arena.size - 100);
     let x = render_icon(&mut m, b.cat("ICON_LABEL_L") + str_idx("Velvia 100"))?;
     r.check(x.as_ref().is_some_and(|ic| ic.ptr == a0), "arena full -> reset & re-render at the arena base");
     let mut bad_inv = Vec::new();

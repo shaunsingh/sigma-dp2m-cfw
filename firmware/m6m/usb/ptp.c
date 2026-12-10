@@ -6,8 +6,6 @@ enum {
     PTP_DCIM_HANDLE   = 0x10000000u,
     PTP_MAX_HANDLES   = 9999u,
     PTP_GPO_FIRST_MAX = 0xFFF4u,
-    FW_STAGE_MAGIC    = 0x46575331u, /* "FWS1" */
-    USB_CABLE_MAGIC   = 0x55534231u, /* "USB1" */
     USB_ON_TICKS      = 2u,
     USB_OFF_TICKS     = 16u,
 };
@@ -646,10 +644,10 @@ static __attribute__((noinline)) void ptp_dbg_read_mem(uint8_t *tx, uint32_t va,
 }
 
 static struct {
-    volatile uint32_t magic;
     int32_t  fd;
     uint32_t expected;
     uint32_t written;
+    uint8_t  open;
     uint8_t  verified;
     char     path[24];
 } fw_stage;
@@ -701,14 +699,12 @@ static __attribute__((noinline)) int32_t ptp_recv_into(uint8_t *buf, uint32_t ma
 }
 
 static __attribute__((noinline)) void ptp_fw_stage_reset(uint32_t unlink) {
-    if (fw_stage.magic == FW_STAGE_MAGIC) {
-        if (fw_stage.fd >= 0)
-            stock_mdf_close(fw_stage.fd);
-        if (unlink && fw_stage.path[0] != '\0')
-            stock_mdf_remove(fw_stage.path);
+    if (fw_stage.open) {
+        stock_mdf_close(fw_stage.fd);
+        fw_stage.open = 0u;
     }
-    fw_stage.magic    = FW_STAGE_MAGIC;
-    fw_stage.fd       = -1;
+    if (unlink && fw_stage.path[0] != '\0')
+        stock_mdf_remove(fw_stage.path);
     fw_stage.expected = 0u;
     fw_stage.written  = 0u;
     fw_stage.verified = 0u;
@@ -717,8 +713,6 @@ static __attribute__((noinline)) void ptp_fw_stage_reset(uint32_t unlink) {
 
 static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
     enum { FW_CHUNK_MAX = 0xFC00u };
-    if (fw_stage.magic != FW_STAGE_MAGIC)
-        ptp_fw_stage_reset(0u);
 
     if (sub == 1u) {
         uint32_t min_ver = 100u + (uint32_t)(M_USB_VER_MINOR - '0');
@@ -746,6 +740,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
             return;
         }
         fw_stage.fd       = fd;
+        fw_stage.open     = 1u;
         fw_stage.expected = p3;
         fw_stage.written  = 0u;
         fw_stage.verified = 0u;
@@ -755,7 +750,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
 
     if (sub == 2u) {
         int32_t tot = ptp_recv_into(tx, FW_CHUNK_MAX + 12u);
-        if (tot < 12 || fw_stage.fd < 0 || p2 != fw_stage.written) {
+        if (tot < 12 || !fw_stage.open || p2 != fw_stage.written) {
             stock_ptp_send_resp(tot < 12 ? 0x2007u : 0x201Du);
             return;
         }
@@ -796,13 +791,13 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
     }
 
     if (sub == 3u) {
-        if (fw_stage.fd < 0 || fw_stage.written != fw_stage.expected) {
+        if (!fw_stage.open || fw_stage.written != fw_stage.expected) {
             ptp_fw_stage_reset(1u);
             stock_ptp_send_resp(0x2007u);
             return;
         }
         stock_mdf_close(fw_stage.fd);
-        fw_stage.fd = -1;
+        fw_stage.open = 0u;
 
         int32_t fd = stock_mdf_open(fw_stage.path, 0u, 0u);
         if (fd < 0) {
@@ -958,34 +953,12 @@ void ptp_default_hook(void) {
 }
 
 static struct {
-    volatile uint32_t magic;
     volatile uint8_t usb_latched;
     uint8_t usb_on_cnt;
     uint8_t usb_off_cnt;
 } cable;
 
-void usb_boot_reset(void) {
-    cable.magic = 0u;
-    cable.usb_latched = 0u;
-    cable.usb_on_cnt = 0u;
-    cable.usb_off_cnt = 0u;
-    cable.magic = USB_CABLE_MAGIC;
-    fw_stage.magic = 0u;
-    fw_stage.fd = -1;
-    fw_stage.expected = 0u;
-    fw_stage.written = 0u;
-    fw_stage.verified = 0u;
-    fw_stage.path[0] = '\0';
-    eos_reset_session(1u);
-}
-
-static void cable_state_check(void) {
-    if (cable.magic != USB_CABLE_MAGIC)
-        usb_boot_reset();
-}
-
 uint32_t usb_cable_hook(void) {
-    cable_state_check();
     if (stock_is_usb_cable() == 1u) {
         cable.usb_off_cnt = 0u;
         if (!cable.usb_latched) {
@@ -1011,8 +984,7 @@ uint32_t av_cable_hook(void) {
 }
 
 uint32_t usb_vbus_hook(void) {
-    if (cable.magic == USB_CABLE_MAGIC && cable.usb_latched)
-        return 1u;
+    if (cable.usb_latched) return 1u;
     return stock_is_mwusb_vbus();
 }
 

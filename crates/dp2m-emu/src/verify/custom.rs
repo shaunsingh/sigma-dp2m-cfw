@@ -9,14 +9,8 @@ use crate::stock;
 use super::{Build, Report};
 
 const SZ: usize = 0x8C;
-const CS_MAGIC: u32 = 0x4334_4335;
-const FX_MAGIC: u32 = 0x4658_3037;
-const QS_MAGIC: u32 = 0x5153_3034;
-const GL_MAGIC: u32 = 0x474C_3031;
-const AEL_MAGIC: u32 = 0x4145_3031;
-const CM_MAGIC: u32 = 0x434D_3031;
-const FV_MAGIC: u32 = 0x4656_3031;
-const OV_MAGIC: u32 = 0x4F56_3031;
+const CS_MAGIC: u32 = stock::CS_MAGIC;
+const CS_TAIL_MAGIC: u32 = stock::CS_TAIL_MAGIC;
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -161,8 +155,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         0x000C,
         0x0320,
     ];
-    let qs_off = 4 + 2 * SZ + 4 + 6 * FX_N; // +0x180 (naturally 4-byte aligned, no fx_pad)
-    let iq_cur_off = qs_off + 20 + 4; // +0x198 (cs.iq_cur[0..2] inside GL01)
+    let qs_off = stock::CS_QS_OFF;
+    let iq_cur_off = stock::CS_IQ_CUR_OFF;
     let nv_peakcol = s.nv_block + 0x08;
     let nv_peaksens = s.nv_block + 0x0D;
     let nv_zebralvl = s.nv_block + 0x0E;
@@ -170,30 +164,23 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let mut cs_rom = CS_MAGIC.to_be_bytes().to_vec();
     cs_rom.extend_from_slice(&rom_cur);
     cs_rom.extend_from_slice(&rom_cur);
-    cs_rom.extend_from_slice(&FX_MAGIC.to_be_bytes());
     cs_rom.resize(qs_off, 0);
-    cs_rom.extend_from_slice(&QS_MAGIC.to_be_bytes());
     for v in qs_ext_def {
         cs_rom.extend_from_slice(&v.to_be_bytes());
     }
-    cs_rom.extend_from_slice(&GL_MAGIC.to_be_bytes());
-    cs_rom.extend_from_slice(&0u32.to_be_bytes());
-    cs_rom.extend_from_slice(&AEL_MAGIC.to_be_bytes());
+    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // iq_cur[2] + prefs
     cs_rom.extend_from_slice(&AEL_TAP_DEF.to_be_bytes());
     cs_rom.extend_from_slice(&AEL_HOLD_DEF.to_be_bytes());
-    cs_rom.extend_from_slice(&CM_MAGIC.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
-    cs_rom.extend_from_slice(&FV_MAGIC.to_be_bytes());
     cs_rom.extend_from_slice(&[0u8; 32]);
-    cs_rom.extend_from_slice(&OV_MAGIC.to_be_bytes());
-    cs_rom.extend_from_slice(&0u16.to_be_bytes());
-    cs_rom.resize(cs_sz, 0);
+    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // ov + ov_pad
+    cs_rom.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
+    r.eq(cs_rom.len(), cs_sz, "cs_rom layout matches sizeof cs");
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
     cs_test.extend_from_slice(&pat(0x50, 3));
     cs_test.extend_from_slice(&pat(0x60, 4));
-    cs_test.extend_from_slice(&FX_MAGIC.to_be_bytes());
     // byte 13 packs the 5 custom Focusing settings; bytes 14..15 pack per-slot shooting IQ/DR/Horizon/HL/LongExp
     let fx_slots: [[u8; FX_N]; 5] = [
         [1, 1, 2, 3, 1, 0, 2, 0, 1, 3, 1, 1, 0x05, 0x15, 0x45, 0x09],
@@ -207,26 +194,22 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         cs_test.extend_from_slice(s);
     }
     cs_test.extend_from_slice(&fx_bak_init);
-    cs_test.extend_from_slice(&QS_MAGIC.to_be_bytes());
     for v in qs_ext_custom {
         cs_test.extend_from_slice(&v.to_be_bytes());
     }
-    cs_test.extend_from_slice(&GL_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&[0x49u8, 0x0Eu8]);
     cs_test.extend_from_slice(&0x02A5u16.to_be_bytes());
-    cs_test.extend_from_slice(&AEL_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&(stock::MENU_SAVED_CROP as u16).to_be_bytes());
     cs_test.extend_from_slice(&(stock::MENU_GRAIN as u16).to_be_bytes());
-    cs_test.extend_from_slice(&CM_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&0xFFFF_FFFBu32.to_be_bytes());
     cs_test.extend_from_slice(&0xFFFF_FEFFu32.to_be_bytes());
-    cs_test.extend_from_slice(&FV_MAGIC.to_be_bytes());
     let mut fav = [0u8; 32];
     fav[..3].copy_from_slice(&[9, 3, 4]);
     cs_test.extend_from_slice(&fav);
-    cs_test.extend_from_slice(&OV_MAGIC.to_be_bytes());
     cs_test.extend_from_slice(&0x0019u16.to_be_bytes()); // aspect=1 (21:9), level=1, peak=1
-    cs_test.resize(cs_sz, 0);
+    cs_test.extend_from_slice(&0u16.to_be_bytes());
+    cs_test.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
+    r.eq(cs_test.len(), cs_sz, "cs_test layout matches sizeof cs");
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {
         let mut out = [0u8; FX_N];
@@ -253,7 +236,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         m.w8(cs + iq_cur_off as u32 + 1, v[FX_RAW_N + 2]);
     };
     let fx_slot_rd = |m: &Machine, i: usize| -> [u8; FX_N] {
-        let off = cs + 4 + (2 * SZ + 4 + i * FX_N) as u32;
+        let off = cs + (stock::CS_FX_OFF + i * FX_N) as u32;
         core::array::from_fn(|k| m.u8(off + k as u32))
     };
 
@@ -304,43 +287,26 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.eq(m.u8(s.nv_block + 0x77), 0, "load clamps out-of-range NV_GRID to 0");
     nor.data.borrow_mut()[0x20 + 0x77] = 2;
-    // valid C4C5 w/ missing FX magic resets FX slots cleanly
-    nor.data.borrow_mut()[0x400..0x404].copy_from_slice(&CS_MAGIC.to_be_bytes());
-    nor.data.borrow_mut()[0x51C..0x520].fill(0xFF);
+    // torn NOR write (valid head magic, missing tail magic) resets entire cs cleanly to ROM defaults
+    nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
+    nor.data.borrow_mut()[0x400 + stock::CS_TAIL_OFF..nor_end].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
-    r.check(
-        m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
-            && m.u32(cs + 0x11C) == FX_MAGIC
-            && m.rd(cs + 0x120, 6 * FX_N).iter().all(|&b| b == 0),
-        "load w/ missing FX magic zeroes FX slots",
-    );
-    // corrupt OOB mf_enlarge (bits[6:4] = 5..7) in FX07 focus byte sanitizes mf_enlarge -> 0 while keeping af_priority & low nibble
+    r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing tail magic -> full ROM defaults");
+    // corrupt OOB mf_enlarge (bits[6:4] = 5..7) in fx focus byte sanitizes mf_enlarge -> 0 while keeping af_priority & low nibble
     {
         let mut cs_oob = cs_test.clone();
-        cs_oob[0x120 + 13] = 0xF5; // mf_enlarge=7 (OOB), af_priority=1, lo=5 -> 0x85
+        cs_oob[stock::CS_FX_OFF + 13] = 0xF5; // mf_enlarge=7 (OOB), af_priority=1, lo=5 -> 0x85
         nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_oob);
         call(&mut m, s.nv_load, &[s.nv_block])?;
-        r.eq(fx_slot_rd(&m, 0)[13], 0x85, "load: OOB FX07 focus mf_enlarge sanitizes to 0 while preserving af_priority & low nibble");
+        r.eq(fx_slot_rd(&m, 0)[13], 0x85, "load: OOB fx focus mf_enlarge sanitizes to 0 while preserving af_priority & low nibble");
     }
-    // partial NOR record (valid C4C5 + FX07, missing QS04 magic) keeps F1/F2 + FX & seeds QS3/QS4 defaults
+    // corrupt QS3 slot id inside valid record sanitizes only the corrupt slot to default
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
-    nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 4].fill(0xFF);
+    nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 2].copy_from_slice(&0xDEADu16.to_be_bytes());
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(
-        m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
-            && m.u32(cs + 0x11C) == FX_MAGIC
-            && m.rd(cs + 0x120, 6 * FX_N) == cs_test[0x120..0x120 + 6 * FX_N]
-            && m.u32(cs + qs_off as u32) == QS_MAGIC
-            && m.rd(cs + qs_off as u32 + 4, 16) == cs_rom[qs_off + 4..qs_off + 20],
-        "load: C4C5+FX07 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
-    );
-    // corrupt QS3 slot id with valid QS04 magic sanitizes only the corrupt slot to default
-    nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
-    nor.data.borrow_mut()[0x400 + qs_off + 4..0x400 + qs_off + 6].copy_from_slice(&0xDEADu16.to_be_bytes());
-    call(&mut m, s.nv_load, &[s.nv_block])?;
-    r.check(
-        m.u16(cs + qs_off as u32 + 4) == qs_ext_def[0]
-            && m.u16(cs + qs_off as u32 + 6) == qs_ext_custom[1],
+        m.u16(cs + qs_off as u32) == qs_ext_def[0]
+            && m.u16(cs + qs_off as u32 + 2) == qs_ext_custom[1],
         "load: corrupt QS3 slot id sanitizes to default while keeping valid custom slots",
     );
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);

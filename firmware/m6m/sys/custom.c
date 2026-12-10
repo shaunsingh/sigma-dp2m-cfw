@@ -1,4 +1,4 @@
-// F1/F2 custom modes, per-slot FX07 + global GL01 NOR state, & pocket lock
+// F1/F2 custom modes, NOR extension record (D2M2..2M2D), & pocket lock
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -8,19 +8,13 @@
 #define EXPO_F1       9u
 #define NO_SLOT       0xFFu
 
-#define NV_CUR   (M_NV_BLOCK + 0x3Cu)
-#define NV_SLOTS (M_NV_BLOCK + 0x194u)
-#define ROM_CUR  (M_NV_DEFAULTS + 0x3Cu)
-#define SLOT_SZ  0x8Cu
-#define NOR_REC  0x400u /* bank 0 offset; stock record ends at 0x3E4 */
-#define CS_MAGIC   0x43344335u /* "C4C5" */
-#define FX_MAGIC   0x46583037u /* "FX07" */
-#define QS_MAGIC   0x51533034u /* "QS04" */
-#define GL_MAGIC   0x474C3031u /* "GL01" active iq_cur[2] + global prefs[16] */
-#define AEL_MAGIC  0x41453031u /* "AE01" */
-#define CM_MAGIC   0x434D3031u /* "CM01" */
-#define FV_MAGIC   0x46563031u /* "FV01" */
-#define OV_MAGIC   0x4F563031u /* "OV01" */
+#define NV_CUR        (M_NV_BLOCK + 0x3Cu)
+#define NV_SLOTS      (M_NV_BLOCK + 0x194u)
+#define ROM_CUR       (M_NV_DEFAULTS + 0x3Cu)
+#define SLOT_SZ       0x8Cu
+#define NOR_REC       0x400u /* bank 0 offset; stock record ends at 0x3E4 */
+#define CS_MAGIC      0x44324D32u /* "D2M2" */
+#define CS_TAIL_MAGIC 0x324D3244u /* "2M2D" */
 #define AEL_TAP_DEF  MENU_SHUTTER_TYPE
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
@@ -55,29 +49,23 @@ static const uint16_t qs_ext_def[8] __attribute__((section(".qsmenu.def"))) = {
     MENU_HALATION | MENU_QS_COPY,
 };
 
-// nor bank 0 extension record (6 * 16 B = 0x60 B -> natural 4-byte alignment throughout)
+// nor bank 0 extension record (head + tail magic catches fresh stock NOR & torn flash writes)
 static struct {
-    volatile uint32_t magic;
-    uint8_t slot[2][SLOT_SZ];
-    volatile uint32_t fx_magic;
-    uint8_t fx[5][FX_N];          /* C1..C3, F1, F2 */
-    uint8_t fx_bak[FX_N];         /* pre-custom backup */
-    volatile uint32_t qs_magic;
-    uint16_t qs[8];               /* QS3 (0..3) & QS4 (4..7) */
-    volatile uint32_t gl_magic;   /* "GL01" */
-    uint8_t iq_cur[2];            /* active shooting IQ/DR/Horizon/HL/LongExp */
-    uint16_t prefs;               /* global camera prefs (night_lv, fbrk, pocket_lock) */
-    volatile uint32_t ael_magic;  /* "AE01" */
+    uint32_t magic;
+    uint8_t  slot[2][SLOT_SZ];
+    uint8_t  fx[5][FX_N];
+    uint8_t  fx_bak[FX_N];
+    uint16_t qs[8];
+    uint8_t  iq_cur[2];
+    uint16_t prefs;
     uint16_t ael_tap;
     uint16_t ael_hold;
-    volatile uint32_t cm_magic;   /* "CM01" */
     uint32_t cm_mask_lo;
     uint32_t cm_mask_hi;
-    volatile uint32_t fav_magic;  /* "FV01" */
-    uint8_t fav[CM_FAV_MAX];      /* favorite color modes in display order, 0-terminated */
-    volatile uint32_t ov_magic;   /* "OV01" */
-    uint16_t ov;                  /* [2:0]=aspect(0..6), [3]=level, [4]=peaking, [7:5]=meter(0..4) */
+    uint8_t  fav[CM_FAV_MAX];
+    uint16_t ov;
     uint16_t ov_pad;
+    uint32_t tail_magic;
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
@@ -91,12 +79,6 @@ static void iq_pair_sanitize(uint8_t p[2]) {
     if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x03u;
 }
 
-static void fx_reset(void) {
-    cs.fx_magic = FX_MAGIC;
-    memset(cs.fx, 0, sizeof cs.fx);
-    memset(cs.fx_bak, 0, sizeof cs.fx_bak);
-}
-
 static void fx_sanitize(void) {
     for (uint32_t i = 0u; i < 6u; i++) {
         uint8_t *s = i < 5u ? cs.fx[i] : cs.fx_bak;
@@ -108,38 +90,6 @@ static void fx_sanitize(void) {
     }
 }
 
-static void qs_ext_reset(void) {
-    cs.qs_magic = QS_MAGIC;
-    memcpy(cs.qs, qs_ext_def, sizeof cs.qs);
-}
-
-static void qs_ext_sanitize(void) {
-    if (cs.qs_magic != QS_MAGIC) {
-        qs_ext_reset();
-        return;
-    }
-    for (uint32_t i = 0u; i < 8u; i++)
-        if (!qs_slot_valid(cs.qs[i])) cs.qs[i] = qs_ext_def[i];
-}
-
-static __attribute__((noinline)) void gl_reset(void) {
-    cs.gl_magic = GL_MAGIC;
-    cs.iq_cur[0] = 0u;
-    cs.iq_cur[1] = 0u;
-    cs.prefs = 0u;
-}
-
-static void gl_sanitize(void) {
-    if (cs.gl_magic != GL_MAGIC) {
-        gl_reset();
-        return;
-    }
-    iq_pair_sanitize(cs.iq_cur);
-    cs.prefs &= GL_PREFS_MASK;
-    if (((cs.prefs >> 4) & 7u) > 4u) cs.prefs &= (uint16_t)~(7u << 4);
-    if (((cs.prefs >> 7) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 7);
-}
-
 static uint32_t ael_id_valid(uint32_t list_menu, uint32_t id) {
     const struct menu_row *t = menu_lookup(list_menu);
     if (!t) return 0u;
@@ -148,96 +98,30 @@ static uint32_t ael_id_valid(uint32_t list_menu, uint32_t id) {
     return 0u;
 }
 
-static __attribute__((noinline)) void ael_reset(void) {
-    cs.ael_magic = AEL_MAGIC;
-    cs.ael_tap = (uint16_t)AEL_TAP_DEF;
-    cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
-}
-
-static void ael_sanitize(void) {
-    if (cs.ael_magic != AEL_MAGIC) {
-        ael_reset();
-        return;
-    }
-    if (!ael_id_valid(MENU_AEL_TAP, cs.ael_tap)) cs.ael_tap = (uint16_t)AEL_TAP_DEF;
-    if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
-}
-
-static __attribute__((noinline)) void cm_reset(void) {
-    cs.cm_magic = CM_MAGIC;
-    cs.cm_mask_lo = 0xFFFFFFFFu;
-    cs.cm_mask_hi = 0xFFFFFFFFu;
-}
-
-static void cm_sanitize(void) {
-    if (cs.cm_magic != CM_MAGIC) {
-        cm_reset();
-        return;
-    }
-    if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
-}
-
-static __attribute__((noinline)) void fav_reset(void) {
-    cs.fav_magic = FV_MAGIC;
-    memset(cs.fav, 0, sizeof cs.fav);
-}
-
-static __attribute__((noinline)) void ov_reset(void) {
-    cs.ov_magic = OV_MAGIC;
-    cs.ov = 0u;
-    cs.ov_pad = 0u;
-}
-
-static void ov_sanitize(void) {
-    if (cs.ov_magic != OV_MAGIC) {
-        ov_reset();
-        return;
-    }
-    uint32_t v = cs.ov & 0xFFu;
-    if ((v & 7u) > 6u) v &= ~7u;
-    if (((v >> 5) & 7u) > 4u) v &= ~(7u << 5);
-    cs.ov = (uint16_t)v;
-    cs.ov_pad = 0u;
-}
-
 static void cs_reset(void) {
     memset(&cs, 0, sizeof cs);
     cs.magic = CS_MAGIC;
     memcpy(cs.slot[0], (const void *)ROM_CUR, SLOT_SZ);
     memcpy(cs.slot[1], (const void *)ROM_CUR, SLOT_SZ);
-    cs.fx_magic = FX_MAGIC;
-    qs_ext_reset();
-    gl_reset();
-    ael_reset();
-    cm_reset();
-    fav_reset();
-    ov_reset();
+    memcpy(cs.qs, qs_ext_def, sizeof cs.qs);
+    cs.ael_tap = (uint16_t)AEL_TAP_DEF;
+    cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
+    cs.cm_mask_lo = 0xFFFFFFFFu;
+    cs.cm_mask_hi = 0xFFFFFFFFu;
+    cs.tail_magic = CS_TAIL_MAGIC;
 }
 
-// payload SDRAM .bss is not zeroed across resets and boot load can skip copy; re-init on magic mismatch
 static void cs_ready(void) {
-    if (cs.magic != CS_MAGIC) {
-        cs_reset();
-        return;
-    }
-    if (cs.fx_magic != FX_MAGIC) fx_reset();
-    if (cs.qs_magic != QS_MAGIC) qs_ext_reset();
-    if (cs.gl_magic != GL_MAGIC) gl_reset();
-    if (cs.ael_magic != AEL_MAGIC) ael_reset();
-    if (cs.cm_magic != CM_MAGIC) cm_reset();
-    if (cs.fav_magic != FV_MAGIC) fav_reset();
-    if (cs.ov_magic != OV_MAGIC) ov_reset();
+    if (cs.magic != CS_MAGIC || cs.tail_magic != CS_TAIL_MAGIC) cs_reset();
 }
 
 // per-slot shooting IQ bits [5:0]: chroma_nr[1:0] | luma_nr[3:2] | sharp[5:4]
 uint32_t iq_pipe_word(void) {
-    if (cs.magic != CS_MAGIC || cs.gl_magic != GL_MAGIC) return 0u;
-    return (uint32_t)(cs.iq_cur[0] & 0x3Fu);
+    return cs.magic == CS_MAGIC ? (uint32_t)(cs.iq_cur[0] & 0x3Fu) : 0u;
 }
 
 static __attribute__((noinline)) uint32_t iq_cur_get(uint32_t idx, uint32_t shift, uint32_t mask) {
-    if (cs.magic != CS_MAGIC || cs.gl_magic != GL_MAGIC) return 0u;
-    return ((uint32_t)cs.iq_cur[idx] >> shift) & mask;
+    return cs.magic == CS_MAGIC ? (((uint32_t)cs.iq_cur[idx] >> shift) & mask) : 0u;
 }
 
 static __attribute__((noinline)) void iq_cur_set(uint32_t idx, uint32_t shift, uint32_t mask, uint32_t v) {
@@ -246,8 +130,7 @@ static __attribute__((noinline)) void iq_cur_set(uint32_t idx, uint32_t shift, u
 }
 
 static __attribute__((noinline)) uint32_t gl_pref_get(uint32_t shift, uint32_t mask) {
-    if (cs.magic != CS_MAGIC || cs.gl_magic != GL_MAGIC) return 0u;
-    return ((uint32_t)cs.prefs >> shift) & mask;
+    return cs.magic == CS_MAGIC ? (((uint32_t)cs.prefs >> shift) & mask) : 0u;
 }
 
 static __attribute__((noinline)) void gl_pref_set(uint32_t shift, uint32_t mask, uint32_t v) {
@@ -284,8 +167,7 @@ uint32_t iq_get_x3f_compat(void) { return gl_pref_get(10u, 1u); }
 void iq_set_x3f_compat(uint32_t v) { gl_pref_set(10u, 1u, v ? 1u : 0u); }
 
 static __attribute__((noinline)) uint32_t ov_bits_get(uint32_t shift, uint32_t mask) {
-    if (cs.magic != CS_MAGIC || cs.ov_magic != OV_MAGIC) return 0u;
-    return ((uint32_t)cs.ov >> shift) & mask;
+    return cs.magic == CS_MAGIC ? (((uint32_t)cs.ov >> shift) & mask) : 0u;
 }
 static __attribute__((noinline)) void ov_bits_set(uint32_t shift, uint32_t mask, uint32_t v) {
     cs_ready();
@@ -321,7 +203,7 @@ uint32_t iq_get_meter(void) { uint32_t v = ov_bits_get(5u, 7u); return v <= 4u ?
 void iq_set_meter(uint32_t v) { ov_bits_set(5u, 7u, v <= 4u ? v : 0u); }
 
 __attribute__((noinline)) void cm_mask_get(uint32_t *lo, uint32_t *hi) {
-    uint32_t ok = (cs.magic == CS_MAGIC && cs.cm_magic == CM_MAGIC);
+    uint32_t ok = (cs.magic == CS_MAGIC);
     *lo = ok ? cs.cm_mask_lo : 0xFFFFFFFFu;
     *hi = ok ? cs.cm_mask_hi : 0xFFFFFFFFu;
 }
@@ -343,7 +225,7 @@ void cm_row_toggle(uint32_t idx) {
 
 const uint8_t *cm_fav_list(void) {
     static const uint8_t none[CM_FAV_MAX];
-    return cs.magic == CS_MAGIC && cs.fav_magic == FV_MAGIC ? cs.fav : none;
+    return cs.magic == CS_MAGIC ? cs.fav : none;
 }
 
 uint8_t *cm_fav_buf(void) {
@@ -402,16 +284,14 @@ uint32_t boot_pocket_lock_hook(void) {
 HOOK_CALL(M_BOOT_POCKET_SITE, boot_pocket_lock_hook, M_BOOT_POCKET_OLD);
 
 uint32_t ael_get_tap(void) {
-    if (cs.magic != CS_MAGIC || cs.ael_magic != AEL_MAGIC) return AEL_TAP_DEF;
-    return cs.ael_tap;
+    return cs.magic == CS_MAGIC ? cs.ael_tap : AEL_TAP_DEF;
 }
 void ael_set_tap(uint32_t v) {
     cs_ready();
     cs.ael_tap = ael_id_valid(MENU_AEL_TAP, v) ? (uint16_t)v : (uint16_t)AEL_TAP_DEF;
 }
 uint32_t ael_get_hold(void) {
-    if (cs.magic != CS_MAGIC || cs.ael_magic != AEL_MAGIC) return AEL_HOLD_DEF;
-    return cs.ael_hold;
+    return cs.magic == CS_MAGIC ? cs.ael_hold : AEL_HOLD_DEF;
 }
 void ael_set_hold(uint32_t v) {
     cs_ready();
@@ -647,16 +527,28 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     }
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv(nv);
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
-    cs_ready();
     if (n > 0x77u && nv[0x77u] >= 8u)
         nv[0x77u] = 0u;
-    fx_sanitize();
-    qs_ext_sanitize();
-    gl_sanitize();
-    ael_sanitize();
-    cm_sanitize();
-    cm_fav_sanitize();
-    ov_sanitize();
+    if (cs.magic != CS_MAGIC || cs.tail_magic != CS_TAIL_MAGIC) {
+        cs_reset();
+    } else {
+        fx_sanitize();
+        for (uint32_t i = 0u; i < 8u; i++)
+            if (!qs_slot_valid(cs.qs[i])) cs.qs[i] = qs_ext_def[i];
+        iq_pair_sanitize(cs.iq_cur);
+        cs.prefs &= GL_PREFS_MASK;
+        if (((cs.prefs >> 4) & 7u) > 4u) cs.prefs &= (uint16_t)~(7u << 4);
+        if (((cs.prefs >> 7) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 7);
+        if (!ael_id_valid(MENU_AEL_TAP, cs.ael_tap)) cs.ael_tap = (uint16_t)AEL_TAP_DEF;
+        if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
+        if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
+        cm_fav_sanitize();
+        uint32_t ov = cs.ov & 0xFFu;
+        if ((ov & 7u) > 6u) ov &= ~7u;
+        if (((ov >> 5) & 7u) > 4u) ov &= ~(7u << 5);
+        cs.ov = (uint16_t)ov;
+        cs.ov_pad = 0u;
+    }
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);

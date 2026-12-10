@@ -18,7 +18,7 @@ const META_BASE: u32 = META - 0xF60;
 const NV_CM_EFFECT: u32 = 0x10;
 const NV_EXIF_META: u32 = 0x12;
 const NV_EXTRA_FX: u32 = 0x13;
-const IQ_CUR: u32 = 0x198; // custom.c: cs.iq_cur
+const IQ_CUR: u32 = dp2m_emu::stock::CS_IQ_CUR_OFF as u32;
 
 const M5_DELTA: u32 = 0x0003_BF80;
 const IPC_UNPACK_SITE: u32 = 0x004E_2862;
@@ -62,7 +62,6 @@ impl Producer {
             m.w8(va, 0);
         }
         m.call(build.sym("iq_set_chroma_nr"), &[0]).expect("initialize custom IQ state");
-        m.w32(build.sym_info("cap_ring_magic").addr, 0x4341_5031);
         let ring = build.sym_info("cap_ring").addr;
         m.w32(ring, META_BASE);
         m.w32(ring + 4, 0x1_0000);

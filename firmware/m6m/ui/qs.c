@@ -3,16 +3,12 @@
 #include "catalog.h"
 
 #define QS_IDLE_MS   1800u
-#define QS_UI_MAGIC  0x51535532u /* "QSU2" */
-#define CQS_MAGIC    0x5153534Cu /* "QSSL" */
-#define AEL_ST_MAGIC 0x41455331u /* "AES1" */
 
-static volatile uint32_t cqs_ext_magic;
+static uint8_t cqs_ext_ready;
 static struct menu_row cqs_ext_rows[2][5];
 
 static struct {
-    volatile uint32_t magic;
-    volatile uint8_t overview;
+    volatile uint8_t detail; /* 0 = overview, 1 = live preview strip */
     volatile uint8_t hidden;
     uint8_t hud_active;
     volatile uint8_t restore_armed;
@@ -22,7 +18,6 @@ static struct {
 } qs_ui;
 
 static struct {
-    volatile uint32_t magic;
     volatile uint8_t held;
     volatile uint8_t dialed;
     volatile uint8_t toast_on;
@@ -34,43 +29,13 @@ static struct {
 } ael_st;
 
 static struct {
+    uint8_t synced;
     uint8_t orig;
     uint8_t cur;
 } pic_eff;
 
 static const uint8_t qs_slot_to_k[4] = { 3u, 1u, 2u, 0u }; /* Up, Left, Right, Down */
 static const uint8_t qs_accent[4]    = { 0x27u, 0x33u, 0x34u, 0x2Bu }; /* Blue, Orange, Green, Red */
-
-static inline void qs_ui_reset_state(void) {
-    qs_ui.overview = 1u;
-    qs_ui.hidden = 0u;
-    qs_ui.hud_active = 0u;
-    qs_ui.restore_armed = 0u;
-    qs_ui.hide_ms = 0u;
-    qs_ui.bank = 0u;
-    qs_ui.slot[0] = qs_ui.slot[1] = qs_ui.slot[2] = qs_ui.slot[3] = 0u;
-    qs_ui.magic = QS_UI_MAGIC;
-}
-
-static __attribute__((noinline)) void qs_ui_ensure(void) {
-    if (qs_ui.magic != QS_UI_MAGIC) qs_ui_reset_state();
-}
-
-static inline void ael_st_ready(void) {
-    if (ael_st.magic != AEL_ST_MAGIC) {
-        memset(&ael_st, 0, sizeof ael_st);
-        ael_st.magic = AEL_ST_MAGIC;
-    }
-}
-
-void qs_boot_reset(void) {
-    cqs_ext_magic = 0u;
-    memset(&ael_st, 0, sizeof ael_st);
-    ael_st.magic = AEL_ST_MAGIC;
-    qs_ui_reset_state();
-    pic_eff.orig = 0xFFu;
-    pic_eff.cur = 0xFFu;
-}
 
 static uint32_t qs_slot_get_raw(uint32_t bank, uint32_t slot) {
     if (bank > 3u || slot > 3u) return 0u;
@@ -155,7 +120,7 @@ static void qs_draw_tab_lines(uint32_t bank) {
 
 static __attribute__((noinline)) void qs_draw_effect_slider(uint32_t bank, uint32_t slot) {
     stock_qs_draw_bar_bg(0u, 0u);
-    if (qs_ui.overview) qs_draw_tab_lines(bank & 3u);
+    if (!qs_ui.detail) qs_draw_tab_lines(bank & 3u);
     qs_draw_slot_icon(bank, slot);
     uint32_t pos = cm_effect_to_pos(REG8(NV_CM_EFFECT));
     draw_effect_slider(210, 470, pos, pos, qs_accent[bank & 3u], 424u, 434u);
@@ -203,7 +168,7 @@ static __attribute__((noinline)) void qs_draw_mini_cross(uint32_t bank, uint32_t
 
 // 4-bank slot lookup: explicit page != 0 honors direct calls; Screen 0x1A keeps page == 0 and routes via qs_ui.bank
 const struct menu_row *qs_slot_rows_hook(uint32_t page, uint32_t slot) {
-    uint32_t bank = page ? page : (qs_ui.magic == QS_UI_MAGIC ? (uint32_t)(qs_ui.bank & 3u) : 0u);
+    uint32_t bank = page ? page : (uint32_t)(qs_ui.bank & 3u);
     if (bank > 3u || slot > 3u) return 0;
     return stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu);
 }
@@ -214,14 +179,14 @@ HOOK_HALF(M_QS_SLOT_ROWS + 6u, 0xBD10u, 0x2A00u);
 // center D-pad cross icon table lookup in Screen 0x1A -> active bank's slot table
 const struct menu_row *qs_center_cfg_table(uint32_t cfg_id) {
     uint32_t k = cfg_id - M_MENU_QS_SLOT0;
-    if (k < 4u && qs_ui.magic == QS_UI_MAGIC) k += (uint32_t)(qs_ui.bank & 3u) * 4u;
+    if (k < 4u) k += (uint32_t)(qs_ui.bank & 3u) * 4u;
     return k < 16u ? qs_slot_table(k) : stock_get_menu_table(cfg_id);
 }
 HOOK_CALL(M_QS_CENTER_CFG_HOOK, qs_center_cfg_table, M_MENU_GET_OLD);
 
 // 4-bank tab bar (QS1 Blue | QS2 Orange | QS3 Green | QS4 Red) replacing stock 2-tab bar
 void qs_draw_page_tabs_hook(void) {
-    uint32_t bank = qs_ui.magic == QS_UI_MAGIC ? (uint32_t)(qs_ui.bank & 3u) : 0u;
+    uint32_t bank = (uint32_t)(qs_ui.bank & 3u);
     stock_osd_rect((const uint16_t *)(M_QS_STATE + 0x0Cu), 0x15u, 0x15u, 0u);
     stock_osd_rect((const uint16_t *)(M_QS_STATE + 0x14u), 0x0Fu, 0x0Fu, 0u);
     qs_draw_tab_lines(bank);
@@ -238,20 +203,19 @@ void qs_draw_page_tabs_hook(void) {
 HOOK_CALL(M_QS_TABS_HOOK, qs_draw_page_tabs_hook, M_QS_TABS_EXPECT);
 
 void qs_idle_poll(void) {
-    if (qs_ui.magic != QS_UI_MAGIC || !qs_ui.restore_armed) return;
+    if (!qs_ui.restore_armed) return;
     if (!qs_ui.hidden) {
         qs_ui.restore_armed = 0u;
         return;
     }
     if ((uint32_t)(app_get_ms() - qs_ui.hide_ms) >= QS_IDLE_MS) {
         qs_ui.restore_armed = 0u;
-        qs_ui.overview = 1u;
+        qs_ui.detail = 0u;
         stock_screen_post(4u, 2u);
     }
 }
 
 void qs_key_hook(uint32_t key) {
-    qs_ui_ensure();
     uint32_t bank = qs_ui.bank & 3u;
     if (key == 9u) {
         qs_ui.slot[bank] = (uint8_t)REG16(M_QS_STATE + 8u);
@@ -261,7 +225,7 @@ void qs_key_hook(uint32_t key) {
         REG16(M_QS_STATE + 6u) = 0u;
         REG16(M_QS_STATE + 8u) = qs_ui.slot[bank];
         qs_ui.restore_armed = 0u;
-        qs_ui.overview = 1u;
+        qs_ui.detail = 0u;
         stock_qs_key_handler(9u);
         return;
     }
@@ -270,15 +234,15 @@ void qs_key_hook(uint32_t key) {
         uint32_t slot = REG16(M_QS_STATE + 8u);
         if (qs_is_preview_item(qs_slot_menu_id(bank, slot))) {
             qs_ui.hide_ms = app_get_ms();
-            qs_ui.overview = 0u;
+            qs_ui.detail = 1u;
             qs_ui.restore_armed = 1u;
         } else {
             qs_ui.restore_armed = 0u;
-            qs_ui.overview = 1u;
+            qs_ui.detail = 0u;
         }
     } else if (key >= 2u && key <= 5u) {
         qs_ui.restore_armed = 0u;
-        qs_ui.overview = 1u;
+        qs_ui.detail = 0u;
     }
     stock_qs_key_handler(key);
     qs_ui.slot[bank] = (uint8_t)REG16(M_QS_STATE + 8u);
@@ -286,14 +250,13 @@ void qs_key_hook(uint32_t key) {
 HOOK_CALL(M_QS_KEY_HOOK, qs_key_hook, M_QS_KEY_EXPECT);
 
 void qs_close_hook(uint32_t arg) {
-    qs_ui_ensure();
     qs_ui.restore_armed = 0u;
     if (qs_ui.hud_active) {
         hud_qs_clear();
         qs_ui.hud_active = 0u;
     }
     qs_ui.hidden = 0u;
-    qs_ui.overview = 1u;
+    qs_ui.detail = 0u;
     stock_qs_close_sub(arg);
 }
 HOOK_CALL(M_QS_CLOSE_HOOK, qs_close_hook, M_QS_CLOSE_EXPECT);
@@ -334,9 +297,8 @@ static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t sl
 }
 
 void qs_draw_open(void) {
-    qs_ui_ensure();
     qs_ui.restore_armed = 0u;
-    qs_ui.overview = 1u;
+    qs_ui.detail = 0u;
     qs_ui.hidden = 0u;
     if (qs_ui.hud_active) {
         hud_qs_clear();
@@ -352,13 +314,12 @@ void qs_draw_open(void) {
 HOOK_CALL(M_QS_DRAW_OPEN_HOOK, qs_draw_open, M_QS_DRAW_EXPECT);
 
 void qs_draw_hook(void) {
-    qs_ui_ensure();
     uint32_t bank = qs_ui.bank & 3u;
     REG16(M_QS_STATE + 4u) = 0u;
     uint32_t slot = REG16(M_QS_STATE + 8u);
     qs_ui.slot[bank] = (uint8_t)slot;
     uint32_t id = qs_slot_menu_id(bank, slot);
-    if (!qs_ui.overview && qs_is_preview_item(id)) {
+    if (qs_ui.detail && qs_is_preview_item(id)) {
         uint8_t hkey = (uint8_t)(0x80u | (bank << 2) | (slot & 3u));
         if (qs_ui.hidden != hkey) {
             stock_osd_clear();
@@ -402,14 +363,14 @@ const struct menu_row *cqs_page_table_hook(uint32_t id) {
     (void)id;
     uint32_t bank = REG8(M_CQS_STATE + 1u) & 3u;
     if (bank < 2u) return stock_get_menu_table((M_MENU_QS_SLOT0 - 2u) + bank);
-    if (cqs_ext_magic != CQS_MAGIC) {
+    if (!cqs_ext_ready) {
         const struct menu_row *base = stock_get_menu_table(M_MENU_QS_SLOT0 - 2u);
         for (uint32_t b = 0; b < 2u; b++) {
             memcpy(cqs_ext_rows[b], base, sizeof cqs_ext_rows[b]);
             for (uint32_t s = 0; s < 4u; s++)
                 cqs_ext_rows[b][s].id = MENU_QS3_SLOT0 + b * 4u + qs_slot_to_k[s];
         }
-        cqs_ext_magic = CQS_MAGIC;
+        cqs_ext_ready = 1u;
     }
     return cqs_ext_rows[bank - 2u];
 }
@@ -449,6 +410,7 @@ static __attribute__((noinline)) void pic_eff_sync(void) {
     uint8_t p = (uint8_t)cm_effect_to_pos(REG8(NV_CM_EFFECT));
     pic_eff.orig = p;
     pic_eff.cur = p;
+    pic_eff.synced = 1u;
 }
 
 void pic_open_hook(void) {
@@ -459,7 +421,7 @@ void pic_open_hook(void) {
 HOOK_CALL(M_PIC_BASE + 0x18Eu, pic_open_hook, M_PIC_BASE + 0x1A4u);
 
 void pic_draw_hook(void) {
-    if (pic_eff.cur > 10u || pic_eff.orig > 10u) pic_eff_sync();
+    if (!pic_eff.synced) pic_eff_sync();
     uint16_t box[4] = { 12u, 298u, 289u, 56u };
     if (REG32(M_PIC_STATE + 4u) == 3u)
         stock_osd_focus_box(box, 4u);
@@ -480,7 +442,7 @@ void pic_draw_hook(void) {
 HOOK_CALL(M_PIC_BASE + 0x54u, pic_draw_hook, M_OSD_COMMIT_OLD);
 
 void pic_key_hook(uint32_t key) {
-    if (pic_eff.cur > 10u || pic_eff.orig > 10u) pic_eff_sync();
+    if (!pic_eff.synced) pic_eff_sync();
     uint32_t row = REG32(M_PIC_STATE + 4u);
     if (key == 2u) {
         REG32(M_PIC_STATE + 4u) = row ? row - 1u : 3u;
@@ -597,7 +559,6 @@ static void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir, uin
 }
 
 void ael_leave_lv(void) {
-    ael_st_ready();
     ael_st.held = 0u;
     ael_st.dialed = 0u;
     ael_st.toast_on = 0u;
@@ -607,7 +568,6 @@ void ael_leave_lv(void) {
 
 // SW28 key-scan task only: never draw OSD0 or touch LINE_BUF here; post (4,2) for UI task
 void ael_idle_poll(void) {
-    ael_st_ready();
     uint32_t wake = 0u;
     if (ael_st.held && !ael_phys_held()) {
         uint32_t dialed = ael_st.dialed;
@@ -627,7 +587,6 @@ void ael_idle_poll(void) {
 }
 
 void lv_key_hook(uint32_t key) {
-    ael_st_ready();
     if (stock_ael_get() == 3u) {
         if (key == 0x08u) {
             uint32_t hold_id = ael_get_hold();
@@ -665,17 +624,15 @@ void lv_key_hook(uint32_t key) {
 HOOK_CALL(M_LV_KEY_SITE, lv_key_hook, M_LV_KEY_OLD);
 
 void ael_lv_commit_hook(void) {
-    if (ael_st.magic == AEL_ST_MAGIC) {
-        if (ael_st.tap_pending) {
-            ael_st.tap_pending = 0u;
-            ael_step_menu(MENU_AEL_TAP, ael_get_tap(), 1, 0u);
-        }
-        if (ael_st.toast_on) {
-            ael_draw_toast();
-        } else if (ael_st.toast_expire) {
-            ael_st.toast_expire = 0u;
-            stock_osd_rect(ael_toast_box, 0u, 0u, 0u);
-        }
+    if (ael_st.tap_pending) {
+        ael_st.tap_pending = 0u;
+        ael_step_menu(MENU_AEL_TAP, ael_get_tap(), 1, 0u);
+    }
+    if (ael_st.toast_on) {
+        ael_draw_toast();
+    } else if (ael_st.toast_expire) {
+        ael_st.toast_expire = 0u;
+        stock_osd_rect(ael_toast_box, 0u, 0u, 0u);
     }
     stock_osd_commit();
 }

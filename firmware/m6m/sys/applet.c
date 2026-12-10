@@ -6,10 +6,8 @@ extern uint8_t __bss_end[];
 #define PSAVE_DOOM_MASK 0x40000000u /* power-save inhibit bit */
 #define DOOM_MBX_UI     0x11
 #define DOOM_MPF_UI     0x10
-#define APP_ACTIVE_TAG  0x44324131u /* "D2A1" */
 
 static struct {
-    volatile uint32_t active_magic;
     dp2m_app_entry_fn entry;
     uint8_t dial_prev;
     uint8_t rls_inherit; /* release lines already active when DOOM opened */
@@ -78,10 +76,6 @@ static void app_poll_input(struct dp2m_input_snapshot *out) {
 static void app_input_reset(void) {
     app_rt.dial_prev = REG8(M_DIAL);
     app_rt.rls_inherit = (uint8_t)dp2m_release_sources();
-}
-
-void doom_boot_reset(void) {
-    memset(&app_rt, 0, sizeof(app_rt));
 }
 
 static struct dp2m_app_api app_api_tbl __attribute__((section(".qsmenu.app_rw"))) = {
@@ -163,12 +157,11 @@ static int32_t doom_try_load_app(uint32_t autonomous) {
         return -1;
     }
     app_rt.entry = entry;
-    app_rt.active_magic = APP_ACTIVE_TAG;
     return 0;
 }
 
 static int doom_app_active(void) {
-    return app_rt.active_magic == APP_ACTIVE_TAG && app_rt.entry;
+    return app_rt.entry != 0;
 }
 
 static void doom_clear_planes(void) {
@@ -182,7 +175,6 @@ static void doom_shutdown_app_if_active(void) {
     if (doom_app_active()) {
         app_rt.entry(&app_api_tbl, DP2M_APP_SHUTDOWN, 0u);
     }
-    app_rt.active_magic = 0u;
     app_rt.entry = 0;
 }
 

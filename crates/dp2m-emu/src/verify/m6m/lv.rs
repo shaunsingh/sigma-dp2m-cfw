@@ -199,38 +199,9 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
     let kf_mcas = expected_mcas_buf(Some(&b.catalog.lv_mcas[look(kf).aux as usize]));
     let ident_mcas = expected_mcas_buf(None);
 
-    // Dirty-.bss boot regression: before lv_gamma_hook runs, nonzero garbage in payload .bss
-    // (including lut = 0xDEADBEEF) must NOT fool lv_mono_hook into dereferencing gamma.lut or
-    // resetting MCAS, and labels_boot must clear stale magic retained across warm power cycles
+    // Early-boot LV gate: before labels_boot completes, early lv_gamma_hook + lv_mono_hook defer custom gamma/MCAS
+    // while preserving the captured stock gamma.lut for post-boot lv_mono_hook
     {
-        let gamma_sym = b.sym_info("gamma");
-        m.wr(gamma_sym.va(), &vec![0xFFu8; gamma_sym.size as usize]);
-        m.w32(gamma_sym.va() + 4, 0xDEAD_BEEF);
-        m.w8(s.nv_cm, 0);
-        r.eq(
-            call_lv(&mut m, "lv_mono_hook", &[1, 0])?,
-            vec![LvCall::Mono(1, 0)],
-            "dirty .bss (0xFF) before lv_gamma_hook: lv_mono_hook skips garbage lut & inactive MCAS",
-        );
-        // Case 1: Fresh boot WITHOUT early lv_gamma_hook (warm power cycle with stale magic in .bss):
-        // labels_boot() must clear both gamma.magic and mcas_magic to (0, 0)
-        {
-            let mut m_warm = Machine::new(&b.img, 0);
-            m_warm.w32(gamma_sym.va(), 0x474D_4131);
-            m_warm.w32(gamma_sym.va() + 4, lut);
-            m_warm.w32(gamma_sym.va() + 8, 0x400);
-            m_warm.w32(gamma_sym.va() + 16, 0x4D43_4153);
-            m_warm.stub_on(b.sym("stock_disp_init"), |_| None);
-            m_warm.call(b.sym("labels_boot"), &[])?;
-            r.eq(
-                (m_warm.u32(gamma_sym.va()), m_warm.u32(gamma_sym.va() + 16)),
-                (0, 0),
-                "labels_boot resets stale gamma.magic and mcas_magic across warm reboots",
-            );
-        }
-        // Case 2: Shooting-mode cold boot WITH early lv_gamma_hook + lv_mono_hook BEFORE labels_boot:
-        // must pass stock LUT & stock mono mode through without MCAS/custom gamma, and labels_boot
-        // preserves the freshly captured stock gamma.lut while clearing mcas_magic
         let kf_stock_cm = if kf.mono != 0 { 2u32 } else { 3u32 };
         m.w8(s.nv_cm, kf.cm as u8);
         r.eq(
@@ -243,15 +214,14 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
             vec![LvCall::Mono(1, kf_stock_cm)],
             "cold-boot early lv_mono_hook before labels_boot defers custom film look to stock mode",
         );
-        m.w32(gamma_sym.va() + 16, 0x4D43_4153);
         m.stub_on(b.sym("stock_disp_init"), |_| None);
         m.call(b.sym("labels_boot"), &[])?;
-        r.eq(
-            (m.u32(gamma_sym.va()), m.u32(gamma_sym.va() + 16)),
-            (0x474D_4131, 0),
-            "labels_boot preserves freshly captured early stock gamma.lut while clearing mcas_magic",
-        );
         m.w8(s.nv_cm, 0);
+        r.eq(
+            call_lv(&mut m, "lv_mono_hook", &[1, 0])?,
+            vec![LvCall::Mono(1, 0), LvCall::Gamma(lut, stock_lut.clone())],
+            "post-boot lv_mono_hook restores preserved early stock gamma.lut w/ MCAS off",
+        );
     }
 
     m.w8(s.nv_cm, 0);
@@ -868,23 +838,13 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
                 None
             });
         }
-        let gamma_sym = b.sym_info("gamma");
         let cache_sym = b.sym_info("cmcm_cache");
         let nv_ce = s.nv_block + 0x10;
         let exp_cf0 = lv_matrix(&look(cf).cmcm, look(cf).flags, &ccn);
 
-        // 1. Dirty .bss cold boot (boot_magic != LV_BOOT_MAGIC): fake matching cache keys must NOT suppress write
-        m.wr(gamma_sym.va(), &vec![0xFFu8; gamma_sym.size as usize]);
-        m.wr(cache_sym.va(), &vec![0xFFu8; cache_sym.size as usize]);
+        // 1. Zeroed .bss cache: first call populates cache, second identical call skips stock_b2y_set_mat
+        m.wr(cache_sym.va(), &vec![0u8; cache_sym.size as usize]);
         m.w8(nv_ce, 0);
-        r.eq(
-            call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?,
-            vec![LvCall::Mat(exp_cf0)],
-            "LV CMCM cache: dirty .bss cold boot ignores fake cache and writes B2Y matrix",
-        );
-
-        // 2. After lv_boot_reset(), first call populates cache, second identical call skips stock_b2y_set_mat
-        m.call(b.sym("lv_boot_reset"), &[])?;
         let c1 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
         let c2 = call_lv(&mut m, "lv_cmcm_hook", &[1, cf.cm])?;
         r.eq(

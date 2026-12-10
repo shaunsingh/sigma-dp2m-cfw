@@ -3,12 +3,11 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define CM_CACHE_MAGIC 0x434D4332u /* "CMC2" */
 #define CM_ORD_IMPORT  0xFFu
 #define SID_COLOR_MODE 93u
 
 static struct {
-    volatile uint32_t magic;
+    uint8_t valid;
     uint32_t key[4]; /* mask lo, mask hi, current mode, QS / LV favorites-only */
     struct menu_row rows[64];
 } cm_cache;
@@ -19,12 +18,7 @@ static struct {
 } cm_scr;
 
 void cm_cache_drop(void) {
-    cm_cache.magic = 0u;
-}
-
-void cm_boot_reset(void) {
-    cm_cache.magic = 0u;
-    memset(&cm_scr, 0, sizeof cm_scr);
+    cm_cache.valid = 0u;
 }
 
 static uint32_t cm_rows(void) {
@@ -69,7 +63,7 @@ const struct menu_row *cm_filtered_table(void) {
     key[3] = f[0] && (scr == SCREEN_QS || scr == SCREEN_LV);
     uint32_t j = 0u;
     while (j < 4u && cm_cache.key[j] == key[j]) j++;
-    if (cm_cache.magic == CM_CACHE_MAGIC && j == 4u) return cm_cache.rows;
+    if (cm_cache.valid && j == 4u) return cm_cache.rows;
     uint32_t out = 0u, n = cm_rows();
     for (j = 0u; j < CM_FAV_MAX + n; j++) {
         int32_t r = j < CM_FAV_MAX ? cm_row_of(f[j]) : (int32_t)(j - CM_FAV_MAX);
@@ -83,7 +77,7 @@ const struct menu_row *cm_filtered_table(void) {
     }
     memset(&cm_cache.rows[out], 0, sizeof cm_cache.rows[out]);
     memcpy(cm_cache.key, key, sizeof key);
-    cm_cache.magic = CM_CACHE_MAGIC;
+    cm_cache.valid = 1u;
     return cm_cache.rows;
 }
 

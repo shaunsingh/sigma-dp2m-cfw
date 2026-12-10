@@ -1,9 +1,6 @@
 // native shutter-dial long exposure (45s..600s past 30s in M/S), >60s F20 wake fix, [OK] early-close & cached DFS
 #include "dp2m.h"
 
-#define LEXP_MAGIC       0x4C455850u /* "LEXP" */
-#define LEXP_EXIF_MAGIC  0x4C455846u /* "LEXF" */
-#define CACHED_DFS_MAGIC 0x43444653u
 #define CACHED_DFS_TTL_MS 300000u
 #define DARK_CACHE_SEM   0x2A
 #define PSAVE_LEXP_MASK  0x20000000u
@@ -25,23 +22,22 @@ static const struct tv_osd_row long_exp_osd[9] = {
 };
 
 static struct {
-    uint32_t magic;
+    uint8_t active;
+    uint8_t phase;     /* 1 = light exposure, 2 = dark-frame nr */
     uint32_t target_ms;
     uint32_t start_ms;
-    uint32_t phase;      /* 1 = light exposure, 2 = dark-frame nr */
-    uint32_t exif_magic;
-    uint8_t *exif_rat;   /* meta + 0xF70 saved by exif_tv_rat_hook */
+    uint8_t *exif_rat; /* meta + 0xF70 saved by exif_tv_rat_hook */
 } lexp;
 
 struct {
-    uint32_t magic;
+    uint8_t valid;
     uint32_t exp_us;
     uint32_t iso;
     uint32_t ms;
 } cached_dfs;
 
 void cached_dfs_invalidate(void) {
-    cached_dfs.magic = 0u;
+    cached_dfs.valid = 0u;
 }
 
 // stock asserts GPIO 0x90001034 bit 3 (DDR3 self-refresh) during long-exposure dark lookup itself;
@@ -56,7 +52,7 @@ void dark_cache_commit_hook(struct dark_cache_slot *key, uint32_t slot) {
         cached_dfs.exp_us = key->exp_us;
         cached_dfs.iso = stock_iso_get();
         cached_dfs.ms = app_get_ms();
-        cached_dfs.magic = CACHED_DFS_MAGIC;
+        cached_dfs.valid = 1u;
     } else {
         cached_dfs_invalidate();
     }
@@ -75,7 +71,7 @@ int32_t dark_cache_lookup_hook(struct dark_cache_slot *key, int32_t cur_temp, ui
     uint32_t now = app_get_ms();
     uint32_t ttl_ms = CACHED_DFS_TTL_MS + (key->exp_us / 1000u);
     uint32_t stride = key->size == 1u ? 4u : key->size == 5u ? 1u : 2u;
-    if (cached_dfs.magic == CACHED_DFS_MAGIC && cached_dfs.exp_us == key->exp_us &&
+    if (cached_dfs.valid && cached_dfs.exp_us == key->exp_us &&
         cached_dfs.iso == iso && (uint32_t)(now - cached_dfs.ms) <= ttl_ms) {
         if (stock_wai_sem(DARK_CACHE_SEM) != 0) {
             cached_dfs_invalidate();
@@ -113,16 +109,8 @@ int32_t dark_cache_lookup_hook(struct dark_cache_slot *key, int32_t cur_temp, ui
 }
 HOOK_CALL(M_DARK_CACHE_SITE, dark_cache_lookup_hook, M_DARK_CACHE_OLD);
 
-void lexp_boot_reset(void) {
-    cached_dfs_invalidate();
-    lexp.magic = 0u;
-    lexp.exif_magic = 0u;
-    lexp.exif_rat = 0;
-}
-
 void lexp_save_exif_rat(uint8_t *out) {
     lexp.exif_rat = out;
-    lexp.exif_magic = LEXP_EXIF_MAGIC;
 }
 
 uint32_t long_exp_f32_for(uint32_t idx) {
@@ -222,7 +210,7 @@ static uint32_t u32_to_f32(uint32_t v) {
 
 // patch exif rational, makernote rational, integer us (meta+0x48), and dark-frame f32 us (meta+0xee8)
 static void lexp_patch_exif_actual(uint32_t act_ms) {
-    if (lexp.exif_magic != LEXP_EXIF_MAGIC || !lexp.exif_rat) return;
+    if (!lexp.exif_rat) return;
     uint32_t act_ds = (act_ms + 50u) / 100u;
     if (act_ds == 0u) act_ds = 1u;
     if (act_ds > 6000u) act_ds = 6000u;
@@ -239,10 +227,10 @@ static void lexp_patch_exif_actual(uint32_t act_ms) {
 }
 
 static uint32_t lexp_pwr_start_common(uint32_t f32_us, uint32_t phase) {
-    lexp.phase = phase;
+    lexp.phase = (uint8_t)phase;
     lexp.target_ms = lexp_f32_us_to_ms(f32_us);
     lexp.start_ms = app_get_ms();
-    lexp.magic = LEXP_MAGIC;
+    lexp.active = 1u;
     return stock_imager_pwr_start(f32_us);
 }
 
@@ -258,8 +246,8 @@ HOOK_CALL(M_DARK_PWR_START_SITE, long_exp_pwr_start_dark, M_IMAGER_PWR_START_OLD
 
 // extended (>30s) exposure wait: bypass stock 60s timeout & allow race-free [OK] early close without drawing over LV
 void long_exp_pwr_wait(void) {
-    if (lexp.magic != LEXP_MAGIC || lexp.target_ms < 35000u) {
-        lexp.magic = 0u;
+    if (!lexp.active || lexp.target_ms < 35000u) {
+        lexp.active = 0u;
         stock_imager_pwr_wait();
         return;
     }
@@ -286,7 +274,7 @@ void long_exp_pwr_wait(void) {
     }
 
     stock_psave_release(PSAVE_LEXP_MASK);
-    lexp.magic = 0u;
+    lexp.active = 0u;
 
     if (early != 0u) {
         stock_alarm_stop(6u);
@@ -301,11 +289,11 @@ void long_exp_pwr_wait(void) {
             stock_shutter_close_isr();
             lexp_patch_exif_actual(act_ms);
         }
-        lexp.exif_magic = 0u;
+        lexp.exif_rat = 0;
         return;
     }
 
-    if (lexp.phase == 1u) lexp.exif_magic = 0u;
+    if (lexp.phase == 1u) lexp.exif_rat = 0;
     if ((flgptn & 4u) == 0u) {
         stock_imager_pwr_wake();
         stock_alarm_stop(6u);

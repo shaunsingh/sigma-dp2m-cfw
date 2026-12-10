@@ -180,11 +180,10 @@ HOOK_CALL(M_AE_P_PROG_C3, es_ae_p_prog_tv, M_AE_P_PROG_OLD);
 HOOK_CALL(M_AE_P_PROG_C4, es_ae_p_prog_tv, M_AE_P_PROG_OLD);
 
 // silent electronic shutter state (tracks whether RollingShutter skipped post-readout leaf close)
-#define ROLL_OPEN_MAGIC 0x524F504Eu /* "ROPN" */
-static volatile uint32_t roll_open_magic;
+static uint8_t roll_open;
 
 uint32_t shutter_mode_impl(void) {
-    roll_open_magic = 0u;
+    roll_open = 0u;
     if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u && long_exp_active_idx() == 0u)
         return 3u;
     return stock_get_shutter_mode();
@@ -192,25 +191,23 @@ uint32_t shutter_mode_impl(void) {
 
 uint32_t roll_close_impl(uint32_t wait_flag) {
     if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u && long_exp_active_idx() == 0u) {
-        roll_open_magic = ROLL_OPEN_MAGIC;
+        roll_open = 1u;
         return 0u;
     }
-    roll_open_magic = 0u;
+    roll_open = 0u;
     return stock_shutter_close(wait_flag);
 }
 
 void dark_pre_close_impl(uint32_t busy) {
-    if (roll_open_magic == ROLL_OPEN_MAGIC) {
-        roll_open_magic = 0u;
+    if (roll_open) {
+        roll_open = 0u;
         stock_shutter_close(1u);
     }
     stock_cap_busy_set(busy);
 }
 
-// per-shot shutter-release latch ring: sub-row k_q16, dr_shift, and auto-horizon roll_q
-#define CAP_RING_N       8u
-#define CAP_RING_MAGIC   0x43415031u /* "CAP1" */
-#define ROLL_ACTIVE_MAGIC 0x52414354u /* "RACT" */
+// per-shot shutter-release latch ring: sub-row k_q16, dr_shift, & auto-horizon roll_q
+#define CAP_RING_N 8u
 
 struct cap_latch {
     const uint8_t *meta;
@@ -221,8 +218,6 @@ struct cap_latch {
 
 static struct cap_latch cap_ring[CAP_RING_N];
 static uint32_t cap_ring_idx;
-static volatile uint32_t cap_ring_magic;
-static volatile uint32_t roll_active_magic;
 static volatile const uint8_t *roll_active_meta;
 
 static uint32_t dr_shift_for_iso(uint32_t iso) {
@@ -232,22 +227,8 @@ static uint32_t dr_shift_for_iso(uint32_t iso) {
     return 0u;
 }
 
-static void cap_ring_ensure(void) {
-    if (cap_ring_magic != CAP_RING_MAGIC) {
-        cap_ring_idx = 0u;
-        for (uint32_t i = 0u; i < CAP_RING_N; i++) {
-            cap_ring[i].meta = 0;
-            cap_ring[i].k_q16 = 0x10000u;
-            cap_ring[i].dr_shift = 0u;
-            cap_ring[i].roll_q = 0;
-        }
-        cap_ring_magic = CAP_RING_MAGIC;
-    }
-}
-
 static void cap_ring_put(const uint8_t *meta, uint32_t k_q16, uint8_t dr_shift, int8_t roll_q) {
     if (!meta) return;
-    cap_ring_ensure();
     for (uint32_t i = 0u; i < CAP_RING_N; i++) {
         if (cap_ring[i].meta == meta) {
             cap_ring[i].k_q16 = k_q16;
@@ -266,7 +247,6 @@ static void cap_ring_put(const uint8_t *meta, uint32_t k_q16, uint8_t dr_shift, 
 
 static void cap_ring_set_k(const uint8_t *meta, uint32_t k_q16) {
     if (!meta) return;
-    cap_ring_ensure();
     for (uint32_t i = 0u; i < CAP_RING_N; i++) {
         if (cap_ring[i].meta == meta) {
             cap_ring[i].k_q16 = k_q16;
@@ -278,14 +258,14 @@ static void cap_ring_set_k(const uint8_t *meta, uint32_t k_q16) {
 }
 
 static uint32_t cap_ring_get_k(const uint8_t *meta) {
-    if (!meta || cap_ring_magic != CAP_RING_MAGIC) return 0x10000u;
+    if (!meta) return 0x10000u;
     for (uint32_t i = 0u; i < CAP_RING_N; i++)
         if (cap_ring[i].meta == meta) return cap_ring[i].k_q16;
     return 0x10000u;
 }
 
 uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso) {
-    if (meta && cap_ring_magic == CAP_RING_MAGIC) {
+    if (meta) {
         for (uint32_t i = 0u; i < CAP_RING_N; i++)
             if (cap_ring[i].meta == meta) return cap_ring[i].dr_shift;
     }
@@ -293,20 +273,14 @@ uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso) {
 }
 
 int8_t cap_ring_get_roll(const uint8_t *meta) {
-    if (meta && cap_ring_magic == CAP_RING_MAGIC) {
+    if (meta) {
         for (uint32_t i = 0u; i < CAP_RING_N; i++)
             if (cap_ring[i].meta == meta) return cap_ring[i].roll_q;
     }
     return auto_horizon_sample_roll_q();
 }
 
-void shutter_boot_reset(void) {
-    roll_open_magic = 0u;
-    roll_active_magic = 0u;
-    roll_active_meta = 0;
-    cap_ring_magic = 0u;
-    lexp_boot_reset();
-    cap_ring_ensure();
+void shutter_boot_sync(void) {
     if (!es_fast_active()) tv_clamp_nv_for_mech();
 }
 
@@ -338,9 +312,7 @@ uint32_t roll_shutter_wrap(uint8_t *job) {
         cap_ring_put(meta, 0x10000u, (uint8_t)dr_shift_for_iso(iso), auto_horizon_sample_roll_q());
     }
     roll_active_meta = meta;
-    roll_active_magic = meta ? ROLL_ACTIVE_MAGIC : 0u;
     uint32_t rc = stock_rolling_shutter(job);
-    roll_active_magic = 0u;
     roll_active_meta = 0;
     return rc;
 }
@@ -363,10 +335,9 @@ static uint32_t exact_apex_pclk(uint32_t tv_code) {
 }
 
 uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32_t mode) {
-    if (roll_active_magic != ROLL_ACTIVE_MAGIC)
-        return stock_us_to_exp_rows(rows_out, exp_us, mode);
     const uint8_t *meta = (const uint8_t *)roll_active_meta;
-    if (!meta || exp_us >= 16384u) {
+    if (!meta) return stock_us_to_exp_rows(rows_out, exp_us, mode);
+    if (exp_us >= 16384u) {
         if (meta) cap_ring_set_k(meta, 0x10000u);
         return stock_us_to_exp_rows(rows_out, exp_us, mode);
     }

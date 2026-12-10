@@ -382,12 +382,11 @@ impl Camera {
 
         let mut cpu = Cpu::new();
         cpu.sdram_mut()[..S3_LEN].copy_from_slice(s3);
-        crate::stock::boot_itcm(&mut cpu, s3, s, CALL_SP);
         let bss_start = (model.bss() - SDRAM_BASE) as usize;
         let bss_end = (model.bss_end() - SDRAM_BASE) as usize;
         cpu.sdram_mut()[bss_start..bss_end].fill(0);
         if let Some(fill) = dirty_bss_fill {
-            // payload .bss sits at 0xA1C0_0000..0xA1E0_0000 (not zeroed by stock IPL)
+            // pre-boot SDRAM poison before dp2m_itcm_boot zeroes payload .bss
             let p_start = (0xA1C0_0000u32 - SDRAM_BASE) as usize;
             let p_end = (0xA1E0_0000u32 - SDRAM_BASE) as usize;
             cpu.sdram_mut()[p_start..p_end].fill(fill);
@@ -395,6 +394,7 @@ impl Camera {
         for &(va, val) in bss_words {
             cpu.w32(va, val);
         }
+        crate::stock::boot_itcm(&mut cpu, s3, s, CALL_SP);
         cpu.w32(s.font_scale, 1);
         cpu.w32(s.font_scale + 4, 1);
 

@@ -220,10 +220,9 @@ fn mn_cm_hook
 2:  ldr  r2, =M_MN_CM_SWITCH8
     bx   r2
 1:  ldr  r2, =x3f_compat_active
-    ldr  r2, [r2]
-    ldr  r0, =X3F_COMPAT_MAGIC
-    cmp  r2, r0
-    beq  2b
+    ldrb r2, [r2]
+    cmp  r2, #0
+    bne  2b
     movs r0, r3
     ldr  r1, [sp, #0x44]
     ldr  r2, [sp, #0x40]

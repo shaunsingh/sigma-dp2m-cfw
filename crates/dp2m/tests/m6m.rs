@@ -323,10 +323,11 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert!(cam.in_playback(), "{} Powder Blue + ISO 50 capture must succeed", model.name());
             cam.flush_nvram();
             let saved_nor = cam.nor_bytes();
+            let prefs_off = 0x400 + dp2m_emu::stock::CS_PREFS_OFF;
             assert_eq!(
-                u16::from_be_bytes([saved_nor[0x400 + 0x19A], saved_nor[0x400 + 0x19B]]) & (1 << 10),
+                u16::from_be_bytes([saved_nor[prefs_off], saved_nor[prefs_off + 1]]) & (1 << 10),
                 1 << 10,
-                "{} Screen 0x26 X3F Compatibility Mode On must persist GL01 bit 10",
+                "{} Screen 0x26 X3F Compatibility Mode On must persist prefs bit 10",
                 model.name()
             );
             let mut rebooted = Camera::from_package_cold_boot(&pkg, Some(&saved_nor), true, true)

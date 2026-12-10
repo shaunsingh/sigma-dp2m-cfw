@@ -584,11 +584,11 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
     let film_exp3d = format!("Film {:02}", film_cm - FILM_MODE0);
     let film_exp59: String = b.catalog.strings[(film_cm - FILM_MODE0) as usize].chars().take(15).collect();
     let x3f_active = b.sym("x3f_compat_active");
-    let seen_flag: Rc<Cell<u32>> = Rc::new(Cell::new(0xDEAD_BEEF));
+    let seen_flag: Rc<Cell<u8>> = Rc::new(Cell::new(0xFF));
     {
         let sf = Rc::clone(&seen_flag);
         m.stub_on(s.x3f_save_fn, move |cpu| {
-            sf.set(cpu.r32(x3f_active));
+            sf.set(cpu.r8(x3f_active));
             Some(0)
         });
     }
@@ -602,28 +602,27 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
     m.call(b.sym("iq_set_x3f_compat"), &[0])?;
     m.run_slice(s.x3f_save_site, s.x3f_save_site + 4, 100_000, sp, &[(0, SCRATCH)])?;
     let flag_when_off = seen_flag.get();
-    let after_off = m.u32(x3f_active);
+    let after_off = m.u8(x3f_active);
 
-    // On (1): x3f_save_hook sets X3F_COMPAT_MAGIC inside stock_x3f_save & clears to 0 on return
+    // On (1): x3f_save_hook sets x3f_compat_active = 1 inside stock_x3f_save & clears to 0 on return
     m.call(b.sym("iq_set_x3f_compat"), &[1])?;
     m.run_slice(s.x3f_save_site, s.x3f_save_site + 4, 100_000, sp, &[(0, SCRATCH)])?;
     let flag_when_on = seen_flag.get();
-    let after_on = m.u32(x3f_active);
+    let after_on = m.u8(x3f_active);
 
-    // mn_cm_hook while magic active: custom film -> "Standard", stock Vivid -> "Vivid"
-    m.w32(x3f_active, crate::stock::X3F_COMPAT_MAGIC);
+    // mn_cm_hook while active: custom film -> "Standard", stock Vivid -> "Vivid"
+    m.w8(x3f_active, 1);
     let (x3f_film_3d, x3f_film_59) = run_mn(&mut m, film_cm)?;
     let (x3f_vivid_3d, x3f_vivid_59) = run_mn(&mut m, 4)?;
-    // poisoned or cleared word (standalone JPG save or dirty .bss): custom film still gets "Film NN" + film name
-    m.w32(x3f_active, 0xA5A5_A5A5);
+    // cleared (standalone JPG save): custom film still gets "Film NN" + film name
+    m.w8(x3f_active, 0);
     let (jpg_film_3d, jpg_film_59) = run_mn(&mut m, film_cm)?;
-    m.w32(x3f_active, 0);
     m.call(b.sym("iq_set_x3f_compat"), &[0])?;
 
     r.check(
         flag_when_off == 0
             && after_off == 0
-            && flag_when_on == crate::stock::X3F_COMPAT_MAGIC
+            && flag_when_on == 1
             && after_on == 0
             && x3f_film_3d.starts_with(b"Standard")
             && x3f_film_59.starts_with(b"Standard")
@@ -631,7 +630,7 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
             && x3f_vivid_59.starts_with(b"Vivid")
             && jpg_film_3d.starts_with(film_exp3d.as_bytes())
             && jpg_film_59.starts_with(film_exp59.as_bytes()),
-        "X3F Compatibility Mode: x3f_save_hook brackets magic, maps custom films -> Standard, keeps stock modes & JPG film tags",
+        "X3F Compatibility Mode: x3f_save_hook brackets active flag, maps custom films -> Standard, keeps stock modes & JPG film tags",
     );
     Ok(())
 }
@@ -1699,14 +1698,13 @@ pub(super) fn check_qv_and_pb_crop(
             "lv_duotone_hook non-DuoTone mode leaves LV Y/Cb/Cr untouched",
         );
 
-        // warm-boot poisoned duo_lut_magic/duo_lut must be rebuilt after duo_boot_reset(), and high planes[] rejected
+        // boot .bss zeroing rebuilds DuoTone LUT cleanly even if SDRAM held stale bytes
         let duo_lut_va = b.sym("duo_lut");
-        let duo_reset_fn = b.sym("duo_boot_reset");
         m.w8(s.nv_cm, df.cm as u8);
         m.w8(nv_duo, 1);
         m.w8(nv_ce, 0);
-        m.wr(duo_lut_va, &vec![0x77u8; 1024]); // corrupt cached LUT while retaining magic/key
-        m.call(duo_reset_fn, &[])?;
+        m.wr(duo_lut_va, &vec![0x77u8; 1024]);
+        crate::stock::boot_itcm(&mut m.cpu, b.img.s3(), s, STACK.1);
         m.wr(qv_y0, &vec![16u8; 640 * 426]);
         m.wr(qv_cb0, &vec![0x80u8; 320 * 213]);
         m.wr(qv_cr0, &vec![0x80u8; 320 * 213]);
@@ -1719,7 +1717,7 @@ pub(super) fn check_qv_and_pb_crop(
         )?;
         r.check(
             m.u8(qv_cb0 + 100 * 320 + 10) != 0x77 && m.u8(qv_cr0 + 100 * 320 + 10) != 0x77,
-            "duo_boot_reset invalidates retained DuoTone LUT cache across warm boot",
+            "zeroed duo_lut_key rebuilds DuoTone LUT cleanly",
         );
         // out-of-range high plane pointers (>= SDRAM_LV_MIN + SDRAM_LV_SPAN = 0xB0000000) must be skipped safely
         let bad_planes = SCRATCH + 0x180;

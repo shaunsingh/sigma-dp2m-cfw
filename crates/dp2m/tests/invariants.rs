@@ -750,14 +750,13 @@ fn extreme_combined_fx_m5_capture_fuzz() {
 
 #[test]
 fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
-    // nor bank 0 offsets for struct cs at NOR_REC = 0x400 (firmware/m6m/sys/custom.c)
+    use dp2m_emu::stock::{CS_FX_BAK_OFF, CS_FX_OFF, CS_MAGIC, CS_QS_OFF, CS_SIZE, CS_TAIL_MAGIC, CS_TAIL_OFF};
     const NOR_CS_MAGIC: usize = 0x400;
-    const NOR_FX_MAGIC: usize = 0x51C;
-    const NOR_FX_SLOTS: usize = 0x520;
-    const NOR_FX07_BAK: usize = 0x570;
-    const NOR_QS_MAGIC_V7: usize = 0x580;
-    const NOR_QS_SLOTS_V7: usize = 0x584;
-    const NOR_CS_END: usize = 0x5AE;
+    const NOR_FX_SLOTS: usize = 0x400 + CS_FX_OFF;
+    const NOR_FX_BAK: usize = 0x400 + CS_FX_BAK_OFF;
+    const NOR_QS_SLOTS: usize = 0x400 + CS_QS_OFF;
+    const NOR_CS_TAIL: usize = 0x400 + CS_TAIL_OFF;
+    const NOR_CS_END: usize = 0x400 + CS_SIZE;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -919,9 +918,8 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
         seed.flush_nvram();
         seed.nor_bytes()
     };
-    assert_eq!(&fx06_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], b"C4C5");
-    assert_eq!(&fx06_nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4], b"FX07");
-    assert_eq!(&fx06_nor[NOR_QS_MAGIC_V7..NOR_QS_MAGIC_V7 + 4], b"QS04");
+    assert_eq!(&fx06_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], &CS_MAGIC.to_be_bytes());
+    assert_eq!(&fx06_nor[NOR_CS_TAIL..NOR_CS_TAIL + 4], &CS_TAIL_MAGIC.to_be_bytes());
 
     // also test (a2) stock camera upgrade: valid 0x000..0x3FF + erased 0x400..0x800
     {
@@ -1015,14 +1013,13 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
     // (c) randomly torn & corrupted "FX07" NOR records (0xFF tails, truncated writes, bit flips)
     let mut rng = common::seeded_rng(0xF806_7041);
     let deterministic_cuts: &[usize] = &[
-        NOR_CS_MAGIC + 2,     // torn inside "C4C5" magic
-        NOR_CS_MAGIC + 0x40,  // torn mid F1 slot[0]
-        NOR_CS_MAGIC + 0xD0,  // torn mid F2 slot[1]
-        NOR_FX_MAGIC + 2,     // torn inside "FX07" magic
-        NOR_FX_SLOTS + 20,    // torn mid fx[5][16]
-        NOR_FX07_BAK + 5,     // torn mid fx_bak[16]
-        NOR_QS_MAGIC_V7 + 2,  // torn inside "QS04" magic
-        NOR_QS_SLOTS_V7 + 7,  // torn mid qs[8]
+        NOR_CS_MAGIC + 2,    // torn inside head magic
+        NOR_CS_MAGIC + 0x40, // torn mid F1 slot[0]
+        NOR_CS_MAGIC + 0xD0, // torn mid F2 slot[1]
+        NOR_FX_SLOTS + 20,   // torn mid fx[5][16]
+        NOR_FX_BAK + 5,      // torn mid fx_bak[16]
+        NOR_QS_SLOTS + 7,    // torn mid qs[8]
+        NOR_CS_TAIL + 2,     // torn inside tail magic
     ];
     for trial in 0..16usize {
         let mut torn = fx06_nor;

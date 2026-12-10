@@ -19,10 +19,12 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     let flushed_gl = Rc::new(std::cell::Cell::new((0u32, 0u32)));
     {
         let fg = Rc::clone(&flushed_gl);
+        let nor_iq = 0x400 + stock::CS_IQ_CUR_OFF as u32;
+        let nor_tail = 0x400 + stock::CS_TAIL_OFF as u32;
         m.stub_on(b.sym("stock_nor_write"), move |cpu| {
             let (off, n, buf) = (cpu.r[0], cpu.r[1], cpu.r[2]);
-            if off <= 0x594 && off + n >= 0x59C {
-                fg.set((cpu.r32(buf + (0x594 - off)), cpu.r32(buf + (0x598 - off))));
+            if off <= nor_iq && off + n >= nor_tail + 4 {
+                fg.set((cpu.r32(buf + (nor_tail - off)), cpu.r32(buf + (nor_iq - off))));
             }
             Some(0)
         });
@@ -62,13 +64,11 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         Some(0)
     });
 
-    // current GL01 NOR round-trip preserves Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9
+    // D2M2..2M2D NOR round-trip preserves Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9
     m.wr(nor_buf, &[0u8; 0x600]);
-    m.w32(nor_buf + 0x400, 0x4334_4335);
-    m.w32(nor_buf + 0x400 + 0x11C, 0x4658_3037);
-    m.w32(nor_buf + 0x400 + 0x180, 0x5153_3034);
-    m.w32(nor_buf + 0x400 + 0x194, 0x474C_3031);
-    m.w32(nor_buf + 0x400 + 0x198, 0x8024_0600);
+    m.w32(nor_buf + 0x400, stock::CS_MAGIC);
+    m.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, 0x8024_0600);
+    m.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
     m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
     m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
     r.eq(
@@ -79,8 +79,8 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
             m.call(b.sym("iq_get_x3f_compat"), &[])?,
             flushed_gl.get(),
         ),
-        (2, 9, 1, 1, (0x474C_3031, 0x8024_0600)),
-        "GL01 load & flush preserve Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9",
+        (2, 9, 1, 1, (stock::CS_TAIL_MAGIC, 0x8024_0600)),
+        "cs NOR load & flush preserve Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9",
     );
 
     let meta_base = 0xA093_2000u32;
@@ -401,23 +401,22 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     let flushed_gl = Rc::new(std::cell::Cell::new(0u32));
     {
         let fg = Rc::clone(&flushed_gl);
+        let nor_iq = 0x400 + stock::CS_IQ_CUR_OFF as u32;
         m.stub_on(b.sym("stock_nor_write"), move |cpu| {
             let off = cpu.r[0];
             let n = cpu.r[1];
             let buf = cpu.r[2];
-            if off <= 0x598 && off + n >= 0x59C {
-                fg.set(cpu.r32(buf + (0x598 - off)));
+            if off <= nor_iq && off + n >= nor_iq + 4 {
+                fg.set(cpu.r32(buf + (nor_iq - off)));
             }
             Some(0)
         });
     }
     let test_sanitize = |mach: &mut Machine, raw_gl: u32| -> Result<(u32, u32, u32), String> {
         mach.wr(nor_buf, &[0u8; 0x600]);
-        mach.w32(nor_buf + 0x400, 0x4334_4335); // cs_magic
-        mach.w32(nor_buf + 0x400 + 0x11C, 0x4658_3037); // fx_magic FX07
-        mach.w32(nor_buf + 0x400 + 0x180, 0x5153_3034); // qs_magic QS04
-        mach.w32(nor_buf + 0x400 + 0x194, 0x474C_3031); // gl_magic GL01
-        mach.w32(nor_buf + 0x400 + 0x198, raw_gl);
+        mach.w32(nor_buf + 0x400, stock::CS_MAGIC);
+        mach.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, raw_gl);
+        mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
         mach.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
         flushed_gl.set(0xDEAD_BEEF);
         mach.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
@@ -441,7 +440,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching
     let mut gm = Machine::new(&b.img, 0);
     gm.load_nv_defaults();
-    gm.call(b.sym("shutter_boot_reset"), &[])?;
+    gm.call(b.sym("shutter_boot_sync"), &[])?;
     let job_va = 0xA093_0000u32;
     let meta_a = 0xA093_1000u32;
     let meta_b = 0xA093_3000u32;

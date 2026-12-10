@@ -132,11 +132,11 @@ int32_t jpg_save2_hook(uint8_t *job) {
 HOOK_CALL(M_JPG_SAVE1_SITE, jpg_save1_hook, M_JPG_SAVE1_OLD);
 HOOK_CALL(M_JPG_SAVE2_SITE, jpg_save2_hook, M_JPG_SAVE2_OLD);
 
-// bracket stock_x3f_save w/ magic guard so mn_cm_hook writes stock "Standard" into X3F PROP:CM_DESC & MakerNote when X3F Compatibility Mode is on
-volatile uint32_t x3f_compat_active;
+// bracket stock_x3f_save so mn_cm_hook writes stock "Standard" into X3F PROP:CM_DESC & MakerNote when X3F Compatibility Mode is on
+uint8_t x3f_compat_active;
 
 int32_t x3f_save_hook(uint8_t *job) {
-    x3f_compat_active = iq_get_x3f_compat() ? X3F_COMPAT_MAGIC : 0u;
+    x3f_compat_active = (uint8_t)iq_get_x3f_compat();
     int32_t rc = stock_x3f_save(job);
     x3f_compat_active = 0u;
     return rc;
@@ -158,15 +158,8 @@ static __attribute__((noinline)) void qv_bar_pair(uint8_t *p, uint32_t stride, u
     fill_plane(p + off2, stride, bw, bh, val);
 }
 
-#define DUO_LUT_MAGIC 0x44554F31u
-static volatile uint32_t duo_lut_magic;
-static uint32_t duo_lut_key;
+static uint32_t duo_lut_key; /* 0x80000000 | (pal << 8) | str when populated */
 static uint32_t duo_lut[256]; /* (cb << 16) | cr */
-
-void duo_boot_reset(void) {
-    duo_lut_magic = 0u;
-    duo_lut_key = 0u;
-}
 
 static inline uint32_t qv_planes_ok(const uint32_t *p) {
     return (p[0] - (SDRAM_LV_MIN + QV_Y_BYTES) <= SDRAM_LV_SPAN - QV_Y_BYTES)
@@ -178,8 +171,8 @@ static __attribute__((noinline)) void duotone_apply_yuv420(
     uint32_t pal, const uint8_t *y, uint8_t *cb, uint8_t *cr) {
     uint32_t str = REG8(NV_CM_EFFECT);
     if (str > 10u) str = 0u;
-    uint32_t key = (pal << 8) | str;
-    if (duo_lut_magic != DUO_LUT_MAGIC || duo_lut_key != key) {
+    uint32_t key = 0x80000000u | (pal << 8) | str;
+    if (duo_lut_key != key) {
         int32_t alpha = (int32_t)dp2m_effect_alpha_q8[str];
         const int8_t (*knots)[2] = dp2m_duotone_lut[pal];
         for (uint32_t k = 0; k < 16u; k++) {
@@ -199,7 +192,6 @@ static __attribute__((noinline)) void duotone_apply_yuv420(
             }
         }
         duo_lut_key = key;
-        duo_lut_magic = DUO_LUT_MAGIC;
     }
     duotone_yuv420_arm(y, cb, cr, duo_lut);
 }
@@ -367,26 +359,14 @@ uint32_t paper_auto_off(void) {
     return 1u + ((uint32_t)(f->paper_cls - 1u) << 3) + (f->auto_paper & 7u);
 }
 
-#define QS_SLOT_MAGIC  0x5153534Cu /* "QSSL" */
-#define QS_COPY_MAGIC  0x51534350u /* "QSCP" */
-static volatile uint32_t qs_slots_magic;
-static volatile uint32_t qs_copy_magic;
+static uint8_t qs_slots_ready;
 static uint32_t qs_copy_ready;
 static struct menu_row qs_slots_ram[16][DP2M_QS_SLOT_LEN];
 static struct menu_row qs_copy_ram[DP2M_QS_COPY_COUNT][DP2M_QS_COPY_MAX_ROWS];
 _Static_assert(DP2M_QS_COPY_COUNT <= 32u, "qs_copy_ready bitmask overflow");
 
-void ui_boot_reset(void) {
-    qs_slots_magic = 0u;
-    qs_copy_magic = 0u;
-    qs_copy_ready = 0u;
-    cm_cache_drop();
-    exif_reset();
-    qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
-}
-
 const struct menu_row *qs_slot_table(uint32_t k) {
-    if (qs_slots_magic != QS_SLOT_MAGIC) {
+    if (!qs_slots_ready) {
         for (uint32_t s = 0; s < 16u; s++) {
             uint32_t (*g)(void) = s < 8u ? (uint32_t (*)(void))dp2m_qs_slot_gs[s][0] : qs_ext_get_fn[s - 8u];
             void (*st)(uint32_t) = s < 8u ? (void (*)(uint32_t))dp2m_qs_slot_gs[s][1] : qs_ext_set_fn[s - 8u];
@@ -396,16 +376,12 @@ const struct menu_row *qs_slot_table(uint32_t k) {
                 qs_slots_ram[s][i].set = st;
             }
         }
-        qs_slots_magic = QS_SLOT_MAGIC;
+        qs_slots_ready = 1u;
     }
     return qs_slots_ram[k];
 }
 
 static __attribute__((noinline)) const struct menu_row *qs_copy_table(uint32_t id) {
-    if (qs_copy_magic != QS_COPY_MAGIC) {
-        qs_copy_ready = 0u;
-        qs_copy_magic = QS_COPY_MAGIC;
-    }
     for (uint32_t k = 0u; k < DP2M_QS_COPY_COUNT; k++) {
         if (dp2m_qs_copies[k].id != id) continue;
         if (!(qs_copy_ready & (1u << k))) {

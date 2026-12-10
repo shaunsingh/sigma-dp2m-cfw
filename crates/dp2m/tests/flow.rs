@@ -2020,7 +2020,6 @@ fn cold_boot_shooting_mode_retained_magic_and_early_lv_safety() {
         dp2m_emu::image::load_syms(&out.join("m6m/m6m.syms")).expect("read m6m.syms")
     });
     let cache_va = syms["cache"].va();
-    let gamma_va = syms["gamma"].va();
     let osd_label_va = syms["osd_label"].va();
 
     let mut base = Camera::from_package(pkg).expect("initial boot");
@@ -2035,16 +2034,11 @@ fn cold_boot_shooting_mode_retained_magic_and_early_lv_safety() {
         seed.flush_nvram();
         let nor = seed.nor_bytes();
 
-        // Inject worst-case SDRAM retained magic + corrupt non-null pointers across warm power cycle
+        // Inject corrupt SDRAM values prior to dp2m_itcm_boot .bss zeroing
         let bss_words = vec![
-            (cache_va, 0x4C42_4C34),          // retained LABEL_MAGIC ("LBL4")
-            (cache_va + 4, 0x1234),           // corrupt arena top
-            (cache_va + 8, 0xDEAD_BEEF),      // corrupt cache.tile[0][0]
-            (cache_va + 12, 0xDEAD_BEEF),     // corrupt cache.tile[0][1]
-            (gamma_va, 0x474D_4131),          // retained GAMMA_MAGIC ("GMA1")
-            (gamma_va + 4, 0xDEAD_BEEF),      // corrupt gamma.lut
-            (gamma_va + 8, 0x0400),           // gamma.sz
-            (gamma_va + 16, 0x4D43_4153),     // retained MCAS_MAGIC ("MCAS")
+            (cache_va, 0x1234),               // corrupt arena top
+            (cache_va + 4, 0xDEAD_BEEF),      // corrupt cache.tile[0][0]
+            (cache_va + 8, 0xDEAD_BEEF),      // corrupt cache.tile[0][1]
             (osd_label_va, 0x0C04),           // stale osd_label id
         ];
 
@@ -2775,10 +2769,10 @@ fn color_mode_favorites_flow() {
     assert_eq!(cam.screen_id(), 0x15);
     assert_eq!(qs_cm_steps(&mut cam, &[Key::Qs, Key::Right, Key::Down], Key::DialRight, 3), [4, 3, 4]);
 
-    // NOR "FV01": order survives cold boot; duplicates & unknown modes are dropped on load
+    // NOR cs.fav: order survives cold boot; duplicates & unknown modes are dropped on load
     cam.flush_nvram();
     let mut nor = cam.nor_bytes();
-    let fv = nor.windows(4).position(|w| w == b"FV01").expect("FV01 record in NOR") + 4;
+    let fv = 0x400 + dp2m_emu::stock::CS_FAV_OFF;
     assert_eq!(nor[fv..fv + 3], [4, 3, 0], "favorites saved in order");
     let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");
     assert_eq!(cold.color_mode(), 4);

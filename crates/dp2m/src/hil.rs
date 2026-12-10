@@ -36,7 +36,7 @@ pub const MMIO_IM_VLD_WARN: u32 = 0x600D_0030;
 
 const FPGA_REG_COUNT: usize = 0xF4;
 const F20_REG_COUNT: usize = 0xFB;
-const CS_STRUCT_SIZE: u32 = 0x1B0;
+const CS_STRUCT_SIZE: u32 = dp2m_emu::stock::CS_SIZE as u32;
 
 const NV_EXIF_META_MAX: u8 = 0x8F;
 const NV_EXTRA_FX_MAX: u8 = 0xF3;
@@ -499,10 +499,10 @@ impl DarkCacheDesc {
     }
 }
 
-/// decoded custom NOR/BSS extension record (`cs` in `firmware/m6m/custom.c`, 0x1B0 B)
+/// decoded custom NOR/BSS extension record (`cs` in `firmware/m6m/sys/custom.c`)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CsRecordState {
-    pub magics: [String; 6],
+    pub magics: [String; 2],
     pub iq_cur: [u8; 2],
     pub prefs: u16,
     pub pocket_lock: bool,
@@ -510,6 +510,7 @@ pub struct CsRecordState {
 
 impl CsRecordState {
     pub fn decode(b: &[u8]) -> Result<Self, String> {
+        use dp2m_emu::stock::{CS_IQ_CUR_OFF, CS_PREFS_OFF, CS_TAIL_OFF};
         if b.len() < CS_STRUCT_SIZE as usize {
             return Err(format!("cs struct truncated ({} B < {CS_STRUCT_SIZE} B)", b.len()));
         }
@@ -519,29 +520,22 @@ impl CsRecordState {
                 .map(|&c| if c.is_ascii_graphic() { char::from(c) } else { '?' })
                 .collect()
         };
-        let prefs = u16::from_be_bytes([b[0x19A], b[0x19B]]);
+        let prefs = u16::from_be_bytes([b[CS_PREFS_OFF], b[CS_PREFS_OFF + 1]]);
         Ok(Self {
-            magics: [
-                magic_str(0x000),
-                magic_str(0x11C),
-                magic_str(0x180),
-                magic_str(0x194),
-                magic_str(0x19C),
-                magic_str(0x1A4),
-            ],
-            iq_cur: [b[0x198], b[0x199]],
+            magics: [magic_str(0), magic_str(CS_TAIL_OFF)],
+            iq_cur: [b[CS_IQ_CUR_OFF], b[CS_IQ_CUR_OFF + 1]],
             prefs,
             pocket_lock: (prefs & (1 << 9)) != 0,
         })
     }
 
     pub fn all_magics_valid(&self) -> bool {
-        self.magics == ["C4C5", "FX07", "QS04", "GL01", "AE01", "CM01"]
+        self.magics == ["D2M2", "2M2D"]
     }
 
-    /// mirrors `gl_pref_set` masking and the fbrk_cnt/fbrk_dir clamps in `custom.c`
+    /// mirrors `gl_pref_set` masking & fbrk_cnt/fbrk_dir clamps in `custom.c`
     pub fn prefs_clean(&self) -> bool {
-        (self.prefs & !0x03FF) == 0 && ((self.prefs >> 4) & 7) <= 4 && ((self.prefs >> 7) & 3) <= 2
+        (self.prefs & !0x07FF) == 0 && ((self.prefs >> 4) & 7) <= 4 && ((self.prefs >> 7) & 3) <= 2
     }
 
     /// mirrors `iq_pair_sanitize` in `custom.c`
@@ -1539,7 +1533,7 @@ mod tests {
                 size: 1,
                 fbid: 0x1C,
             }],
-            cs_magics: vec!["C4C5".into(), "FX07".into(), "QS04".into(), "GL01".into(), "AE01".into(), "CM01".into()],
+            cs_magics: vec!["D2M2".into(), "2M2D".into()],
             checks: vec![
                 CheckRow::new("bridge_preflight", CheckStatus::Pass, "DP2M v1.05", "OK"),
                 CheckRow::new("mmio_im_rec0", CheckStatus::Pass, "0x00000000", "PTP_OK"),
@@ -1729,13 +1723,10 @@ mod tests {
         assert!(!running.rec0_pclk_stopped() && !running.rec0_axi_stopped() && running.rec1_fully_gated());
 
         let mut cs_buf = vec![0u8; CS_STRUCT_SIZE as usize];
-        cs_buf[0x000..0x004].copy_from_slice(b"C4C5");
-        cs_buf[0x11C..0x120].copy_from_slice(b"FX07");
-        cs_buf[0x180..0x184].copy_from_slice(b"QS04");
-        cs_buf[0x194..0x198].copy_from_slice(b"GL01");
-        cs_buf[0x19A..0x19C].copy_from_slice(&0x0200u16.to_be_bytes());
-        cs_buf[0x19C..0x1A0].copy_from_slice(b"AE01");
-        cs_buf[0x1A4..0x1A8].copy_from_slice(b"CM01");
+        cs_buf[0..4].copy_from_slice(b"D2M2");
+        cs_buf[dp2m_emu::stock::CS_PREFS_OFF..dp2m_emu::stock::CS_PREFS_OFF + 2]
+            .copy_from_slice(&0x0200u16.to_be_bytes());
+        cs_buf[dp2m_emu::stock::CS_TAIL_OFF..dp2m_emu::stock::CS_TAIL_OFF + 4].copy_from_slice(b"2M2D");
         let cs = CsRecordState::decode(&cs_buf).expect("decode cs");
         assert!(cs.all_magics_valid() && cs.prefs_clean() && cs.pocket_lock);
 
@@ -1878,8 +1869,8 @@ mod tests {
         assert!(!cs.prefs_clean(), "fbrk_cnt=5");
         cs.prefs = 3 << 7;
         assert!(!cs.prefs_clean(), "fbrk_dir=3");
-        assert!(CsRecordState::decode(&cs_buf[..0x1AF]).is_err());
-        cs_buf[0x198] = 0xC0;
+        assert!(CsRecordState::decode(&cs_buf[..CS_STRUCT_SIZE as usize - 1]).is_err());
+        cs_buf[dp2m_emu::stock::CS_IQ_CUR_OFF] = 0xC0;
         assert!(!CsRecordState::decode(&cs_buf).unwrap().iq_cur_valid());
     }
 

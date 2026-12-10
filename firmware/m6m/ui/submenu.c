@@ -3,7 +3,6 @@
 #include "catalog.h"
 
 #define SUB_SLOTS 8u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom, 6=lv_settings, 7=disp_power */
-#define SUB_MAGIC 0x53554231u /* "SUB1" */
 
 struct sub_state {
     uint16_t full_redraw;
@@ -19,22 +18,7 @@ struct sub_state {
     const struct menu_row *picker_tbl;
 };
 
-static volatile uint32_t sub_magic;
 static struct sub_state sub_states[SUB_SLOTS];
-
-
-static void sub_ensure(void) {
-    if (sub_magic != SUB_MAGIC) {
-        memset(sub_states, 0, sizeof sub_states);
-        sub_magic = SUB_MAGIC;
-    }
-}
-
-void submenu_boot_reset(void) {
-    memset(sub_states, 0, sizeof sub_states);
-    cm_boot_reset();
-    sub_magic = SUB_MAGIC;
-}
 
 static void sub_draw_picker(struct sub_state *st) {
     const struct menu_row *tbl = stock_get_menu_table(st->menu_id);
@@ -154,7 +138,6 @@ static void sub_key(struct sub_state *st, uint32_t ev) {
 }
 
 static uint32_t sub_screen(uint32_t slot, uint32_t msg, uint32_t arg, uint32_t menu_id, uint32_t title_sid, uint32_t n_rows) {
-    sub_ensure();
     struct sub_state *st = &sub_states[slot];
     st->menu_id = (uint16_t)menu_id;
     st->title_sid = (uint16_t)title_sid;

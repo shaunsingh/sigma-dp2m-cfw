@@ -463,12 +463,10 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
 
 #[test]
 fn pbt_qs4_nor_corruption_and_cold_boot() {
-    // NOR bank 0 offsets for struct cs at NOR_REC = 0x400:
-    // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic("FX07")@0x51C, qs_magic("QS04")@0x580
+    use dp2m_emu::stock::{CS_MAGIC, CS_QS_OFF, CS_TAIL_MAGIC, CS_TAIL_OFF};
     const NOR_CS_MAGIC: usize = 0x400;
-    const NOR_FX_MAGIC: usize = 0x51C;
-    const NOR_QS_MAGIC: usize = 0x580;
-    const NOR_QS_SLOTS: usize = 0x584;
+    const NOR_QS_SLOTS: usize = 0x400 + CS_QS_OFF;
+    const NOR_CS_TAIL: usize = 0x400 + CS_TAIL_OFF;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -509,14 +507,13 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
     let mut rng = common::seeded_rng(0x0504_CAFE);
     for trial in 0..16usize {
         let mut nor = base_nor;
-        nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(b"C4C5");
-        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX07");
+        nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(&CS_MAGIC.to_be_bytes());
         let bad_magic = trial < 2;
         if bad_magic {
             let fill = if trial == 0 { 0xFF } else { 0x00 };
-            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].fill(fill);
+            nor[NOR_CS_TAIL..NOR_CS_TAIL + 4].fill(fill);
         } else {
-            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].copy_from_slice(b"QS04");
+            nor[NOR_CS_TAIL..NOR_CS_TAIL + 4].copy_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
         }
 
         // mix valid custom overrides w/ random corrupt bytes in cs.qs[0..8]
@@ -593,7 +590,6 @@ fn silent_electronic_shutter_state_machine() {
     let sym_mode = va("shutter_mode_hook") | 1;
     let sym_roll_close = va("roll_close_hook") | 1;
     let sym_dark_pre = va("dark_pre_close_hook") | 1;
-    let sym_shut_rst = va("shutter_boot_reset") | 1;
 
     // Intercept stock_shutter_close (0xA001_AC3A) & stock_cap_busy_set (0xA003_8DB4)
     let close_calls = Rc::new(Cell::new(0u32));
@@ -658,12 +654,7 @@ fn silent_electronic_shutter_state_machine() {
     cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("flash fallback roll_close");
     assert_eq!(close_calls.get(), 3, "Flash fallback must call stock_shutter_close");
 
-    // 6. Boot reset (shutter_boot_reset) clears roll_open_magic even if dirty
-    cam.cpu_mut().w8(flash_va, 1);
-    cam.cpu_mut().call(sym_roll_close, &[1], &[], CALL_SP, MAX_STEPS).expect("set roll_open_magic");
-    cam.cpu_mut().call(sym_shut_rst, &[], &[], CALL_SP, MAX_STEPS).expect("shutter_boot_reset clears flag");
-    cam.cpu_mut().call(sym_dark_pre, &[1], &[], CALL_SP, MAX_STEPS).expect("dark after shutter_boot_reset");
-    assert_eq!(close_calls.get(), 3, "shutter_boot_reset must clear roll_open_magic");
+
     assert!(cam.cpu().last_error.is_none(), "CPU error: {:?}", cam.cpu().last_error);
 }
 
@@ -836,20 +827,14 @@ fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
     assert_eq!(call(&mut cam, va("iq_get_fbrk_count") | 1, &[]), 0);
     assert_eq!(call(&mut cam, va("iq_get_fbrk_dir") | 1, &[]), 0);
 
-    // torn magics and arbitrary iq bytes always sanitize to bounded defaults without a boot fault
-    for trial in 0..8usize {
+    // torn magics & arbitrary iq/prefs bytes always sanitize to bounded defaults without a boot fault
+    for trial in 0..5usize {
         let mut torn = nor;
         match trial {
             0 => torn[0x400..0x404].fill(0xFF),
-            1 => torn[0x51C..0x520].fill(0xFF),
-            2 => torn[0x580..0x584].fill(0xFF),
-            3 => torn[0x594..0x598].fill(0xFF),
-            4 => torn[0x59C..0x5A0].fill(0xFF),
-            5 => torn[0x5A2..0x5A6].fill(0xFF),
-            6 => {
-                torn[0x598..0x59C].fill(0xFF);
-                torn[0x59A..0x59C].fill(0xFF);
-            }
+            1 => torn[0x400 + dp2m_emu::stock::CS_TAIL_OFF..0x400 + dp2m_emu::stock::CS_SIZE].fill(0xFF),
+            2 => torn[0x400 + dp2m_emu::stock::CS_IQ_CUR_OFF..0x400 + dp2m_emu::stock::CS_PREFS_OFF + 2].fill(0xFF),
+            3 => torn[0x400 + dp2m_emu::stock::CS_QS_OFF..0x400 + dp2m_emu::stock::CS_IQ_CUR_OFF].fill(0xFF),
             _ => {}
         }
         let mut c = Camera::from_package_cold_boot_fill(&img.pkg, Some(&torn), Some(0xA5), true)

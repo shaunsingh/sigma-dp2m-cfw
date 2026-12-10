@@ -10,9 +10,7 @@
 #define OFF_UC_B        0x138Cu
 #define OFF_MN_FILL     0x1A18u
 
-#define DEV_RING_MAGIC   0x44534E50u /* "DSNP" */
-#define EXIF_TAIL_MAGIC  0x4558544Cu /* "EXTL" */
-#define EXIF_DESC_CAP    135u
+#define EXIF_DESC_CAP 135u
 
 struct dev_snap {
     uint8_t ts[8];
@@ -26,12 +24,11 @@ struct dev_snap {
     uint8_t extra_fx;
 };
 
-static volatile uint32_t dev_ring_magic;
 static volatile uint32_t dev_ring_head;
 static struct dev_snap dev_ring[8];
 
 static uint8_t g_exif_buf[288] __attribute__((aligned(32)));
-static volatile uint32_t g_exif_tail_active;
+static uint8_t g_exif_tail_active;
 static uint32_t g_exif_raw_end;
 static uint32_t g_exif_extra_len;
 static uint32_t g_exif_tail_end;
@@ -50,11 +47,6 @@ static EXIF_NOINL uint8_t nv_paper_raw(uint32_t cm) {
 
 // snapshot active develop settings keyed by capture RTC timestamp (meta-0x22) and cm
 EXIF_NOINL void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx) {
-    if (dev_ring_magic != DEV_RING_MAGIC) {
-        dev_ring_head = 0u;
-        memset(dev_ring, 0, sizeof dev_ring);
-        dev_ring_magic = DEV_RING_MAGIC;
-    }
     uint32_t h = dev_ring_head;
     struct dev_snap *s = &dev_ring[h & 7u];
     memcpy(s->ts, meta - 0x22, 8u);
@@ -78,18 +70,16 @@ static EXIF_NOINL uint8_t clamp_nv(uint32_t off, uint32_t maxv) {
 
 static EXIF_NOINL void snap_lookup(const uint8_t *job, struct dev_snap *out) {
     uint32_t cm = job[0xA6u];
-    if (dev_ring_magic == DEV_RING_MAGIC) {
-        uint32_t head = dev_ring_head;
-        uint32_t n = head < 8u ? head : 8u;
-        for (uint32_t k = 1u; k <= n; k++) {
-            const struct dev_snap *s = &dev_ring[(head - k) & 7u];
-            if (s->cm != cm) continue;
-            uint32_t i = 0u;
-            while (i < 8u && s->ts[i] == job[0x66u + i]) i++;
-            if (i == 8u) {
-                *out = *s;
-                return;
-            }
+    uint32_t head = dev_ring_head;
+    uint32_t n = head < 8u ? head : 8u;
+    for (uint32_t k = 1u; k <= n; k++) {
+        const struct dev_snap *s = &dev_ring[(head - k) & 7u];
+        if (s->cm != cm) continue;
+        uint32_t i = 0u;
+        while (i < 8u && s->ts[i] == job[0x66u + i]) i++;
+        if (i == 8u) {
+            *out = *s;
+            return;
         }
     }
     out->cm        = (uint8_t)cm;
@@ -299,7 +289,7 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
         g_exif_raw_end     = raw_end;
         g_exif_extra_len   = extra_len;
         g_exif_tail_end    = total_end;
-        g_exif_tail_active = EXIF_TAIL_MAGIC;
+        g_exif_tail_active = 1u;
         return 1u;
     }
 
@@ -332,20 +322,15 @@ EXIF_NOINL void exif_restore(uint32_t mode) {
 }
 
 EXIF_TEXT uint16_t app1_len_hook(uint32_t hdr, uint32_t thumb, uint32_t prev) {
-    if (g_exif_tail_active == EXIF_TAIL_MAGIC)
+    if (g_exif_tail_active)
         return (uint16_t)(g_exif_tail_end - 2u);
     return stock_app1_len(hdr, thumb, prev);
 }
 HOOK_CALL(M_APP1_SRGB_SITE, app1_len_hook, M_APP1_LEN_OLD);
 HOOK_CALL(M_APP1_ARGB_SITE, app1_len_hook, M_APP1_LEN_OLD);
 
-EXIF_NOINL void exif_reset(void) {
-    g_exif_tail_active = 0u;
-    dev_ring_magic = 0u;
-}
-
 EXIF_TEXT int32_t save1_pad32_hook(int32_t fd, uint32_t cur_pos, uint32_t align) {
-    if (g_exif_tail_active == EXIF_TAIL_MAGIC) {
+    if (g_exif_tail_active) {
         if (cur_pos != g_exif_raw_end) return -1;
         uint32_t written = 0u;
         hw_dcache_clean_range(g_exif_buf, g_exif_extra_len);

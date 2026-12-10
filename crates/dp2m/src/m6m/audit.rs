@@ -365,11 +365,15 @@ fn analyze_function_stack(
                     let rd = (hw & 7) | ((hw >> 4) & 8);
                     if rd == 13 {
                         errors.insert(format!("{pc:#010x}: unsupported dynamic Thumb SP write"));
-                    } else if rd == 15 && map_marks.get(&(pc + 2)) == Some(&MapKind::Data) {
-                        // Thumb-1 absolute switch table: mov pc, rM followed by $d 32-bit target table
-                        let tbl_start = (pc + 2 + 3) & !3;
+                    } else if rd == 15 {
+                        // Thumb-1 absolute switch table: mov pc, rM + optional 2 B nop pad + 4 B aligned $d table
+                        let tbl_start = (pc + 5) & !3;
+                        let pad_ok = tbl_start == pc + 2
+                            || (off + 4 <= bytes.len()
+                                && u16::from_be_bytes([bytes[off + 2], bytes[off + 3]]) == 0x46C0);
+                        if pad_ok && map_marks.get(&tbl_start) == Some(&MapKind::Data) {
                         let tbl_end = map_marks
-                            .range((pc + 3)..)
+                            .range((tbl_start + 1)..)
                             .next()
                             .map_or(end, |(&next, _)| next.min(end));
                         let mut targets = BTreeSet::new();
@@ -387,6 +391,7 @@ fn analyze_function_stack(
                             errors.insert(format!("{pc:#010x}: empty Thumb absolute switch table at {tbl_start:#010x}"));
                         } else {
                             insn.flow = StackFlow::Switch(targets.into_iter().collect());
+                        }
                         }
                     }
                 }

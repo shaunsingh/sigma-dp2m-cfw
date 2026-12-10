@@ -121,14 +121,16 @@ fn m6m_bench() {
     let ov_s = t_ov.elapsed().as_secs_f64();
     println!("overlay host rate: {:.1} MIPS ({:.1} ms)", ov_insns as f64 / ov_s / 1e6, ov_s * 1e3);
 
-    let (label, magic) = (va("label_icon") | 1, va("cache"));
+    let label = va("label_icon") | 1;
+    let cache_sym = syms.get("cache").expect("missing cache");
+    let (cache_va, cache_sz) = (cache_sym.va(), cache_sym.size as usize);
     println!("\nlabel icon cost (cold render / cached lookup), string 0 and last");
     let strings = cam.cpu().r32_be(va("dp2m_string_count"));
     let t_lb = Instant::now();
     let mut lb_insns = 0u64;
     for cls in 1..=6u32 {
         for idx in [0, strings - 1] {
-            cam.cpu_mut().w32(magic, 0);
+            cam.cpu_mut().fill_bytes(cache_va, 0, cache_sz);
             let cold = cam.cpu_mut().call(label, &[(cls << 10) | idx], &[], CALL_SP, MAX_STEPS).expect("label_icon").1;
             let warm = cam.cpu_mut().call(label, &[(cls << 10) | idx], &[], CALL_SP, MAX_STEPS).expect("label_icon").1;
             lb_insns += cold + warm;
@@ -141,7 +143,7 @@ fn m6m_bench() {
     println!("\nscreen cost through the stock key path");
     for pass in ["cold", "warm"] {
         if pass == "cold" {
-            cam.cpu_mut().w32(magic, 0);
+            cam.cpu_mut().fill_bytes(cache_va, 0, cache_sz);
         }
         let qs = cam.press(Key::Qs);
         let qs_close = cam.press(Key::Ok);

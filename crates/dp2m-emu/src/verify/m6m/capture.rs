@@ -243,7 +243,10 @@ fn check_cached_dfs(b: &Build, r: &mut Report) -> Result<(), String> {
     };
     let lookup = |m: &mut Machine, temp: i32| m.call(hook, &[KEY, temp as u32, OUT]);
     let set_nr = b.sym("nv_set_long_exp_nr");
-    let reset = b.sym("lexp_boot_reset");
+    let dfs_sym = b.sym_info("cached_dfs");
+    let reset = |m: &mut Machine| {
+        m.cpu.fill_bytes(dfs_sym.va(), 0, dfs_sym.size as usize);
+    };
 
     m.w32(GPIO, 0);
     for nr in [0, 1] {
@@ -268,7 +271,7 @@ fn check_cached_dfs(b: &Build, r: &mut Report) -> Result<(), String> {
     stock_calls.borrow_mut().clear();
 
     for (exp, size, stride, best) in [(EXP, 2, 2, 2), (2_500_000, 1, 4, 0), (600_000_000, 5, 1, 3)] {
-        m.call(reset, &[])?;
+        reset(&mut m);
         m.wr(table, &[0; 64]);
         ms.set(u32::MAX - 123);
         seed_key(&mut m, exp, size);
@@ -292,7 +295,7 @@ fn check_cached_dfs(b: &Build, r: &mut Report) -> Result<(), String> {
 
     for case in ["thermal +3 C", "thermal -3 C", "ISO", "exposure", "TTL", "busy head", "busy sibling",
         "playback invalidate", "mode", "size", "semaphore failure", "nearest"] {
-        m.call(reset, &[])?;
+        reset(&mut m);
         // stock holds GPIO 0x90001034 bit 3 = 1 (0x3F DDR3 self-refresh) during long-exp dark lookup
         m.w32(GPIO, 0x3F);
         iso.set(100);
@@ -382,7 +385,6 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
     check_cached_dfs_exif(b, r)?;
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
-    m.call(b.sym("shoot_tools_boot_reset"), &[])?;
 
     // 1. NVRAM bitfield persistence in per-slot iq_cur[2] + global prefs without affecting iq_pipe_word()
     m.call(b.sym("iq_set_chroma_nr"), &[2])?;
@@ -636,8 +638,8 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         let cap_log = Rc::clone(&caps);
         let fbrk_va = b.syms.get("fbrk").map_or(0, |s| s.va());
         m.stub_on(b.sym("stock_cap_trigger"), move |cpu| {
-            // fbrk.triggering (offset 9) MUST be 1 inside stock_cap_trigger() so focus_rls_ready_hook(0) passes through
-            let trig = if fbrk_va != 0 { cpu.r8(fbrk_va + 9) } else { 1 };
+            // fbrk.triggering (offset 5) MUST be 1 inside stock_cap_trigger() so focus_rls_ready_hook(0) passes through
+            let trig = if fbrk_va != 0 { cpu.r8(fbrk_va + 5) } else { 1 };
             cap_log.borrow_mut().push(trig);
             Some(0)
         });
@@ -650,7 +652,7 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         m.stub_on(b.sym("stock_screen_post"), |_| Some(0));
         m.stub_on(b.sym("stock_ui_screen_id"), |_| Some(0x15));
     }
-    m.call(b.sym("shoot_tools_boot_reset"), &[])?;
+    if let Some(fs) = b.syms.get("fbrk") { m.cpu.fill_bytes(fs.va(), 0, fs.size as usize); }
     m.call(b.sym("iq_set_fbrk_step"), &[3])?; // Fixed 10 pulses
     m.call(b.sym("iq_set_fbrk_count"), &[0])?; // 3 shots
     m.call(b.sym("iq_set_fbrk_dir"), &[0])?; // Far (+)
@@ -693,15 +695,15 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
     if let Some(fbrk_s) = b.syms.get("fbrk") {
         let fva = fbrk_s.va();
         m.stub_on(b.sym("stock_rls_ready"), |_| Some(1));
-        m.cpu.w8(fva + 7, 1); // running = 1
-        m.cpu.w8(fva + 8, 0); // abort = 0
-        m.cpu.w8(fva + 9, 1); // triggering = 1 (internal fbrk_worker shot)
+        m.cpu.w8(fva + 3, 1); // running = 1
+        m.cpu.w8(fva + 4, 0); // abort = 0
+        m.cpu.w8(fva + 5, 1); // triggering = 1 (internal fbrk_worker shot)
         let allow_internal = m.call(b.sym("focus_rls_ready_hook"), &[0])?;
-        let abort_after_internal = m.cpu.r8(fva + 8);
-        m.cpu.w8(fva + 9, 0); // triggering = 0 (external user S2 press)
+        let abort_after_internal = m.cpu.r8(fva + 4);
+        m.cpu.w8(fva + 5, 0); // triggering = 0 (external user S2 press)
         let block_external = m.call(b.sym("focus_rls_ready_hook"), &[0x20])?;
-        let abort_after_external = m.cpu.r8(fva + 8);
-        m.call(b.sym("shoot_tools_boot_reset"), &[])?;
+        let abort_after_external = m.cpu.r8(fva + 4);
+        m.cpu.fill_bytes(fva, 0, fbrk_s.size as usize);
         r.eq(
             (allow_internal, abort_after_internal, block_external, abort_after_external),
             (1, 0, 0, 1),
@@ -754,7 +756,7 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         mach.w32(hw_hist_256 + (bin as u32) * 4, count);
     };
 
-    me.call(b.sym("shoot_tools_boot_reset"), &[])?;
+    me.call(b.sym("ettr_reset"), &[])?;
     me.call(b.sym("iq_set_night_lv"), &[0])?;
     me.w8(ae_lock_addr + 1, 0);
     me.w32(ae_lock_addr + 8, 0);

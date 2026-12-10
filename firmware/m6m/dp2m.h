@@ -520,18 +520,14 @@ uint32_t app_get_ms(void);
 /* expcomp.c */
 const char *ev_osd_str(int32_t idx, uint32_t *warn);
 
-/* lv.c & applet.c */
-void lv_boot_reset(void);
+/* lv.c */
 void lv_mark_ready(void);
-void doom_boot_reset(void);
 
 /* ui.c */
 uint32_t packed_cm(uint32_t cm);
 uint32_t paper_auto_off(void);
 const struct menu_row *menu_lookup(uint32_t id);
 const struct menu_row *qs_slot_table(uint32_t k);
-void ui_boot_reset(void);
-void duo_boot_reset(void);
 
 /* nvram.c */
 uint32_t extra_fx_byte(void);
@@ -566,21 +562,15 @@ uint32_t nv_get_cm_effect(void);
 void nv_set_cm_effect(uint32_t v);
 
 /* qs.c */
-void qs_boot_reset(void);
 void qs_idle_poll(void);
 void ael_idle_poll(void);
 void ael_leave_lv(void);
 
 /* hud.c */
-void hud_boot_reset(void);
 void hud_qs_preview(void);
 void hud_qs_clear(void);
 
-/* focus.c */
-void focus_boot_reset(void);
-
 /* submenu.c */
-void submenu_boot_reset(void);
 void sub_nav_exit(uint32_t ev);
 uint32_t focus_screen_open(void);
 uint32_t focus_screen(uint32_t msg, uint32_t arg);
@@ -605,7 +595,6 @@ void li_frame(uint32_t lang, uint32_t title, uint32_t guide);
 void li_ok_guide(uint32_t lang);
 uint32_t lutimp_open(void);
 uint32_t lutimp_screen(uint32_t msg, uint32_t arg);
-void cm_boot_reset(void);
 void cm_cache_drop(void);
 const struct menu_row *cm_filtered_table(void);
 void cm_fav_sanitize(void);
@@ -615,7 +604,7 @@ uint32_t cm_filter_screen_open(void);
 uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
 
 /* shutter.c & longexp.c */
-void shutter_boot_reset(void);
+void shutter_boot_sync(void);
 uint32_t es_fast_active(void);
 uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso);
 int8_t cap_ring_get_roll(const uint8_t *meta);
@@ -624,7 +613,6 @@ void tv_clamp_for_mech(void);
 uint32_t shutter_mode_impl(void);
 uint32_t roll_close_impl(uint32_t wait_flag);
 void dark_pre_close_impl(uint32_t busy);
-void lexp_boot_reset(void);
 void cached_dfs_invalidate(void);
 uint32_t long_exp_active_idx(void);
 void long_exp_clear(void);
@@ -636,7 +624,6 @@ uint16_t long_exp_secs_for(uint32_t idx);
 void lexp_save_exif_rat(uint8_t *out);
 
 /* tools.c */
-void shoot_tools_boot_reset(void);
 int8_t auto_horizon_sample_roll_q(void);
 void ettr_reset(void);
 int32_t ettr_get_trim_q16(void);
@@ -703,7 +690,6 @@ const uint8_t *cm_fav_list(void);
 uint8_t *cm_fav_buf(void);
 
 /* ptp.c & eos.c */
-void usb_boot_reset(void);
 void fw_upd_cable_flags_impl(uint32_t *out);
 void eos_reset_session(uint32_t full);
 void eos_notify_captured(void);
@@ -728,7 +714,6 @@ uint8_t *usb_put_ptp_str(uint8_t *p, const char *s);
 void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx);
 uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail);
 void exif_restore(uint32_t mode);
-void exif_reset(void);
 
 #ifdef DP2M_BOOT_TRACE
 void stock_boot_sd_start(void);

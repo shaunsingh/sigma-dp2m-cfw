@@ -109,17 +109,16 @@ static LV_TEXT __attribute__((noinline)) void clear_dma(uint16_t x, uint16_t y, 
 
 struct tilt { uint32_t portrait; int32_t slope; }; /* slope q6, |slope| <= 38; |slope| <= 2 snapped to 0 */
 
-#define HUD_TILT_MAGIC 0x48554432u
-#define TILT_POLL_MS   60u
+#define TILT_POLL_MS 60u
 
 static struct {
-    volatile uint32_t magic; /* HUD_TILT_MAGIC once initialized on this boot */
-    uint32_t prev_sig;       /* last drawn hud_cfg_sig (0xFFFFFFFF = uninitialized) */
-    uint32_t tilt_ms;        /* app_get_ms() of last I2C accel sample */
+    uint32_t prev_sig; /* last drawn hud_cfg_sig (0xFFFFFFFF = uninitialized) */
+    uint32_t tilt_ms;  /* app_get_ms() of last I2C accel sample */
+    uint8_t  inited;
     uint8_t  tilt_valid;
     uint8_t  cached_port;
     int8_t   cached_slope;
-    uint8_t  lvl_port;       /* 0xFF = none, 0 = landscape, 1 = portrait */
+    uint8_t  lvl_port; /* 0xFF = none, 0 = landscape, 1 = portrait */
     int8_t   lvl_slope;
     uint16_t lvl_y0;
     uint16_t lvl_y1;
@@ -129,25 +128,15 @@ static struct {
     uint8_t  was_custom;
 } hud;
 
-static APPLET_TEXT HUD_CTRL void hud_reset_state(void) {
+static APPLET_TEXT HUD_CTRL void hud_ensure(void) {
+    if (hud.inited) return;
     hud.prev_sig = 0xFFFFFFFFu;
-    hud.tilt_valid = 0u;
-    hud.tilt_ms = 0u;
-    hud.cached_port = 0u;
-    hud.cached_slope = 0;
     hud.lvl_port = 0xFFu;
-    hud.lvl_slope = 0;
     hud.lvl_y0 = 156u;
     hud.lvl_y1 = 270u;
-    hud.ov_y0 = 0u;
     hud.ov_y1 = LV_H;
     hud.prev_cm = 0xFFu;
-    hud.was_custom = 0u;
-    hud.magic = HUD_TILT_MAGIC;
-}
-
-static APPLET_TEXT HUD_CTRL void hud_ensure(void) {
-    if (hud.magic != HUD_TILT_MAGIC) hud_reset_state();
+    hud.inited = 1u;
 }
 
 static MCAS_TEXT HUD_CTRL uint32_t union_band(uint32_t a, uint32_t b) {
@@ -308,7 +297,7 @@ static union {
     uint32_t hist[HIST_WORDS];
     uint8_t  wave[128u * 64u];
 } hud_scratch __attribute__((aligned(32)));
-static volatile uint8_t hud_buf_free __attribute__((section(".data.hud_buf_free"))) = 1u;
+static volatile uint8_t hud_buf_busy;
 
 static MCAS_TEXT __attribute__((noinline))
 uint32_t sum_u32(const uint32_t *p, uint32_t n)
@@ -411,15 +400,15 @@ static CODE_TEXT HUD_CTRL void draw_histogram(uint32_t sync_and_flush) {
     } while (lv_planes.fcnt != f);
     if (!plane_ok(y)) return;
     uint32_t irq = hw_irq_save();
-    uint8_t busy = !hud_buf_free;
-    if (!busy) hud_buf_free = 0u;
+    uint8_t busy = hud_buf_busy;
+    if (!busy) hud_buf_busy = 1u;
     hw_irq_restore(irq);
     if (busy) return;
     if (sync_and_flush) hw_dcache_sync();
     draw_histogram_arm((const uint8_t *)y,
                        plane_ok(cb) ? (const uint8_t *)cb : 0,
                        plane_ok(cr) ? (const uint8_t *)cr : 0);
-    hud_buf_free = 1u;
+    hud_buf_busy = 0u;
     if (sync_and_flush) {
         hw_dcache_clean();
         stock_flush_rect(492, 354, 492 + 136, 354 + 58);
@@ -434,8 +423,8 @@ static CODE_TEXT HUD_CTRL void draw_waveform(uint32_t sync_and_flush) {
     } while (lv_planes.fcnt != f);
     if (!plane_ok(y)) return;
     uint32_t irq = hw_irq_save();
-    uint8_t busy = !hud_buf_free;
-    if (!busy) hud_buf_free = 0u;
+    uint8_t busy = hud_buf_busy;
+    if (!busy) hud_buf_busy = 1u;
     hw_irq_restore(irq);
     if (busy) return;
     if (sync_and_flush) hw_dcache_sync();
@@ -445,7 +434,7 @@ static CODE_TEXT HUD_CTRL void draw_waveform(uint32_t sync_and_flush) {
     fill_argb(WX + 1u, WY + 3u, 1u, 64u, 0x000Bu);
     fill_argb(WX + WW - 2u, WY + 3u, 1u, 64u, 0x000Bu);
     uint32_t clip = hud_wave_draw_arm(hud_scratch.wave, (const uint8_t *)y);
-    hud_buf_free = 1u;
+    hud_buf_busy = 0u;
     uint16_t bdr = clip > 24u ? 0xF22Fu : ettr_get_trim_q16() != 0 ? 0xFD2Eu : 0xBBBCu;
     fill_argb(WX, WY, WW, 1u, bdr);
     fill_argb(WX, WY + WH - 1u, WW, 1u, bdr);
@@ -766,12 +755,6 @@ static MCAS_TEXT HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t c
     }
 }
 
-APPLET_TEXT __attribute__((minsize))
-void hud_boot_reset(void) {
-    hw_peak_lut_thr = 0u;
-    hud_reset_state();
-}
-
 MCAS_TEXT __attribute__((minsize)) void hud_qs_preview(void) {
     if (stock_lv_active() != 1u) return;
     hud_ensure();
@@ -795,7 +778,7 @@ MCAS_TEXT __attribute__((minsize)) void hud_qs_preview(void) {
 
 APPLET_TEXT __attribute__((minsize)) void hud_qs_clear(void) {
     clear_dma(0u, 0u, FB_W, LV_H);
-    hud_reset_state();
+    memset(&hud, 0, sizeof hud);
 }
 
 MCAS_TEXT __attribute__((minsize))

@@ -300,7 +300,8 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.w8(nv_zebralvl, 0);
 
     // 3. Auto Magnification hooks (#1): gate, ev3 decoupling, 3s/5s countdown, Hold, S1 exit
-    let reset = b.sym("focus_boot_reset");
+    let focus_sym = b.sym_info("focus_state");
+    let reset = |m: &mut Machine| m.cpu.fill_bytes(focus_sym.va(), 0, focus_sym.size as usize);
     let gate = b.sym("focus_auto_enlarge_gate");
     let ev3 = b.sym("focus_mf_idle_ev3_hook");
     let tick = b.sym("focus_mf_tick_hook");
@@ -327,7 +328,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     m.stub_on(b.sym("stock_mf_tick_mode"), |_| Some(1));
 
-    m.call(reset, &[])?;
+    reset(&mut m);
     m.call(set_enlarge, &[0])?;
     r.eq(
         m.call(gate, &[])?,
@@ -357,7 +358,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         (2u32, 67u32, "2s"),
         (3u32, 167u32, "5s"),
     ] {
-        m.call(reset, &[])?;
+        reset(&mut m);
         m.call(set_enlarge, &[mode])?;
         r.eq(
             m.call(gate, &[])?,
@@ -390,7 +391,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     }
 
     // ring re-turn resets idle counter; S1 half-press exit (state != 2) clears state cleanly; Hold never auto-exits
-    m.call(reset, &[])?;
+    reset(&mut m);
     m.call(set_enlarge, &[2])?; // 2s = 67 ticks
     m.call(gate, &[])?;
     m.w8(f.mf_spot_state, 2);
@@ -417,7 +418,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         "Auto Magnification: exiting State 2 (S1 half-press) clears countdown without spurious ev3",
     );
 
-    m.call(reset, &[])?;
+    reset(&mut m);
     m.call(set_enlarge, &[4])?; // Hold
     m.call(gate, &[])?;
     m.w8(f.mf_spot_state, 2);
@@ -486,7 +487,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         for s1 in [0u32, 1] {
             s1_held.set(s1);
             for mode in 0u32..=4 {
-                m.call(reset, &[])?;
+                reset(&mut m);
                 m.call(set_enlarge, &[mode])?;
                 let got = m.call(gate, &[])?;
                 if got != 0 {
@@ -515,7 +516,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     // MF (focus_mode == 4) with Auto-Mag Off + S1 held: passes stock gate without arming g_auto_enlarged
     fmode.set(4);
     s1_held.set(1);
-    m.call(reset, &[])?;
+    reset(&mut m);
     m.call(set_enlarge, &[0])?;
     r.eq(
         m.call(gate, &[])?,
@@ -534,7 +535,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     );
 
     // MF (focus_mode == 4) with Auto-Mag 2s + S1 held: still arms g_auto_enlarged and honors exact duration
-    m.call(reset, &[])?;
+    reset(&mut m);
     m.call(set_enlarge, &[2])?; // 2s = 67 ticks
     r.eq(
         m.call(gate, &[])?,
@@ -759,7 +760,6 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     m.stub_on(b.sym("stock_lv_active"), |_| Some(1));
     m.stub_on(b.sym("stock_flush_rect"), |_| Some(0));
     m.stub_on(b.sym("stock_grid_draw"), |_| Some(0));
-    m.call(b.sym("hud_boot_reset"), &[])?;
     m.call(b.sym("iq_set_peaking"), &[2])?; // Focus Peaking Medium
 
     let count_argb_nz = |m: &Machine| -> usize {
@@ -1170,7 +1170,6 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Some(0)
         });
 
-        mu.call(b.sym("focus_boot_reset"), &[])?;
         mu.call(set_snap, &[4])?; // 2.5m
         r.eq(
             mu.call(get_snap, &[])?,

@@ -1920,11 +1920,9 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         mach.w8(nor_buf + 0x20 + 0x77, 7);    // diagonal grid
         mach.w32(nor_buf + 0x20 + 0x108, 0xDEAD_BEEF); // corrupt QS1 slot 0
         // dirty custom NOR records w/ Pocket Lock = 1, DR400, long_exp = 9
-        mach.w32(nor_buf + 0x400, 0x4334_4335);
-        mach.w32(nor_buf + 0x400 + 0x11C, 0x4658_3037);
-        mach.w32(nor_buf + 0x400 + 0x180, 0x5153_3034);
-        mach.w32(nor_buf + 0x400 + 0x194, 0x474C_3031);
-        mach.w32(nor_buf + 0x400 + 0x198, 0x8024_0200);
+        mach.w32(nor_buf + 0x400, stock::CS_MAGIC);
+        mach.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, 0x8024_0200);
+        mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
     };
 
     // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded)
@@ -2041,8 +2039,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     // Color Mode enable/disable filtering + active-mode & Standard guards
     let mut cm_m = Machine::new(&b.img, 0);
     cm_m.load_nv_defaults();
-    cm_m.call(b.sym("ui_boot_reset"), &[])?;
-    cm_m.call(b.sym("qs_boot_reset"), &[])?;
+    cm_m.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
     let active_cm = Rc::new(std::cell::Cell::new(3u32));
     {
         let ac = Rc::clone(&active_cm);

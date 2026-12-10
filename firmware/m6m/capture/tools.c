@@ -57,14 +57,12 @@ int32_t intv_osd_sprintf_hook(char *buf, const char *fmt, uint32_t rem, uint32_t
 HOOK_CALL(M_INTV_OSD_SPR_SITE, intv_osd_sprintf_hook, M_SPRINTF_OLD);
 
 // in-camera focus bracketing (screen 0x27)
-#define FBRK_MAGIC     0x4642524Bu /* "FBRK" */
 #define FBRK_FLG_ID    0x43u
 #define FBRK_FLG_BIT   0x08u
 #define FBRK_SAFE_NEAR (M_FOCUS_HARD_NEAR + 4)
 #define FBRK_SAFE_FAR  (M_FOCUS_HARD_FAR - 4)
 
 static struct {
-    volatile uint32_t magic;
     volatile uint8_t armed;
     volatile uint8_t seen_lv;
     volatile uint8_t req;
@@ -74,44 +72,27 @@ static struct {
     volatile uint16_t settle_ms;
 } fbrk;
 
-static void fbrk_ensure(void) {
-    if (fbrk.magic != FBRK_MAGIC) {
-        memset(&fbrk, 0, sizeof fbrk);
-        fbrk.magic = FBRK_MAGIC;
-    }
-}
-
-void shoot_tools_boot_reset(void) {
-    memset(&fbrk, 0, sizeof fbrk);
-    fbrk.magic = FBRK_MAGIC;
-    ettr_reset();
-}
-
 uint32_t fbrk_get_armed(void) {
-    fbrk_ensure();
     return fbrk.armed ? 1u : 0u;
 }
 
 void fbrk_set_armed(uint32_t v) {
-    fbrk_ensure();
     fbrk.armed = v ? 1u : 0u;
     fbrk.seen_lv = 0u;
 }
 
 void fbrk_on_lv(void) {
-    if (fbrk.magic == FBRK_MAGIC && fbrk.armed)
-        fbrk.seen_lv = 1u;
+    if (fbrk.armed) fbrk.seen_lv = 1u;
 }
 
 void fbrk_leave_lv(void) {
-    if (fbrk.magic == FBRK_MAGIC && !fbrk.running && fbrk.armed && fbrk.seen_lv) {
+    if (!fbrk.running && fbrk.armed && fbrk.seen_lv) {
         fbrk.armed = 0u;
         fbrk.seen_lv = 0u;
     }
 }
 
 static void fbrk_launch(uint16_t settle_ms) {
-    fbrk_ensure();
     if (fbrk.running) return;
     fbrk.abort = 0u;
     fbrk.settle_ms = settle_ms;
@@ -120,7 +101,6 @@ static void fbrk_launch(uint16_t settle_ms) {
 }
 
 uint32_t fbrk_start_now(void) {
-    fbrk_ensure();
     fbrk.armed = 0u;
     stock_screen_post(2u, SCREEN_LV);
     fbrk_launch(600u);
@@ -128,7 +108,6 @@ uint32_t fbrk_start_now(void) {
 }
 
 uint32_t fbrk_s2_intercept(void) {
-    fbrk_ensure();
     if (fbrk.triggering) return 2u;
     if (fbrk.running) {
         fbrk.abort = 1u;
@@ -143,8 +122,7 @@ uint32_t fbrk_s2_intercept(void) {
 }
 
 uint32_t fbrk_lv_key_abort_hook(void) {
-    if (fbrk.magic == FBRK_MAGIC && fbrk.running)
-        fbrk.abort = 1u;
+    if (fbrk.running) fbrk.abort = 1u;
     return stock_lv_active();
 }
 HOOK_CALL(M_LV_KEY_ABORT_SITE, fbrk_lv_key_abort_hook, M_LV_ACTIVE_OLD);
@@ -181,7 +159,6 @@ static void fbrk_sleep_abortable(uint32_t ms) {
 
 static void fbrk_worker(void) {
     static const uint8_t shot_tbl[5] = { 3u, 5u, 7u, 10u, 15u };
-    fbrk_ensure();
     fbrk.running = 1u;
     stock_psave_inhibit(0x400u);
 
@@ -262,7 +239,6 @@ static void fbrk_worker(void) {
 }
 
 void intv_start_or_fbrk_hook(void) {
-    fbrk_ensure();
     if (fbrk.req) {
         fbrk.req = 0u;
         fbrk_worker();
@@ -331,7 +307,6 @@ int8_t auto_horizon_sample_roll_q(void) {
 }
 
 // hardware 256-bin Y-histogram highlight protect (downward-only [0, +3.0 EV] clip guard)
-#define ETTR_MAGIC        0x45545452u /* "ETTR" */
 #define ETTR_TARGET       240u
 #define ETTR_DB_LO        234u
 #define ETTR_DB_HI        244u
@@ -340,33 +315,21 @@ int8_t auto_horizon_sample_roll_q(void) {
 #define ETTR_MAX_DARK_Q16 0x00030000
 
 static struct {
-    volatile uint32_t magic;
     volatile int32_t trim_q16;
     volatile uint8_t p995;
     uint8_t _pad[3];
 } ettr;
 
-static __attribute__((noinline)) void ettr_ensure(void) {
-    if (ettr.magic != ETTR_MAGIC) {
-        ettr.trim_q16 = 0;
-        ettr.p995 = 0u;
-        ettr.magic = ETTR_MAGIC;
-    }
-}
-
 void ettr_reset(void) {
     ettr.trim_q16 = 0;
     ettr.p995 = 0u;
-    ettr.magic = ETTR_MAGIC;
 }
 
 int32_t ettr_get_trim_q16(void) {
-    ettr_ensure();
     return iq_get_hl_protect() != 0u ? ettr.trim_q16 : 0;
 }
 
 int32_t ettr_step_hist(const uint32_t *hist256) {
-    ettr_ensure();
     uint32_t emode = stock_get_expo_mode();
     if (iq_get_hl_protect() == 0u || iq_get_night_lv() != 0u ||
         stock_get_expo_sub() == 1u || emode == 4u || emode == 8u) {
@@ -425,7 +388,6 @@ HOOK_CALL(M_HW_HIST_LV2_SITE, ettr_hw_hist_hook, M_HW_HIST_OLD);
 
 int32_t ae_meter_ev_hook(void) {
     int32_t ev = stock_ae_meter_ev();
-    ettr_ensure();
     uint32_t emode = stock_get_expo_mode();
     if (ettr.trim_q16 > 0 && iq_get_hl_protect() != 0u && iq_get_night_lv() == 0u &&
         stock_get_expo_sub() != 1u && emode != 4u && emode != 8u &&

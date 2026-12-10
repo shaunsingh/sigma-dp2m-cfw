@@ -22,7 +22,6 @@ _Static_assert(ICON_LABEL_L == 1u << 10 && ICON_LABEL_QS == 6u << 10, "label id 
 #define LEN_MAX  48u
 #define TILE_MAX (112u * 70u)
 #define ARENA    (512u * 1024u)
-#define MAGIC    0x4C41424Cu
 #define CM_BW    2u
 #define CM_VIVID 4u
 
@@ -37,9 +36,7 @@ static const struct cls { uint8_t w, h, mx, my, hmax, ring, weight, flags; } cla
 };
 #define N_CLASSES (sizeof classes / sizeof *classes)
 
-/* payload .bss is not zeroed: labels_boot resets the cache, the magic covers lookups before it */
 static struct {
-    volatile uint32_t magic;
     uint32_t top;
     uint8_t *tile[N_CLASSES][DP2M_N_STRINGS];
 } cache;
@@ -153,13 +150,11 @@ static void finish_tile(uint8_t *t, const struct cls *c) {
 
 /* film label for the LV color mode icon about to be looked up; 0 = stock icon */
 static uint32_t osd_label;
-/* NAND-loaded .data boot gate (1 = pre-init, 2 = ready): blocks early SCREEN_LV before labels_boot */
-static volatile uint8_t labels_boot_state = 1u;
+/* blocks early SCREEN_LV label renders until stock_disp_init finishes */
+static uint8_t labels_ready;
 
 static void reset(void) {
     memset(&cache, 0, sizeof cache);
-    cache.magic = MAGIC;
-    osd_label = 0;
 }
 
 static uint8_t *alloc(uint32_t n) {
@@ -278,21 +273,23 @@ static uint8_t *compose_tile(const struct cls *c) {
 // icon lookup for ids >= ICON_LABEL_L (icon_hook); UI task only, as it shares the stock line buffer
 __attribute__((minsize))
 const struct icon *label_icon(uint32_t id) {
-    if (labels_boot_state != 2u) return 0;
+    if (!labels_ready) return 0;
     uint32_t k = (id >> 10) - 1u, i = id & 0x3FFu;
     if (i == SID_PAPER_AUTO - DP2M_SID0) i += paper_auto_off();
     if (k >= N_CLASSES || i >= dp2m_string_count) return 0;
-    if (cache.magic != MAGIC) reset();
     const struct cls *c = &classes[k];
     uint8_t *t = cache.tile[k][i];
     if (!t) {
-        uint32_t num = REG32(FONT_SCALE), den = REG32(FONT_SCALE + 4u);
-        uint32_t d0 = REG32(OSD_DIRTY), d1 = REG32(OSD_DIRTY + 4u);
+        static uint32_t saved_osd[4];
+        saved_osd[0] = REG32(FONT_SCALE);
+        saved_osd[1] = REG32(FONT_SCALE + 4u);
+        saved_osd[2] = REG32(OSD_DIRTY);
+        saved_osd[3] = REG32(OSD_DIRTY + 4u);
         stock_font_scale(1, 1);
         uint32_t ok = fit_layout(c, dp2m_str_at(i));
-        stock_font_scale(num, den);
-        REG32(OSD_DIRTY) = d0;
-        REG32(OSD_DIRTY + 4u) = d1;
+        stock_font_scale(saved_osd[0], saved_osd[1]);
+        REG32(OSD_DIRTY) = saved_osd[2];
+        REG32(OSD_DIRTY + 4u) = saved_osd[3];
         if (!ok) return 0;
         t = compose_tile(c);
         finish_tile(t, c);
@@ -306,8 +303,7 @@ const struct icon *label_icon(uint32_t id) {
 }
 
 #ifdef DP2M_BOOT_TRACE
-/* NAND-loaded .data bitmask (bit 31 keeps it out of .bss, which CRT0 does not zero) */
-static volatile uint32_t boot_trace_seen = 0x80000000u;
+static uint32_t boot_trace_seen;
 
 struct boot_color { uint16_t argb; uint8_t osd; };
 static const struct boot_color boot_colors[11] = {
@@ -362,25 +358,14 @@ void boot_sd_hook(void) {
 HOOK_CALL(M_BOOT_SD_SITE, boot_sd_hook, M_BOOT_SD_OLD);
 #endif
 
-// boot init 0xA01689BC: SDRAM may keep decayed .bss across a short power cycle
+// boot init 0xA01689BC: sanitize NVRAM state & release LV/label boot gates after stock_disp_init
 void labels_boot(void) {
     boot_mark(6u);
-    reset();
-    lv_boot_reset();
-    duo_boot_reset();
-    doom_boot_reset();
-    ui_boot_reset();
-    qs_boot_reset();
-    submenu_boot_reset();
-    hud_boot_reset();
-    focus_boot_reset();
-    usb_boot_reset();
-    shutter_boot_reset();
-    shoot_tools_boot_reset();
+    qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
+    shutter_boot_sync();
     df_nr_sync();
-    memset((void *)&lv_planes, 0, sizeof lv_planes);
     stock_disp_init();
-    labels_boot_state = 2u;
+    labels_ready = 1u;
     lv_mark_ready();
     boot_mark(7u);
 }
@@ -394,7 +379,7 @@ uint32_t osd_map(uint32_t cm) {
 }
 
 const struct icon *osd_icon(uint32_t id) {
-    const struct icon *ic = (labels_boot_state == 2u && cache.magic == MAGIC && osd_label) ? stock_icon(osd_label) : 0;
+    const struct icon *ic = (labels_ready && osd_label) ? stock_icon(osd_label) : 0;
     osd_label = 0;
     return ic ? ic : stock_icon(id);
 }

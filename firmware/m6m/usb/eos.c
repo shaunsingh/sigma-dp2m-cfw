@@ -7,7 +7,6 @@ enum {
     PTP_STORAGE_SD    = 0x00010001u,
     EOS_CAP_PREFIX    = 0x20000000u,
     PTP_GPO_FIRST_MAX = 0xFFF4u,
-    EOS_MAGIC         = 0x454F5331u, /* "EOS1" */
     EOS_CAP_SLOTS     = 4u,
     EOS_DYN_PROPS     = 9u,
 };
@@ -20,7 +19,7 @@ struct eos_cap {
 };
 
 static struct {
-    volatile uint32_t magic;
+    uint8_t inited;
     uint8_t remote_mode;
     uint8_t event_mode;
     uint8_t init_dump;
@@ -35,12 +34,12 @@ static struct {
 } eos;
 
 __attribute__((noinline)) void eos_reset_session(uint32_t full) {
-    if (full || eos.magic != EOS_MAGIC) {
+    if (full || !eos.inited) {
         memset(&eos, 0, sizeof eos);
         eos.cap_dest = 6u;
         eos.evf_out  = 1u;
         eos.evf_mode = 1u;
-        eos.magic    = EOS_MAGIC;
+        eos.inited   = 1u;
     } else {
         eos.remote_mode = 0u;
         eos.event_mode  = 0u;
@@ -61,7 +60,7 @@ static struct eos_cap eos_cap_tmp;
 
 // copy capture slot out under IRQ lock so concurrent eos_notify_captured cannot tear path/size
 static __attribute__((noinline)) uint32_t eos_copy_cap(uint32_t handle, struct eos_cap *out) {
-    if (eos.magic != EOS_MAGIC || (handle & 0xF0000000u) != EOS_CAP_PREFIX)
+    if ((handle & 0xF0000000u) != EOS_CAP_PREFIX)
         return 0u;
     uint32_t found = 0u;
     uint32_t irq = hw_irq_save();
@@ -78,8 +77,7 @@ static __attribute__((noinline)) uint32_t eos_copy_cap(uint32_t handle, struct e
 
 int32_t eos_jpg_create_hook(const char *path, uint32_t flags) {
     if (path && nv_get_usb_mode() == 2u) {
-        if (eos.magic != EOS_MAGIC)
-            eos_reset_session(1u);
+        if (!eos.inited) eos_reset_session(1u);
         uint32_t i = 0u;
         while (i < 63u && path[i]) { eos.cur_path[i] = path[i]; i++; }
         eos.cur_path[i] = '\0';
@@ -88,7 +86,7 @@ int32_t eos_jpg_create_hook(const char *path, uint32_t flags) {
 }
 
 void eos_notify_captured(void) {
-    if (nv_get_usb_mode() != 2u || eos.magic != EOS_MAGIC || !eos.cur_path[0])
+    if (nv_get_usb_mode() != 2u || !eos.cur_path[0])
         return;
     int32_t fd = stock_mdf_open(eos.cur_path, 0u, 0u);
     if (fd < 0) return;
@@ -283,8 +281,7 @@ static __attribute__((noinline)) void eos_get_event(uint8_t *tx) {
     };
     static const uint8_t dest_list[3] = { 2u, 4u, 6u };
 
-    if (eos.magic != EOS_MAGIC)
-        eos_reset_session(1u);
+    if (!eos.inited) eos_reset_session(1u);
 
     uint8_t *start = tx + 0x0Cu;
     uint8_t *p = start;
@@ -364,8 +361,7 @@ static __attribute__((noinline)) void eos_set_prop(void) {
         stock_ptp_send_resp(err);
         return;
     }
-    if (eos.magic != EOS_MAGIC)
-        eos_reset_session(1u);
+    if (!eos.inited) eos_reset_session(1u);
 
     uint32_t prop = usb_get_le32(rxbuf + 0x10u);
     uint32_t val  = usb_get_le32(rxbuf + 0x14u);
@@ -490,8 +486,7 @@ static __attribute__((noinline)) void eos_get_viewfinder(uint8_t *tx) {
 }
 
 __attribute__((noinline)) uint32_t ptp_eos_dispatch(uint8_t *tx, uint16_t op, uint32_t p1) {
-    if (eos.magic != EOS_MAGIC)
-        eos_reset_session(1u);
+    if (!eos.inited) eos_reset_session(1u);
 
     if (op == 0x9101u) {
         usb_put_le32(tx + 0x0Cu, 1u);

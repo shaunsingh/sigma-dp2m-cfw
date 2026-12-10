@@ -104,6 +104,13 @@ impl Machine {
         });
 
         cpu.stub(s.get_lang, Some(lang));
+        cpu.add_hook(s.read_boot_keys, |c| {
+            let p = c.r[0];
+            if (BASE..RAM_END - 4).contains(&p) {
+                c.w32(p, 0);
+            }
+            HookAction::Return(Some(0))
+        });
 
         // Milbeaut 2D DMA engines
         cpu.add_hook(s.dma_2d_copy_mode, |c| {

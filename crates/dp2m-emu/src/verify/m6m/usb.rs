@@ -259,6 +259,9 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let sm = Rc::clone(&stock_mode);
             pm.stub_on(s.usb_get_mode_fn, move |_| Some(*sm.borrow()));
         }
+        pm.load_nv_defaults();
+        let m_def = pm.call(usb_mode_fn, &[])?;
+        let want_def = if b.has_eos() { 2u32 } else { 0u32 };
         pm.call(nv_set_usb, &[0])?;
         let m0 = pm.call(usb_mode_fn, &[])?;
         pm.call(nv_set_usb, &[1])?;
@@ -266,9 +269,9 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
         *stock_mode.borrow_mut() = 2;
         let m2 = pm.call(usb_mode_fn, &[])?;
         r.eq(
-            (m0, m1, m2),
-            (0, 1, 2),
-            "usb_mode_hook: returns NVRAM 0 (MSC) / 1 (PTP) and preserves stock factory mode 2",
+            (m_def, m0, m1, m2),
+            (want_def, 0, 1, 2),
+            "usb_mode_hook: defaults to EOS (when enabled), returns MSC/PTP when set, & preserves stock mode 2",
         );
 
         // 2. usb_ep0_class_req_hook: MSC pass-through; PTP (class 2 & 3) handles 0x67, 0x66, 0x64 and stalls unknown

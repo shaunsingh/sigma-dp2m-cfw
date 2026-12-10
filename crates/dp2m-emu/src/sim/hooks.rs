@@ -19,6 +19,13 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
     cpu.stub(sm.diag_log_a, Some(0));
     cpu.stub(sm.diag_log_b, Some(0));
     cpu.stub(sm.disp_init_old, Some(0));
+    cpu.add_hook(sm.read_boot_keys, |c| {
+        let p = c.r[0];
+        if p >= SDRAM_BASE {
+            c.w32(p, 0);
+        }
+        HookAction::Return(Some(0))
+    });
 
     for &(va, ret_r0) in &[(sm.libc_memcpy, true), (sm.libc_aeabi_memmove, false)] {
         cpu.add_hook(va, move |c| {

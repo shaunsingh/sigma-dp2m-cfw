@@ -741,7 +741,9 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         let exif_addr = s.nv_block + 0x12;
         let extra_addr = s.nv_block + 0x13;
         m.cpu.start_write_log(&[STACK, s.lv_dirty]);
-        m.call(put, &[if is_nr { 1 } else { *vs.last().unwrap() }])?;
+        let eos_usb_def = name == "usb_mode" && vs.contains(&2);
+        let probe_v = if is_nr { 1 } else if eos_usb_def { 0 } else { *vs.last().unwrap() };
+        m.call(put, &[probe_v])?;
         let log = m.cpu.stop_write_log();
         let after = m.rd(s.nv_block, stock::NV_LEN);
         let changed: Vec<u32> = (0..stock::NV_LEN)
@@ -810,11 +812,12 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         } else {
             oob as u8
         };
+        let def_v = if eos_usb_def { 2 } else { 0 };
         m.w8(a, oob_raw);
         r.check(
-            rt.is_empty() && m.call(get, &[])? == 0,
+            rt.is_empty() && m.call(get, &[])? == def_v,
             format!(
-                "nv {name}: {}..{} round-trip, corrupt {oob_raw:#x} reads as 0",
+                "nv {name}: {}..{} round-trip, corrupt {oob_raw:#x} reads as default {def_v}",
                 vs[0],
                 vs.last().unwrap()
             ),
@@ -1038,7 +1041,11 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                 "focus_ring" => (raw >> 2) & 3,
                 "peak_mf_only" => (raw >> 4) & 1,
                 "mf_dof" | "af_priority" | "outer_frame" => (raw >> 5) & 1,
-                "center_mark" | "usb_mode" => (raw >> 6) & 3,
+                "center_mark" => (raw >> 6) & 3,
+                "usb_mode" => {
+                    let r = (raw >> 6) & 3;
+                    if b.has_eos() { 2 - r } else { r }
+                }
                 "lcd_wake" => (raw >> 6) & 1,
                 "zebralvl" => raw & 7,
                 "zebra_col" => (raw >> 3) & 3,
@@ -1853,19 +1860,102 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     };
     let c_off = run_boot(&mut pm, 0, 0, &[0])?;
     let c_ael = run_boot(&mut pm, 1, 0, &[1u32 << 28])?;
+    let c_emerg = run_boot(&mut pm, 1, 0, &[(1u32 << 27) | (1u32 << 19)])?;
     let c_play = run_boot(&mut pm, 1, 1, &[0])?;
     let c_retry = run_boot(&mut pm, 1, 0, &[0, 1u32 << 28])?;
     let c_lock = run_boot(&mut pm, 1, 0, &[0, 0])?;
     r.eq(
-        (c_off, c_ael, c_play, c_retry, c_lock),
+        (c_off, c_ael, c_emerg, c_play, c_retry, c_lock),
         (
+            (1, 0, 0, true),
             (1, 0, 0, true),
             (1, 0, 0, true),
             (1, 0, 0, true),
             (1, 0, 1, true),
             (0, 1, 2, false),
         ),
-        "Pocket Lock: Off/AEL/PLAY/retry boot cleanly; locked POWER without AEL powers off and never returns",
+        "Pocket Lock: Off/AEL/QS+MODE/PLAY/retry boot cleanly; locked POWER without unlock powers off",
+    );
+
+    // safe mode (MENU + DISP across 20 ms debounce) skips custom NOR, zeroes +0x04..+0x13, resets shooting fields, & blinks LED 3x
+    let s = b.img.stock();
+    let nor_buf = 0xA092_0000u32;
+    let nv_dst = s.nv_block;
+    let safe_mask = (1u32 << 26) | (1u32 << 31);
+    let seed_dirty_nor = |mach: &mut Machine| {
+        mach.wr(nor_buf, &[0u8; 0x600]);
+        mach.wr(nor_buf + 0x20, b.img.rd(s.nv_defaults, 0x200));
+        // dirty custom NVRAM (+0x04..+0x13 incl. MSC USB raw=2 in +0x0E) & extended stock fields
+        mach.w8(nor_buf + 0x20 + 0x04, 7);
+        mach.w8(nor_buf + 0x20 + 0x0E, 0x80); // MSC
+        mach.w8(nor_buf + 0x20 + 0x12, 0x0B); // Electronic shutter + NR off + EXIF off
+        mach.w8(nor_buf + 0x20 + 0x28, 9);    // F1 custom mode
+        mach.w8(nor_buf + 0x20 + 0x3F, 40);   // custom film
+        mach.w8(nor_buf + 0x20 + 0x5B, 7);    // 5-shot bracket
+        mach.w8(nor_buf + 0x20 + 0x64, 24);   // +5.0 EV
+        mach.w8(nor_buf + 0x20 + 0x77, 7);    // diagonal grid
+        mach.w32(nor_buf + 0x20 + 0x108, 0xDEAD_BEEF); // corrupt QS1 slot 0
+        // dirty custom NOR records w/ Pocket Lock = 1, DR400, long_exp = 9
+        mach.w32(nor_buf + 0x400, 0x4334_4335);
+        mach.w32(nor_buf + 0x400 + 0x11C, 0x4658_3037);
+        mach.w32(nor_buf + 0x400 + 0x180, 0x5153_3034);
+        mach.w32(nor_buf + 0x400 + 0x194, 0x474C_3031);
+        mach.w32(nor_buf + 0x400 + 0x198, 0x8024_0200);
+    };
+
+    // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded)
+    seed_dirty_nor(&mut pm);
+    *keys_seq.borrow_mut() = vec![safe_mask, 0];
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let glitch_res = (
+        pm.call(b.sym("iq_get_pocket_lock"), &[])?,
+        pm.call(b.sym("iq_get_dr_mode"), &[])?,
+        pm.u8(nv_dst + 0x3F),
+        dly_cnt.get(),
+    );
+
+    // debounced MENU + DISP resets defaults, forces EOS USB, clears Pocket Lock, & blinks LED 3x (1 debounce + 6 half-blinks)
+    seed_dirty_nor(&mut pm);
+    *keys_seq.borrow_mut() = vec![safe_mask, safe_mask];
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let expected_usb = if b.has_eos() { 2u32 } else { 0u32 };
+    let safe_iq = [
+        pm.call(b.sym("iq_get_pocket_lock"), &[])?,
+        pm.call(b.sym("iq_get_dr_mode"), &[])?,
+        pm.call(b.sym("iq_get_long_exp"), &[])?,
+        pm.call(b.sym("nv_get_usb_mode"), &[])?,
+    ];
+    let safe_nv = [
+        pm.u8(nv_dst + 0x04),
+        pm.u8(nv_dst + 0x12),
+        pm.u8(nv_dst + 0x28),
+        pm.u8(nv_dst + 0x3F),
+        pm.u8(nv_dst + 0x5B),
+        pm.u8(nv_dst + 0x64),
+        pm.u8(nv_dst + 0x77),
+    ];
+    let safe_qs_ok = pm.u32(nv_dst + 0x108) == b.img.u32(s.nv_defaults + 0x108);
+    let safe_dly = dly_cnt.get();
+    // Pocket Lock hook also passes straight through after Safe Mode
+    boot_mode.set(0);
+    *keys_seq.borrow_mut() = vec![0, 0];
+    early_cnt.set(0);
+    pwroff_cnt.set(0);
+    pm.call(b.sym("boot_pocket_lock_hook"), &[])?;
+    r.eq(
+        (glitch_res, safe_iq, safe_nv, safe_qs_ok, safe_dly, early_cnt.get(), pwroff_cnt.get()),
+        (
+            (1, 2, 40, 1),
+            [0, 0, 0, expected_usb],
+            [0, 0, 3, 3, 0, 9, 0],
+            true,
+            7,
+            1,
+            0,
+        ),
+        "Safe Mode (MENU+DISP): debounced reset clears NOR/custom NVRAM, forces EOS USB & P/Standard, & blinks LED 3x",
     );
 
     // Color Mode enable/disable filtering + active-mode & Standard guards

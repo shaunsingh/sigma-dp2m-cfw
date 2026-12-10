@@ -58,17 +58,18 @@ uint32_t nv_get_zebra_col(void) { return nv_bits_get(NV_ZEBRALVL, 0xBFu, 3u, 3u)
 void nv_set_zebra_col(uint32_t v) { nv_bits_set(NV_ZEBRALVL, 0xBFu, 3u, 3u, v); }
 uint32_t nv_get_outer_frame(void) { return nv_bits_get(NV_ZEBRALVL, 0xBFu, 5u, 1u); }
 void nv_set_outer_frame(uint32_t v) { nv_bits_set(NV_ZEBRALVL, 0xBFu, 5u, 1u, v); }
+// map raw 0..2 <-> logical 2..0 when EOS is compiled in so raw 0 (fresh/stock/reset NVRAM) defaults to EOS
 uint32_t nv_get_usb_mode(void) {
-    uint32_t v = nv_bits_get(NV_ZEBRALVL, 0xBFu, 6u, 3u);
+    uint32_t raw = nv_bits_get(NV_ZEBRALVL, 0xBFu, 6u, 3u);
 #if DP2M_EOS_TETHER
-    return v <= 2u ? v : 0u;
+    return 2u - raw;
 #else
-    return v <= 1u ? v : 0u;
+    return raw <= 1u ? raw : 0u;
 #endif
 }
 void nv_set_usb_mode(uint32_t v) {
 #if DP2M_EOS_TETHER
-    nv_bits_set(NV_ZEBRALVL, 0xBFu, 6u, 3u, v <= 2u ? v : 0u);
+    nv_bits_set(NV_ZEBRALVL, 0xBFu, 6u, 3u, v <= 2u ? 2u - v : 0u);
 #else
     nv_bits_set(NV_ZEBRALVL, 0xBFu, 6u, 3u, v <= 1u ? v : 0u);
 #endif

@@ -342,23 +342,38 @@ uint8_t *cm_fav_buf(void) {
     return cs.fav;
 }
 
-// pocket lock: runs in BootMain right after nv_load_copy and before LCD/lens/FPGA bringup;
-// require AEL + Power on power-button boot (PLAY recovery boot always unlocked);
-// flash green status LED twice (70 ms) before PMIC power-off so accidental presses never look dead
+#define BOOT_KEY_AEL    (1u << 28)
+#define BOOT_KEY_QS     (1u << 27)
+#define BOOT_KEY_MODE   (1u << 19)
+#define BOOT_KEY_MENU   (1u << 26)
+#define BOOT_KEY_DISP   (1u << 31)
+#define BOOT_SAFE_MASK  (BOOT_KEY_MENU | BOOT_KEY_DISP)
+#define BOOT_EMERG_MASK (BOOT_KEY_QS | BOOT_KEY_MODE)
+
+static void boot_blink_led(uint32_t count, uint32_t ms) {
+    for (uint32_t i = 0u; i < count; i++) {
+        REG32(GPIO_LED_REG) |= 0x10u;
+        stock_dly_tsk(ms);
+        REG32(GPIO_LED_REG) &= ~0x10u;
+        stock_dly_tsk(ms);
+    }
+}
+
+static uint32_t pocket_unlock_keys(uint32_t keys) {
+    return (keys & BOOT_KEY_AEL) != 0u || (keys & BOOT_EMERG_MASK) == BOOT_EMERG_MASK;
+}
+
+// pocket lock runs in BootMain after nv_load_copy & before LCD/lens/FPGA bringup;
+// AEL, PLAY boot, Safe Mode, & stock QS+MODE emergency flasher always pass through
 uint32_t boot_pocket_lock_hook(void) {
     if (iq_get_pocket_lock() != 0u && stock_boot_mode_get() == 0u) {
         uint32_t keys = 0u;
         stock_read_boot_keys(&keys);
-        if ((keys & (1u << 28)) == 0u) {
+        if (!pocket_unlock_keys(keys)) {
             stock_dly_tsk(20u);
             stock_read_boot_keys(&keys);
-            if ((keys & (1u << 28)) == 0u) {
-                for (uint32_t i = 0u; i < 2u; i++) {
-                    REG32(GPIO_LED_REG) |= 0x10u;
-                    stock_dly_tsk(70u);
-                    REG32(GPIO_LED_REG) &= ~0x10u;
-                    stock_dly_tsk(70u);
-                }
+            if (!pocket_unlock_keys(keys)) {
+                boot_blink_led(2u, 70u);
                 stock_pmic_power_off();
                 for (;;) stock_dly_tsk(100u);
             }
@@ -577,14 +592,41 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x068u, 0x3092, 0x30E6);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
+// MENU + DISP held across 20 ms debounce skips custom NOR state, resets custom/extended NVRAM (forcing EOS USB), & blinks LED 3x
+static uint32_t boot_safe_requested(void) {
+    uint32_t keys = 0u;
+    stock_read_boot_keys(&keys);
+    if ((keys & BOOT_SAFE_MASK) != BOOT_SAFE_MASK) return 0u;
+    stock_dly_tsk(20u);
+    keys = 0u;
+    stock_read_boot_keys(&keys);
+    return (keys & BOOT_SAFE_MASK) == BOOT_SAFE_MASK;
+}
+
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     boot_mark(0u);
     memcpy(dst, src, n);
-    if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);
+    uint8_t *nv = (uint8_t *)dst;
+    if (boot_safe_requested()) {
+        if (n >= NV_QS_SLOTS_OFF + 32u) {
+            memset(nv + 0x04u, 0, 16u);
+            nv[0x28u] = 3u;
+            nv[0x3Fu] = 3u;
+            nv[0x5Bu] = 0u;
+            nv[0x64u] = 9u;
+            nv[0x77u] = 0u;
+            memcpy(nv + NV_QS_SLOTS_OFF, (const void *)ROM_QS_SLOTS, 32u);
+        }
+        cs_reset();
+        df_nr_sync();
+        boot_blink_led(3u, 50u);
+        return;
+    }
+    if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv(nv);
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
     cs_ready();
-    if (n > 0x77u && ((uint8_t *)dst)[0x77u] >= 8u)
-        ((uint8_t *)dst)[0x77u] = 0u;
+    if (n > 0x77u && nv[0x77u] >= 8u)
+        nv[0x77u] = 0u;
     fx_sanitize();
     qs_ext_sanitize();
     gl_sanitize();

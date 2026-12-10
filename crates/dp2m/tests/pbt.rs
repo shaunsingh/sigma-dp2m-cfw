@@ -755,15 +755,15 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     cam.cpu_mut().add_hook(0xA016_80B2, |_| HookAction::Return(Some(4))); // battery level >= 4
     cam.cpu_mut().add_hook(0xA004_03E0, |_| HookAction::Return(Some(0))); // no external flash
 
-    // MSC (usb_mode=0) + USB cable connected (0xC000_0000): must refuse with err 0x08
-    cam.cpu_mut().w8(NV_ZEBRALVL_VA, 0x00); // usb_mode = 0 (MSC)
+    // MSC (usb_mode=0, raw 0x80) + USB cable connected (0xC000_0000): must refuse with err 0x08
+    cam.cpu_mut().w8(NV_ZEBRALVL_VA, 0x80); // raw 2 = MSC (0) when EOS is default
     cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0xC000_0000);
     cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight MSC+USB");
     assert_eq!(cam.cpu().r16(UPD_STATE + 6), 0, "MSC mode must still block USB cable during update");
     assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0x08, "MSC + USB cable must report err 0x08");
 
-    // PTP (usb_mode=1) & EOS (usb_mode=2) + USB cable connected: must allow can_update=1
-    for (mode, nv_byte) in [(1u8, 0x40u8), (2u8, 0x80u8)] {
+    // PTP (usb_mode=1, raw 0x40) & EOS default (usb_mode=2, raw 0x00) + USB cable connected: must allow can_update=1
+    for (mode, nv_byte) in [(1u8, 0x40u8), (2u8, 0x00u8)] {
         cam.cpu_mut().w8(NV_ZEBRALVL_VA, nv_byte);
         cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0xC000_0000);
         cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight PTP/EOS+USB");
@@ -771,8 +771,8 @@ fn fw_updater_screen_3b_confirm_event_contract() {
         assert_eq!(cam.cpu().r16(UPD_STATE + 0x14), 0, "usb_mode={mode} must clear error code");
     }
 
-    // EOS (usb_mode=2) + AV cable (bit 26 = 0x0400_0000): MUST still refuse with err 0x10
-    cam.cpu_mut().w8(NV_ZEBRALVL_VA, 0x80);
+    // EOS default (usb_mode=2, raw 0x00) + AV cable (bit 26 = 0x0400_0000): MUST still refuse with err 0x10
+    cam.cpu_mut().w8(NV_ZEBRALVL_VA, 0x00);
     cam.cpu_mut().w32(CABLE_FLAGS_RAM, 0x8400_0000);
     cam.cpu_mut().call(PREFLIGHT_FN, &[], &[], CALL_SP, MAX_STEPS).expect("preflight EOS+AV");
     assert_eq!(cam.cpu().r16(UPD_STATE + 6), 0, "EOS mode must still block AV cable (bit 26)");

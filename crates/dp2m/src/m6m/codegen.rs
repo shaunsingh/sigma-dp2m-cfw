@@ -858,11 +858,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("lcd_wake")), Fp::Sym(nv_set("lcd_wake"))))
         .collect();
     menus.push((MENU_LCD_WAKE, ".menu", lcd_wake_rows));
-    let usb_modes: &[&str] = if cfg.m6m.eos_tether { &["MSC", "PTP", "EOS"] } else { &["MSC", "PTP"] };
+    let usb_modes: &[(&str, u32)] = if cfg.m6m.eos_tether {
+        &[("EOS", 2), ("PTP", 1), ("MSC", 0)]
+    } else {
+        &[("MSC", 0), ("PTP", 1)]
+    };
     let usb_mode_rows: Vec<Row> = usb_modes
         .iter()
-        .enumerate()
-        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym(nv_get("usb_mode")), Fp::Sym(nv_set("usb_mode"))))
+        .map(|&(lbl, v)| value_row(st.intern(lbl), v, Fp::Sym(nv_get("usb_mode")), Fp::Sym(nv_set("usb_mode"))))
         .collect();
     menus.push((MENU_USB_MODE, ".menu", usb_mode_rows));
     let t_night_lv = st.add("Night Vision LV");

@@ -292,6 +292,10 @@ impl Build {
         *self.syms.get(name).unwrap_or_else(|| panic!("missing symbol {name}"))
     }
 
+    pub fn has_eos(&self) -> bool {
+        self.catalog.menus.get("m_13a").is_some_and(|rows| rows.len() >= 3)
+    }
+
     pub fn has_all(&self, names: &[&str]) -> bool {
         names.iter().all(|n| self.syms.contains_key(*n))
     }

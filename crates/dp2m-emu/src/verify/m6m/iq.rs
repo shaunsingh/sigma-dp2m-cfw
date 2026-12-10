@@ -357,7 +357,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     let iso_dgain_fn = b.sym("stock_fpga_iso_to_dgain");
     let tv_to_sec_fn = b.sym("stock_tv_to_sec");
 
-    // 1. dr_mode 0..=2 (clamped >=3), long_exp 0..=9 (clamped >9), and GL01 sanitization via nv_load_copy
+    // 1. dr_mode 0..=2 (clamped >=3), long_exp 0..=9 (clamped >9), & cs prefs sanitization via nv_load_copy
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
     let mut dr_bad = Vec::new();
@@ -395,7 +395,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
         "iq_dr_mode (0..=2 + clamp >=3) and iq_long_exp (0..=9 + clamp >9) round-trip cleanly",
     );
 
-    // GL01 sanitize via nv_load_copy + nv_flush_write capture
+    // cs prefs sanitize via nv_load_copy + nv_flush_write capture
     let nor_buf = 0xA092_0000u32;
     let nv_dst = 0xA092_1000u32;
     let flushed_gl = Rc::new(std::cell::Cell::new(0u32));
@@ -434,7 +434,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     r.eq(
         (san_valid, san_bad),
         ((2, 9, 0x8024_0600), (0, 0, 0x0000_0000)),
-        "gl_sanitize preserves dr=2 + long_exp=9 + pocket_lock + x3f_compat & strips OOB & reserved bits",
+        "cs sanitize preserves dr=2 + long_exp=9 + pocket_lock + x3f_compat & strips OOB & reserved bits",
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching

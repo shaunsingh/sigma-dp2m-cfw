@@ -1110,7 +1110,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             pulses.push(p);
         }
         let strictly_increasing =
-            pulses.windows(2).all(|w| w[0] < w[1]) && pulses[0] < 0 && *pulses.last().unwrap() < 0;
+            pulses.windows(2).all(|w| w[0] < w[1]) && pulses[0] < 0 && pulses.last().is_some_and(|&p| p < 0);
         r.check(
             strictly_increasing,
             format!("unstubbed real-ROM focus_mm_to_pulse(1.0m..5.0m) strictly monotonic negative pulses: {pulses:?}"),

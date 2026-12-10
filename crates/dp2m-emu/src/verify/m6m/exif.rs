@@ -97,7 +97,7 @@ pub(super) fn check_ipc(
                 "cmd[5] packed mode, paper class {cls}: {} films x papers {}..{}",
                 fs.len(),
                 papers[0],
-                papers.last().unwrap()
+                papers.last().expect("non-empty papers")
             ),
         );
     }

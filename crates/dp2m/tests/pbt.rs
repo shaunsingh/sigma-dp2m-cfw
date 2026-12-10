@@ -538,7 +538,7 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
 
         let dirty_bss: u8 = rng.random();
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(dirty_bss), true)
-            .unwrap_or_else(|e| panic!("QS04 corrupt trial {trial} (bss={dirty_bss:#04x}) cold boot failed: {e}"));
+            .unwrap_or_else(|e| panic!("cs QS corrupt trial {trial} (bss={dirty_bss:#04x}) cold boot failed: {e}"));
         assert_eq!(cam.screen_id(), 0x15);
 
         // every single QS3/QS4 slot must now sanitize to a valid menu ID, preserving valid custom edits
@@ -779,7 +779,7 @@ fn fw_updater_screen_3b_confirm_event_contract() {
 }
 
 #[test]
-fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
+fn pbt_iq_cs_clamping_and_torn_nor() {
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
     let call = |cam: &mut Camera, addr: u32, args: &[u32]| -> u32 {
@@ -804,7 +804,7 @@ fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
 
     base.flush_nvram();
     let nor = base.nor_bytes();
-    let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(0xA5), true).expect("fx07/gl01 round-trip");
+    let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(0xA5), true).expect("cs round-trip");
     assert_eq!(call(&mut cam, va("iq_pipe_word") | 1, &[]), 0x19);
     assert_eq!(call(&mut cam, va("iq_get_dr_mode") | 1, &[]), 2);
     assert_eq!(call(&mut cam, va("iq_get_auto_horizon") | 1, &[]), 1);

@@ -24,7 +24,7 @@ fn boot() -> (Camera, std::collections::BTreeMap<String, dp2m_emu::image::Sym>) 
         })
         .expect("out/DP{1,2,3}MVxxx.bin");
     let syms = load_syms(&out.join("m6m/m6m.syms")).expect("out/m6m/m6m.syms (run dp2m build)");
-    (Camera::from_package(&std::fs::read(pkg).unwrap()).expect("boot"), syms)
+    (Camera::from_package(&std::fs::read(pkg).expect("read pkg")).expect("boot"), syms)
 }
 
 fn refresh(cam: &mut Camera) -> u64 {

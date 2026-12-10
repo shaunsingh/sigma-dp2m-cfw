@@ -194,7 +194,7 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         .films
         .iter()
         .find(|f| look(f).flags & LV_KNOTS != 0)
-        .unwrap();
+        .expect("at least one LV_KNOTS film");
     let curve = expand_knots(&look(kf).knots);
     let kf_mcas = expected_mcas_buf(Some(&b.catalog.lv_mcas[look(kf).aux as usize]));
     let ident_mcas = expected_mcas_buf(None);
@@ -476,7 +476,7 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         vec![LvCall::Cmcm(1, 0)],
         "CMCM hook, stock color mode: stock path",
     );
-    let cf = b.catalog.films.iter().find(|f| f.cm == 13).unwrap();
+    let cf = b.catalog.films.iter().find(|f| f.cm == 13).expect("Teal & Orange film");
     let official_teal = [1092, 59, -127, 257, 392, 375, -17, -43, 1084];
     r.eq(
         look(cf).cmcm,
@@ -621,7 +621,7 @@ pub(super) fn check_lv(b: &Build, r: &mut Report) -> Result<(), String> {
         ];
         let nv_ce = s.nv_block + 0x10; // NV_CM_EFFECT
         let std_knots_va = b.sym("dp2m_lv_std_knots");
-        let std_knots: [u8; 18] = b.img.rd(std_knots_va, 18).try_into().unwrap();
+        let std_knots: [u8; 18] = b.img.rd(std_knots_va, 18).try_into().expect("18-byte std_knots");
 
         let blend_cmcm = |src: &[i32; 9], s: usize, mono: bool| -> [i32; 9] {
             let a = ALPHA_Q8[s];

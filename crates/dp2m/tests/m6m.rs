@@ -43,7 +43,8 @@ fn check_labels_png(png: &[u8]) {
         chunks = &chunks[12 + len..];
     }
     assert_eq!(&chunks[4..8], b"IEND");
-    assert_eq!(&idat[..2], &[0x78, 0x01]);
+    assert_eq!(idat[0], 0x78);
+    assert_eq!(u16::from_be_bytes([idat[0], idat[1]]) % 31, 0);
     assert!(idat.len() > 64 && png.len() < 512 * 1024, "expected compact compressed PNG, got {} B", png.len());
     let (width, height) = dimensions.unwrap();
     assert_eq!((width, height), (2760, 1044));

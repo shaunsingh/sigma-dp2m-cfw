@@ -40,7 +40,7 @@ impl AfnDevice {
     }
 
     fn reg32(&self, off: usize) -> u32 {
-        u32::from_be_bytes(self.regs[off..off + 4].try_into().unwrap())
+        u32::from_be_bytes(self.regs[off..off + 4].try_into().expect("4-byte reg"))
     }
 
     fn set16(&mut self, off: usize, value: u16) {
@@ -112,8 +112,8 @@ impl AfnDevice {
                     .ok_or_else(|| format!("AFN unmapped descriptor {index} @ {desc:#010X}"))
             };
             let bytes = d(0)?;
-            let word = |off: usize| u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
-            let half = |off: usize| u16::from_be_bytes(bytes[off..off + 2].try_into().unwrap());
+            let word = |off: usize| u32::from_be_bytes(bytes[off..off + 4].try_into().expect("4-byte desc"));
+            let half = |off: usize| u16::from_be_bytes(bytes[off..off + 2].try_into().expect("2-byte desc"));
             let tile_h = 1u32.checked_shl(u32::from(bytes[0x24])).ok_or("AFN tile height overflow")?;
             let tile_w = 1u32.checked_shl(u32::from(bytes[0x25])).ok_or("AFN tile width overflow")?;
             if tile_h == 0 || tile_w == 0 || bytes[0x24] > 15 || bytes[0x25] > 15 {
@@ -440,8 +440,8 @@ impl<'a> Emulator<'a> {
             dcache_write_through: true,
             virtual_ticks: 0,
             wb_shadow: None,
-            cpu_sram: vec![0u8; CPU_SRAM_LEN].into_boxed_slice().try_into().unwrap(),
-            work_sram: vec![0u8; WORK_SRAM_LEN].into_boxed_slice().try_into().unwrap(),
+            cpu_sram: vec![0u8; CPU_SRAM_LEN].into_boxed_slice().try_into().expect("CPU_SRAM_LEN"),
+            work_sram: vec![0u8; WORK_SRAM_LEN].into_boxed_slice().try_into().expect("WORK_SRAM_LEN"),
             sdram: Vec::new(),
             sdram_tlb: [TLB_NONE; TLB_PAGES],
             sparse: SparseMem::new(),

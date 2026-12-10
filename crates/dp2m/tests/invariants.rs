@@ -1,7 +1,7 @@
 //! end-to-end firmware invariants:
 //! 1. 4x6 quartz date x aspect crop matrix & boundary calendar dates
 //! 2. combined-fx m5 capture fuzz (0 nor/pair + wraparound bounds)
-//! 3. fx07 5-slot nor round-trip & torn-flash cold-boot fuzz
+//! 3. cs 5-slot nor round-trip & torn-flash cold-boot fuzz
 
 mod common;
 
@@ -749,7 +749,7 @@ fn extreme_combined_fx_m5_capture_fuzz() {
 }
 
 #[test]
-fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
+fn cs_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
     use dp2m_emu::stock::{CS_FX_BAK_OFF, CS_FX_OFF, CS_MAGIC, CS_QS_OFF, CS_SIZE, CS_TAIL_MAGIC, CS_TAIL_OFF};
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_SLOTS: usize = 0x400 + CS_FX_OFF;
@@ -893,7 +893,7 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
         (1, -300, -40),  // F2 distinct custom AF Limit
     ];
     let p_focus: [u32; 5] = [1, 3, 0, 1, 0];
-    let fx06_nor = {
+    let cs_nor = {
         let mut seed = Camera::from_package(&img.pkg).expect("boot seed camera");
         let nv = seed.stock().nv_block;
         switch_to_expo(&mut seed, 3); // P mode
@@ -918,23 +918,23 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
         seed.flush_nvram();
         seed.nor_bytes()
     };
-    assert_eq!(&fx06_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], &CS_MAGIC.to_be_bytes());
-    assert_eq!(&fx06_nor[NOR_CS_TAIL..NOR_CS_TAIL + 4], &CS_TAIL_MAGIC.to_be_bytes());
+    assert_eq!(&cs_nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4], &CS_MAGIC.to_be_bytes());
+    assert_eq!(&cs_nor[NOR_CS_TAIL..NOR_CS_TAIL + 4], &CS_TAIL_MAGIC.to_be_bytes());
 
     // also test (a2) stock camera upgrade: valid 0x000..0x3FF + erased 0x400..0x800
     {
-        let mut stock_upgrade = fx06_nor;
+        let mut stock_upgrade = cs_nor;
         stock_upgrade[NOR_CS_MAGIC..].fill(0xFF);
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&stock_upgrade), Some(0x5A), true)
             .expect("boot from stock NOR + erased 0x400..0x800");
         check_sanitized_boot(&mut cam, "stock-upgrade-ff-tail");
     }
 
-    // (b) valid "FX07" NOR records: F2 <-> C2 <-> normal P Focusing sync + AF Limit sync + global overlay/setup isolation
+    // (b) valid D2M2 NOR records: F2 <-> C2 <-> normal P Focusing sync + AF Limit sync + global overlay/setup isolation
     {
-        let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&fx06_nor), Some(0x77), true)
-            .expect("cold boot valid FX07 NOR");
-        check_sanitized_boot(&mut cam, "fx07-roundtrip");
+        let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&cs_nor), Some(0x77), true)
+            .expect("cold boot valid D2M2 NOR");
+        check_sanitized_boot(&mut cam, "cs-roundtrip");
         let nv = cam.stock().nv_block;
 
         // set non-zero global Live View & Setup settings that MUST remain untouched across all profile switches
@@ -986,13 +986,13 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
         // verify all 5 slots C1..F2
         for (s, &mode) in slot_modes.iter().enumerate() {
             switch_to_expo(&mut cam, mode);
-            assert_eq!(cam.color_mode(), slot_cms[s], "FX06 slot {s}: color_mode mismatch");
-            assert_eq!(read_fx13(&cam), slot_fx[s], "FX06 slot {s}: 13-byte fx record mismatch");
-            assert_eq!(read_focus5(&mut cam), slot_focus[s], "FX06 slot {s}: 5 custom Focusing settings mismatch");
+            assert_eq!(cam.color_mode(), slot_cms[s], "cs slot {s}: color_mode mismatch");
+            assert_eq!(read_fx13(&cam), slot_fx[s], "cs slot {s}: 13-byte fx record mismatch");
+            assert_eq!(read_focus5(&mut cam), slot_focus[s], "cs slot {s}: 5 custom Focusing settings mismatch");
             let (diff, _) = cam.cpu_mut().call(sym_get_diff, &[], &[], CALL_SP, MAX_STEPS).expect("diff");
             let (qd, _) = cam.cpu_mut().call(sym_get_qd, &[], &[], CALL_SP, MAX_STEPS).expect("qd");
-            assert_eq!(diff as u8, slot_fx[s][12] & 3, "FX06 slot {s}: diffusion getter mismatch");
-            assert_eq!(qd as u8, (slot_fx[s][12] >> 2) & 7, "FX06 slot {s}: quartz getter mismatch");
+            assert_eq!(diff as u8, slot_fx[s][12] & 3, "cs slot {s}: diffusion getter mismatch");
+            assert_eq!(qd as u8, (slot_fx[s][12] >> 2) & 7, "cs slot {s}: quartz getter mismatch");
             check_globals(&mut cam, &format!("slot {s}"));
         }
         // verify capture from F1 (mode 9) passes F1's HDF + Quartz Date cleanly through M6M -> M5 IPC
@@ -1010,7 +1010,7 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
         cam.press(Key::Play);
     }
 
-    // (c) randomly torn & corrupted "FX07" NOR records (0xFF tails, truncated writes, bit flips)
+    // (c) randomly torn & corrupted D2M2 NOR records (0xFF tails, truncated writes, bit flips)
     let mut rng = common::seeded_rng(0xF806_7041);
     let deterministic_cuts: &[usize] = &[
         NOR_CS_MAGIC + 2,    // torn inside head magic
@@ -1022,7 +1022,7 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
         NOR_CS_TAIL + 2,     // torn inside tail magic
     ];
     for trial in 0..16usize {
-        let mut torn = fx06_nor;
+        let mut torn = cs_nor;
         let cut = if trial < deterministic_cuts.len() {
             deterministic_cuts[trial]
         } else {
@@ -1046,8 +1046,8 @@ fn fx07_5slot_nor_roundtrip_focus_sync_and_torn_flash() {
 
         let dirty_bss: u8 = rng.random();
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&torn), Some(dirty_bss), true)
-            .unwrap_or_else(|e| panic!("torn FX06 trial {trial} (cut={cut:#x}, bss={dirty_bss:#04x}) failed: {e}"));
-        check_sanitized_boot(&mut cam, &format!("torn-fx06-{trial}"));
+            .unwrap_or_else(|e| panic!("torn cs trial {trial} (cut={cut:#x}, bss={dirty_bss:#04x}) failed: {e}"));
+        check_sanitized_boot(&mut cam, &format!("torn-cs-{trial}"));
 
         // verify UI navigation (QS + Menu + MODE strip) and capture all survive torn NOR cleanly
         cam.press(Key::Qs);

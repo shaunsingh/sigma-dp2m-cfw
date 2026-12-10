@@ -202,7 +202,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         m.wr(pool + off, &tb);
         tok.clone_into(&mut strings[i]);
     }
-    let str_idx = |s: &str| strings.iter().position(|x| x == s).unwrap() as u32;
+    let str_idx = |s: &str| strings.iter().position(|x| x == s).expect("label string in table") as u32;
 
     let allowed = [
         STACK,
@@ -245,10 +245,11 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
             let id = base + str_idx(name);
             let x = render_icon(&mut m, id)?;
             let x2 = render_icon(&mut m, id)?;
-            if !r.check(x.is_some(), format!("{cls_name} '{name}' ({id:#x}) renders")) {
+            let Some(RenderedIcon { res, ptr: p, w: tw, h: th, px }) = x else {
+                r.check(false, format!("{cls_name} '{name}' ({id:#x}) renders"));
                 continue;
-            }
-            let RenderedIcon { res, ptr: p, w: tw, h: th, px } = x.unwrap();
+            };
+            r.check(true, format!("{cls_name} '{name}' ({id:#x}) renders"));
             let p2 = x2.map_or(0, |t| t.ptr);
             let mut has1 = false;
             let mut has16 = false;
@@ -389,10 +390,11 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         }
     }
     let cm_slot = slots.iter().find(|&(_, &(_, g))| g == get_cm).map(|(&k, _)| k);
-    if !r.check(cm_slot.is_some(), format!("QS color mode slot found in {} slots", slots.len())) {
+    let Some(cm_slot) = cm_slot else {
+        r.check(false, format!("QS color mode slot found in {} slots", slots.len()));
         return Ok(true);
-    }
-    let cm_slot = cm_slot.unwrap();
+    };
+    r.check(true, format!("QS color mode slot found in {} slots", slots.len()));
     let rows = slots[&cm_slot].0;
     let n_rows = m.call(s.menu_row_count, &[rows])? as usize;
     let values: Vec<u32> = (0..n_rows).map(|i| m.u32(rows + 32 * i as u32 + 0x10)).collect();
@@ -447,10 +449,11 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     // Colour Mode leaves its long-list scroll in shared state. Focusing ISO must clamp it before
     // the stock eight-iteration draw loop reaches the shorter table's null getter (blx 0)
     let iso_slot = slots.iter().find(|&(_, &(_, g))| g == get_iso).map(|(&k, _)| k);
-    if !r.check(iso_slot.is_some(), "QS ISO slot found") {
+    let Some(iso_slot) = iso_slot else {
+        r.check(false, "QS ISO slot found");
         return Ok(true);
-    }
-    let iso_slot = iso_slot.unwrap();
+    };
+    r.check(true, "QS ISO slot found");
     for (step, sel) in [(0u8, 2usize), (1, 19)] {
         m.w8(s.nv_iso_step, step);
         m.w16(s.qs_state + 6, 0);

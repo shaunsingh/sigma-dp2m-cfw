@@ -248,7 +248,7 @@ fn decode(name: &str, va: u32, bytes: &[u8], r: &mut M5AuditReport) -> Vec<Insn>
         };
         let imm = match op {
             0x9B00..=0x9BFF => Some((u32::from((op >> 4) & 15) << 16) | u32::from(u16::from_be_bytes([raw[2], raw[3]]))),
-            0x9F80..=0x9F8F => Some(u32::from_be_bytes(raw[2..].try_into().unwrap())),
+            0x9F80..=0x9F8F => Some(u32::from_be_bytes(raw[2..].try_into().expect("4-byte imm"))),
             _ => None,
         };
         insns.push(Insn { va: at, op, len: len as u32, imm });
@@ -315,9 +315,9 @@ impl Graph {
                     }
                 } else if let Some(reg) = insn.indirect_reg() {
                     let prev = i.checked_sub(1).map(|p| s.insns[p]);
-                    let targets = if let Some(load) = prev.filter(|p| p.len == 6 && p.ri() == reg) {
+                    let targets = if let Some(imm) = prev.filter(|p| p.len == 6 && p.ri() == reg).and_then(|p| p.imm) {
                         transfer_loads.push((s.name, insn.va));
-                        vec![load.imm.unwrap()]
+                        vec![imm]
                     } else if let Some(targets) = jump_table(&s.insns[..i], reg, image, manifest) {
                         transfer_loads.push((s.name, s.insns[i - 1].va));
                         transfer_loads.push((s.name, insn.va));
@@ -851,7 +851,7 @@ pub fn audit_m5_image(
 
     let mut equs = String::new();
     for s in &manifest.equ_symbols {
-        writeln!(equs, ".equ {}, {:#010x}", s.name, s.va).unwrap();
+        let _ = writeln!(equs, ".equ {}, {:#010x}", s.name, s.va);
     }
     if let Err(e) = audit_m5_addrs(&equs) {
         r.dchcr_and_sram_errors.push(e);

@@ -321,7 +321,7 @@ pub fn m5_checksum(buf: &[u8]) -> u32 {
 }
 
 pub fn stored_checksum(buf: &[u8]) -> u32 {
-    u32::from_be_bytes(buf[CHECKSUM_FIELD].try_into().unwrap())
+    u32::from_be_bytes(buf[CHECKSUM_FIELD].try_into().expect("4-byte checksum"))
 }
 
 fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {

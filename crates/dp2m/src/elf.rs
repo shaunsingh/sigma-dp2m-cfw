@@ -1,5 +1,9 @@
 //! big-endian ELF32 section & symbol reader
 
+use object::elf::{FileHeader32, PT_LOAD};
+use object::read::elf::{FileHeader, ProgramHeader, SectionHeader, Sym as ElfSym};
+use object::BigEndian;
+
 pub struct Section<'a> {
     pub name: String,
     pub kind: u32,
@@ -18,99 +22,52 @@ pub struct Symbol {
     pub shndx: u16,
 }
 
-pub const SHT_NOBITS: u32 = 8;
-pub const SHF_ALLOC: u32 = 2;
-pub const SHF_EXECINSTR: u32 = 4;
-pub const STT_OBJECT: u8 = 1;
+pub const SHT_NOBITS: u32 = object::elf::SHT_NOBITS;
+pub const SHF_ALLOC: u32 = object::elf::SHF_ALLOC;
+pub const SHF_EXECINSTR: u32 = object::elf::SHF_EXECINSTR;
+pub const STT_OBJECT: u8 = object::elf::STT_OBJECT;
 
 pub struct Elf<'a> {
     pub sections: Vec<Section<'a>>,
     pub symbols: Vec<Symbol>,
 }
 
-fn be32(b: &[u8], o: usize) -> Result<u32, String> {
-    let s = b.get(o..o + 4).ok_or_else(|| format!("ELF truncated at offset {o:#x}"))?;
-    Ok(u32::from_be_bytes(s.try_into().expect("4-byte slice")))
-}
-
-fn be16(b: &[u8], o: usize) -> Result<usize, String> {
-    let s = b.get(o..o + 2).ok_or_else(|| format!("ELF truncated at offset {o:#x}"))?;
-    Ok(u16::from_be_bytes(s.try_into().expect("2-byte slice")) as usize)
-}
-
-fn cstr(b: &[u8], o: usize) -> Result<String, String> {
-    let tail = b.get(o..).ok_or_else(|| format!("ELF string offset {o:#x} out of range"))?;
-    let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
-    Ok(String::from_utf8_lossy(&tail[..end]).into_owned())
-}
-
 impl<'a> Elf<'a> {
     pub fn parse(b: &'a [u8]) -> Result<Self, String> {
-        if b.len() < 52 || &b[0..4] != b"\x7fELF" || b[4] != 1 || b[5] != 2 {
-            return Err("expected ELF32 big-endian".into());
-        }
-        let (phoff, phentsize, phnum) = (be32(b, 28)? as usize, be16(b, 42)?, be16(b, 44)?);
-        let mut pt_loads: Vec<(usize, u32, u32, usize, u32)> = Vec::new();
-        if phnum > 0 {
-            if phentsize < 32 {
-                return Err("invalid ELF program header size".into());
-            }
-            for i in 0..phnum {
-                let p = phoff
-                    .checked_add(i.checked_mul(phentsize).ok_or("ELF phdr offset overflow")?)
-                    .ok_or("ELF phdr offset overflow")?;
-                if p.checked_add(phentsize).is_none_or(|end| end > b.len()) {
-                    return Err(format!("ELF program header {i} out of bounds"));
-                }
-                if be32(b, p)? == 1 {
-                    // PT_LOAD: (p_offset, p_vaddr, p_paddr, p_filesz, p_memsz)
-                    pt_loads.push((
-                        be32(b, p + 4)? as usize,
-                        be32(b, p + 8)?,
-                        be32(b, p + 12)?,
-                        be32(b, p + 16)? as usize,
-                        be32(b, p + 20)?,
-                    ));
-                }
-            }
-        }
+        let hdr = FileHeader32::<BigEndian>::parse(b).map_err(|e| format!("ELF header: {e}"))?;
+        let endian = hdr.endian().map_err(|e| format!("ELF endian: {e}"))?;
+        let phdrs = hdr.program_headers(endian, b).map_err(|e| format!("ELF phdrs: {e}"))?;
+        let pt_loads: Vec<_> = phdrs
+            .iter()
+            .filter(|p| p.p_type(endian) == PT_LOAD)
+            .map(|p| {
+                (
+                    p.p_offset(endian) as usize,
+                    p.p_vaddr(endian),
+                    p.p_paddr(endian),
+                    p.p_filesz(endian) as usize,
+                    p.p_memsz(endian),
+                )
+            })
+            .collect();
 
-        let (shoff, shentsize, shnum, shstrndx) =
-            (be32(b, 32)? as usize, be16(b, 46)?, be16(b, 48)?, be16(b, 50)?);
-        if shentsize < 40 || shstrndx >= shnum {
-            return Err("invalid ELF section table header".into());
-        }
-        let hdr = |i: usize| -> Result<usize, String> {
-            let off = shoff
-                .checked_add(i.checked_mul(shentsize).ok_or("ELF section offset overflow")?)
-                .ok_or("ELF section offset overflow")?;
-            if off.checked_add(shentsize).is_none_or(|end| end > b.len()) {
-                return Err(format!("ELF section header {i} out of bounds"));
-            }
-            Ok(off)
-        };
-        let shstr = be32(b, hdr(shstrndx)? + 16)? as usize;
-
-        let mut sections = Vec::with_capacity(shnum);
-        let mut symtab = None;
-        for i in 0..shnum {
-            let h = hdr(i)?;
-            let (kind, flags, addr, off, size) = (
-                be32(b, h + 4)?,
-                be32(b, h + 8)?,
-                be32(b, h + 12)?,
-                be32(b, h + 16)? as usize,
-                be32(b, h + 20)?,
-            );
+        let sh_table = hdr.sections(endian, b).map_err(|e| format!("ELF sections: {e}"))?;
+        let mut sections = Vec::with_capacity(sh_table.len());
+        for sh in sh_table.iter() {
+            let name = String::from_utf8_lossy(
+                sh_table.section_name(endian, sh).map_err(|e| format!("ELF section name: {e}"))?,
+            )
+            .into_owned();
+            let kind = sh.sh_type(endian);
+            let flags = sh.sh_flags(endian);
+            let addr = sh.sh_addr(endian);
+            let size = sh.sh_size(endian);
+            let off = sh.sh_offset(endian) as usize;
             let data = if kind == SHT_NOBITS {
                 &b[0..0]
             } else {
-                let end = off.checked_add(size as usize).ok_or("ELF section size overflow")?;
-                b.get(off..end).ok_or_else(|| format!("ELF section {i} out of bounds"))?
+                sh.data(endian, b).map_err(|e| format!("ELF section '{name}': {e}"))?
             };
-            if kind == 2 {
-                symtab = Some((off, size as usize, be32(b, h + 24)? as usize));
-            }
             let lma = if (flags & SHF_ALLOC) != 0 && kind != SHT_NOBITS && size > 0 {
                 pt_loads
                     .iter()
@@ -124,39 +81,26 @@ impl<'a> Elf<'a> {
             } else {
                 addr
             };
-            sections.push(Section {
-                name: cstr(b, shstr.checked_add(be32(b, h)? as usize).ok_or("ELF name offset overflow")?)?,
-                kind,
-                flags,
-                addr,
-                lma,
-                data,
-                size,
-            });
+            sections.push(Section { name, kind, flags, addr, lma, data, size });
         }
 
         let mut symbols = Vec::new();
-        if let Some((off, size, link)) = symtab {
-            if link >= shnum {
-                return Err("ELF symtab sh_link out of range".into());
-            }
-            let strtab = be32(b, hdr(link)? + 16)? as usize;
-            let end = off.checked_add(size).ok_or("ELF symtab size overflow")?;
-            if end > b.len() {
-                return Err("ELF symtab out of bounds".into());
-            }
-            for s in (off..end).step_by(16).skip(1) {
-                if s + 16 > end {
-                    break;
-                }
-                symbols.push(Symbol {
-                    name: cstr(b, strtab.checked_add(be32(b, s)? as usize).ok_or("ELF sym name overflow")?)?,
-                    value: be32(b, s + 4)?,
-                    size: be32(b, s + 8)?,
-                    info: b[s + 12],
-                    shndx: be16(b, s + 14)? as u16,
-                });
-            }
+        let symtab = sh_table
+            .symbols(endian, b, object::elf::SHT_SYMTAB)
+            .map_err(|e| format!("ELF symtab: {e}"))?;
+        let strtab = symtab.strings();
+        for sym in symtab.symbols().iter().skip(1) {
+            let name = String::from_utf8_lossy(
+                sym.name(endian, strtab).map_err(|e| format!("ELF sym name: {e}"))?,
+            )
+            .into_owned();
+            symbols.push(Symbol {
+                name,
+                value: sym.st_value(endian),
+                size: sym.st_size(endian),
+                info: sym.st_info(),
+                shndx: sym.st_shndx(endian),
+            });
         }
         Ok(Self { sections, symbols })
     }
@@ -193,6 +137,7 @@ mod tests {
         buf[0..4].copy_from_slice(b"\x7fELF");
         buf[4] = 1; // ELF32
         buf[5] = 2; // big-endian
+        buf[6] = 1; // EV_CURRENT
         buf[28..32].copy_from_slice(&0x40u32.to_be_bytes()); // e_phoff
         buf[32..36].copy_from_slice(&0x80u32.to_be_bytes()); // e_shoff
         buf[42..44].copy_from_slice(&32u16.to_be_bytes()); // e_phentsize

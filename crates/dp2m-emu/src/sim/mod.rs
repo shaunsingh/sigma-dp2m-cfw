@@ -15,7 +15,9 @@ mod isp;
 mod m5;
 
 use hooks::{clear_yuv420_buf, install_m6m_hooks};
-pub(crate) use hooks::{ImRecFns, REC_E_BUSY, im_rec_fns, install_im_rec};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use hooks::{ImRecFns, REC_E_BUSY};
+pub(crate) use hooks::{im_rec_fns, install_im_rec};
 use isp::{invert_monotonic_lut, default_scene_srgb, mean_scene_luma, sv_to_iso_speed, sensor_noise_rgb, hue_sector_12, apply_contrast_u8, apply_luma_sharpness, read_cstr, stock_cm_name, wb_q7_matrix, tv_idx_rational, av_idx_rational, ycbcr_to_rgb};
 use m5::{M5_DELTA, M5_FLASH_LIMIT, M5_STD_LUT_VA};
 

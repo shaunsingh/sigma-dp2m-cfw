@@ -152,7 +152,7 @@ pub fn dis_range(buf: &[u8], va_start: u32, va_end: u32, delta: u32) -> Vec<Stri
         let (sz, text) = dis_one(buf, off, va);
         let mut hex = String::with_capacity(sz * 2);
         for b in &buf[off..(off + sz).min(buf.len())] {
-            write!(hex, "{b:02x}").unwrap();
+            let _ = write!(hex, "{b:02x}");
         }
         out.push(format!("  0x{va:06x}: {hex:<12}  {text}"));
         va += sz as u32;

@@ -233,7 +233,7 @@ fn parse_hex(s: &str) -> Result<u32, String> {
     u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex '{s}'"))
 }
 
-fn parse_u32_auto(s: &str) -> Result<u32, String> {
+pub(crate) fn parse_u32_auto(s: &str) -> Result<u32, String> {
     if s.starts_with("0x") || s.starts_with("0X") {
         parse_hex(s)
     } else {
@@ -419,6 +419,8 @@ fn inspect(path: &Path) -> Result<(), String> {
             "Type : DP2M standalone applet (D2AP v{})\nLoad : {:#010x}..{:#010x} (entry {:#010x}, bss_end {:#010x}, flags {:#x})",
             u32be(4), u32be(8), u32be(8).wrapping_add(u32be(16)), u32be(12), u32be(20), u32be(24)
         );
+    } else if b.len() >= 16 && b.starts_with(b"D2ML") {
+        return lut::inspect_d2ml(path);
     } else {
         println!("Type : unknown");
     }

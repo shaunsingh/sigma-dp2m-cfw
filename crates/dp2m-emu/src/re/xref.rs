@@ -61,9 +61,10 @@ impl XrefIndex {
         let code_len = (code_end - BASE) as usize;
         let mut refs = Vec::with_capacity(600_000);
 
+        let be32 = |off: usize| u32::from_be_bytes(s3[off..off + 4].try_into().expect("4-byte BE"));
         let rd32 = |va: u32| -> Option<u32> {
             let off = va.checked_sub(BASE)? as usize;
-            (off + 4 <= s3.len()).then(|| u32::from_be_bytes(s3[off..off + 4].try_into().unwrap()))
+            (off + 4 <= s3.len()).then(|| be32(off))
         };
 
         // Thumb scan over code region
@@ -103,7 +104,7 @@ impl XrefIndex {
         // ARM scan over code region
         for i in 0..(code_len / 4) {
             let va = BASE + (i * 4) as u32;
-            let x = u32::from_be_bytes(s3[i * 4..i * 4 + 4].try_into().unwrap());
+            let x = be32(i * 4);
             if (x & 0x0E00_0000) == 0x0A00_0000 {
                 let sext = (((x & 0x00FF_FFFF) as i32) << 8) >> 6;
                 let t = va.wrapping_add(8).wrapping_add(sext as u32);
@@ -144,7 +145,7 @@ impl XrefIndex {
             if (fpga.0..fpga.1).contains(&va) {
                 continue;
             }
-            let w = u32::from_be_bytes(s3[i * 4..i * 4 + 4].try_into().unwrap());
+            let w = be32(i * 4);
             if (BASE..SDRAM_END).contains(&w) {
                 refs.push(Xref { src: va, val: w, slot: va, kind: RefKind::W });
             }
@@ -153,7 +154,7 @@ impl XrefIndex {
         let start_w2 = ((fpga.1 - BASE) as usize).max(2);
         let mut o = start_w2 | 2;
         while o + 4 <= s3.len() {
-            let w = u32::from_be_bytes(s3[o..o + 4].try_into().unwrap());
+            let w = be32(o);
             if (BASE..SDRAM_END).contains(&w) {
                 let va = BASE + o as u32;
                 refs.push(Xref { src: va, val: w, slot: va, kind: RefKind::W2 });

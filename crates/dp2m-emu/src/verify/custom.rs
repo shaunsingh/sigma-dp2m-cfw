@@ -333,7 +333,10 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.check(m.rd(cs, cs_sz) == cs_test, "flush -> load round trip (F1/F2 + film FX)");
     m.wr(cs, &vec![0xA5; cs_sz]);
     call(&mut m, s.nv_flush, &[])?;
-    r.check(nor.writes.borrow().last().unwrap().2[0x3F8..nor_wlen] == cs_rom[..], "flush with uninitialized RAM -> ROM defaults");
+    r.check(
+        nor.writes.borrow().last().is_some_and(|w| w.2[0x3F8..nor_wlen] == cs_rom[..]),
+        "flush with uninitialized RAM -> ROM defaults",
+    );
     m.wr(cs, &cs_test);
 
     let saved = m.rd(s.nv_block, stock::NV_LEN);

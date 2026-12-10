@@ -380,7 +380,7 @@ fn analyze_function_stack(
                         let mut k = (tbl_start.saturating_sub(va)) as usize;
                         let t1 = ((tbl_end - va) as usize).min(bytes.len());
                         while k + 4 <= t1 {
-                            let raw = u32::from_be_bytes(bytes[k..k + 4].try_into().unwrap());
+                            let raw = u32::from_be_bytes(bytes[k..k + 4].try_into().expect("4-byte word"));
                             let tgt = raw & !1;
                             if tgt >= tbl_end && tgt < end {
                                 targets.insert(tgt);
@@ -400,7 +400,7 @@ fn analyze_function_stack(
                 if off + 4 > bytes.len() {
                     break;
                 }
-                let w = u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
+                let w = u32::from_be_bytes(bytes[off..off + 4].try_into().expect("4-byte word"));
                 let cond = w >> 28;
                 let conditional = cond != 0xE && cond != 0xF;
                 insn.cond = cond as u8;
@@ -444,7 +444,7 @@ fn analyze_function_stack(
                     };
                     if pool_va >= va && pool_va + 4 <= va + bytes.len() as u32 {
                         let p = (pool_va - va) as usize;
-                        let target = u32::from_be_bytes(bytes[p..p + 4].try_into().unwrap()) & !1;
+                        let target = u32::from_be_bytes(bytes[p..p + 4].try_into().expect("4-byte pool word")) & !1;
                         insn.flow = StackFlow::Branch { target, conditional };
                     } else {
                         errors.insert(format!("{pc:#010x}: ARM ldr pc pool {pool_va:#010x} outside function"));
@@ -1058,9 +1058,9 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         }
         let mut ranges: Vec<(u32, u32)> = Vec::new();
         for chunk in chunks {
-            let kind = u32::from_be_bytes(chunk[0..4].try_into().unwrap());
-            let site = u32::from_be_bytes(chunk[4..8].try_into().unwrap());
-            let target = u32::from_be_bytes(chunk[8..12].try_into().unwrap());
+            let kind = u32::from_be_bytes(chunk[0..4].try_into().expect("4-byte kind"));
+            let site = u32::from_be_bytes(chunk[4..8].try_into().expect("4-byte site"));
+            let target = u32::from_be_bytes(chunk[8..12].try_into().expect("4-byte target"));
             hooks.total += 1;
             let width = match kind {
                 1 | 2 | 3 | 5 => 4u32,

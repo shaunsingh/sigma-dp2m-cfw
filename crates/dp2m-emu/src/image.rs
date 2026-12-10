@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -187,7 +188,7 @@ impl Package {
         if raw.len() < model.pkg_len() {
             return Err(format!("truncated {} updater package", model.name()));
         }
-        let s3_off = u32::from_le_bytes(raw[0x64..0x68].try_into().unwrap()) as usize;
+        let s3_off = u32::from_le_bytes(raw[0x64..0x68].try_into().expect("4-byte s3 offset")) as usize;
         if s3_off != model.s3_off() {
             return Err(format!(
                 "unexpected {} package S3 offset {s3_off:#x} (expected {:#x})",
@@ -217,7 +218,7 @@ impl Package {
     }
 
     pub fn c78_off(&self) -> usize {
-        u32::from_le_bytes(self.raw[0x64..0x68].try_into().unwrap()) as usize
+        u32::from_le_bytes(self.raw[0x64..0x68].try_into().expect("4-byte s3 offset")) as usize
     }
 
     pub fn flags(&self) -> u8 {
@@ -234,7 +235,7 @@ impl Package {
     }
 
     pub fn segment(&self, name: &str) -> &[u8] {
-        let (_, off, len) = self.segments().into_iter().find(|(n, _, _)| *n == name).unwrap();
+        let (_, off, len) = self.segments().into_iter().find(|(n, _, _)| *n == name).expect("known segment");
         &self.raw[off..off + len]
     }
 }
@@ -309,7 +310,7 @@ impl Image {
     #[inline]
     pub fn u32(&self, va: u32) -> u32 {
         let o = (va - BASE) as usize;
-        u32::from_be_bytes(self.s3()[o..o + 4].try_into().unwrap())
+        u32::from_be_bytes(self.s3()[o..o + 4].try_into().expect("4-byte u32"))
     }
 
     pub fn cstr(&self, va: u32, max: usize) -> String {
@@ -383,223 +384,39 @@ pub fn load_syms(path: &Path) -> Result<BTreeMap<String, Sym>, String> {
 }
 
 /// extract a named section from a big-endian 32-bit ELF (`m6m.elf`)
+#[cfg(not(target_arch = "wasm32"))]
 pub fn elf_section<'a>(raw: &'a [u8], want: &[u8]) -> Result<&'a [u8], String> {
-    if raw.len() < 0x34 || &raw[..4] != b"\x7fELF" {
-        return Err("truncated or invalid ELF header".into());
-    }
-    let be32 = |o: usize| -> Result<usize, String> {
-        let s: [u8; 4] = raw.get(o..o + 4).ok_or("truncated ELF u32")?.try_into().unwrap();
-        Ok(u32::from_be_bytes(s) as usize)
-    };
-    let be16 = |o: usize| -> Result<usize, String> {
-        let s: [u8; 2] = raw.get(o..o + 2).ok_or("truncated ELF u16")?.try_into().unwrap();
-        Ok(u16::from_be_bytes(s) as usize)
-    };
-    let shoff = be32(0x20)?;
-    let shentsize = be16(0x2E)?;
-    let shnum = be16(0x30)?;
-    let shstrndx = be16(0x32)?;
-    if shentsize < 0x28 || shstrndx >= shnum {
-        return Err("invalid ELF section header table".into());
-    }
-    let str_hdr = shoff
-        .checked_add(shstrndx.checked_mul(shentsize).ok_or("ELF shstrndx overflow")?)
-        .ok_or("ELF shstrndx offset overflow")?;
-    let str_off = be32(str_hdr + 16)?;
-    let str_sz = be32(str_hdr + 20)?;
-    let strtab = raw
-        .get(str_off..str_off.checked_add(str_sz).ok_or("ELF shstrtab overflow")?)
-        .ok_or("ELF shstrtab out of bounds")?;
-    for i in 0..shnum {
-        let h = shoff
-            .checked_add(i.checked_mul(shentsize).ok_or("ELF section offset overflow")?)
-            .ok_or("ELF section table overflow")?;
-        let name_off = be32(h)?;
-        let Some(tail) = strtab.get(name_off..) else { continue };
-        let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-        if &tail[..end] == want {
-            let off = be32(h + 16)?;
-            let sz = be32(h + 20)?;
-            return raw
-                .get(off..off.checked_add(sz).ok_or("ELF section size overflow")?)
-                .ok_or_else(|| format!("ELF section {:?} out of bounds", String::from_utf8_lossy(want)));
-        }
-    }
-    Err(format!("ELF section {:?} not found", String::from_utf8_lossy(want)))
+    use object::read::elf::{FileHeader, SectionHeader};
+    let hdr = object::elf::FileHeader32::<object::BigEndian>::parse(raw)
+        .map_err(|e| format!("ELF header: {e}"))?;
+    let endian = hdr.endian().map_err(|e| format!("ELF endian: {e}"))?;
+    let sections = hdr.sections(endian, raw).map_err(|e| format!("ELF sections: {e}"))?;
+    let (_, sh) = sections
+        .section_by_name(endian, want)
+        .ok_or_else(|| format!("ELF section {:?} not found", String::from_utf8_lossy(want)))?;
+    sh.data(endian, raw)
+        .map_err(|e| format!("ELF section {:?}: {e}", String::from_utf8_lossy(want)))
 }
 
-/// Encode a compact RGB8 PNG using PNG Sub/Up filtering and RFC 1951 fixed-Huffman LZ77 (`std` only).
+/// encode an RGB8 PNG
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_rgb_png(
-    mut out: impl Write,
+    out: impl Write,
     width: u32,
     height: u32,
     pixels: &[[u8; 3]],
 ) -> io::Result<()> {
-    fn chunk(out: &mut impl Write, tag: [u8; 4], data: &[u8]) -> io::Result<()> {
-        let mut crc = !0u32;
-        for &byte in tag.iter().chain(data) {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-            }
-        }
-        out.write_all(&(data.len() as u32).to_be_bytes())?;
-        out.write_all(&tag)?;
-        out.write_all(data)?;
-        out.write_all(&(!crc).to_be_bytes())
-    }
-
-    struct Bits {
-        buf: Vec<u8>,
-        acc: u64,
-        nbits: u32,
-    }
-    impl Bits {
-        #[inline]
-        fn put(&mut self, val: u32, n: u32) {
-            self.acc |= u64::from(val) << self.nbits;
-            self.nbits += n;
-            while self.nbits >= 8 {
-                self.buf.push(self.acc as u8);
-                self.acc >>= 8;
-                self.nbits -= 8;
-            }
-        }
-        #[inline]
-        fn put_msb(&mut self, code: u32, n: u32) {
-            self.put(code.reverse_bits() >> (32 - n), n);
-        }
-        #[inline]
-        fn lit(&mut self, sym: u32) {
-            match sym {
-                0..=143 => self.put_msb(0x30 + sym, 8),
-                144..=255 => self.put_msb(0x190 + (sym - 144), 9),
-                256..=279 => self.put_msb(sym - 256, 7),
-                _ => self.put_msb(0xC0 + (sym - 280), 8),
-            }
-        }
-        #[inline]
-        fn match_code(&mut self, mut len: usize, dist: usize) {
-            const LBASE: [u16; 29] = [
-                3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83,
-                99, 115, 131, 163, 195, 227, 258,
-            ];
-            const LEXT: [u8; 29] = [
-                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5,
-                0,
-            ];
-            const DBASE: [u16; 30] = [
-                1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
-                1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-            ];
-            const DEXT: [u8; 30] = [
-                0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11,
-                12, 12, 13, 13,
-            ];
-            while len >= 3 {
-                let step = if len > 258 { (len - 3).min(258) } else { len };
-                let li = LBASE.partition_point(|&b| usize::from(b) <= step) - 1;
-                self.lit(257 + li as u32);
-                if LEXT[li] > 0 {
-                    self.put((step - usize::from(LBASE[li])) as u32, u32::from(LEXT[li]));
-                }
-                let di = DBASE.partition_point(|&b| usize::from(b) <= dist) - 1;
-                self.put_msb(di as u32, 5);
-                if DEXT[di] > 0 {
-                    self.put((dist - usize::from(DBASE[di])) as u32, u32::from(DEXT[di]));
-                }
-                len -= step;
-            }
-        }
-    }
-
-    if !(1..=0x7fff_ffff).contains(&width)
-        || !(1..=0x7fff_ffff).contains(&height)
-        || (width as usize).checked_mul(height as usize) != Some(pixels.len())
-    {
+    if (width as usize).checked_mul(height as usize) != Some(pixels.len()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid RGB PNG dimensions"));
     }
-
-    let row_bytes = width as usize * 3;
-    let mut raw = Vec::with_capacity((row_bytes + 1) * height as usize);
-    let mut prev_row: &[u8] = &[];
-    for row_px in pixels.chunks_exact(width as usize) {
-        let row = row_px.as_flattened();
-        if !prev_row.is_empty() && row == prev_row {
-            raw.push(2); // Up filter: identical scanline becomes all zeros
-            raw.resize(raw.len() + row_bytes, 0);
-        } else {
-            raw.push(1); // Sub filter (3-byte RGB stride)
-            for (i, &b) in row.iter().enumerate() {
-                raw.push(b.wrapping_sub(if i >= 3 { row[i - 3] } else { 0 }));
-            }
-        }
-        prev_row = row;
-    }
-
-    let (mut a, mut b) = (1u32, 0u32);
-    for &byte in &raw {
-        a = (a + u32::from(byte)) % 65_521;
-        b = (b + a) % 65_521;
-    }
-
-    let mut bits = Bits { buf: vec![0x78, 0x01], acc: 0, nbits: 0 };
-    bits.put(0b011, 3); // BFINAL=1, BTYPE=01 (fixed Huffman)
-    let mut ht = vec![usize::MAX; 4096];
-    let mut i = 0;
-    while i < raw.len() {
-        let mut best_len = 0usize;
-        let mut best_dist = 1usize;
-        if i + 3 <= raw.len() {
-            let h = (((u32::from(raw[i]) << 16)
-                | (u32::from(raw[i + 1]) << 8)
-                | u32::from(raw[i + 2]))
-                .wrapping_mul(0x1E35_A7BD)
-                >> 20) as usize;
-            let cand = ht[h];
-            ht[h] = i;
-            let max_l = (raw.len() - i).min(258);
-            for d in [1usize, 3, row_bytes + 1, i.wrapping_sub(cand)] {
-                if (1..=32_768).contains(&d) && d <= i && raw[i - d..i - d + 3] == raw[i..i + 3] {
-                    let l = 3 + raw[i + 3..i + max_l]
-                        .iter()
-                        .zip(&raw[i - d + 3..i - d + max_l])
-                        .take_while(|(x, y)| x == y)
-                        .count();
-                    if l > best_len {
-                        best_len = l;
-                        best_dist = d;
-                        if l == max_l {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if best_len >= 4 {
-            bits.match_code(best_len, best_dist);
-            i += best_len;
-        } else {
-            bits.lit(u32::from(raw[i]));
-            i += 1;
-        }
-    }
-    bits.lit(256); // end-of-block
-    if bits.nbits > 0 {
-        bits.buf.push(bits.acc as u8);
-    }
-    bits.buf.extend_from_slice(&((b << 16) | a).to_be_bytes());
-
-    out.write_all(b"\x89PNG\r\n\x1a\n")?;
-    let mut ihdr = [0; 13];
-    ihdr[..4].copy_from_slice(&width.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-    ihdr[8..10].copy_from_slice(&[8, 2]);
-    chunk(&mut out, *b"IHDR", &ihdr)?;
-    for data in bits.buf.chunks(0x7fff_ffff) {
-        chunk(&mut out, *b"IDAT", data)?;
-    }
-    chunk(&mut out, *b"IEND", &[])
+    let mut enc = png::Encoder::new(out, width, height);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Default);
+    enc.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+    let mut writer = enc.write_header().map_err(io::Error::other)?;
+    writer.write_image_data(pixels.as_flattened()).map_err(io::Error::other)?;
+    writer.finish().map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -608,8 +425,11 @@ mod tests {
 
     #[test]
     fn elf_section_rejects_truncated_and_sym_preserves_odd_data_va() {
-        assert!(elf_section(b"", b".text").is_err());
-        assert!(elf_section(b"\x7fELFshort", b".text").is_err());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert!(elf_section(b"", b".text").is_err());
+            assert!(elf_section(b"\x7fELFshort", b".text").is_err());
+        }
         let data_even = Sym { addr: 0xA026_737E, size: 1, is_data: true };
         let data_odd = Sym { addr: 0xA026_737F, size: 1, is_data: true };
         let thumb_fn = Sym { addr: 0xA005_A59F, size: 32, is_data: false };

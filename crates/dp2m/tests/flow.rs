@@ -2014,7 +2014,7 @@ fn lv_perf_qs_dial_visual_equivalence_and_hud_sparse_clear() {
 }
 
 #[test]
-fn cold_boot_shooting_mode_retained_magic_and_early_lv_safety() {
+fn cold_boot_shooting_mode_and_early_lv_safety() {
     let pkg = pkg_bytes();
     let syms = common::with_fresh_build(|out, _| {
         dp2m_emu::image::load_syms(&out.join("m6m/m6m.syms")).expect("read m6m.syms")
@@ -2678,7 +2678,7 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     assert_eq!(cam.color_mode(), 5, "hidden Vivid must be skipped in QS Color Mode list");
     cam.press(Key::Ok);
 
-    // Flush NOR and cold boot to confirm Pocket Lock (GL01 prefs bit 9) and hidden Vivid persist
+    // Flush NOR and cold boot to confirm Pocket Lock (cs.prefs bit 9) and hidden Vivid persist
     cam.flush_nvram();
     let nor = cam.nor_bytes();
     let mut cold = Camera::from_package_cold_boot_fill(pkg, Some(&nor), Some(0xA5), true).expect("cold boot");

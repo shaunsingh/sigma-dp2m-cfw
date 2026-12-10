@@ -10,7 +10,15 @@ use std::time::Instant;
 use dp2m_emu::image::{load_syms, write_rgb_png};
 
 use crate::hil::{HilModelSpec, PowerTelemetry, BAT_ACTIVE_MV, BAT_LV_SAG_MV, SOC_LEVEL4_PCT};
-use crate::{parse_hex, read, write, CliError};
+use crate::{parse_hex, parse_u32_auto, read, write, CliError};
+
+fn le32(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(b[off..off + 4].try_into().expect("4-byte LE"))
+}
+
+fn le64(b: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(b[off..off + 8].try_into().expect("8-byte LE"))
+}
 
 pub(crate) const PTP_OK: u16 = 0x2001;
 const PTP_OP_NOT_SUPPORTED: u16 = 0x2005;
@@ -131,9 +139,9 @@ impl CamSession {
             .map_err(|e| format!("read PTP params {opcode:#06x}: {e}"))?;
         let mut rparams = Vec::with_capacity(nr);
         for i in 0..nr {
-            rparams.push(u32::from_le_bytes(rest[i * 4..i * 4 + 4].try_into().unwrap()));
+            rparams.push(le32(&rest, i * 4));
         }
-        let dlen = u32::from_le_bytes(rest[nr * 4..nr * 4 + 4].try_into().unwrap()) as usize;
+        let dlen = le32(&rest, nr * 4) as usize;
         let mut data = vec![0u8; dlen];
         if dlen > 0 {
             self.stdout
@@ -220,7 +228,7 @@ impl BridgeInfo {
         if d.len() < 72 {
             return Err(format!("Dp2mInfo truncated ({} B, expected >= 72 B)", d.len()));
         }
-        let w = |i: usize| u32::from_le_bytes(d[i * 4..i * 4 + 4].try_into().unwrap());
+        let w = |i: usize| le32(d, i * 4);
         if w(0) != PTP_BRIDGE_MAGIC {
             return Err(format!("bad Dp2mInfo magic {:#010x} (expected {PTP_BRIDGE_MAGIC:#010x})", w(0)));
         }
@@ -316,10 +324,10 @@ fn parse_object_info(d: &[u8]) -> Result<ObjInfo, String> {
     let mut off = 0x34usize;
     Ok(ObjInfo {
         format: u16::from_le_bytes([d[4], d[5]]),
-        size: u32::from_le_bytes(d[8..12].try_into().unwrap()),
-        w: u32::from_le_bytes(d[0x1A..0x1E].try_into().unwrap()),
-        h: u32::from_le_bytes(d[0x1E..0x22].try_into().unwrap()),
-        parent: u32::from_le_bytes(d[0x26..0x2A].try_into().unwrap()),
+        size: le32(d, 8),
+        w: le32(d, 0x1A),
+        h: le32(d, 0x1E),
+        parent: le32(d, 0x26),
         filename: read_ptp_str(d, &mut off),
     })
 }
@@ -333,14 +341,6 @@ pub(crate) fn parse_u32_or_sym(root: &Path, token: &str, syms_opt: Option<PathBu
     syms.get(token)
         .map(|s| s.va())
         .ok_or_else(|| format!("symbol '{token}' not found in {}", syms_path.display()))
-}
-
-fn parse_u32_auto(s: &str) -> Result<u32, String> {
-    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u32::from_str_radix(h, 16).map_err(|_| format!("invalid hex '{s}'"))
-    } else {
-        s.parse::<u32>().map_err(|_| format!("invalid u32 '{s}'"))
-    }
 }
 
 fn print_hexdump(base_va: u32, data: &[u8]) {
@@ -399,7 +399,7 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
         off += 2; // functional mode
         let skip_u16_arr = |d: &[u8], o: &mut usize| {
             if *o + 4 <= d.len() {
-                let n = u32::from_le_bytes(d[*o..*o + 4].try_into().unwrap()) as usize;
+                let n = le32(d, *o) as usize;
                 *o += 4 + n * 2;
             }
         };
@@ -416,8 +416,8 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
     }
     let gsi = cam.send(0x1005, &[0x0001_0001], &[])?;
     if gsi.code == PTP_OK && gsi.data.len() >= 27 {
-        let cap = u64::from_le_bytes(gsi.data[6..14].try_into().unwrap());
-        let free = u64::from_le_bytes(gsi.data[14..22].try_into().unwrap());
+        let cap = le64(&gsi.data, 6);
+        let free = le64(&gsi.data, 14);
         let mut off = 26usize;
         let desc = read_ptp_str(&gsi.data, &mut off);
         println!(
@@ -467,12 +467,12 @@ fn fetch_handles(cam: &mut CamSession) -> Result<Vec<u32>, String> {
     if r.data.len() < 4 {
         return Ok(Vec::new());
     }
-    let cnt = u32::from_le_bytes(r.data[0..4].try_into().unwrap()) as usize;
+    let cnt = le32(&r.data, 0) as usize;
     let mut out = Vec::with_capacity(cnt);
     for i in 0..cnt {
         let o = 4 + i * 4;
         if o + 4 <= r.data.len() {
-            out.push(u32::from_le_bytes(r.data[o..o + 4].try_into().unwrap()));
+            out.push(le32(&r.data, o));
         }
     }
     Ok(out)
@@ -956,8 +956,7 @@ fn validate_fw_package(bytes: &[u8]) -> Result<FwPkgMeta, String> {
 }
 
 fn fw_upd_state_addr(model_digit: u8) -> u32 {
-    let Some(spec) = HilModelSpec::for_digit(model_digit) else { unreachable!() };
-    spec.upd_state
+    HilModelSpec::for_digit(model_digit).expect("validated Merrill model digit").upd_state
 }
 
 pub(crate) fn decode_fw_upd_err(err_code: u16) -> String {
@@ -1122,8 +1121,8 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
             rv.data.len()
         ));
     }
-    let cam_bytes = u32::from_le_bytes(rv.data[0..4].try_into().unwrap()) as usize;
-    let cam_crc = u32::from_le_bytes(rv.data[4..8].try_into().unwrap());
+    let cam_bytes = le32(&rv.data, 0) as usize;
+    let cam_crc = le32(&rv.data, 4);
     if cam_bytes != bytes.len() || cam_crc != host_crc {
         let _ = cam.send(0x9505, &[4], &[]);
         return Err(format!(
@@ -1201,40 +1200,56 @@ fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     let mut off = 0usize;
     while off + 8 <= data.len() {
-        let sz = u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as usize;
-        let code = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+        let sz = le32(data, off) as usize;
+        let code = le32(data, off + 4);
         if sz < 8 || off + sz > data.len() {
             break;
         }
-        // Match firmware/m6m/usb.c (libgphoto2 PTP_cee_OI_* layout):
-        // +0x08 handle, +0x0C format (0x3801), +0x10 reserved (0), +0x14 ObjectSize, +0x18 reserved (0), +0x1C name
+        // match firmware/m6m/usb/eos.c (libgphoto2 PTP_cee_OI_* layout):
+        // +0x08 handle, +0x0C format (0x3801), +0x14 ObjectSize
         if code == 0xC186 && sz >= 24 {
-            let handle = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
-            let obj_sz = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
-            out.push((handle, obj_sz));
+            out.push((le32(data, off + 8), le32(data, off + 20)));
         }
         off += sz;
     }
     out
 }
 
-fn cmd_reg_io(
-    cam: &mut CamSession,
-    kind: &str,
-    sub: &str,
-    pos: &[&str],
-    out_opt: Option<PathBuf>,
-    diff_opt: Option<PathBuf>,
-) -> Result<(), String> {
-    let (base_sub, max_reg, label) = match kind {
-        "fpga" => (1u32, 0xF4u32, "FPGA"),
-        "imager" => (4u32, 0xFBu32, "F20 Imager"),
-        _ => unreachable!(),
+#[derive(Clone, Copy)]
+enum RegBank {
+    Fpga,
+    Imager,
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum RegIoCmd {
+    Read { reg: String },
+    Write { reg: String, val: String },
+    Dump {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        diff: Option<PathBuf>,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum ActCmd {
+    Screen { id: String },
+    Post { kind: String, arg: String },
+    Focus { a1: String, a2: String },
+    Refresh,
+    Flush,
+}
+
+fn cmd_reg_io(cam: &mut CamSession, bank: RegBank, cmd: RegIoCmd) -> Result<(), String> {
+    let (base_sub, max_reg, label) = match bank {
+        RegBank::Fpga => (1u32, 0xF4u32, "FPGA"),
+        RegBank::Imager => (4u32, 0xFBu32, "F20 Imager"),
     };
-    match sub {
-        "read" => {
-            let reg_s = pos.get(1).ok_or_else(|| format!("usage: dp2m cam {kind} read <reg>"))?;
-            let reg = parse_u32_auto(reg_s)?;
+    match cmd {
+        RegIoCmd::Read { reg } => {
+            let reg = parse_u32_auto(&reg)?;
             if reg >= max_reg {
                 return Err(format!("{label} reg {reg:#04x} out of range (0x00..{:#04x})", max_reg - 1));
             }
@@ -1246,11 +1261,9 @@ fn cmd_reg_io(
             println!("{label}[{reg:#04x}] = {val:#04x} ({val})");
             Ok(())
         }
-        "write" => {
-            let reg_s = pos.get(1).ok_or_else(|| format!("usage: dp2m cam {kind} write <reg> <val>"))?;
-            let val_s = pos.get(2).ok_or_else(|| format!("usage: dp2m cam {kind} write <reg> <val>"))?;
-            let reg = parse_u32_auto(reg_s)?;
-            let val = parse_u32_auto(val_s)?;
+        RegIoCmd::Write { reg, val } => {
+            let reg = parse_u32_auto(&reg)?;
+            let val = parse_u32_auto(&val)?;
             if reg >= max_reg || val > 0xFF {
                 return Err(format!("{label} write({reg:#x}, {val:#x}) out of range"));
             }
@@ -1265,7 +1278,7 @@ fn cmd_reg_io(
             println!("{label}[{reg:#04x}] <- {val:#04x} [OK]");
             Ok(())
         }
-        "dump" => {
+        RegIoCmd::Dump { out, diff } => {
             let r = cam.send(0x9506, &[base_sub + 2, 0, 0], &[])?;
             if r.code != PTP_OK || r.data.len() != max_reg as usize {
                 return Err(format!(
@@ -1275,14 +1288,14 @@ fn cmd_reg_io(
                     r.data.len()
                 ));
             }
-            if let Some(p) = out_opt {
+            if let Some(p) = out {
                 write(&p, &r.data)?;
                 println!("wrote {} {label} registers to {}", r.data.len(), p.display());
             } else {
                 println!("{label} registers (0x00..{:#04x}, {} regs):", max_reg - 1, r.data.len());
                 print_hexdump(0, &r.data);
             }
-            if let Some(base_path) = diff_opt {
+            if let Some(base_path) = diff {
                 let base = read(&base_path)?;
                 let mut diffs = 0usize;
                 println!("\nDiff vs {}:", base_path.display());
@@ -1296,7 +1309,6 @@ fn cmd_reg_io(
             }
             Ok(())
         }
-        _ => Err(format!("unknown {kind} subcommand '{sub}' (expected read|write|dump)")),
     }
 }
 
@@ -1401,27 +1413,18 @@ pub(crate) enum CamCmd {
     },
     /// trigger firmware action (screen|post|focus|refresh|flush)
     Act {
-        kind: String,
-        a1: Option<String>,
-        a2: Option<String>,
+        #[command(subcommand)]
+        cmd: ActCmd,
     },
     /// read/write/dump FPGA registers
     Fpga {
-        sub: String,
-        args: Vec<String>,
-        #[arg(long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        diff: Option<PathBuf>,
+        #[command(subcommand)]
+        cmd: RegIoCmd,
     },
     /// read/write/dump F20 imager registers
     Imager {
-        sub: String,
-        args: Vec<String>,
-        #[arg(long)]
-        out: Option<PathBuf>,
-        #[arg(long)]
-        diff: Option<PathBuf>,
+        #[command(subcommand)]
+        cmd: RegIoCmd,
     },
     /// trigger shutter & pull captured image
     Snap {
@@ -1452,7 +1455,7 @@ pub(crate) enum CamCmd {
         confirm: bool,
     },
     /// automated HIL telemetry & regression ledger
-    Hil(crate::hil::HilCliArgs),
+    Hil(crate::hil::HilOpts),
     /// send raw PTP opcode w/ optional u32 params
     Raw {
         opcode: String,
@@ -1465,8 +1468,7 @@ pub(crate) enum CamCmd {
 pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
     let device = args.device;
     match args.cmd {
-        CamCmd::Hil(a) => {
-            let opts = a.into_opts()?;
+        CamCmd::Hil(opts) => {
             let mut cam = CamSession::open(&device, 6.0)?;
             crate::hil::cmd_hil(root, &mut cam, &opts)
         }
@@ -1518,35 +1520,26 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
             println!("wrote {val:#x} ({width} B{}) -> {va:#010x} [OK]", if mmio { " MMIO" } else { "" });
             Ok(())
         }
-        CamCmd::Fpga { sub, args, out, diff } => {
-            let pos: Vec<&str> = std::iter::once(sub.as_str()).chain(args.iter().map(String::as_str)).collect();
+        CamCmd::Fpga { cmd } => {
             let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_reg_io(&mut cam, "fpga", &sub, &pos, out, diff).map_err(CliError::from)
+            cmd_reg_io(&mut cam, RegBank::Fpga, cmd).map_err(CliError::from)
         }
-        CamCmd::Imager { sub, args, out, diff } => {
-            let pos: Vec<&str> = std::iter::once(sub.as_str()).chain(args.iter().map(String::as_str)).collect();
+        CamCmd::Imager { cmd } => {
             let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_reg_io(&mut cam, "imager", &sub, &pos, out, diff).map_err(CliError::from)
+            cmd_reg_io(&mut cam, RegBank::Imager, cmd).map_err(CliError::from)
         }
         CamCmd::Snap { out, timeout } => {
             let mut cam = CamSession::open(&device, 6.0)?;
             cmd_snap(&mut cam, out, timeout).map_err(CliError::from)
         }
-        CamCmd::Act { kind, a1, a2 } => {
-            let (id, need) = match kind.as_str() {
-                "screen" => (1u32, 1usize),
-                "post" => (2, 2),
-                "focus" => (3, 2),
-                "refresh" => (4, 0),
-                "flush" => (5, 0),
-                _ => return Err(format!("unknown action '{kind}' (expected screen|post|focus|refresh|flush)").into()),
+        CamCmd::Act { cmd } => {
+            let (kind, id, v1, v2) = match cmd {
+                ActCmd::Screen { id } => ("screen", 1u32, parse_u32_auto(&id)?, 0),
+                ActCmd::Post { kind, arg } => ("post", 2, parse_u32_auto(&kind)?, parse_u32_auto(&arg)?),
+                ActCmd::Focus { a1, a2 } => ("focus", 3, parse_u32_auto(&a1)?, parse_u32_auto(&a2)?),
+                ActCmd::Refresh => ("refresh", 4, 0, 0),
+                ActCmd::Flush => ("flush", 5, 0, 0),
             };
-            let got = usize::from(a1.is_some()) + usize::from(a2.is_some());
-            if got < need {
-                return Err(format!("action '{kind}' requires {need} argument(s)").into());
-            }
-            let v1 = a1.as_deref().map_or(Ok(0), parse_u32_auto)?;
-            let v2 = a2.as_deref().map_or(Ok(0), parse_u32_auto)?;
             let mut cam = CamSession::open(&device, 6.0)?;
             let r = cam.send(0x9504, &[id, v1, v2], &[])?;
             if r.code != PTP_OK {

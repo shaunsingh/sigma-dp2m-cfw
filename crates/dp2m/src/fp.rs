@@ -50,7 +50,7 @@ impl Bin<'_> {
     fn take<const N: usize>(&mut self) -> [u8; N] {
         let (head, rest) = self.0.split_at(N);
         self.0 = rest;
-        head.try_into().unwrap()
+        head.try_into().expect("fixed byte slice")
     }
     fn f64(&mut self) -> f64 { f64::from_le_bytes(self.take()) }
     fn i16(&mut self) -> i16 { i16::from_le_bytes(self.take()) }
@@ -884,14 +884,14 @@ fn build_profiles() -> FpProfiles {
             ))
         });
         (
-            h0.join().unwrap(),
-            h1.join().unwrap(),
-            h2.join().unwrap(),
-            h3.join().unwrap(),
-            h4.join().unwrap(),
-            h5.join().unwrap(),
-            h6.join().unwrap(),
-            h7.join().unwrap(),
+            h0.join().expect("fp worker"),
+            h1.join().expect("fp worker"),
+            h2.join().expect("fp worker"),
+            h3.join().expect("fp worker"),
+            h4.join().expect("fp worker"),
+            h5.join().expect("fp worker"),
+            h6.join().expect("fp worker"),
+            h7.join().expect("fp worker"),
         )
     });
 

@@ -1,7 +1,6 @@
 //! automated multi-camera HIL runner (`dp2m cam hil`) & `dp2m-hil-v1` JSON telemetry ledger
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -59,8 +58,9 @@ pub const HIL_EXIT_FAIL: u8 = 1;
 pub const HIL_EXIT_DIFF: u8 = 2;
 pub const HIL_EXIT_PREFLIGHT: u8 = 3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum HilProfile {
+    #[default]
     Readonly,
     Smoke,
     Fpga,
@@ -68,16 +68,6 @@ pub enum HilProfile {
 }
 
 impl HilProfile {
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s {
-            "readonly" => Ok(Self::Readonly),
-            "smoke" => Ok(Self::Smoke),
-            "fpga" => Ok(Self::Fpga),
-            "peaking" => Ok(Self::Peaking),
-            _ => Err(format!("unknown HIL profile '{s}' (expected readonly|smoke|fpga|peaking)")),
-        }
-    }
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Readonly => "readonly",
@@ -91,26 +81,62 @@ impl HilProfile {
         match self {
             Self::Smoke => BAT_ACTIVE_MV,
             Self::Readonly | Self::Fpga | Self::Peaking => {
-                if interactive {
-                    BAT_ACTIVE_MV
-                } else {
-                    BAT_FLOOR_MV
-                }
+                if interactive { BAT_ACTIVE_MV } else { BAT_FLOOR_MV }
             }
         }
     }
 }
 
-#[derive(Clone, Debug)]
+fn parse_expect_model(s: &str) -> Result<CameraModel, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "dp1m" => Ok(CameraModel::Dp1m),
+        "dp2m" => Ok(CameraModel::Dp2m),
+        "dp3m" => Ok(CameraModel::Dp3m),
+        _ => Err(format!("unknown --expect-model '{s}' (expected dp1m|dp2m|dp3m)")),
+    }
+}
+
+fn parse_expect_ver(v: &str) -> Result<String, String> {
+    let b = v.as_bytes();
+    if b.len() == 4 && b[0].is_ascii_digit() && b[1] == b'.' && b[2].is_ascii_digit() && b[3].is_ascii_digit() {
+        Ok(v.to_owned())
+    } else {
+        Err(format!("invalid --expect-ver '{v}' (expected M.mm, e.g. 1.05)"))
+    }
+}
+
+fn parse_min_bat(s: &str) -> Result<u32, String> {
+    let mv: u32 = s.parse().map_err(|e| format!("invalid --min-bat '{s}': {e}"))?;
+    (mv >= BAT_FLOOR_MV).then_some(mv).ok_or_else(|| format!("--min-bat {mv} mV is below the {BAT_FLOOR_MV} mV hard floor"))
+}
+
+fn parse_max_temp(s: &str) -> Result<i32, String> {
+    let t: i32 = s.parse().map_err(|e| format!("invalid --max-temp '{s}': {e}"))?;
+    (-99..=DEFAULT_MAX_TEMP_C)
+        .contains(&t)
+        .then_some(t)
+        .ok_or_else(|| format!("--max-temp {t} C outside -99..={DEFAULT_MAX_TEMP_C} C (may only tighten)"))
+}
+
+#[derive(Clone, Debug, clap::Args)]
 pub struct HilOpts {
+    #[arg(long, value_enum, default_value_t = HilProfile::Readonly)]
     pub profile: HilProfile,
+    #[arg(long = "json")]
     pub json_out: Option<PathBuf>,
+    #[arg(long)]
     pub baseline: Option<PathBuf>,
+    #[arg(long)]
     pub syms: Option<PathBuf>,
+    #[arg(long, value_parser = parse_expect_model)]
     pub expect_model: Option<CameraModel>,
+    #[arg(long, value_parser = parse_expect_ver)]
     pub expect_ver: Option<String>,
+    #[arg(long = "min-bat", value_parser = parse_min_bat)]
     pub min_bat_mv: Option<u32>,
+    #[arg(long = "max-temp", default_value_t = DEFAULT_MAX_TEMP_C, allow_hyphen_values = true, value_parser = parse_max_temp)]
     pub max_temp_c: i32,
+    #[arg(long)]
     pub interactive: bool,
 }
 
@@ -130,186 +156,72 @@ impl Default for HilOpts {
     }
 }
 
-fn parse_expect_model(s: &str) -> Result<CameraModel, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "dp1m" => Ok(CameraModel::Dp1m),
-        "dp2m" => Ok(CameraModel::Dp2m),
-        "dp3m" => Ok(CameraModel::Dp3m),
-        _ => Err(format!("unknown --expect-model '{s}' (expected dp1m|dp2m|dp3m)")),
-    }
-}
-
-#[derive(clap::Args)]
-pub(crate) struct HilCliArgs {
-    #[arg(long, default_value = "readonly")]
-    profile: String,
-    #[arg(long)]
-    json: Option<PathBuf>,
-    #[arg(long)]
-    baseline: Option<PathBuf>,
-    #[arg(long)]
-    syms: Option<PathBuf>,
-    #[arg(long)]
-    expect_model: Option<String>,
-    #[arg(long)]
-    expect_ver: Option<String>,
-    #[arg(long)]
-    min_bat: Option<u32>,
-    #[arg(long, default_value_t = DEFAULT_MAX_TEMP_C, allow_hyphen_values = true)]
-    max_temp: i32,
-    #[arg(long)]
-    interactive: bool,
-}
-
-impl HilCliArgs {
-    pub(crate) fn into_opts(self) -> Result<HilOpts, String> {
-        let profile = HilProfile::parse(&self.profile)?;
-        let expect_model = self.expect_model.as_deref().map(parse_expect_model).transpose()?;
-        if let Some(v) = &self.expect_ver {
-            let b = v.as_bytes();
-            if !(b.len() == 4 && b[0].is_ascii_digit() && b[1] == b'.' && b[2].is_ascii_digit() && b[3].is_ascii_digit()) {
-                return Err(format!("invalid --expect-ver '{v}' (expected M.mm, e.g. 1.05)"));
-            }
-        }
-        if let Some(mv) = self.min_bat
-            && mv < BAT_FLOOR_MV
-        {
-            return Err(format!("--min-bat {mv} mV is below the {BAT_FLOOR_MV} mV hard floor"));
-        }
-        if !(-99..=DEFAULT_MAX_TEMP_C).contains(&self.max_temp) {
-            return Err(format!("--max-temp {} C outside -99..={DEFAULT_MAX_TEMP_C} C (may only tighten)", self.max_temp));
-        }
-        let opts = HilOpts {
-            profile,
-            json_out: self.json,
-            baseline: self.baseline,
-            syms: self.syms,
-            expect_model,
-            expect_ver: self.expect_ver,
-            min_bat_mv: self.min_bat,
-            max_temp_c: self.max_temp,
-            interactive: self.interactive,
-        };
-        Ok(opts)
-    }
-}
-
 #[cfg(test)]
 fn parse_hil_args(args: &[String]) -> Result<HilOpts, String> {
     use clap::Parser;
     #[derive(Parser)]
     struct Wrap {
         #[command(flatten)]
-        hil: HilCliArgs,
+        hil: HilOpts,
     }
     let argv = std::iter::once("hil".to_owned()).chain(args.iter().cloned());
-    Wrap::try_parse_from(argv).map_err(|e| e.to_string())?.hil.into_opts()
+    Wrap::try_parse_from(argv).map(|w| w.hil).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HilModelSpec {
     pub model: CameraModel,
-    pub model_digit: u8,
-    pub nv_block: u32,
     pub upd_state: u32,
     pub img_state: u32,
     pub clk_state: u32,
-    pub clkstop_12c: u32,
-    pub clkstop_120: u32,
-    pub gpio_led: u32,
-    pub gpio_fpga_susp: u32,
-    pub gpio_fpga_ack: u32,
-    pub gpio_vtt: u32,
-    pub gpio_f20_pwr: u32,
     pub power_mgr: u32,
-    pub fpga_mirror: Option<u32>,
-    pub fpga_clients: Option<u32>,
-    pub dark_cache: Option<u32>,
-    pub rec_refcnt: Option<u32>,
+    pub fpga_mirror: u32,
+    pub fpga_clients: u32,
+    pub dark_cache: u32,
+    pub rec_refcnt: u32,
 }
 
-/// DP1M V1.04 HIL addresses verified from `data/ref/DP1MV104.bin` S3 ROM literal pools:
-/// - `fpga_mirror` 0xA080_74B8 @ 0xA001_5C80 / 0xA001_5F68
-/// - `fpga_clients` 0xA07A_EB26 @ 0xA001_2298 / 0xA001_3D8C
-/// - `dark_cache` 0xA07B_0F7C @ 0xA003_5510 (cutoff 0x0026_25A0 @ 0xA003_5514)
-/// - `rec_refcnt` 0xA07F_40E0 @ 0xA00A_7B8C / 0xA00A_8F18
-/// - `power_mgr` 0xA07D_DE9C (BQ27xxx SOC/OCV/load mirror)
 const HIL_DP1M: HilModelSpec = HilModelSpec {
     model: CameraModel::Dp1m,
-    model_digit: b'1',
-    nv_block: 0xA093_9CEC,
     upd_state: 0xA07F_2F3A,
     img_state: 0xA080_75B8,
     clk_state: 0xA080_7938,
-    clkstop_12c: MMIO_CLKSTOP_12C,
-    clkstop_120: MMIO_CLKSTOP_120,
-    gpio_led: MMIO_GPIO_LED,
-    gpio_fpga_susp: MMIO_GPIO_FPGA_SUSP,
-    gpio_fpga_ack: MMIO_GPIO_FPGA_ACK,
-    gpio_vtt: MMIO_GPIO_VTT,
-    gpio_f20_pwr: MMIO_GPIO_F20_PWR,
     power_mgr: 0xA07D_DE9C,
-    fpga_mirror: Some(0xA080_74B8),
-    fpga_clients: Some(0xA07A_EB26),
-    dark_cache: Some(0xA07B_0F7C),
-    rec_refcnt: Some(0xA07F_40E0),
+    fpga_mirror: 0xA080_74B8,
+    fpga_clients: 0xA07A_EB26,
+    dark_cache: 0xA07B_0F7C,
+    rec_refcnt: 0xA07F_40E0,
 };
 
-/// DP2M V1.05 HIL addresses verified from `data/DP2MV105.bin` S3 ROM literal pools & live silicon:
-/// - `fpga_mirror` 0xA080_6E50 @ 0xA001_5C40 / 0xA001_5F28
-/// - `fpga_clients` 0xA07A_E3DE @ 0xA001_2258 / 0xA001_3D4C
-/// - `dark_cache` 0xA07B_082C @ 0xA003_52DC (cutoff 0x0026_25A0 @ 0xA003_52E0)
-/// - `rec_refcnt` 0xA07F_3990 @ 0xA00A_7978 / 0xA00A_8D04
-/// - `power_mgr` 0xA07D_D74C (live: `54 01 0f90 0de9` = 84%, 3984 mV OCV, 3561 mV under LV load)
 const HIL_DP2M: HilModelSpec = HilModelSpec {
     model: CameraModel::Dp2m,
-    model_digit: b'2',
-    nv_block: 0xA093_9684,
     upd_state: 0xA07F_27EA,
     img_state: 0xA080_6F50,
     clk_state: 0xA080_72D0,
-    clkstop_12c: MMIO_CLKSTOP_12C,
-    clkstop_120: MMIO_CLKSTOP_120,
-    gpio_led: MMIO_GPIO_LED,
-    gpio_fpga_susp: MMIO_GPIO_FPGA_SUSP,
-    gpio_fpga_ack: MMIO_GPIO_FPGA_ACK,
-    gpio_vtt: MMIO_GPIO_VTT,
-    gpio_f20_pwr: MMIO_GPIO_F20_PWR,
     power_mgr: 0xA07D_D74C,
-    fpga_mirror: Some(0xA080_6E50),
-    fpga_clients: Some(0xA07A_E3DE),
-    dark_cache: Some(0xA07B_082C),
-    rec_refcnt: Some(0xA07F_3990),
+    fpga_mirror: 0xA080_6E50,
+    fpga_clients: 0xA07A_E3DE,
+    dark_cache: 0xA07B_082C,
+    rec_refcnt: 0xA07F_3990,
 };
 
-/// DP3M V1.02 HIL addresses verified from `data/ref/DP3MV102.bin` S3 ROM literal pools:
-/// - `fpga_mirror` 0xA080_9AD8 @ 0xA001_5C78 / 0xA001_5F60
-/// - `fpga_clients` 0xA07A_EF06 @ 0xA001_2290 / 0xA001_3D84
-/// - `dark_cache` 0xA07B_135C @ 0xA003_57F4 (cutoff 0x0026_25A0 @ 0xA003_57F8)
-/// - `rec_refcnt` 0xA07F_44C0 @ 0xA00A_7E94 / 0xA00A_9220
-/// - `power_mgr` 0xA07D_E27C (BQ27xxx SOC/OCV/load mirror)
 const HIL_DP3M: HilModelSpec = HilModelSpec {
     model: CameraModel::Dp3m,
-    model_digit: b'3',
-    nv_block: 0xA093_C30C,
     upd_state: 0xA07F_331A,
     img_state: 0xA080_9BD8,
     clk_state: 0xA080_9F58,
-    clkstop_12c: MMIO_CLKSTOP_12C,
-    clkstop_120: MMIO_CLKSTOP_120,
-    gpio_led: MMIO_GPIO_LED,
-    gpio_fpga_susp: MMIO_GPIO_FPGA_SUSP,
-    gpio_fpga_ack: MMIO_GPIO_FPGA_ACK,
-    gpio_vtt: MMIO_GPIO_VTT,
-    gpio_f20_pwr: MMIO_GPIO_F20_PWR,
     power_mgr: 0xA07D_E27C,
-    fpga_mirror: Some(0xA080_9AD8),
-    fpga_clients: Some(0xA07A_EF06),
-    dark_cache: Some(0xA07B_135C),
-    rec_refcnt: Some(0xA07F_44C0),
+    fpga_mirror: 0xA080_9AD8,
+    fpga_clients: 0xA07A_EF06,
+    dark_cache: 0xA07B_135C,
+    rec_refcnt: 0xA07F_44C0,
 };
 
 impl HilModelSpec {
+    pub const fn nv_block(&self) -> u32 {
+        self.model.stock().nv_block
+    }
+
     pub const fn for_digit(digit: u8) -> Option<&'static Self> {
         match digit {
             b'1' => Some(&HIL_DP1M),
@@ -321,7 +233,7 @@ impl HilModelSpec {
 
     /// spec for a live bridge, only when its `nv_block` matches so model RAM offsets are trusted
     pub(crate) fn for_bridge(info: &BridgeInfo) -> Option<&'static Self> {
-        Self::for_digit(info.model_digit).filter(|s| s.nv_block == info.nv_block)
+        Self::for_digit(info.model_digit).filter(|s| s.nv_block() == info.nv_block)
     }
 }
 
@@ -581,12 +493,12 @@ pub(crate) fn check_preflight_guards(
             return Err(format!("PREFLIGHT_ABORT: bridge version {got} != expected {exp_ver}"));
         }
     }
-    if info.nv_block != spec.nv_block {
+    if info.nv_block != spec.nv_block() {
         return Err(format!(
             "PREFLIGHT_ABORT: {} nv_block mismatch (live {:#010x} != spec {:#010x})",
             spec.model.name(),
             info.nv_block,
-            spec.nv_block
+            spec.nv_block()
         ));
     }
     let default_floor = opts.profile.default_min_bat_mv(opts.interactive);
@@ -734,9 +646,7 @@ pub struct HilSnapshot {
     pub bridge_ver: String,
     pub uptime_ms: u32,
     pub battery_mv: u32,
-    #[serde(default)]
     pub battery_soc_pct: Option<u8>,
-    #[serde(default)]
     pub battery_boot_mv: Option<u16>,
     pub temp_c: i32,
     pub shutter_count: u32,
@@ -744,39 +654,31 @@ pub struct HilSnapshot {
     pub screen_id: u32,
     pub fcnt: u32,
     pub fps: f64,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub clk_120: Option<u32>,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub clk_12c: Option<u32>,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub gpio_led: Option<u32>,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub gpio_fpga_susp: Option<u32>,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub gpio_fpga_ack: Option<u32>,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub gpio_vtt: Option<u32>,
-    #[serde(default, with = "opt_hex32")]
+    #[serde(with = "opt_hex32")]
     pub gpio_f20_pwr: Option<u32>,
-    #[serde(default)]
     pub mmio_widened_ok: Option<bool>,
-    #[serde(default)]
     pub rec_refcnt_hex: Option<String>,
-    #[serde(default)]
     pub upd_can_update: Option<u16>,
-    #[serde(default)]
     pub upd_err_code: Option<u16>,
-    #[serde(default)]
     pub img_state_hex: Option<String>,
-    #[serde(default, with = "opt_hex16")]
+    #[serde(with = "opt_hex16")]
     pub fpga_clients: Option<u16>,
     pub fpga_anchors: BTreeMap<String, String>,
-    #[serde(default)]
     pub fpga_mirror_match: Option<u32>,
-    #[serde(default)]
     pub fpga_dump_hex: Option<String>,
     pub f20_anchors: BTreeMap<String, String>,
-    #[serde(default)]
     pub f20_dump_hex: Option<String>,
     pub dark_cache: Vec<DarkCacheDesc>,
     pub cs_magics: Vec<String>,
@@ -834,7 +736,7 @@ fn diff_dump(
     if bd == cd {
         return;
     }
-    let (Ok(bb), Ok(cb)) = (parse_hex_bytes(bd), parse_hex_bytes(cd)) else {
+    let (Ok(bb), Ok(cb)) = (hex::decode(bd), hex::decode(cd)) else {
         drifts.push(format!("{name}: unparseable hex dump"));
         return;
     };
@@ -1079,27 +981,6 @@ fn collect_f20_anchors(f20: &[u8]) -> BTreeMap<String, String> {
     m
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
-
-fn parse_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
-    // byte-slicing a non-ASCII &str would panic on a char boundary
-    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
-        return Err("hex dump must be an even-length ASCII string".into());
-    }
-    let mut out = Vec::with_capacity(hex.len() / 2);
-    for i in (0..hex.len()).step_by(2) {
-        let b = u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| format!("bad hex byte '{}'", &hex[i..i + 2]))?;
-        out.push(b);
-    }
-    Ok(out)
-}
-
 /// execute `dp2m cam hil` on a connected Merrill camera (never writes NOR/flash)
 pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Result<(), CliError> {
     // a bad baseline should fail before any camera traffic
@@ -1163,13 +1044,13 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
     }
 
     // dual clock + GPIO baseline
-    let clk_120 = read_mmio_u32(cam, spec.clkstop_120).ok();
-    let clk_12c = read_mmio_u32(cam, spec.clkstop_12c).ok();
-    let gpio_led = read_mmio_u32(cam, spec.gpio_led).ok();
-    let gpio_fpga_susp = read_mmio_u32(cam, spec.gpio_fpga_susp).ok();
-    let gpio_fpga_ack = read_mmio_u32(cam, spec.gpio_fpga_ack).ok();
-    let gpio_vtt = read_mmio_u32(cam, spec.gpio_vtt).ok();
-    let gpio_f20_pwr = read_mmio_u32(cam, spec.gpio_f20_pwr).ok();
+    let clk_120 = read_mmio_u32(cam, MMIO_CLKSTOP_120).ok();
+    let clk_12c = read_mmio_u32(cam, MMIO_CLKSTOP_12C).ok();
+    let gpio_led = read_mmio_u32(cam, MMIO_GPIO_LED).ok();
+    let gpio_fpga_susp = read_mmio_u32(cam, MMIO_GPIO_FPGA_SUSP).ok();
+    let gpio_fpga_ack = read_mmio_u32(cam, MMIO_GPIO_FPGA_ACK).ok();
+    let gpio_vtt = read_mmio_u32(cam, MMIO_GPIO_VTT).ok();
+    let gpio_f20_pwr = read_mmio_u32(cam, MMIO_GPIO_F20_PWR).ok();
 
     if let (Some(c120), Some(c12c)) = (clk_120, clk_12c) {
         let dc = DualClockState::decode(c120, c12c);
@@ -1194,19 +1075,16 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
 
     // Im_REC refcount & widened dbg_mmio_ok probes
     let mut rec_refcnt_hex = None;
-    if let Some(va) = spec.rec_refcnt {
-        if let Ok(rc) = cam.read_mem(va, 8, false) {
-            rec_refcnt_hex = Some(encode_hex(&rc));
-            let idle = rc[..6].iter().all(|&b| b == 0);
-            checks.push(CheckRow::new(
-                "rec_refcnt_idle",
-                if idle || info.screen_id != 0x15 { CheckStatus::Pass } else { CheckStatus::Warn },
-                encode_hex(&rc),
-                "000000000000 in Still LV",
-            ));
-        }
-    } else {
-        checks.push(CheckRow::new("rec_refcnt_idle", CheckStatus::Skip, "unverified_va_for_model", "0"));
+    if let Ok(rc) = cam.read_mem(spec.rec_refcnt, 8, false) {
+        let h = hex::encode(&rc);
+        let idle = rc[..6].iter().all(|&b| b == 0);
+        checks.push(CheckRow::new(
+            "rec_refcnt_idle",
+            if idle || info.screen_id != 0x15 { CheckStatus::Pass } else { CheckStatus::Warn },
+            h.clone(),
+            "000000000000 in Still LV",
+        ));
+        rec_refcnt_hex = Some(h);
     }
 
     let (row_rec0, ok_rec0) = probe_mmio_widened(cam, MMIO_IM_REC0, "mmio_im_rec0");
@@ -1247,12 +1125,11 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
     };
 
     // F20 state + FPGA/F20 dumps + mirror + clients + dark_cache
-    let img_state_hex = cam.read_mem(spec.img_state, 16, false).ok().map(|b| encode_hex(&b));
-    let fpga_clients = spec.fpga_clients.and_then(|va| {
-        cam.read_mem(va, 2, false)
-            .ok()
-            .map(|b| u16::from_be_bytes([b[0], b[1]]))
-    });
+    let img_state_hex = cam.read_mem(spec.img_state, 16, false).ok().map(hex::encode);
+    let fpga_clients = cam
+        .read_mem(spec.fpga_clients, 2, false)
+        .ok()
+        .map(|b| u16::from_be_bytes([b[0], b[1]]));
 
     let mut fpga_anchors = BTreeMap::new();
     let mut fpga_mirror_match = None;
@@ -1267,14 +1144,11 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
             format!("ver={:02x}{:02x} rst={:#04x} lock={:#04x} dfs={:#04x}", fpga[0], fpga[1], fpga[0x0C], fpga[0x11], fpga[0x60]),
             "ver=1020 lock=0x10",
         ));
-        if let Some(mva) = spec.fpga_mirror
-            && let Ok(mir) = cam.read_mem(mva, FPGA_REG_COUNT as u32, false)
-        {
-            let m = fpga.iter().zip(&mir).filter(|(a, b)| a == b).count() as u32;
-            fpga_mirror_match = Some(m);
+        if let Ok(mir) = cam.read_mem(spec.fpga_mirror, FPGA_REG_COUNT as u32, false) {
+            fpga_mirror_match = Some(fpga.iter().zip(&mir).filter(|(a, b)| a == b).count() as u32);
         }
         if opts.profile == HilProfile::Fpga {
-            fpga_dump_hex = Some(encode_hex(&fpga));
+            fpga_dump_hex = Some(hex::encode(&fpga));
         }
     } else {
         checks.push(CheckRow::new("fpga_anchors", CheckStatus::Fail, "0x9506 FPGA dump failed", "244 B dump"));
@@ -1291,22 +1165,21 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
             "id=0x14",
         ));
         if opts.profile == HilProfile::Fpga {
-            f20_dump_hex = Some(encode_hex(&f20));
+            f20_dump_hex = Some(hex::encode(&f20));
         }
     } else {
         checks.push(CheckRow::new("f20_anchors", CheckStatus::Fail, "0x9506 F20 dump failed", "251 B dump"));
     }
 
     let mut dark_cache = Vec::new();
-    if let Some(dva) = spec.dark_cache
-        && let Ok(raw) = cam.read_mem(dva, 64, false)
+    if let Ok(raw) = cam.read_mem(spec.dark_cache, 64, false)
         && let Ok(descs) = DarkCacheDesc::decode_all(&raw)
     {
         dark_cache.extend_from_slice(&descs);
     }
 
     // NVRAM hygiene
-    if let Ok(nv) = cam.read_mem(spec.nv_block, 0x3C4, false) {
+    if let Ok(nv) = cam.read_mem(spec.nv_block(), 0x3C4, false) {
         checks.extend(check_nvram_hygiene(&nv));
     } else {
         checks.push(CheckRow::new("nvram_read", CheckStatus::Fail, "read_mem failed", "0x3C4 B"));
@@ -1327,7 +1200,7 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
                             "{:?} iq_cur={:02x}{:02x} prefs={:#06x} pocket_lock={}",
                             cs.magics, cs.iq_cur[0], cs.iq_cur[1], cs.prefs, cs.pocket_lock
                         ),
-                        "C4C5/FX07/QS04/GL01/AE01/CM01 + sanitized iq_cur/prefs",
+                        "D2M2/2M2D + sanitized iq_cur/prefs",
                     ));
                 }
                 Err(e) => checks.push(CheckRow::new("cs_nor_magics", CheckStatus::Fail, e, "valid cs struct")),
@@ -1463,7 +1336,7 @@ mod tests {
             exp_comp: 9,
             focus_mode: 3,
             focus_pos: 0,
-            nv_block: spec.nv_block,
+            nv_block: spec.nv_block(),
             clut: 0xA07D_EC54,
             osd_fb: 0xA213_0000,
             argb_fb: 0xA21D_8C00,
@@ -1547,26 +1420,26 @@ mod tests {
         let (s1, s2, s3) = (&HIL_DP1M, &HIL_DP2M, &HIL_DP3M);
         for (s, digit, model) in [(s1, b'1', CameraModel::Dp1m), (s2, b'2', CameraModel::Dp2m), (s3, b'3', CameraModel::Dp3m)] {
             assert_eq!(HilModelSpec::for_digit(digit), Some(s));
-            assert_eq!((s.model, s.model_digit), (model, digit));
+            assert_eq!(s.model, model);
         }
         assert_eq!(HilModelSpec::for_digit(b'9'), None);
 
         // cross-model RAM deltas verified across all 3 ROMs
-        assert_eq!(s1.fpga_mirror.unwrap() - s2.fpga_mirror.unwrap(), 0x668);
-        assert_eq!(s3.fpga_mirror.unwrap() - s2.fpga_mirror.unwrap(), 0x2C88);
-        assert_eq!(s1.dark_cache.unwrap() - s2.dark_cache.unwrap(), 0x750);
-        assert_eq!(s3.dark_cache.unwrap() - s2.dark_cache.unwrap(), 0xB30);
-        assert_eq!(s1.rec_refcnt.unwrap() - s2.rec_refcnt.unwrap(), 0x750);
-        assert_eq!(s3.rec_refcnt.unwrap() - s2.rec_refcnt.unwrap(), 0xB30);
-        assert_eq!(s1.fpga_clients.unwrap() - s2.fpga_clients.unwrap(), 0x748);
-        assert_eq!(s3.fpga_clients.unwrap() - s2.fpga_clients.unwrap(), 0xB28);
+        assert_eq!(s1.fpga_mirror - s2.fpga_mirror, 0x668);
+        assert_eq!(s3.fpga_mirror - s2.fpga_mirror, 0x2C88);
+        assert_eq!(s1.dark_cache - s2.dark_cache, 0x750);
+        assert_eq!(s3.dark_cache - s2.dark_cache, 0xB30);
+        assert_eq!(s1.rec_refcnt - s2.rec_refcnt, 0x750);
+        assert_eq!(s3.rec_refcnt - s2.rec_refcnt, 0xB30);
+        assert_eq!(s1.fpga_clients - s2.fpga_clients, 0x748);
+        assert_eq!(s3.fpga_clients - s2.fpga_clients, 0xB28);
         assert_eq!(s1.power_mgr - s2.power_mgr, 0x750);
         assert_eq!(s3.power_mgr - s2.power_mgr, 0xB30);
         assert_eq!((s1.power_mgr, s2.power_mgr, s3.power_mgr), (0xA07D_DE9C, 0xA07D_D74C, 0xA07D_E27C));
 
         let mut wrong_nv = sample_bridge_info(b'2', Some(3800), Some(29));
         assert_eq!(HilModelSpec::for_bridge(&wrong_nv), Some(s2));
-        wrong_nv.nv_block = s1.nv_block;
+        wrong_nv.nv_block = s1.nv_block();
         assert_eq!(HilModelSpec::for_bridge(&wrong_nv), None);
     }
 
@@ -1663,7 +1536,7 @@ mod tests {
         assert!(check_preflight_guards(&sample_bridge_info(b'2', Some(3650), Some(29)), None, &smoke).is_ok());
 
         let mut bad_nv = sample_bridge_info(b'1', Some(3800), Some(29));
-        bad_nv.nv_block = HIL_DP2M.nv_block;
+        bad_nv.nv_block = HIL_DP2M.nv_block();
         assert!(check_preflight_guards(&bad_nv, None, &ro).is_err());
 
         let exp_dp3 = HilOpts { expect_model: Some(CameraModel::Dp3m), ..HilOpts::default() };
@@ -1908,24 +1781,6 @@ mod tests {
     }
 
     #[test]
-    fn older_v1_ledgers_without_battery_gauge_fields_still_parse() {
-        let base = sample_snapshot();
-        let json = base.to_json();
-        assert!(json.contains("\"battery_soc_pct\": 84,") && json.contains("\"battery_boot_mv\": 3984,"));
-        let old = json.replace("  \"battery_soc_pct\": 84,\n", "").replace("  \"battery_boot_mv\": 3984,\n", "");
-        assert!(!old.contains("battery_soc_pct") && !old.contains("battery_boot_mv"));
-        let parsed = HilSnapshot::from_json(&old).expect("pre-gauge dp2m-hil-v1 ledger");
-        assert_eq!((parsed.battery_soc_pct, parsed.battery_boot_mv), (None, None));
-        assert_eq!(parsed, HilSnapshot { battery_soc_pct: None, battery_boot_mv: None, ..base.clone() });
-
-        let none = HilSnapshot { battery_soc_pct: None, battery_boot_mv: None, ..base };
-        let nj = none.to_json();
-        assert!(nj.contains("\"battery_soc_pct\": null,"));
-        assert_eq!(HilSnapshot::from_json(&nj).expect("null gauge fields"), none);
-        assert!(HilSnapshot::from_json(&json.replace("\"battery_soc_pct\": 84,", "\"battery_soc_pct\": 256,")).is_err());
-    }
-
-    #[test]
     fn baseline_diff_treats_live_ae_and_clk120_bit14_as_volatile() {
         // healthy Still LV captures minutes apart on real DP2M silicon
         let mut base = sample_snapshot();
@@ -1936,8 +1791,8 @@ mod tests {
         fpga[0x00] = 0x10;
         fpga[0x0C] = 0x21;
         fpga[0x20] = 0xA1;
-        base.f20_dump_hex = Some(encode_hex(&f20));
-        base.fpga_dump_hex = Some(encode_hex(&fpga));
+        base.f20_dump_hex = Some(hex::encode(&f20));
+        base.fpga_dump_hex = Some(hex::encode(&fpga));
 
         let mut cur = base.clone();
         cur.clk_120 = Some(0xC14B_0DB6);
@@ -1945,12 +1800,12 @@ mod tests {
         for reg in [0x03usize, 0x27, 0x32, 0x33, 0x34, 0x78, 0x7F, 0x83, 0xB6, 0xBA, 0xBF] {
             f20c[reg] ^= 0x5A;
         }
-        cur.f20_dump_hex = Some(encode_hex(&f20c));
+        cur.f20_dump_hex = Some(hex::encode(&f20c));
         cur.f20_anchors = collect_f20_anchors(&f20c);
         base.f20_anchors = collect_f20_anchors(&f20);
         let mut fpgac = fpga.clone();
         fpgac[0x20] = 0x00;
-        cur.fpga_dump_hex = Some(encode_hex(&fpgac));
+        cur.fpga_dump_hex = Some(hex::encode(&fpgac));
 
         let d = diff_baseline(&cur, &base);
         assert_eq!(d.verdict, HilVerdict::Pass, "drifts: {:?}", d.drifts);
@@ -1979,7 +1834,7 @@ mod tests {
         let mut sensor = cur.clone();
         let mut f20s = f20c.clone();
         f20s[0x00] = 0x15;
-        sensor.f20_dump_hex = Some(encode_hex(&f20s));
+        sensor.f20_dump_hex = Some(hex::encode(&f20s));
         sensor.f20_anchors = collect_f20_anchors(&f20s);
         let d = diff_baseline(&sensor, &base);
         assert_eq!(d.verdict, HilVerdict::Diff);
@@ -1990,7 +1845,7 @@ mod tests {
             let mut n = cur.clone();
             let mut f = f20c.clone();
             f[reg] ^= 1;
-            n.f20_dump_hex = Some(encode_hex(&f));
+            n.f20_dump_hex = Some(hex::encode(&f));
             assert_eq!(diff_baseline(&n, &base).verdict, HilVerdict::Diff, "f20 reg {reg:#04x}");
         }
 
@@ -1998,7 +1853,7 @@ mod tests {
         let mut rst = cur.clone();
         let mut fr = fpgac.clone();
         fr[0x0C] = 0x20;
-        rst.fpga_dump_hex = Some(encode_hex(&fr));
+        rst.fpga_dump_hex = Some(hex::encode(&fr));
         rst.fpga_anchors.insert("0x0c".into(), "0x20".into());
         let d = diff_baseline(&rst, &base);
         assert_eq!(d.verdict, HilVerdict::Diff);
@@ -2007,7 +1862,7 @@ mod tests {
         let mut fneigh = cur.clone();
         let mut fnb = fpgac.clone();
         fnb[0x21] = 1;
-        fneigh.fpga_dump_hex = Some(encode_hex(&fnb));
+        fneigh.fpga_dump_hex = Some(hex::encode(&fnb));
         assert_eq!(diff_baseline(&fneigh, &base).verdict, HilVerdict::Diff, "fpga 0x21");
 
         // a check flipping to fail on top of volatile noise is still FAIL

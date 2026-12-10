@@ -301,18 +301,26 @@ impl Config {
 
 /// `dp2m` global catalog for computed configs (`(icollect [_ f (ipairs dp2m.films)] ...)`)
 fn catalog_table(lua: &Lua) -> mlua::Result<Table> {
-    let papers = |list: &[Paper]| {
-        lua.create_sequence_from(list.iter().map(|p| lua.create_table_from([("slug", p.slug), ("label", p.label)]).unwrap()))
+    let papers = |list: &[Paper]| -> mlua::Result<Table> {
+        let rows: Vec<Table> = list
+            .iter()
+            .map(|p| lua.create_table_from([("slug", p.slug), ("label", p.label)]))
+            .collect::<mlua::Result<_>>()?;
+        lua.create_sequence_from(rows)
     };
-    let films = lua.create_sequence_from(catalog::FILMS.iter().map(|f| {
-        lua.create_table_from([("slug", f.slug), ("label", f.label), ("kind", f.kind.key())]).unwrap()
-    }))?;
-    let grids = lua.create_sequence_from(
-        catalog::GRIDS.iter().map(|g| lua.create_table_from([("slug", g.slug), ("label", g.label)]).unwrap()),
-    )?;
+    let film_rows: Vec<Table> = catalog::FILMS
+        .iter()
+        .map(|f| lua.create_table_from([("slug", f.slug), ("label", f.label), ("kind", f.kind.key())]))
+        .collect::<mlua::Result<_>>()?;
+    let films = lua.create_sequence_from(film_rows)?;
+    let grid_rows: Vec<Table> = catalog::GRIDS
+        .iter()
+        .map(|g| lua.create_table_from([("slug", g.slug), ("label", g.label)]))
+        .collect::<mlua::Result<_>>()?;
+    let grids = lua.create_sequence_from(grid_rows)?;
     let paper_sets = lua.create_table()?;
     for kind in [FilmKind::Negative, FilmKind::BwSilver, FilmKind::SdLut, FilmKind::Duotone] {
-        paper_sets.set(kind.key(), papers(kind.papers().unwrap())?)?;
+        paper_sets.set(kind.key(), papers(kind.papers().expect("paper set for kind"))?)?;
     }
     let t = lua.create_table()?;
     t.set("films", films)?;

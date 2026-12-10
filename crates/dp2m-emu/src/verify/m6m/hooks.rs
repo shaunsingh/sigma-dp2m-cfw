@@ -17,10 +17,8 @@ pub(super) fn check_hooks(b: &Build, r: &mut Report) -> Result<(), String> {
     );
     let (mut bad_stock, mut bad_img) = (Vec::new(), Vec::new());
     for chunk in sec.as_chunks::<16>().0 {
-        let kind = u32::from_be_bytes(chunk[0..4].try_into().unwrap());
-        let site = u32::from_be_bytes(chunk[4..8].try_into().unwrap());
-        let target = u32::from_be_bytes(chunk[8..12].try_into().unwrap());
-        let expect = u32::from_be_bytes(chunk[12..16].try_into().unwrap());
+        let be32 = |o: usize| u32::from_be_bytes(chunk[o..o + 4].try_into().expect("4-byte hook field"));
+        let (kind, site, target, expect) = (be32(0), be32(4), be32(8), be32(12));
         let st_ok = match kind {
             1 => b.stock.bl_target(site) == Some(expect & !1),
             2 | 3 => b.stock.u32(site) == expect,

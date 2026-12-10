@@ -220,14 +220,15 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             let ambiguous = l_txt.is_some_and(|s| matches!(s.as_str(), "Off" | "On" | "Auto"));
             if !ok_icon || ambiguous {
                 bad.push(row.sid());
-            } else if !((paper0 | qs)..=((paper0 + 4) | qs)).contains(&mid) {
-                let s = l_txt.unwrap().clone();
-                if let Some(&prev) = tile_seen.get(&s)
+            } else if !((paper0 | qs)..=((paper0 + 4) | qs)).contains(&mid)
+                && let Some(s) = l_txt
+            {
+                if let Some(&prev) = tile_seen.get(s)
                     && prev != mid
                 {
-                    tile_collisions.push((prev, mid, s));
+                    tile_collisions.push((prev, mid, s.clone()));
                 }
-                tile_seen.insert(l_txt.unwrap().clone(), mid);
+                tile_seen.insert(s.clone(), mid);
             }
         }
         r.eq(
@@ -754,7 +755,8 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         let extra_addr = s.nv_block + 0x13;
         m.cpu.start_write_log(&[STACK, s.lv_dirty]);
         let eos_usb_def = name == "usb_mode" && vs.contains(&2);
-        let probe_v = if is_nr { 1 } else if eos_usb_def { 0 } else { *vs.last().unwrap() };
+        let max_v = *vs.last().expect("non-empty menu values");
+        let probe_v = if is_nr { 1 } else if eos_usb_def { 0 } else { max_v };
         m.call(put, &[probe_v])?;
         let log = m.cpu.stop_write_log();
         let after = m.rd(s.nv_block, stock::NV_LEN);
@@ -792,7 +794,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                 rt.push(v);
             }
         }
-        let oob = *vs.last().unwrap() + 1;
+        let oob = max_v + 1;
         // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E), NV_EXIF_META (+0x12), NV_EXTRA_FX (+0x13)
         let oob_raw = if is_nr {
             m.w8(extra_addr, 0xF4);
@@ -829,9 +831,8 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         r.check(
             rt.is_empty() && m.call(get, &[])? == def_v,
             format!(
-                "nv {name}: {}..{} round-trip, corrupt {oob_raw:#x} reads as default {def_v}",
+                "nv {name}: {}..{max_v} round-trip, corrupt {oob_raw:#x} reads as default {def_v}",
                 vs[0],
-                vs.last().unwrap()
             ),
         );
         m.w8(a, 0);
@@ -840,7 +841,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
             m.w8(df_nr_addr, 0);
         }
         addrs.insert(name.clone(), a);
-        vals.insert(name.clone(), *vs.last().unwrap());
+        vals.insert(name.clone(), max_v);
     }
     if addrs.contains_key("diffusion")
         && addrs.contains_key("quartz_date")
@@ -1388,7 +1389,7 @@ pub(super) fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), Strin
     r.eq(
         b.img.u8(s.nv_defaults + 0x12),
         0,
-        "stock NV_DEFAULTS + 0x12 (NV_EXIF_META, FX07 slot 11) defaults to 0 (On)",
+        "stock NV_DEFAULTS + 0x12 (NV_EXIF_META) defaults to 0 (On)",
     );
     Ok(())
 }

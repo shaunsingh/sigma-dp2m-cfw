@@ -190,8 +190,8 @@ impl Generated {
         }
 
         let tv_pos = text.find("dp2m_tv_min_q16[7] = {").ok_or("missing dp2m_tv_min_q16")?;
-        let tv_brace = text[tv_pos..].find('{').unwrap() + tv_pos + 1;
-        let tv_end = text[tv_brace..].find('}').unwrap() + tv_brace;
+        let tv_brace = text[tv_pos..].find('{').ok_or("missing '{' in dp2m_tv_min_q16")? + tv_pos + 1;
+        let tv_end = text[tv_brace..].find('}').ok_or("missing '}' in dp2m_tv_min_q16")? + tv_brace;
         let tv_min: Vec<i32> = extract_ints(&text[tv_brace..tv_end]).into_iter().map(|v| v as i32).collect();
 
         let mut menus = BTreeMap::new();
@@ -252,7 +252,7 @@ impl Build {
             return Err(format!("{}: expected one DPxMVxxx.bin, found {}", out.display(), pkgs.len()));
         }
         let pkg_path = &pkgs[0];
-        let pkg_name = pkg_path.file_name().unwrap().to_string_lossy().into_owned();
+        let pkg_name = pkg_path.file_name().expect("package file name").to_string_lossy().into_owned();
         let pkg = Package::from_bytes(fs::read(pkg_path).map_err(|e| format!("read {}: {e}", pkg_path.display()))?)?;
         let stock = Image::load(fw)?;
         let img = Image::load(&out.join(pkg.model.m6m_filename()))?;
@@ -475,7 +475,7 @@ pub fn run_suites_with_artifacts(
     if !verbose && selected.len() > 1 && !(artifacts.is_some() && selected.iter().filter(|&&s| s == "labels").count() > 1) {
         return std::thread::scope(|s| {
             let handles: Vec<_> = selected.iter().map(|&n| s.spawn(move || run_one(n))).collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
+            handles.into_iter().map(|h| h.join().expect("verify suite worker")).collect()
         });
     }
     selected.into_iter().map(run_one).collect()

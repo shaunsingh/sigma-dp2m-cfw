@@ -126,10 +126,10 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
     thread::scope(|s| {
         for _ in 0..n_threads {
             s.spawn(|| loop {
-                if first_err.lock().unwrap().is_some() {
+                if first_err.lock().expect("err lock").is_some() {
                     return;
                 }
-                let Some((src, obj, strict)) = queue.lock().unwrap().pop() else {
+                let Some((src, obj, strict)) = queue.lock().expect("queue lock").pop() else {
                     return;
                 };
                 let fname = src.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -178,7 +178,7 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
                     .arg(obj);
 
                 if let Err(e) = run_cmd(&mut cmd, &format!("clang {}", src.display())) {
-                    let mut slot = first_err.lock().unwrap();
+                    let mut slot = first_err.lock().expect("err lock");
                     if slot.is_none() {
                         *slot = Some(e);
                     }
@@ -188,7 +188,7 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
         }
     });
 
-    if let Some(err) = first_err.into_inner().unwrap() {
+    if let Some(err) = first_err.into_inner().expect("err lock") {
         return Err(err);
     }
 
@@ -230,11 +230,11 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
     }
 
     if warp_e1m1 {
-        let old_flags = u32::from_be_bytes(bin[24..28].try_into().unwrap());
+        let old_flags = u32::from_be_bytes(bin[24..28].try_into().expect("4-byte flags"));
         bin[24..28].copy_from_slice(&(old_flags | 1).to_be_bytes());
     }
 
-    let field = |off: usize| u32::from_be_bytes(bin[off..off + 4].try_into().unwrap());
+    let field = |off: usize| u32::from_be_bytes(bin[off..off + 4].try_into().expect("4-byte header field"));
     let magic = field(0);
     let abi_ver = field(4);
     let load_va = field(8);

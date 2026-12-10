@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -577,6 +577,61 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
         bad,
         vec![],
         format!("maker note: stock modes keep their names, {} films write 'Film NN' + name and parse back in JPG & X3F playback", b.catalog.films.len()),
+    );
+
+    // X3F Compatibility Mode: On (1) writes "Standard" inside x3f_save for custom films while keeping stock modes & standalone JPG film tags intact
+    let film_cm = b.catalog.films[0].cm;
+    let film_exp3d = format!("Film {:02}", film_cm - FILM_MODE0);
+    let film_exp59: String = b.catalog.strings[(film_cm - FILM_MODE0) as usize].chars().take(15).collect();
+    let x3f_active = b.sym("x3f_compat_active");
+    let seen_flag: Rc<Cell<u32>> = Rc::new(Cell::new(0xDEAD_BEEF));
+    {
+        let sf = Rc::clone(&seen_flag);
+        m.stub_on(s.x3f_save_fn, move |cpu| {
+            sf.set(cpu.r32(x3f_active));
+            Some(0)
+        });
+    }
+    let run_mn = |m: &mut Machine, cm: u32| -> Result<(Vec<u8>, Vec<u8>), String> {
+        m.w8(rec + 0x8E, cm as u8);
+        m.run_slice(s.mn_switch_setup, s.mn_switch_setup + 0x4A, 1_000_000, sp, &[(7, rec + 0x80)])?;
+        Ok((m.rd(s.mn_tag_3d, 11), m.rd(s.mn_tag_59, 16)))
+    };
+
+    // Off (0): x3f_save_hook leaves x3f_compat_active == 0
+    m.call(b.sym("iq_set_x3f_compat"), &[0])?;
+    m.run_slice(s.x3f_save_site, s.x3f_save_site + 4, 100_000, sp, &[(0, SCRATCH)])?;
+    let flag_when_off = seen_flag.get();
+    let after_off = m.u32(x3f_active);
+
+    // On (1): x3f_save_hook sets X3F_COMPAT_MAGIC inside stock_x3f_save & clears to 0 on return
+    m.call(b.sym("iq_set_x3f_compat"), &[1])?;
+    m.run_slice(s.x3f_save_site, s.x3f_save_site + 4, 100_000, sp, &[(0, SCRATCH)])?;
+    let flag_when_on = seen_flag.get();
+    let after_on = m.u32(x3f_active);
+
+    // mn_cm_hook while magic active: custom film -> "Standard", stock Vivid -> "Vivid"
+    m.w32(x3f_active, crate::stock::X3F_COMPAT_MAGIC);
+    let (x3f_film_3d, x3f_film_59) = run_mn(&mut m, film_cm)?;
+    let (x3f_vivid_3d, x3f_vivid_59) = run_mn(&mut m, 4)?;
+    // poisoned or cleared word (standalone JPG save or dirty .bss): custom film still gets "Film NN" + film name
+    m.w32(x3f_active, 0xA5A5_A5A5);
+    let (jpg_film_3d, jpg_film_59) = run_mn(&mut m, film_cm)?;
+    m.w32(x3f_active, 0);
+    m.call(b.sym("iq_set_x3f_compat"), &[0])?;
+
+    r.check(
+        flag_when_off == 0
+            && after_off == 0
+            && flag_when_on == crate::stock::X3F_COMPAT_MAGIC
+            && after_on == 0
+            && x3f_film_3d.starts_with(b"Standard")
+            && x3f_film_59.starts_with(b"Standard")
+            && x3f_vivid_3d.starts_with(b"Vivid")
+            && x3f_vivid_59.starts_with(b"Vivid")
+            && jpg_film_3d.starts_with(film_exp3d.as_bytes())
+            && jpg_film_59.starts_with(film_exp59.as_bytes()),
+        "X3F Compatibility Mode: x3f_save_hook brackets magic, maps custom films -> Standard, keeps stock modes & JPG film tags",
     );
     Ok(())
 }

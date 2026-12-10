@@ -11,7 +11,7 @@ use dp2m_emu::stock::{
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
     MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
-    MENU_VIGNETTE, MENU_ZEBRALVL, MENU_ZEBRA_COL,
+    MENU_VIGNETTE, MENU_X3F_COMPAT, MENU_ZEBRALVL, MENU_ZEBRA_COL, X3F_COMPAT_MAGIC,
 };
 
 use crate::catalog::{
@@ -419,6 +419,13 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_hl_protect"), Fp::Sym("iq_set_hl_protect")))
         .collect();
     menus.push((MENU_HL_PROTECT, ".rec1_rodata.menu", hl_protect_rows));
+    let t_x3f_compat = st.add("X3F Compatibility Mode");
+    let x3f_compat_rows: Vec<Row> = [SID_OFF, SID_ON]
+        .into_iter()
+        .enumerate()
+        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_x3f_compat"), Fp::Sym("iq_set_x3f_compat")))
+        .collect();
+    menus.push((MENU_X3F_COMPAT, ".rec1_rodata.menu", x3f_compat_rows));
     let t_grid_lines = st.add("Grid Lines");
     let iq_rows = vec![
         Row::page(MENU_CHROMA_NR, t_chroma_nr),
@@ -427,6 +434,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Row::page(MENU_DR_MODE, t_dr_mode),
         Row::page(MENU_HL_PROTECT, t_hl_protect),
         Row::page(MENU_EXIF_META, t_exif_meta),
+        Row::page(MENU_X3F_COMPAT, t_x3f_compat),
     ];
     let iq_row_count = iq_rows.len() as u32;
     menus.push((MENU_IQ_PIPE, ".rec1_rodata.menu", iq_rows));
@@ -1145,6 +1153,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_AEL_TAP", MENU_AEL_TAP),
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
         ("MENU_POCKET_LOCK", MENU_POCKET_LOCK),
+        ("MENU_X3F_COMPAT", MENU_X3F_COMPAT),
+        ("X3F_COMPAT_MAGIC", X3F_COMPAT_MAGIC),
         ("MENU_ASPECT", MENU_ASPECT),
         ("MENU_LEVEL", MENU_LEVEL),
         ("MENU_PEAKSENS", MENU_PEAKSENS),
@@ -1738,7 +1748,7 @@ mod tests {
         assert_eq!(parsed_all.menus["m_14"].len(), 6, "Setup P1 must include Image Processing, Lens & Shutter, USB Mode");
         assert_eq!(parsed_all.menus["m_14"][3][7], "iq_screen_open");
         assert_eq!(parsed_all.menus["m_14"][4][7], "lens_shutter_screen_open");
-        assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
+        assert_eq!(parsed_all.menus["m_175"].last().expect("iq rows")[0], format!("{MENU_X3F_COMPAT:#X}"));
         assert_eq!(parsed_all.menus["m_140"].len(), 5, "MENU_LENS_SHUTTER must have 5 rows (no Long Exp Timer)");
         assert_eq!(parsed_all.menus["m_135"].len(), 11, "Grid Segment Display submenu must have Grid Lines + 10 overlay rows");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + DOOM");

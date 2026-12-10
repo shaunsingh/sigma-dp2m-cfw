@@ -306,6 +306,11 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Image Processing row 5 must toggle Extended EXIF Off", model.name());
             cam.cpu_mut().w8(s.nv_block + 0x12, 0);
+            cam.press(Key::Down); // row 6 = X3F Compatibility Mode (scrolled)
+            cam.press(Key::Ok);
+            cam.press(Key::Down); // On (1)
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x26, "{} Image Processing row 6 must return to Screen 0x26", model.name());
             while cam.screen_id() != 0x15 {
                 cam.press(Key::Menu);
             }
@@ -320,6 +325,12 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             assert!(cam.in_playback(), "{} Powder Blue + ISO 50 capture must succeed", model.name());
             cam.flush_nvram();
             let saved_nor = cam.nor_bytes();
+            assert_eq!(
+                u16::from_be_bytes([saved_nor[0x400 + 0x19A], saved_nor[0x400 + 0x19B]]) & (1 << 10),
+                1 << 10,
+                "{} Screen 0x26 X3F Compatibility Mode On must persist GL01 bit 10",
+                model.name()
+            );
             let mut rebooted = Camera::from_package_cold_boot(&pkg, Some(&saved_nor), true, true)
                 .expect("cold reboot after Powder Blue + ISO 50");
             assert_eq!(rebooted.screen_id(), 0x15, "{} cold reboot must reach LV", model.name());

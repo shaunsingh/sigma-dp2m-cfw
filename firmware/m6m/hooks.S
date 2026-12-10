@@ -1,5 +1,6 @@
 // register-exact trampolines for stock call sites; everything else lives in C
 #include "model.h"
+#include "catalog.h"
     .syntax unified
     .thumb
 
@@ -212,13 +213,18 @@ fn ipc_fx23_hook
     hook HOOK_HALF, M_IPC_CMD20_TX + 0x10, 0x7E18, 0x7D18
 
 // maker note color mode switch (blx __ARM_common_switch8, r3 = cm, table at lr): films skip the
-// stock switch, whose default writes "Standard", and rejoin after its common tail memcpy
+// stock switch, whose default writes "Standard", unless X3F Compatibility Mode is active in x3f_save
 fn mn_cm_hook
     cmp  r3, #9
     bhs  1f
-    ldr  r2, =M_MN_CM_SWITCH8
+2:  ldr  r2, =M_MN_CM_SWITCH8
     bx   r2
-1:  movs r0, r3
+1:  ldr  r2, =x3f_compat_active
+    ldr  r2, [r2]
+    ldr  r0, =X3F_COMPAT_MAGIC
+    cmp  r2, r0
+    beq  2b
+    movs r0, r3
     ldr  r1, [sp, #0x44]
     ldr  r2, [sp, #0x40]
     bl   mn_film

@@ -808,6 +808,7 @@ fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
     call(&mut base, va("iq_set_fbrk_count") | 1, &[4]);
     call(&mut base, va("iq_set_fbrk_dir") | 1, &[2]);
     call(&mut base, va("iq_set_pocket_lock") | 1, &[1]);
+    call(&mut base, va("iq_set_x3f_compat") | 1, &[1]);
     assert_eq!(call(&mut base, va("iq_pipe_word") | 1, &[]), 0x19, "iq_pipe_word must expose only the six per-slot shooting bits");
 
     base.flush_nvram();
@@ -823,6 +824,7 @@ fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
     assert_eq!(call(&mut cam, va("iq_get_fbrk_count") | 1, &[]), 4);
     assert_eq!(call(&mut cam, va("iq_get_fbrk_dir") | 1, &[]), 2);
     assert_eq!(call(&mut cam, va("iq_get_pocket_lock") | 1, &[]), 1);
+    assert_eq!(call(&mut cam, va("iq_get_x3f_compat") | 1, &[]), 1);
 
     // out-of-range setters clamp independently instead of poisoning the per-slot iq word
     call(&mut cam, va("iq_set_dr_mode") | 1, &[3]);
@@ -859,6 +861,7 @@ fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
         assert!(call(&mut c, va("iq_get_fbrk_count") | 1, &[]) <= 4, "trial {trial}: invalid fbrk count");
         assert!(call(&mut c, va("iq_get_fbrk_dir") | 1, &[]) <= 2, "trial {trial}: invalid fbrk dir");
         assert!(call(&mut c, va("iq_get_pocket_lock") | 1, &[]) <= 1, "trial {trial}: invalid pocket lock");
+        assert!(call(&mut c, va("iq_get_x3f_compat") | 1, &[]) <= 1, "trial {trial}: invalid x3f compat");
         assert!(call(&mut c, va("cm_row_enabled") | 1, &[63]) == 0, "trial {trial}: out-of-range color-mode row accepted");
         assert!(c.cpu().last_error.is_none(), "trial {trial}: CPU error {:?}", c.cpu().last_error);
     }

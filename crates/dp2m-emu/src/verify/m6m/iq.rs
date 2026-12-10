@@ -62,13 +62,13 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         Some(0)
     });
 
-    // current GL01 NOR round-trip preserves Pocket Lock, DR400, & long_exp=9
+    // current GL01 NOR round-trip preserves Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9
     m.wr(nor_buf, &[0u8; 0x600]);
     m.w32(nor_buf + 0x400, 0x4334_4335);
     m.w32(nor_buf + 0x400 + 0x11C, 0x4658_3037);
     m.w32(nor_buf + 0x400 + 0x180, 0x5153_3034);
     m.w32(nor_buf + 0x400 + 0x194, 0x474C_3031);
-    m.w32(nor_buf + 0x400 + 0x198, 0x8024_0200);
+    m.w32(nor_buf + 0x400 + 0x198, 0x8024_0600);
     m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
     m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
     r.eq(
@@ -76,10 +76,11 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
             m.call(b.sym("iq_get_dr_mode"), &[])?,
             m.call(b.sym("iq_get_long_exp"), &[])?,
             m.call(b.sym("iq_get_pocket_lock"), &[])?,
+            m.call(b.sym("iq_get_x3f_compat"), &[])?,
             flushed_gl.get(),
         ),
-        (2, 9, 1, (0x474C_3031, 0x8024_0200)),
-        "GL01 load & flush preserve Pocket Lock, DR400, & long_exp=9",
+        (2, 9, 1, 1, (0x474C_3031, 0x8024_0600)),
+        "GL01 load & flush preserve Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9",
     );
 
     let meta_base = 0xA093_2000u32;
@@ -427,14 +428,14 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
         ))
     };
     // raw_gl = (iq0 << 24) | (iq1 << 16) | prefs
-    // valid: iq0=0x80 (dr=2), iq1=0xE4 (hi bits stripped + long_exp=9), prefs=0xFE00 (hi bits stripped, pocket_lock=1)
+    // valid: iq0=0x80 (dr=2), iq1=0xE4 (hi bits stripped + long_exp=9), prefs=0xFE00 (hi bits stripped, pocket_lock=1, x3f_compat=1)
     let san_valid = test_sanitize(&mut m, 0x80E4_FE00)?;
     // bad: iq0=0xC0 (dr=3 -> 0), iq1=0x28 (long_exp=10 -> 0), prefs=0x01F0 (fbrk_cnt=7->0, fbrk_dir=3->0)
     let san_bad = test_sanitize(&mut m, 0xC028_01F0)?;
     r.eq(
         (san_valid, san_bad),
-        ((2, 9, 0x8024_0200), (0, 0, 0x0000_0000)),
-        "gl_sanitize preserves dr=2 + long_exp=9 + pocket_lock and strips OOB dr=3, long_exp>9, fbrk_cnt>4, fbrk_dir>2, and reserved bits",
+        ((2, 9, 0x8024_0600), (0, 0, 0x0000_0000)),
+        "gl_sanitize preserves dr=2 + long_exp=9 + pocket_lock + x3f_compat & strips OOB & reserved bits",
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching

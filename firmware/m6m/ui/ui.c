@@ -132,6 +132,17 @@ int32_t jpg_save2_hook(uint8_t *job) {
 HOOK_CALL(M_JPG_SAVE1_SITE, jpg_save1_hook, M_JPG_SAVE1_OLD);
 HOOK_CALL(M_JPG_SAVE2_SITE, jpg_save2_hook, M_JPG_SAVE2_OLD);
 
+// bracket stock_x3f_save w/ magic guard so mn_cm_hook writes stock "Standard" into X3F PROP:CM_DESC & MakerNote when X3F Compatibility Mode is on
+volatile uint32_t x3f_compat_active;
+
+int32_t x3f_save_hook(uint8_t *job) {
+    x3f_compat_active = iq_get_x3f_compat() ? X3F_COMPAT_MAGIC : 0u;
+    int32_t rc = stock_x3f_save(job);
+    x3f_compat_active = 0u;
+    return rc;
+}
+HOOK_CALL(M_X3F_SAVE_SITE, x3f_save_hook, M_X3F_SAVE_OLD);
+
 static __attribute__((noinline)) void fill_plane(uint8_t *p, uint32_t stride, uint32_t bw, uint32_t bh, uint8_t val) {
     if (!bw || !bh) return;
     if (bw == stride) {

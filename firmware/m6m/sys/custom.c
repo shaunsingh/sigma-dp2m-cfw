@@ -29,7 +29,7 @@
 #define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9) */
 #define FX_N         16u
 #define FOCUS_MASK   0x3Cu
-#define GL_PREFS_MASK 0x03FFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock */
+#define GL_PREFS_MASK 0x07FFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [10]=x3f_compat */
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
 static const uint8_t fx_off[FX_RAW_N] = {
@@ -280,6 +280,8 @@ uint32_t iq_get_fbrk_dir(void) { uint32_t v = gl_pref_get(7u, 3u); return v <= 2
 void iq_set_fbrk_dir(uint32_t v) { gl_pref_set(7u, 3u, v <= 2u ? v : 0u); }
 uint32_t iq_get_pocket_lock(void) { return gl_pref_get(9u, 1u); }
 void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
+uint32_t iq_get_x3f_compat(void) { return gl_pref_get(10u, 1u); }
+void iq_set_x3f_compat(uint32_t v) { gl_pref_set(10u, 1u, v ? 1u : 0u); }
 
 static __attribute__((noinline)) uint32_t ov_bits_get(uint32_t shift, uint32_t mask) {
     if (cs.magic != CS_MAGIC || cs.ov_magic != OV_MAGIC) return 0u;
@@ -609,6 +611,7 @@ static uint32_t boot_safe_requested(void) {
 
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     boot_mark(0u);
+    // skip redundant store on power-wake so nv_load_copy stays write-silent outside NVRAM/cs
     uint8_t pw = stock_boot_mode_get() != 0u;
     if (boot_play_wake != pw) boot_play_wake = pw;
     memcpy(dst, src, n);

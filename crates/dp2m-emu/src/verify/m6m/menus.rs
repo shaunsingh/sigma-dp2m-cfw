@@ -342,6 +342,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         stock::MENU_DR_MODE,
         stock::MENU_HL_PROTECT,
         stock::MENU_EXIF_META,
+        stock::MENU_X3F_COMPAT,
     ];
     r.check(
         setup_p2_ids.len() == 6
@@ -356,7 +357,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             ]
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) keeps 5 stock rows + Pocket Lock; Image Processing has 6 rows; Lens & Shutter has 5 rows",
+        "Setup P2 (0x15) keeps 5 stock rows + Pocket Lock; Image Processing & Lens & Shutter rows match expected layout",
     );
     let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
     r.eq(

@@ -246,6 +246,7 @@ void stock_lv_key(uint32_t key);
 uint32_t stock_boot_early_init(void);
 uint32_t stock_boot_mode_get(void);
 void stock_read_boot_keys(uint32_t *out);
+int32_t stock_adc_read(uint32_t ch, uint32_t *out);
 void stock_pmic_power_off(void);
 void stock_imager_pwr_wake(void);
 uint32_t stock_imager_pwr_start(uint32_t f32_us);

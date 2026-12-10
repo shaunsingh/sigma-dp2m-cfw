@@ -1951,7 +1951,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
     };
 
-    // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded)
+    // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded); 20 ms ADC margin + 1 debounce
     seed_dirty_nor(&mut pm);
     *keys_seq.borrow_mut() = vec![safe_mask, 0];
     dly_cnt.set(0);
@@ -1963,7 +1963,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         dly_cnt.get(),
     );
 
-    // debounced MENU + DISP resets defaults, forces EOS USB, clears Pocket Lock, & blinks LED 3x (1 debounce + 6 half-blinks)
+    // debounced MENU + DISP resets defaults, forces EOS USB, clears Pocket Lock, & blinks LED 3x (20 ms ADC margin + 1 debounce + 6 half-blinks)
     seed_dirty_nor(&mut pm);
     *keys_seq.borrow_mut() = vec![safe_mask, safe_mask];
     dly_cnt.set(0);
@@ -1995,15 +1995,50 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     r.eq(
         (glitch_res, safe_iq, safe_nv, safe_qs_ok, safe_dly, early_cnt.get(), pwroff_cnt.get()),
         (
-            (1, 2, 40, 1),
+            (1, 2, 40, 2),
             [0, 0, 0, expected_usb],
             [0, 0, 3, 3, 0, 9, 0],
             true,
-            7,
+            8,
             1,
             0,
         ),
         "Safe Mode (MENU+DISP): debounced reset clears NOR/custom NVRAM, forces EOS USB & P/Standard, & blinks LED 3x",
+    );
+
+    // cold ADC: on hardware the cache reads 0 (= keys 0x24800000) until the first scan lands,
+    // so boot keys wait in 4 ms polls for ch0/2/4, capped at 25 polls, then 20 ms margin once data shows up
+    let adc_cold = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let ac = Rc::clone(&adc_cold);
+        pm.stub_on(b.sym("stock_adc_read"), move |cpu| {
+            let v = if ac.get() > 0 {
+                ac.set(ac.get() - 1);
+                0
+            } else {
+                stock::ADC_IDLE[(cpu.r[0] as usize).min(6)] as u32
+            };
+            cpu.w32(cpu.r[1], v);
+            Some(0)
+        });
+    }
+    seed_dirty_nor(&mut pm);
+    adc_cold.set(2 * 3); // 2 empty polls of 3 reads
+    *keys_seq.borrow_mut() = vec![safe_mask, safe_mask];
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let cold_res = (pm.call(b.sym("iq_get_pocket_lock"), &[])?, dly_cnt.get(), adc_cold.get());
+    seed_dirty_nor(&mut pm);
+    adc_cold.set(u32::MAX);
+    keys_seq.borrow_mut().clear();
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let dead_res = (pm.call(b.sym("iq_get_pocket_lock"), &[])?, dly_cnt.get());
+    adc_cold.set(0);
+    r.eq(
+        (cold_res, dead_res),
+        ((0, 2 + 1 + 1 + 6, 0), (1, 25)),
+        "Boot keys wait for the first ADC scan + 20 ms (Safe Mode still fires), & give up after 25 x 4 ms",
     );
 
     // PLAY-wake snapshot: BootMain sets boot_mode=1 before nv_init_load overwrites M_NV_BLOCK+0x3E4 -> 0;
@@ -2058,8 +2093,8 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     let emerg_dly = dly_cnt.get();
     r.eq(
         (extra_ok, emerg_pl, emerg_dly),
-        (true, 0, 0),
-        "Pocket Lock passes MENU+DISP & MENU+RIGHT; nv_load_copy skips custom NOR on QS+MODE w/ 0 delay",
+        (true, 0, 1),
+        "Pocket Lock passes MENU+DISP & MENU+RIGHT; nv_load_copy skips custom NOR on QS+MODE after the 20 ms ADC margin",
     );
 
     // Color Mode enable/disable filtering + active-mode & Standard guards

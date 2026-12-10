@@ -9,7 +9,7 @@ use super::{
     CaptureFrame, HEAP_HI, HEAP_LO, HeapBlock, HwState, LCD_H, LCD_W, LV_H, OpenSdFile,
     PB_PLANE_C_LEN, PB_PLANE_Y_LEN, SCRATCH_VA, normalize_sd_name, sd_alias83,
 };
-use crate::stock::{PB_VBUF_DEFAULT_VA, PB_VBUFS, StockMap, UITRON};
+use crate::stock::{ADC_IDLE, PB_VBUF_DEFAULT_VA, PB_VBUFS, StockMap, UITRON};
 
 pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model: CameraModel) {
     let sm = model.stock();
@@ -23,6 +23,16 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
         let p = c.r[0];
         if p >= SDRAM_BASE {
             c.w32(p, 0);
+        }
+        HookAction::Return(Some(0))
+    });
+    cpu.add_hook(sm.adc_read, |c| {
+        let Some(&v) = ADC_IDLE.get(c.r[0] as usize) else {
+            return HookAction::Return(Some(0xFFFF));
+        };
+        let p = c.r[1];
+        if p >= SDRAM_BASE {
+            c.w32(p, v as u32);
         }
         HookAction::Return(Some(0))
     });

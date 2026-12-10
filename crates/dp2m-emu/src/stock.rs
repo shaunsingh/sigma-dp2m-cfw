@@ -20,6 +20,9 @@ pub const NV_PERSIST: usize = 0x3C4;
 pub const MENU_ISO: u32 = 0x01;
 pub const RELEASE_PORT: u32 = 0x9000_1018;
 pub const UITRON: (u32, u32) = (0xA007_0000, 0xA007_6000);
+/// stock_adc_read ch0..6 with no key held: ch0..4 from a DP1M boot diag (ch3 always reads 0; QS held drops ch1
+/// to ~0x0AE, MODE ch4 to ~0x0AC), ch5/6 weren't read & stay 0; DP2M/DP3M not measured, they share these
+pub const ADC_IDLE: [u16; 7] = [0x3CA, 0x3C6, 0x3D2, 0, 0x3B1, 0, 0];
 pub(crate) const PB_VBUF_DEFAULT_VA: u32 = 0xA235_E600;
 pub(crate) const PB_VBUFS: [u32; 5] = [PB_VBUF_DEFAULT_VA, 0xA243_F600, 0xA252_0600, 0xA260_1600, 0xA259_0E00];
 
@@ -500,6 +503,7 @@ pub struct StockMap {
     pub usb_ptp_fsout_int: u32,
     pub usb_ptp_hsin_int: u32,
     pub read_boot_keys: u32,
+    pub adc_read: u32,
     pub usb_mode_bl: u32,
     pub usb_get_mode_fn: u32,
     pub usb_mode1_arg: u32,
@@ -1181,6 +1185,7 @@ pub static DP1M: StockMap = StockMap {
     usb_ptp_fsout_int: 0xA056_14D6,
     usb_ptp_hsin_int: 0xA056_14F6,
     read_boot_keys: 0xA016_DD98,
+    adc_read: 0xA010_F79E,
     usb_mode_bl: 0xA016_91A8,
     usb_get_mode_fn: 0xA016_76F0,
     usb_mode1_arg: 0xA016_920C,
@@ -1684,6 +1689,7 @@ pub static DP2M: StockMap = StockMap {
     usb_ptp_fsout_int: 0xA056_0E76,
     usb_ptp_hsin_int: 0xA056_0E96,
     read_boot_keys: 0xA016_DB78,
+    adc_read: 0xA010_F586,
     usb_mode_bl: 0xA016_8F90,
     usb_get_mode_fn: 0xA016_74D8,
     usb_mode1_arg: 0xA016_8FF4,
@@ -2187,6 +2193,7 @@ pub static DP3M: StockMap = StockMap {
     usb_ptp_fsout_int: 0xA056_18B6,
     usb_ptp_hsin_int: 0xA056_18D6,
     read_boot_keys: 0xA016_E0E4,
+    adc_read: 0xA010_FAA6,
     usb_mode_bl: 0xA016_94F4,
     usb_get_mode_fn: 0xA016_79F2,
     usb_mode1_arg: 0xA016_9558,

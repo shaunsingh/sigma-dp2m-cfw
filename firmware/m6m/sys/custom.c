@@ -524,8 +524,29 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x068u, 0x3092, 0x30E6);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
-// 0=normal, 1=Safe Mode (MENU+DISP debounced 20 ms), 2=emergency flasher (QS+MODE)
-static uint32_t boot_recovery_mode(void) {
+// stock_read_boot_keys decodes the ADC cache (DP1M 0xA0978A74), which the ADC ISR (0xA007F64C) fills w/ all 7
+// channels at once per scan. at nv_load_copy the first scan hasn't landed yet (DP1M boot diag: still empty on
+// the first poll, filled by the next one 4 ms later) & an all-0 cache decodes as held keys (0x24800000, MENU +
+// RIGHT among them), so poll until the first scan is in: ch0/2/4 nonzero (ch1 is 0 w/ MENU held, ch3 always
+// 0), 4 ms steps, 100 ms cap
+// the 20 ms after that is margin, not a measured settle time: a DP1M boot diag already read the right keys
+// on the first filled scan, but reading right then missed QS + MODE once; reading ~20 ms in hasn't since
+__attribute__((section(".data_text.boot_keys"))) static void boot_adc_wait(void) {
+    for (uint32_t i = 0u; i < 25u; i++) {
+        uint32_t a = 0u, b = 0u, c = 0u;
+        stock_adc_read(0u, &a);
+        stock_adc_read(2u, &b);
+        stock_adc_read(4u, &c);
+        if ((a | b | c) != 0u) {
+            stock_dly_tsk(20u);
+            return;
+        }
+        stock_dly_tsk(4u);
+    }
+}
+
+// 0=normal, 1=Safe Mode (MENU+DISP debounced 20 ms), 2=emergency flasher (QS+MODE); boot-only, so DATA like nv_load_copy
+__attribute__((section(".data_text.boot_keys"))) static uint32_t boot_recovery_mode(void) {
     uint32_t keys = 0u;
     stock_read_boot_keys(&keys);
     if ((keys & BOOT_EMERG_MASK) == BOOT_EMERG_MASK) return 2u;
@@ -545,6 +566,7 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
     if (boot_play_wake != pw) boot_play_wake = pw;
     memcpy(dst, src, n);
     uint8_t *nv = (uint8_t *)dst;
+    boot_adc_wait();
     uint32_t rec = boot_recovery_mode();
     if (rec != 0u) {
         if (rec == 1u && n >= NV_QS_SLOTS_OFF + 32u) {

@@ -210,6 +210,10 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_JPG_SAVE2_OLD", 0xA014_2188),
     ("M_X3F_SAVE_SITE", 0xA014_3592),
     ("M_X3F_SAVE_OLD", 0xA014_2324),
+    ("M_QS_VALIDATE_SITE", 0xA000_EA9E),
+    ("M_UPD_VALIDATE_SITE", 0xA000_EC6A),
+    ("M_FW_VALIDATE_OLD", 0xA000_EA1E),
+    ("M_FW_VALIDATE_BUF", 0xA531_32C0),
     ("M_EXIF_BASE", 0xA07F_682C),
     ("M_APP1_SRGB_SITE", 0xA014_93BE),
     ("M_APP1_ARGB_SITE", 0xA014_9442),
@@ -680,6 +684,8 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_mdf_opendir", 0xA011_1801),
     ("stock_mdf_readdir", 0xA011_1865),
     ("stock_mdf_closedir", 0xA011_188F),
+    ("stock_mdf_remove", 0xA011_1729),
+    ("stock_fw_validate", 0xA000_EA1F),
     ("stock_osd_fb", 0xA004_1B13),
     ("stock_osd_blit", 0xA004_0FED),
     ("stock_osd_rect", 0xA004_13AD),
@@ -999,6 +1005,10 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_JPG_SAVE2_OLD", 0xA014_1F70),
     ("M_X3F_SAVE_SITE", 0xA014_337A),
     ("M_X3F_SAVE_OLD", 0xA014_210C),
+    ("M_QS_VALIDATE_SITE", 0xA000_EAB2),
+    ("M_UPD_VALIDATE_SITE", 0xA000_EC7C),
+    ("M_FW_VALIDATE_OLD", 0xA000_EA32),
+    ("M_FW_VALIDATE_BUF", 0xA531_32C0),
     ("M_EXIF_BASE", 0xA07F_60DC),
     ("M_APP1_SRGB_SITE", 0xA014_91A6),
     ("M_APP1_ARGB_SITE", 0xA014_922A),
@@ -1469,6 +1479,8 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_mdf_opendir", 0xA011_15E9),
     ("stock_mdf_readdir", 0xA011_164D),
     ("stock_mdf_closedir", 0xA011_1677),
+    ("stock_mdf_remove", 0xA011_1511),
+    ("stock_fw_validate", 0xA000_EA33),
     ("stock_osd_fb", 0xA004_18FF),
     ("stock_osd_blit", 0xA004_0DD9),
     ("stock_osd_rect", 0xA004_1199),
@@ -1788,6 +1800,10 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_JPG_SAVE2_OLD", 0xA014_2490),
     ("M_X3F_SAVE_SITE", 0xA014_389A),
     ("M_X3F_SAVE_OLD", 0xA014_262C),
+    ("M_QS_VALIDATE_SITE", 0xA000_EA9A),
+    ("M_UPD_VALIDATE_SITE", 0xA000_EC66),
+    ("M_FW_VALIDATE_OLD", 0xA000_EA1A),
+    ("M_FW_VALIDATE_BUF", 0xA531_32C0),
     ("M_EXIF_BASE", 0xA07F_6C0C),
     ("M_APP1_SRGB_SITE", 0xA014_96C6),
     ("M_APP1_ARGB_SITE", 0xA014_974A),
@@ -2258,6 +2274,8 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_mdf_opendir", 0xA011_1B09),
     ("stock_mdf_readdir", 0xA011_1B6D),
     ("stock_mdf_closedir", 0xA011_1B97),
+    ("stock_mdf_remove", 0xA011_1A31),
+    ("stock_fw_validate", 0xA000_EA1B),
     ("stock_osd_fb", 0xA004_1E0F),
     ("stock_osd_blit", 0xA004_12E9),
     ("stock_osd_rect", 0xA004_16A9),
@@ -2593,6 +2611,11 @@ mod tests {
                 let upd_cable_site = find_val(s.macros, "M_FW_UPD_CABLE_SITE").expect("M_FW_UPD_CABLE_SITE");
                 let upd_cable_old = find_val(s.macros, "M_FW_UPD_CABLE_OLD").expect("M_FW_UPD_CABLE_OLD");
                 let cable_sym = find_val(s.stock_syms, "stock_get_cable_flags").expect("stock_get_cable_flags");
+                let fw_val_old = find_val(s.macros, "M_FW_VALIDATE_OLD").expect("M_FW_VALIDATE_OLD");
+                let fw_val_sym = find_val(s.stock_syms, "stock_fw_validate").expect("stock_fw_validate");
+                assert_eq!(fw_val_sym, fw_val_old | 1, "{m:?}: stock_fw_validate must be Thumb entry of M_FW_VALIDATE_OLD");
+                assert!(find_val(s.macros, "M_QS_VALIDATE_SITE").expect("M_QS_VALIDATE_SITE") < find_val(s.macros, "M_UPD_VALIDATE_SITE").expect("M_UPD_VALIDATE_SITE"));
+                assert_eq!(find_val(s.stock_syms, "stock_mdf_remove").expect("stock_mdf_remove") & 1, 1);
                 assert_eq!(busy_sym, dark_old | 1, "{m:?}: stock_cap_busy_set must be Thumb entry of M_DARK_BUSY_OLD");
                 assert_eq!(cable_sym, upd_cable_old | 1, "{m:?}: stock_get_cable_flags must be Thumb entry of M_FW_UPD_CABLE_OLD");
                 let mpu_old = find_val(s.macros, "M_MPU_INIT_OLD").expect("M_MPU_INIT_OLD");

@@ -1792,6 +1792,18 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         Some(b.sym("boot_pocket_lock_hook")),
         "BootMain pocket lock BL hook -> boot_pocket_lock_hook",
     );
+    let sm = crate::stock::for_model(b.img.model);
+    r.eq(
+        (
+            b.img.bl_target(sm.qs_validate_site),
+            b.img.bl_target(sm.upd_validate_site),
+        ),
+        (
+            Some(b.sym("qs_mode_validate_hook")),
+            Some(b.sym("fw_upd_validate_hook")),
+        ),
+        "QS+MODE & Setup > Firmware Update validate BL hooks patched",
+    );
 
     // Pocket Lock boot hook: Off, AEL held, PLAY recovery, retry-pass, and locked power-off
     let mut pm = Machine::new(&b.img, 0);
@@ -1984,6 +1996,35 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         (play_after_clobber, (early_cnt.get(), pwroff_cnt.get(), pwr_ret)),
         ((1, 0), (0, 1, false)),
         "Pocket Lock PLAY-wake snapshot survives nv_init_load boot_mode overwrite & resets on POWER-wake",
+    );
+    // Pocket Lock also passes MENU+DISP (Safe Mode) & MENU+RIGHT (stock USB recovery);
+    // nv_load_copy skips custom NOR state when QS+MODE is held without LED delay
+    let safe_keys = (1u32 << 26) | (1u32 << 31);
+    let usb_keys = (1u32 << 26) | (1u32 << 23);
+    let emerg_keys = (1u32 << 27) | (1u32 << 19);
+    let mut extra_ok = true;
+    for k in [safe_keys, usb_keys] {
+        seed_dirty_nor(&mut pm);
+        boot_mode.set(0);
+        *keys_seq.borrow_mut() = vec![0];
+        pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+        *keys_seq.borrow_mut() = vec![k];
+        early_cnt.set(0);
+        pwroff_cnt.set(0);
+        pm.call(b.sym("boot_pocket_lock_hook"), &[])?;
+        extra_ok &= early_cnt.get() == 1 && pwroff_cnt.get() == 0;
+    }
+    seed_dirty_nor(&mut pm);
+    boot_mode.set(0);
+    *keys_seq.borrow_mut() = vec![emerg_keys];
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let emerg_pl = pm.call(b.sym("iq_get_pocket_lock"), &[])?;
+    let emerg_dly = dly_cnt.get();
+    r.eq(
+        (extra_ok, emerg_pl, emerg_dly),
+        (true, 0, 0),
+        "Pocket Lock passes MENU+DISP & MENU+RIGHT; nv_load_copy skips custom NOR on QS+MODE w/ 0 delay",
     );
 
     // Color Mode enable/disable filtering + active-mode & Standard guards

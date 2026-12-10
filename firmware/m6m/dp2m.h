@@ -100,6 +100,8 @@ int32_t stock_mdf_write(int32_t fd, const void *buf, uint32_t len, uint32_t *got
 int32_t stock_mdf_opendir(const char *path, uint32_t *handle_out);
 int32_t stock_mdf_readdir(uint32_t handle, void *dirent_out);
 int32_t stock_mdf_closedir(uint32_t handle);
+int32_t stock_mdf_remove(const char *path);
+uint32_t stock_fw_validate(const char *path);
 const void *stock_osd_fb(void);
 void stock_osd_blit(const uint8_t *data, int32_t x, int32_t y, uint32_t w, uint32_t h,
                     uint32_t hi, uint32_t lo, uint32_t trans, uint32_t flag);

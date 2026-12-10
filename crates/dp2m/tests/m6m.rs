@@ -343,6 +343,93 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
                 model.name(),
                 rebooted.cpu().last_error
             );
+            let stock = std::fs::read(&fw).expect("read stock package");
+            assert_flasher_guards(&mut rebooted, model, &stock, &pkg);
         });
     }
+}
+
+fn assert_flasher_guards(cam: &mut Camera, model: CameraModel, stock: &[u8], pkg: &[u8]) {
+    let s = cam.stock();
+    let decode_bl = |c: &Camera, site: u32| -> u32 {
+        let h0 = c.cpu().r16(site) as u32;
+        let h1 = c.cpu().r16(site + 2) as u32;
+        let off = ((((h0 & 0x7FF) << 12) | ((h1 & 0x7FF) << 1)) as i32) << 9 >> 9;
+        (site + 4).wrapping_add(off as u32) | 1
+    };
+    let qs_va = decode_bl(cam, s.qs_validate_site);
+    let upd_va = decode_bl(cam, s.upd_validate_site);
+    let path_va = 0xA1F0_0000u32;
+    let write_cstr = |c: &mut Camera, p: &str| {
+        for (i, b) in p.bytes().enumerate() {
+            c.cpu_mut().w8(path_va + i as u32, b);
+        }
+        c.cpu_mut().w8(path_va + p.len() as u32, 0);
+    };
+    let call_val = |c: &mut Camera, fn_va: u32, name: &str, data: Vec<u8>| -> u32 {
+        c.clear_sd_files();
+        c.mount_sd_file(name, data);
+        write_cstr(c, name);
+        let r = c.cpu_mut().call(fn_va, &[path_va], &[], 0xA1F8_0000, 120_000_000)
+            .expect("flasher guard call must return").0;
+        assert_eq!(c.open_sd_fds(), 0, "{} flasher guard leaked SD fd", model.name());
+        r
+    };
+
+    let expected_bridge = if model == CameraModel::Dp1m { 0x900000u32 } else { 0x800000u32 };
+    let c7x_name = format!("I:\\{}", model.m6m_filename());
+    let pkg_name = format!("I:\\{}200.bin", model.pkg_prefix());
+    let stock_raw = stock[model.s3_off()..model.s3_off() + dp2m_emu::image::C78_LEN].to_vec();
+    let cfw_raw = pkg[model.s3_off()..model.s3_off() + dp2m_emu::image::C78_LEN].to_vec();
+    let bridge_len = 0x20000usize + expected_bridge as usize;
+    let stock_bridge = stock[0x80..0x80 + bridge_len].to_vec();
+
+    // QS+MODE accepts valid stock raw, CFW raw, & full bridge slice
+    assert_eq!(call_val(cam, qs_va, &c7x_name, stock_raw.clone()), 0x800000, "{} QS+MODE stock raw", model.name());
+    assert_eq!(call_val(cam, qs_va, &c7x_name, cfw_raw), 0x800000, "{} QS+MODE CFW raw", model.name());
+    assert_eq!(call_val(cam, qs_va, &c7x_name, stock_bridge), expected_bridge, "{} QS+MODE bridge slice", model.name());
+    // QS+MODE MUST reject SIGMA.CO rename (IPL brick vector) & truncated raw slices
+    assert_eq!(call_val(cam, qs_va, &c7x_name, stock.to_vec()), 0, "{} QS+MODE must reject SIGMA.CO rename", model.name());
+    assert_eq!(call_val(cam, qs_va, &c7x_name, stock_raw[..stock_raw.len() - 1].to_vec()), 0, "{} QS+MODE must reject 1B-short raw slice", model.name());
+    assert_eq!(call_val(cam, qs_va, &c7x_name, stock_raw[..0x30000].to_vec()), 0, "{} QS+MODE must reject truncated raw slice", model.name());
+    if model == CameraModel::Dp1m {
+        assert_eq!(call_val(cam, qs_va, &c7x_name, stock[0x80..0x80 + 0x820000].to_vec()), 0, "DP1M QS+MODE must reject 8MiB truncated bridge slice");
+    }
+
+    // Setup > Firmware Update stage-1 accepts real stock & real CFW packages
+    assert_eq!(call_val(cam, upd_va, &pkg_name, stock.to_vec()), expected_bridge, "{} updater must accept stock package", model.name());
+    assert_eq!(call_val(cam, upd_va, &pkg_name, pkg.to_vec()), expected_bridge, "{} updater must accept CFW package", model.name());
+    // Setup > Firmware Update stage-1 MUST reject wrong-model, truncated, bad-M5, & bad-S3 packages
+    let mut wrong_model = pkg.to_vec();
+    wrong_model[10] = if wrong_model[10] == b'2' { b'3' } else { b'2' };
+    assert_eq!(call_val(cam, upd_va, &pkg_name, wrong_model), 0, "{} updater must reject cross-model package", model.name());
+    assert_eq!(call_val(cam, upd_va, &pkg_name, pkg[..pkg.len() - 1].to_vec()), 0, "{} updater must reject 1B-short package", model.name());
+    assert_eq!(call_val(cam, upd_va, &pkg_name, pkg[..0x900000].to_vec()), 0, "{} updater must reject mid-M5 truncated package", model.name());
+    let mut bad_m5 = pkg.to_vec();
+    bad_m5[model.s2_off() + 0x1000] ^= 0x01;
+    assert_eq!(call_val(cam, upd_va, &pkg_name, bad_m5), 0, "{} updater must reject corrupted M5 checksum", model.name());
+    let mut bad_s3 = pkg.to_vec();
+    bad_s3[model.s3_off()] ^= 0xFF;
+    assert_eq!(call_val(cam, upd_va, &pkg_name, bad_s3), 0, "{} updater must reject corrupted final M6M magic", model.name());
+
+    // mdf_remove HLE sanity: deleting a staged file removes it cleanly
+    cam.clear_sd_files();
+    cam.mount_sd_file(&pkg_name, vec![0u8; 64]);
+    assert!(cam.sd_file(&pkg_name).is_some());
+    write_cstr(cam, &pkg_name);
+    let rm_rc = cam.cpu_mut().call(s.mdf_remove | 1, &[path_va], &[], 0xA1F8_0000, 100_000)
+        .expect("mdf_remove call").0;
+    assert_eq!(rm_rc, 0, "{} mdf_remove must succeed", model.name());
+    assert!(cam.sd_file(&pkg_name).is_none(), "{} mdf_remove must unlink file", model.name());
+}
+
+#[test]
+fn dp2m_flasher_guards_end_to_end() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let stock = std::fs::read(root.join("data/DP2MV105.bin")).expect("read stock DP2MV105.bin");
+    common::with_fresh_build(|out, _| {
+        let pkg = std::fs::read(out.join("DP2MV200.bin")).expect("read patched DP2MV200.bin");
+        let mut cam = Camera::from_package(&pkg).expect("boot DP2M package");
+        assert_flasher_guards(&mut cam, CameraModel::Dp2m, &stock, &pkg);
+    });
 }

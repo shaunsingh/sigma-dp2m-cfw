@@ -1129,8 +1129,9 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     let cam_bytes = u32::from_le_bytes(rv.data[0..4].try_into().unwrap()) as usize;
     let cam_crc = u32::from_le_bytes(rv.data[4..8].try_into().unwrap());
     if cam_bytes != bytes.len() || cam_crc != host_crc {
+        let _ = cam.send(0x9505, &[4], &[]);
         return Err(format!(
-            "SD READ-BACK VERIFY FAILED: camera read {cam_bytes} B (CRC {cam_crc:#010x}), expected {} B (CRC {host_crc:#010x}); NOT launching updater!",
+            "SD READ-BACK VERIFY FAILED: camera read {cam_bytes} B (CRC {cam_crc:#010x}), expected {} B (CRC {host_crc:#010x}); removed staged file & NOT launching updater!",
             bytes.len()
         ));
     }

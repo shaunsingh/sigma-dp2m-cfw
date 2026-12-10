@@ -58,6 +58,8 @@ dp2m cam flash DP3MV102.bin --confirm   # or DP1MV104.bin / DP2MV105.bin
 > Stock validator `0xA000EA1A` checks for `"SIGMA.CO"` at offset `0` & skips `+0x80` to verify `"FUJITSU!"`, so it accepts a `SIGMA.CO`-headed package. Stock flasher `0xA000EA88` then flashes from **file offset `0`** without skipping `+0x80`, overwriting NAND Block 0 IPL w/ the 128 B `SIGMA.CO` header & bricking M6M.
 >
 > Always extract the raw `8,519,680` B (`0x820000` B) `FUJITSU!`-headed slice & verify its header & size before copying to SD.
+>
+> Current CFW builds also hook the `QS + MODE` & `Setup > Firmware Update` validators before NAND erase: `QS + MODE` rejects `SIGMA.CO`-headed or truncated `C7xFRM.bin` (5 fast LED blinks), `Setup > Firmware Update` verifies model match, full package size, final M6M `FUJITSU!` magic, & full M5 checksum, & USB staging deletes incomplete or CRC-mismatched files. Older CFW & stock builds do not have these guards.
 
 Stock `BootMain` (DP1M `0xA0165BCE`, DP2M `0xA01659B6`, DP3M `0xA0165ED6`) checks **`QS` + `MODE`** before lens, FPGA, LCD, & UI bringup. If held & the matching raw M6M image exists in the FAT32 SD root, it flashes M6M directly to NAND headlessly (no LCD, no LED progress, no auto-reboot).
 
@@ -87,7 +89,7 @@ wc -c C79FRM.bin       # must print: 8519680
 
 ### Headless M5Slave + M6M recovery via Bridge M6M (ROM-derived, not hardware-tested)
 
-Each stock `DPxMVxxx.bin` contains a stock **Bridge M6M** slice at `0x00000080..0x00820080` (`dd if=DPxMVxxx.bin of=C7xFRM.bin bs=128 skip=1 count=66560`; CRC-32 `0xd0d31510` DP1M / `0xba7016d6` DP2M / `0x8846be86` DP3M). Flashing that raw `FUJITSU!` Bridge slice via `QS + MODE` w/ the stock `DPxMVxxx.bin` on the same SD card should boot the stage-2 updater on the next power-on to reflash both M5Slave & final M6M headlessly. Prefer recovering final M6M first whenever the LCD works.
+Each stock `DPxMVxxx.bin` contains a stock **Bridge M6M** slice starting at `0x80`: on DP1M it is `9,568,256` B (`0x920000` B; `dd if=DP1MV104.bin of=C77FRM.bin bs=128 skip=1 count=74752`, CRC-32 `0x451a2743`), & on DP2M/DP3M it is `8,519,680` B (`0x820000` B; `dd if=DPxMVxxx.bin of=C7xFRM.bin bs=128 skip=1 count=66560`, CRC-32 `0xba7016d6` DP2M / `0x8846be86` DP3M). Flashing that raw `FUJITSU!` Bridge slice via `QS + MODE` w/ the stock `DPxMVxxx.bin` on the same SD card should boot the stage-2 updater on the next power-on to reflash both M5Slave & final M6M headlessly. Prefer recovering final M6M first whenever the LCD works.
 
 ## Step 6: External NAND rescue (last resort)
 

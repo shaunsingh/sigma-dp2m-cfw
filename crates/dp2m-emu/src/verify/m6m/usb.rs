@@ -829,6 +829,22 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                 c.w32(got_va, n as u32);
                 Some(0)
             });
+            let sd_removed: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+            let sr = Rc::clone(&sd_removed);
+            pm.stub_on(b.sym("stock_mdf_remove"), move |c| {
+                let mut p = String::new();
+                let mut a = c.r[0];
+                loop {
+                    let ch = c.r8(a);
+                    if ch == 0 || p.len() >= 64 {
+                        break;
+                    }
+                    p.push(ch as char);
+                    a += 1;
+                }
+                sr.borrow_mut().push(p);
+                Some(0)
+            });
             pm.cpu.stub(b.sym("stock_mdf_close"), Some(0));
             pm.cpu.stub(b.sym("stock_usb_ep_maxpkt"), Some(512));
             let rq = Rc::clone(&rx_queue);
@@ -868,9 +884,13 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                 CameraModel::Dp2m => b'2',
                 CameraModel::Dp3m => b'3',
             };
+            let pkg_len = b.img.model.pkg_len() as u32;
+            let s3_off = b.img.model.s3_off() as u32;
             let mut pkg = vec![0u8; 1200];
             pkg[0..8].copy_from_slice(b"SIGMA.CO");
             pkg[8..12].copy_from_slice(&[b'D', b'P', model_digit, b'M']);
+            pkg[0x10..0x14].copy_from_slice(b"2.00");
+            pkg[0x64..0x68].copy_from_slice(&s3_off.to_le_bytes());
             pkg[0x70] = 0x31;
             pkg[0x80..0x88].copy_from_slice(b"FUJITSU!");
             for (i, slot) in pkg[0x88..].iter_mut().enumerate() {
@@ -886,19 +906,30 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             }
             exp_crc = !exp_crc;
 
-            // Reject version below stock floor
-            let (_, r_lowver) = call_dbg(&mut pm, 0x9505, &[1, 101, 1200])?;
+            // Reject version below stock floor & undersized package length
+            let (_, r_lowver) = call_dbg(&mut pm, 0x9505, &[1, 101, pkg_len])?;
+            let (_, r_small) = call_dbg(&mut pm, 0x9505, &[1, 200, 1200])?;
 
-            // Reject cross-model package on chunk 0
-            let (_, r_beg0) = call_dbg(&mut pm, 0x9505, &[1, 200, 1200])?;
+            // Reject cross-model package on chunk 0 & auto-unlink partial file
+            sd_removed.borrow_mut().clear();
+            let (_, r_beg0) = call_dbg(&mut pm, 0x9505, &[1, 200, pkg_len])?;
             let mut bad_pkg = pkg[..256].to_vec();
             bad_pkg[10] = if model_digit == b'2' { b'1' } else { b'2' };
             push_ptp_data(&rx_queue, &bad_pkg);
             let (_, r_badmod) = call_dbg(&mut pm, 0x9505, &[2, 0, 256])?;
+            let rm_after_badmod = sd_removed.borrow().len();
 
-            // Happy path: BEGIN -> multi-packet chunk 0 (700B = 512+200) -> wrong offset reject -> single-pkt chunk 1 (500B = 512B) -> FINISH_VERIFY
+            // Reject header version mismatch & auto-unlink
+            let (_, r_begv) = call_dbg(&mut pm, 0x9505, &[1, 200, pkg_len])?;
+            let mut bad_ver = pkg[..256].to_vec();
+            bad_ver[0x10..0x14].copy_from_slice(b"1.05");
+            push_ptp_data(&rx_queue, &bad_ver);
+            let (_, r_badver) = call_dbg(&mut pm, 0x9505, &[2, 0, 256])?;
+            let rm_after_badver = sd_removed.borrow().len();
+
+            // Happy path: BEGIN -> multi-packet chunk 0 (700B = 512+200) -> wrong offset reject -> single-pkt chunk 1 (500B = 512B) -> FINISH_VERIFY -> ABORT cleanup
             gno_resps.borrow_mut().clear();
-            let (_, r_beg) = call_dbg(&mut pm, 0x9505, &[1, 200, 1200])?;
+            let (_, r_beg) = call_dbg(&mut pm, 0x9505, &[1, 200, pkg_len])?;
             push_ptp_data(&rx_queue, &pkg[..700]);
             let (_, _) = call_dbg(&mut pm, 0x9505, &[2, 0, 700])?;
             let w0_resp = gno_resps.borrow().last().copied();
@@ -908,6 +939,8 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let (_, _) = call_dbg(&mut pm, 0x9505, &[2, 700, 500])?;
             let w1_resp = gno_resps.borrow().last().copied();
 
+            // Finish CRC-32 verify on the 1200B written slice (override fw_stage.expected so verify stays fast)
+            pm.cpu.w32(b.sym("fw_stage") + 8, 1200);
             let (fv_lens, fv_resps) = call_dbg(&mut pm, 0x9505, &[3])?;
             let fv_bytes = u32::from_le_bytes([
                 pm.u8(tx_va + 12),
@@ -921,16 +954,19 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                 pm.u8(tx_va + 18),
                 pm.u8(tx_va + 19),
             ]);
+            let rm_after_ok = sd_removed.borrow().len();
+            let (_, r_abort) = call_dbg(&mut pm, 0x9505, &[4])?;
+            let rm_after_abort = sd_removed.borrow().len();
             let exp_path = format!("I:\\DP{}MV200.bin", char::from(model_digit));
             r.eq(
-                (r_lowver, r_beg0, r_badmod, r_beg, w0_resp, r_badoff, w1_resp),
-                (vec![0x201D], vec![0x2001], vec![0x201D], vec![0x2001], Some((1, 0x2001, 700)), vec![0x201D], Some((1, 0x2001, 1200))),
-                "ptp_default_hook (0x9505 Dp2mFwStage guards): rejects low version, cross-model pkg, and out-of-order offset",
+                (r_lowver, r_small, r_beg0, r_badmod, rm_after_badmod, r_begv, r_badver, rm_after_badver, r_beg, w0_resp, r_badoff, w1_resp),
+                (vec![0x201D], vec![0x201D], vec![0x2001], vec![0x201D], 1, vec![0x2001], vec![0x201D], 2, vec![0x2001], Some((1, 0x2001, 700)), vec![0x201D], Some((1, 0x2001, 1200))),
+                "ptp_default_hook (0x9505 Dp2mFwStage guards): rejects low version, short size, cross-model/version mismatch w/ unlink, & bad offset",
             );
             r.eq(
-                (fv_lens, fv_resps, fv_bytes, fv_crc, sd_path.borrow().as_str(), *rx_done_cnt.borrow(), sd_data.borrow().as_slice() == pkg.as_slice()),
-                (vec![8], vec![0x2001], 1200, exp_crc, exp_path.as_str(), 3, true),
-                "ptp_default_hook (0x9505 Dp2mFwStage verify): model-jailed SD path, multi/single-pkt RX, bit-exact SD read-back CRC-32",
+                (fv_lens, fv_resps, fv_bytes, fv_crc, sd_path.borrow().as_str(), *rx_done_cnt.borrow(), sd_data.borrow().as_slice() == pkg.as_slice(), rm_after_ok, r_abort, rm_after_abort),
+                (vec![8], vec![0x2001], 1200, exp_crc, exp_path.as_str(), 4, true, 2, vec![0x2001], 3),
+                "ptp_default_hook (0x9505 Dp2mFwStage verify): model-jailed SD path, multi/single-pkt RX, bit-exact SD read-back CRC-32, & abort unlink",
             );
         }
 

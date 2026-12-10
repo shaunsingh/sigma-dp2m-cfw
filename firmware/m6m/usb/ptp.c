@@ -650,6 +650,7 @@ static struct {
     int32_t  fd;
     uint32_t expected;
     uint32_t written;
+    uint8_t  verified;
     char     path[24];
 } fw_stage;
 
@@ -699,33 +700,33 @@ static __attribute__((noinline)) int32_t ptp_recv_into(uint8_t *buf, uint32_t ma
     return got == total ? (int32_t)total : -1;
 }
 
-static __attribute__((noinline)) void ptp_fw_stage_reset(void) {
-    if (fw_stage.magic == FW_STAGE_MAGIC && fw_stage.fd >= 0)
-        stock_mdf_close(fw_stage.fd);
+static __attribute__((noinline)) void ptp_fw_stage_reset(uint32_t unlink) {
+    if (fw_stage.magic == FW_STAGE_MAGIC) {
+        if (fw_stage.fd >= 0)
+            stock_mdf_close(fw_stage.fd);
+        if (unlink && fw_stage.path[0] != '\0')
+            stock_mdf_remove(fw_stage.path);
+    }
     fw_stage.magic    = FW_STAGE_MAGIC;
     fw_stage.fd       = -1;
     fw_stage.expected = 0u;
     fw_stage.written  = 0u;
+    fw_stage.verified = 0u;
     fw_stage.path[0]  = '\0';
 }
 
 static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
     enum { FW_CHUNK_MAX = 0xFC00u };
-    if (fw_stage.magic != FW_STAGE_MAGIC) {
-        fw_stage.magic    = FW_STAGE_MAGIC;
-        fw_stage.fd       = -1;
-        fw_stage.expected = 0u;
-        fw_stage.written  = 0u;
-        fw_stage.path[0]  = '\0';
-    }
+    if (fw_stage.magic != FW_STAGE_MAGIC)
+        ptp_fw_stage_reset(0u);
 
     if (sub == 1u) {
         uint32_t min_ver = 100u + (uint32_t)(M_USB_VER_MINOR - '0');
-        if (p2 < min_ver || p2 > 999u || p3 < 0x100u || p3 > 0x02000000u) {
+        if (p2 < min_ver || p2 > 999u || p3 < 0x01000000u || p3 > 0x02000000u) {
             stock_ptp_send_resp(0x201Du);
             return;
         }
-        ptp_fw_stage_reset();
+        ptp_fw_stage_reset(!fw_stage.verified);
         uint32_t maj = 0u, rem = p2;
         while (rem >= 100u) { rem -= 100u; maj++; }
         uint32_t m1 = 0u;
@@ -740,12 +741,14 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
         d[11] = '.'; d[12] = 'b'; d[13] = 'i'; d[14] = 'n'; d[15] = '\0';
         int32_t fd = stock_mdf_create(fw_stage.path, 0u);
         if (fd < 0) {
+            fw_stage.path[0] = '\0';
             stock_ptp_send_resp(0x2002u);
             return;
         }
         fw_stage.fd       = fd;
         fw_stage.expected = p3;
         fw_stage.written  = 0u;
+        fw_stage.verified = 0u;
         stock_ptp_send_resp(0x2001u);
         return;
     }
@@ -765,13 +768,17 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
         if (fw_stage.written == 0u) {
             static const char sig[9] = "SIGMA.CO";
             static const char fuj[9] = "FUJITSU!";
+            uint32_t s3_off = usb_get_le32(pay + 0x64u);
             uint32_t ok = (plen >= 0x88u && pay[8] == 'D' && pay[9] == 'P'
                            && pay[10] == (uint8_t)M_USB_MODEL_DIGIT && pay[11] == 'M'
-                           && pay[0x70] == 0x31u);
+                           && pay[0x10u] == (uint8_t)fw_stage.path[8] && pay[0x11u] == '.'
+                           && pay[0x12u] == (uint8_t)fw_stage.path[9] && pay[0x13u] == (uint8_t)fw_stage.path[10]
+                           && (pay[0x70u] & 0x31u) == 0x31u
+                           && s3_off + 0x820000u == fw_stage.expected);
             for (uint32_t i = 0u; i < 8u && ok; i++)
                 if (pay[i] != (uint8_t)sig[i] || pay[0x80u + i] != (uint8_t)fuj[i]) ok = 0u;
             if (!ok) {
-                ptp_fw_stage_reset();
+                ptp_fw_stage_reset(1u);
                 stock_ptp_send_resp(0x201Du);
                 return;
             }
@@ -779,7 +786,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
         ptp_dc_clean(pay, plen);
         uint32_t got = 0u;
         if (stock_mdf_write(fw_stage.fd, pay, plen, &got) != 0 || got != plen) {
-            ptp_fw_stage_reset();
+            ptp_fw_stage_reset(1u);
             stock_ptp_send_resp(0x2002u);
             return;
         }
@@ -790,7 +797,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
 
     if (sub == 3u) {
         if (fw_stage.fd < 0 || fw_stage.written != fw_stage.expected) {
-            ptp_fw_stage_reset();
+            ptp_fw_stage_reset(1u);
             stock_ptp_send_resp(0x2007u);
             return;
         }
@@ -799,6 +806,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
 
         int32_t fd = stock_mdf_open(fw_stage.path, 0u, 0u);
         if (fd < 0) {
+            ptp_fw_stage_reset(1u);
             stock_ptp_send_resp(0x2002u);
             return;
         }
@@ -811,6 +819,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
             hw_dcache_sync();
             if (rc != 0 && rc != -501) {
                 stock_mdf_close(fd);
+                ptp_fw_stage_reset(1u);
                 stock_ptp_send_resp(0x2002u);
                 return;
             }
@@ -820,6 +829,12 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
             if (rc == -501) break;
         }
         stock_mdf_close(fd);
+        if (total_read != fw_stage.expected) {
+            ptp_fw_stage_reset(1u);
+            stock_ptp_send_resp(0x2002u);
+            return;
+        }
+        fw_stage.verified = 1u;
         crc ^= 0xFFFFFFFFu;
 
         uint8_t *p = tx + 0x0Cu;
@@ -830,7 +845,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
     }
 
     if (sub == 4u) {
-        ptp_fw_stage_reset();
+        ptp_fw_stage_reset(1u);
         stock_ptp_send_resp(0x2001u);
         return;
     }
@@ -959,6 +974,7 @@ void usb_boot_reset(void) {
     fw_stage.fd = -1;
     fw_stage.expected = 0u;
     fw_stage.written = 0u;
+    fw_stage.verified = 0u;
     fw_stage.path[0] = '\0';
     eos_reset_session(1u);
 }

@@ -1009,6 +1009,20 @@ fn install_mdf_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm: &'static Stoc
             HookAction::Return(Some(0))
         });
     }
+    {
+        let st = Rc::clone(hw);
+        cpu.add_hook(sm.mdf_remove, move |c| {
+            let Some(raw_path) = read_cstr_sdram(c, c.r[0], 128) else {
+                return HookAction::Return(Some(-22i32 as u32));
+            };
+            let key = normalize_sd_name(&raw_path);
+            let mut s = st.borrow_mut();
+            let before = s.sd_files.len();
+            s.sd_files.retain(|(k, _)| k != &key);
+            let removed = s.sd_files.len() != before;
+            HookAction::Return(Some(if removed { 0 } else { -2i32 as u32 }))
+        });
+    }
 }
 
 const E_PAR: u32 = -17i32 as u32;

@@ -347,9 +347,11 @@ uint8_t *cm_fav_buf(void) {
 #define BOOT_KEY_AEL    (1u << 28)
 #define BOOT_KEY_QS     (1u << 27)
 #define BOOT_KEY_MODE   (1u << 19)
+#define BOOT_KEY_RIGHT  (1u << 23)
 #define BOOT_KEY_MENU   (1u << 26)
 #define BOOT_KEY_DISP   (1u << 31)
 #define BOOT_SAFE_MASK  (BOOT_KEY_MENU | BOOT_KEY_DISP)
+#define BOOT_USB_MASK   (BOOT_KEY_MENU | BOOT_KEY_RIGHT)
 #define BOOT_EMERG_MASK (BOOT_KEY_QS | BOOT_KEY_MODE)
 
 // nv_init_load overwrites M_NV_BLOCK+0x3E4 (boot_mode) w/ 0 before M_BOOT_POCKET_SITE;
@@ -366,7 +368,10 @@ static void boot_blink_led(uint32_t count, uint32_t ms) {
 }
 
 static uint32_t pocket_unlock_keys(uint32_t keys) {
-    return (keys & BOOT_KEY_AEL) != 0u || (keys & BOOT_EMERG_MASK) == BOOT_EMERG_MASK;
+    return (keys & BOOT_KEY_AEL) != 0u
+        || (keys & BOOT_EMERG_MASK) == BOOT_EMERG_MASK
+        || (keys & BOOT_SAFE_MASK) == BOOT_SAFE_MASK
+        || (keys & BOOT_USB_MASK) == BOOT_USB_MASK;
 }
 
 // pocket lock runs in BootMain after nv_load_copy & before LCD/lens/FPGA bringup;
@@ -598,15 +603,16 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x068u, 0x3092, 0x30E6);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
-// MENU + DISP held across 20 ms debounce skips custom NOR state, resets custom/extended NVRAM (forcing EOS USB), & blinks LED 3x
-static uint32_t boot_safe_requested(void) {
+// 0=normal, 1=Safe Mode (MENU+DISP debounced 20 ms), 2=emergency flasher (QS+MODE)
+static uint32_t boot_recovery_mode(void) {
     uint32_t keys = 0u;
     stock_read_boot_keys(&keys);
+    if ((keys & BOOT_EMERG_MASK) == BOOT_EMERG_MASK) return 2u;
     if ((keys & BOOT_SAFE_MASK) != BOOT_SAFE_MASK) return 0u;
     stock_dly_tsk(20u);
     keys = 0u;
     stock_read_boot_keys(&keys);
-    return (keys & BOOT_SAFE_MASK) == BOOT_SAFE_MASK;
+    return (keys & BOOT_SAFE_MASK) == BOOT_SAFE_MASK ? 1u : 0u;
 }
 
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
@@ -616,8 +622,9 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     if (boot_play_wake != pw) boot_play_wake = pw;
     memcpy(dst, src, n);
     uint8_t *nv = (uint8_t *)dst;
-    if (boot_safe_requested()) {
-        if (n >= NV_QS_SLOTS_OFF + 32u) {
+    uint32_t rec = boot_recovery_mode();
+    if (rec != 0u) {
+        if (rec == 1u && n >= NV_QS_SLOTS_OFF + 32u) {
             memset(nv + 0x04u, 0, 16u);
             nv[0x28u] = 3u;
             nv[0x3Fu] = 3u;
@@ -628,7 +635,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
         }
         cs_reset();
         df_nr_sync();
-        boot_blink_led(3u, 50u);
+        if (rec == 1u) boot_blink_led(3u, 50u);
         return;
     }
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv(nv);
@@ -665,3 +672,99 @@ void nv_reset_copy(void *dst, const void *src, uint32_t n) {
     df_nr_sync();
 }
 HOOK_CALL(M_NV_RESET_SITE, nv_reset_copy, M_MEMCPY_OLD);
+
+__attribute__((section(".applet.text"), minsize, noinline)) static uint32_t fw_eq(const uint8_t *a, const char *b, uint32_t n) {
+    for (uint32_t i = 0u; i < n; i++)
+        if (a[i] != (uint8_t)b[i]) return 0u;
+    return 1u;
+}
+
+static uint32_t fw_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t fw_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+__attribute__((section(".applet.text"), minsize, noinline)) static uint32_t fw_file_size(int32_t fd) {
+    uint32_t sz = 0u;
+    return stock_mdf_lseek(fd, 0, 2u, &sz) == 0 ? sz : 0u;
+}
+
+__attribute__((section(".applet.text"), minsize, noinline)) static uint32_t fw_read_exact(int32_t fd, uint8_t *buf, uint32_t len) {
+    uint32_t got = 0u;
+    hw_dcache_sync();
+    int32_t rc = stock_mdf_read(fd, buf, len, &got);
+    hw_dcache_sync();
+    return (rc == 0 || rc == -501) && got == len;
+}
+
+// guard QS+MODE early-boot flasher: reject SIGMA.CO renames & truncated C7xFRM.bin before NAND erase
+__attribute__((section(".applet.text"), minsize)) uint32_t qs_mode_validate_hook(const char *path) {
+    uint32_t ret = stock_fw_validate(path);
+    if (!ret) return 0u;
+    const uint8_t *buf = (const uint8_t *)M_FW_VALIDATE_BUF;
+    uint32_t ok = fw_eq(buf, "FUJITSU!", 8u);
+    if (ok) {
+        int32_t fd = stock_mdf_open(path, 0u, 0u);
+        if (fd < 0) {
+            ok = 0u;
+        } else {
+            ok = fw_file_size(fd) >= 0x20000u + ret;
+            stock_mdf_close(fd);
+        }
+    }
+    if (!ok) {
+        boot_blink_led(5u, 50u);
+        return 0u;
+    }
+    return ret;
+}
+HOOK_CALL(M_QS_VALIDATE_SITE, qs_mode_validate_hook, M_FW_VALIDATE_OLD);
+
+// guard Setup > Firmware Update stage-1: verify model, full size, final M6M magic, & M5 checksum before NAND erase
+__attribute__((minsize)) uint32_t fw_upd_validate_hook(const char *path) {
+    uint32_t ret = stock_fw_validate(path);
+    if (!ret) return 0u;
+    uint8_t *buf = (uint8_t *)M_FW_VALIDATE_BUF;
+    if (!fw_eq(buf, "SIGMA.CO", 8u) || !fw_eq(buf + 0x80u, "FUJITSU!", 8u)) return 0u;
+    if (buf[8] != 'D' || buf[9] != 'P' || buf[10] != (uint8_t)M_USB_MODEL_DIGIT || buf[11] != 'M') return 0u;
+    if ((buf[0x70u] & 0x31u) != 0x31u) return 0u;
+
+    uint32_t s2_off = 0x20080u + ret;
+    uint32_t s3_off = fw_le32(buf + 0x64u);
+    if (s3_off <= s2_off + 0x80u || s3_off - s2_off > 0x01000000u) return 0u;
+
+    int32_t fd = stock_mdf_open(path, 0u, 0u);
+    if (fd < 0) return 0u;
+
+    uint32_t ok = 0u, pos = 0u;
+    if (fw_file_size(fd) >= s3_off + 0x820000u
+        && stock_mdf_lseek(fd, (int32_t)s3_off, 0u, &pos) == 0 && pos == s3_off
+        && fw_read_exact(fd, buf, 16u) && fw_eq(buf, "FUJITSU!", 8u)
+        && stock_mdf_lseek(fd, (int32_t)s2_off, 0u, &pos) == 0 && pos == s2_off
+        && fw_read_exact(fd, buf, 0x80u) && fw_eq(buf, "SIGMA.CODSLRSD15", 16u)) {
+        uint32_t stored = fw_be32(buf + 0x4Cu);
+        uint32_t rem = (s3_off - s2_off) - 0x80u;
+        uint32_t sum = 0u;
+        ok = 1u;
+        while (rem > 0u) {
+            uint32_t want = rem > 0x10000u ? 0x10000u : rem;
+            if (!fw_read_exact(fd, buf, want)) { ok = 0u; break; }
+            const uint32_t *wp = (const uint32_t *)(const void *)buf;
+            uint32_t nw = want >> 2;
+            for (uint32_t i = 0u; i < nw; i++) {
+                uint32_t w = wp[i];
+                uint32_t p = (w & 0x00FF00FFu) + ((w >> 8) & 0x00FF00FFu);
+                sum += (p & 0xFFFFu) + (p >> 16);
+            }
+            for (uint32_t i = nw << 2; i < want; i++) sum += buf[i];
+            rem -= want;
+        }
+        if (sum != stored) ok = 0u;
+    }
+    stock_mdf_close(fd);
+    return ok ? ret : 0u;
+}
+HOOK_CALL(M_UPD_VALIDATE_SITE, fw_upd_validate_hook, M_FW_VALIDATE_OLD);

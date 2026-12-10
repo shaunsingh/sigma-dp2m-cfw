@@ -1705,7 +1705,8 @@ fn parse_zh_tsv() -> (std::collections::BTreeMap<&'static str, &'static str>, Ve
     let mut in_stock = false;
     for raw in include_str!("../../../../data/zh.tsv").lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
+        // comment = '#' w/o a tab; DuoTone names like "#1 Navy/Orange" are entries
+        if line.is_empty() || (line.starts_with('#') && !line.contains('\t')) {
             continue;
         }
         if line == "[stock]" {
@@ -1930,6 +1931,15 @@ mod tests {
     fn menu_values(source: &str, name: &str) -> Vec<u8> {
         dp2m_emu::verify::Generated::parse(source).unwrap().menus[name]
             .iter().map(|row| row[4].parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn zh_tsv_keeps_hash_prefixed_entries() {
+        let (map, stock) = parse_zh_tsv();
+        assert_eq!(map.get("#1 Navy/Orange"), Some(&"#1 藏青/橙"));
+        assert_eq!(map.get("#9 Midnight/Pink"), Some(&"#9 午夜蓝/粉"));
+        assert!(!map.keys().any(|k| k.starts_with("# ")), "header comments must not become entries");
+        assert_eq!(stock.len(), 5);
     }
 
     #[test]

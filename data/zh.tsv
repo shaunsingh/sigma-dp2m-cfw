@@ -1,5 +1,6 @@
 # Simplified Chinese (stock UI language 7) translations for dp2m menus and overrides
 # Format: English<TAB>Simplified Chinese (section [stock] maps stock sid<TAB>Simplified Chinese)
+# comment = starts w/ '#' & has no TAB, so "#1 Navy/Orange<TAB>..." stays an entry
 
 FOV Classic Yellow	FOV黄色经典
 Cinema	电影
@@ -64,6 +65,8 @@ Filter Strength	滤镜强度
 $0.0	±0.0
 Slowest Shutter Limit	最慢快门速度
 Auto (1/30s)	自动 (1/30s)
+Auto (1/50s)	自动 (1/50s)
+Auto (1/80s)	自动 (1/80s)
 Low	低
 Medium	中
 High	高

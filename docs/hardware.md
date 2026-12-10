@@ -1,6 +1,6 @@
 # Sigma Merrill (DP1M C77 / DP2M C78 / DP3M C79) hardware & firmware reference
 
-Technical reference for the firmware builder & payloads. See [README.md](../README.md) for installation & configuration. Address tables below show DP2M (`C78`, `DP2MV105.bin`) values; per-camera M6M specs for DP1M (`DP1MV104.bin`), DP2M (`DP2MV105.bin`), & DP3M (`DP3MV102.bin`) live in `crates/dp2m/src/m6m/model.rs`, while M5Slave (`Firm.bin`) addresses are identical across all three models
+Technical reference for the firmware builder & payloads. See [README.md](../README.md) for installation & configuration & [recovery.md](recovery.md) for boot recovery & emergency flashing. Address tables below show DP2M (`C78`, `DP2MV105.bin`) values; per-camera M6M specs for DP1M (`DP1MV104.bin`), DP2M (`DP2MV105.bin`), & DP3M (`DP3MV102.bin`) live in `crates/dp2m/src/m6m/model.rs`, while M5Slave (`Firm.bin`) addresses are identical across all three models
 
 | Chip | Image | CPU | Role |
 | --- | --- | --- | --- |

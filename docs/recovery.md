@@ -1,0 +1,98 @@
+# Sigma Merrill (DP1M / DP2M / DP3M) boot recovery
+
+ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 Merrill (`C79`), ordered from least invasive to hardware rescue. Addresses & key masks below were verified directly against stock `DP1MV104.bin`, `DP2MV105.bin`, & `DP3MV102.bin` (`BootMain` & `0xA000EA1A`/`0xA000EA88`).
+
+## Symptom triage
+
+| Symptom | Likely cause | Start at |
+| --- | --- | --- |
+| 2 quick green LED blinks, then immediate power-off | Pocket Lock active (on older builds, `PLAY`-only wake did not bypass Pocket Lock) | Step 1 (`AEL + Power`) |
+| 1-2 green LED blinks, then power-off even w/ `AEL` held | Battery voltage sag during early `BootMain` battery check (`r5 == 0`, 2 s delay, PMIC off) | Step 2 (fresh battery, no SD) |
+| Green LED on / lens extends, dark LCD | `LCD Off` w/ `0 sec.` wake, or corrupt display/UI state | Step 2 (`DISP`/`MENU`), Step 3 (Safe Mode), Step 4 (`MENU + RIGHT` USB) |
+| Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
+| No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
+
+Merrill NVRAM lives in **NAND flash** (FTL Bank 0, block `0x46`), not battery-backed RAM. Pulling the battery or discharging the RTC backup capacitor resets the clock only; it does not clear settings or Pocket Lock.
+
+## Step 1: Pocket Lock bypass (`AEL + Power`)
+
+Hold **`AEL`** while pressing **`Power`** (keep held ~1 s).
+
+- Works on all CFW builds whether Pocket Lock is enabled or not.
+- On older builds (before the `PLAY`-wake snapshot fix), stock `nv_init_load` overwrote `M_NV_BLOCK+0x3E4` (`boot_mode`) w/ `0` before `boot_pocket_lock_hook` ran, so **`PLAY` alone did not bypass Pocket Lock**. Boot w/ **`AEL + Power`** & disable Pocket Lock in `Setup P2 -> Pocket Lock`.
+- On current builds, both `AEL + Power` & `PLAY`-only wake bypass Pocket Lock.
+
+## Step 2: Basic checks (dark LCD / SD / battery)
+
+1. Wait ~3 s after pressing Power, then press **`DISP`**, **`MENU`**, **`QS`**, or **`PLAY`** (wakes LCD if `LCD Off` + `0 sec.` wake is active).
+2. Power off, remove the **SD card**, & boot w/ **`AEL + Power`** (rules out bad `LUT/` files or an SD hang).
+3. Test w/ a **freshly charged battery** & clean contacts (voltage sag during early `BootMain` triggers the low-battery shutdown path before LCD bringup).
+
+## Step 3: CFW Safe Mode (`MENU + DISP`)
+
+Hold **`MENU` + `DISP`** while pressing **`Power`** until the green LED blinks 3x (builds w/ Safe Mode).
+
+Inside `nv_load_copy` (before custom state & Pocket Lock run):
+- Skips custom NOR records (`cs_reset()`, disabling Pocket Lock, custom QS, favorites, & overlays).
+- Zeroes custom NVRAM `+0x04..+0x13` (forces **USB Mode = EOS** & **Shutter = Mechanical**).
+- Resets extended shooting fields (`P` mode, `Standard`, `0.0 EV`, bracketing/grid off, stock `QS1`/`QS2`).
+- Blinks the green LED 3x & continues normal boot.
+
+## Step 4: Forced USB PTP recovery (`MENU + RIGHT`)
+
+Hold **`MENU` + `RIGHT`** while pressing **`Power`** (combine w/ **`AEL`** if Pocket Lock may be active on an older build, since Pocket Lock runs earlier in `BootMain`).
+
+- Stock `BootMain` (DP3M `0xA0165FAE`) sets the non-persistent runtime USB mode flag to `2` (standalone PTP), overriding any NVRAM `MSC` setting for that boot.
+- On CFW, `usb_mode_hook` preserves stock mode `2` & exposes the `0x9501..0x9506` HIL bridge even w/ a dark LCD.
+- Connect USB & inspect/reflash from a host:
+
+```sh
+dp2m cam info
+dp2m cam flash DP3MV102.bin --confirm   # or DP1MV104.bin / DP2MV105.bin
+```
+
+## Step 5: Stock headless early-boot M6M flasher (`QS + MODE`)
+
+> **BRICK HAZARD: NEVER rename `DP1MV104.bin` / `DP2MV105.bin` / `DP3MV102.bin` to `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin`.**
+>
+> Stock validator `0xA000EA1A` checks for `"SIGMA.CO"` at offset `0` & skips `+0x80` to verify `"FUJITSU!"`, so it accepts a `SIGMA.CO`-headed package. Stock flasher `0xA000EA88` then flashes from **file offset `0`** without skipping `+0x80`, overwriting NAND Block 0 IPL w/ the 128 B `SIGMA.CO` header & bricking M6M.
+>
+> Always extract the raw `8,519,680` B (`0x820000` B) `FUJITSU!`-headed slice & verify its header & size before copying to SD.
+
+Stock `BootMain` (DP1M `0xA0165BCE`, DP2M `0xA01659B6`, DP3M `0xA0165ED6`) checks **`QS` + `MODE`** before lens, FPGA, LCD, & UI bringup. If held & the matching raw M6M image exists in the FAT32 SD root, it flashes M6M directly to NAND headlessly (no LCD, no LED progress, no auto-reboot).
+
+### Extracting the raw M6M image from stock firmware
+
+| Model | Stock package | SD root file | Package offset | Size | `dd` extraction command | Stock CRC-32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| DP1M | `DP1MV104.bin` | `C77FRM.bin` | `0x011A4100` | `8,519,680` B | `dd if=DP1MV104.bin of=C77FRM.bin bs=256 skip=72257 count=33280` | `0xadba16ea` |
+| DP2M | `DP2MV105.bin` | `C78FRM.bin` | `0x010A4100` | `8,519,680` B | `dd if=DP2MV105.bin of=C78FRM.bin bs=256 skip=68161 count=33280` | `0x1c4ee1e5` |
+| DP3M | `DP3MV102.bin` | `C79FRM.bin` | `0x010A4100` | `8,519,680` B | `dd if=DP3MV102.bin of=C79FRM.bin bs=256 skip=68161 count=33280` | `0x2c6e00a0` |
+
+Verify before copying to SD:
+
+```sh
+head -c 8 C79FRM.bin   # must print: FUJITSU!
+wc -c C79FRM.bin       # must print: 8519680
+```
+
+### Flashing steps
+
+1. Copy only the verified `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` to the root of a FAT32 SD card.
+2. Insert a **fully charged battery** & the SD card.
+3. Hold **`QS` + `MODE`** while pressing **`Power`** (on older builds where Pocket Lock may be active, hold **`AEL` + `QS` + `MODE`**; current builds pass `QS + MODE` through automatically).
+4. Release after ~2 s & **wait 45 seconds untouched** (no LCD/LED feedback & no auto-reboot).
+5. Remove the battery, **delete `C7xFRM.bin` from the SD card**, reinsert the battery, & power on.
+6. After booting stock M6M, run a normal stock firmware update (`DP1MV104.bin` / `DP2MV105.bin` / `DP3MV102.bin` or `Firm.bin`) if custom M5Slave was also installed.
+
+### Headless M5Slave + M6M recovery via Bridge M6M (ROM-derived, not hardware-tested)
+
+Each stock `DPxMVxxx.bin` contains a stock **Bridge M6M** slice at `0x00000080..0x00820080` (`dd if=DPxMVxxx.bin of=C7xFRM.bin bs=128 skip=1 count=66560`; CRC-32 `0xd0d31510` DP1M / `0xba7016d6` DP2M / `0x8846be86` DP3M). Flashing that raw `FUJITSU!` Bridge slice via `QS + MODE` w/ the stock `DPxMVxxx.bin` on the same SD card should boot the stage-2 updater on the next power-on to reflash both M5Slave & final M6M headlessly. Prefer recovering final M6M first whenever the LCD works.
+
+## Step 6: External NAND rescue (last resort)
+
+If NAND Block 0 IPL is corrupted or M6M cannot reach `BootMain`, software button combos cannot run.
+
+- M6M boots from a TSOP-48 8-bit SLC NAND (ROM ID table supports Hynix `0xAD 0xF1`, Micron `0x2C 0xCA`/`0xDA`, Toshiba `0x98 0xA1`).
+- **Dump the full NAND before writing anything.** FTL Bank 1 (`AdjustData`) & Bank 2 (`Camfile`) hold unique per-body sensor/lens/AF factory calibration.
+- M6M UART console code is compiled out in retail ROMs; external NAND reprogramming or Sigma service is the only path past a corrupted IPL.

@@ -384,6 +384,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
     let t_cfx_qs = st.intern("FFX");
+    let t_dr_qs = st.intern("DR");
     let t_auto_horizon = st.add("Auto Horizon");
     let auto_horizon_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
@@ -554,6 +555,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
         (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
         (MENU_SHUTTER_TYPE, t_shutter_type, t_shutter_qs),
+        (MENU_DR_MODE, t_dr_mode, t_dr_qs),
     ];
     if QS_ROW0 + qs_items.len() as u32 > ISO50_ROW_ID {
         return Err("qs_items row IDs collide with ISO50_ROW_ID (0x157)".into());
@@ -634,6 +636,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 0 => ("Shutter Mech", "Mech"),
                 1 => ("Shutter Elec", "Elec"),
                 other => return Err(format!("unexpected MENU_SHUTTER_TYPE value {other}")),
+            }),
+            MENU_DR_MODE => Some(match val {
+                0 => ("DR Off", "Off"),
+                1 => ("DR200", "DR200"),
+                2 => ("DR400", "DR400"),
+                3 => ("DR100+", "DR100+"),
+                4 => ("DR200+", "DR200+"),
+                5 => ("DR400+", "DR400+"),
+                other => return Err(format!("unexpected MENU_DR_MODE value {other}")),
             }),
             id if id == spec.menu_grid => Some(match val {
                 0 => ("Grid Off", "Off"),

@@ -129,9 +129,10 @@ SECTIONS {
     *(.data .data.*)
   } > DATA
 
-  .bss (NOLOAD) : {
+  .bss (NOLOAD) : ALIGN(16) {
     PROVIDE(__bss_start = .);
     *(.bss .bss.* COMMON)
+    . = ALIGN(16);
     PROVIDE(__bss_end = .);
   } > RAM
 

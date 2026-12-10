@@ -36,10 +36,8 @@ m6m_idle_wfi:
     .thumb
     hook HOOK_ARM_CALL, M_IDLE_WFI_SITE, m6m_idle_wfi, M_IDLE_WFI_OLD
 
-// Cold-boot ITCM loader: runs once in privileged mode right after __scatterload
-// before stock_mpu_init enables caches & MPU. Copies .itcm (LMA in flash) -> 0x00000400,
-// then tail-calls stock_mpu_init (with Region 1 AP patched 5 -> 6: Priv+User RO/Exec,
-// preserving NULL-write Data Abort), invalidates I/D caches, enables MPU, and returns via bx lr
+// cold-boot ITCM loader & payload .bss zeroer: runs once right after __scatterload
+// before stock_mpu_init enables caches & MPU (Region 1 AP patched 5 -> 6: Priv+User RO/Exec)
     .section .code_text.dp2m_itcm_boot, "ax", %progbits
     .thumb
     .thumb_func
@@ -54,7 +52,19 @@ dp2m_itcm_boot:
     ldmia r1!, {r3}
     stmia r0!, {r3}
     b    1b
-2:  ldr  r3, =stock_mpu_init
+2:  push {r4, r5}
+    ldr  r0, =__bss_start
+    ldr  r1, =__bss_end
+    movs r2, #0
+    movs r3, #0
+    movs r4, #0
+    movs r5, #0
+3:  cmp  r0, r1
+    bhs  4f
+    stmia r0!, {r2, r3, r4, r5}
+    b    3b
+4:  pop  {r4, r5}
+    ldr  r3, =stock_mpu_init
     bx   r3
     .ltorg
     .size dp2m_itcm_boot, . - dp2m_itcm_boot

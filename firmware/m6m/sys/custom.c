@@ -350,6 +350,10 @@ uint8_t *cm_fav_buf(void) {
 #define BOOT_SAFE_MASK  (BOOT_KEY_MENU | BOOT_KEY_DISP)
 #define BOOT_EMERG_MASK (BOOT_KEY_QS | BOOT_KEY_MODE)
 
+// nv_init_load overwrites M_NV_BLOCK+0x3E4 (boot_mode) w/ 0 before M_BOOT_POCKET_SITE;
+// snapshot PLAY-wake inside nv_load_copy while stock_boot_mode_set(r4) is still intact
+static uint8_t boot_play_wake;
+
 static void boot_blink_led(uint32_t count, uint32_t ms) {
     for (uint32_t i = 0u; i < count; i++) {
         REG32(GPIO_LED_REG) |= 0x10u;
@@ -366,7 +370,7 @@ static uint32_t pocket_unlock_keys(uint32_t keys) {
 // pocket lock runs in BootMain after nv_load_copy & before LCD/lens/FPGA bringup;
 // AEL, PLAY boot, Safe Mode, & stock QS+MODE emergency flasher always pass through
 uint32_t boot_pocket_lock_hook(void) {
-    if (iq_get_pocket_lock() != 0u && stock_boot_mode_get() == 0u) {
+    if (iq_get_pocket_lock() != 0u && boot_play_wake == 0u && stock_boot_mode_get() == 0u) {
         uint32_t keys = 0u;
         stock_read_boot_keys(&keys);
         if (!pocket_unlock_keys(keys)) {
@@ -605,6 +609,8 @@ static uint32_t boot_safe_requested(void) {
 
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     boot_mark(0u);
+    uint8_t pw = stock_boot_mode_get() != 0u;
+    if (boot_play_wake != pw) boot_play_wake = pw;
     memcpy(dst, src, n);
     uint8_t *nv = (uint8_t *)dst;
     if (boot_safe_requested()) {

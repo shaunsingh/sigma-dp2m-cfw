@@ -46,7 +46,15 @@ pub(super) fn check_invariants(b: &Build, r: &mut Report) {
         (0xE3A0_000C, 0xE380_0C06),
         "boot MPU Region 2 enables I-cache (c2=0xC) and Priv/User execute AP (c5.i R2=6)",
     );
-    let m_boot = Machine::new(&b.img, 0);
+    let mut m_boot = Machine::new(&b.img, 0);
+    let bss_start = b.sym("__bss_start");
+    let bss_len = (bss_end - bss_start) as usize;
+    // poison payload .bss & guard sentinel above __bss_end, then rerun dp2m_itcm_boot
+    m_boot.wr(bss_start, &vec![0xAA; bss_len]);
+    m_boot.wr(bss_end, &[0x5A; 16]);
+    stock::boot_itcm(&mut m_boot.cpu, b.img.s3(), s, STACK.1);
+    let bss_zeroed = m_boot.rd(bss_start, bss_len).iter().all(|&x| x == 0);
+    let guard_intact = m_boot.rd(bss_end, 16) == [0x5A; 16];
     let itcm_vma = b.sym("__itcm_vma") as usize;
     let itcm_end = b.sym("__itcm_end") as usize;
     let itcm_lma = (b.sym("__itcm_lma") - crate::arm9::SDRAM_BASE) as usize;
@@ -57,10 +65,12 @@ pub(super) fn check_invariants(b: &Build, r: &mut Report) {
             && m_boot.cpu.mpu_r1_dap == Some(6)
             && itcm_vma == 0x400
             && itcm_len > 0
+            && bss_zeroed
+            && guard_intact
             && m_boot.cpu.itcm()[..0x338] == b.stock.s3()[vec_off..vec_off + 0x338]
             && m_boot.cpu.itcm()[itcm_vma..itcm_end] == b.img.s3()[itcm_lma..itcm_lma + itcm_len],
         format!(
-            "dp2m_itcm_boot: MPU R1 IAP={:?} DAP={:?} (Priv+User RO/Exec), stock vectors 0..0x338 intact, copied {itcm_len} B -> {itcm_vma:#x}",
+            "dp2m_itcm_boot: MPU R1 IAP={:?} DAP={:?}, stock vectors intact, copied {itcm_len} B ITCM, zeroed {bss_len} B .bss w/ intact guard",
             m_boot.cpu.mpu_r1_iap, m_boot.cpu.mpu_r1_dap,
         ),
     );

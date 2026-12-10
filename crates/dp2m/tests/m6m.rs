@@ -311,6 +311,27 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             }
 
             assert!(cam.cpu().last_error.is_none(), "{} {:?}", model.name(), cam.cpu().last_error);
+
+            // cold-boot regression: Powder Blue + ISO 50 capture -> NOR flush -> cold reboot w/ poisoned .bss
+            cam.set_color_mode(14);
+            cam.cpu_mut().w8(s.nv_iso_step, 1);
+            cam.cpu_mut().w8(s.nv_iso, 1); // ISO 50
+            cam.press(Key::Shutter);
+            assert!(cam.in_playback(), "{} Powder Blue + ISO 50 capture must succeed", model.name());
+            cam.flush_nvram();
+            let saved_nor = cam.nor_bytes();
+            let mut rebooted = Camera::from_package_cold_boot(&pkg, Some(&saved_nor), true, true)
+                .expect("cold reboot after Powder Blue + ISO 50");
+            assert_eq!(rebooted.screen_id(), 0x15, "{} cold reboot must reach LV", model.name());
+            assert_eq!(rebooted.color_mode(), 14, "{} Powder Blue must persist across cold reboot", model.name());
+            assert_eq!(rebooted.cpu().r8(s.nv_iso), 1, "{} ISO 50 must persist across cold reboot", model.name());
+            let _ = rebooted.render_lcd();
+            assert!(
+                rebooted.cpu().last_error.is_none(),
+                "{} cold reboot error: {:?}",
+                model.name(),
+                rebooted.cpu().last_error
+            );
         });
     }
 }

@@ -1958,6 +1958,33 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         "Safe Mode (MENU+DISP): debounced reset clears NOR/custom NVRAM, forces EOS USB & P/Standard, & blinks LED 3x",
     );
 
+    // PLAY-wake snapshot: BootMain sets boot_mode=1 before nv_init_load overwrites M_NV_BLOCK+0x3E4 -> 0;
+    // boot_pocket_lock_hook must still bypass on PLAY-wake even when stock_boot_mode_get() returns 0 afterward
+    seed_dirty_nor(&mut pm);
+    boot_mode.set(1);
+    *keys_seq.borrow_mut() = vec![0];
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    boot_mode.set(0); // emulate nv_init_load memcpy from M_NV_DEFAULTS+0x3C4
+    *keys_seq.borrow_mut() = vec![0, 0];
+    early_cnt.set(0);
+    pwroff_cnt.set(0);
+    pm.call(b.sym("boot_pocket_lock_hook"), &[])?;
+    let play_after_clobber = (early_cnt.get(), pwroff_cnt.get());
+    // subsequent POWER-wake (boot_mode=0 at nv_load_copy) must clear boot_play_wake & enforce Pocket Lock
+    seed_dirty_nor(&mut pm);
+    boot_mode.set(0);
+    *keys_seq.borrow_mut() = vec![0];
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    *keys_seq.borrow_mut() = vec![0, 0];
+    early_cnt.set(0);
+    pwroff_cnt.set(0);
+    let pwr_ret = pm.call_ext(b.sym("boot_pocket_lock_hook"), &[], &[], 2_000).is_ok();
+    r.eq(
+        (play_after_clobber, (early_cnt.get(), pwroff_cnt.get(), pwr_ret)),
+        ((1, 0), (0, 1, false)),
+        "Pocket Lock PLAY-wake snapshot survives nv_init_load boot_mode overwrite & resets on POWER-wake",
+    );
+
     // Color Mode enable/disable filtering + active-mode & Standard guards
     let mut cm_m = Machine::new(&b.img, 0);
     cm_m.load_nv_defaults();

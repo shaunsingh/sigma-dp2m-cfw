@@ -19,7 +19,7 @@ Merrill NVRAM lives in **NAND flash** (FTL Bank 0, block `0x46`), not battery-ba
 Hold **`AEL`** while pressing **`Power`** (keep held ~1 s).
 
 - Works on all CFW builds whether Pocket Lock is enabled or not.
-- On older builds (before the `PLAY`-wake snapshot fix), stock `nv_init_load` overwrote `M_NV_BLOCK+0x3E4` (`boot_mode`) w/ `0` before `boot_pocket_lock_hook` ran, so **`PLAY` alone did not bypass Pocket Lock**. Boot w/ **`AEL + Power`** & disable Pocket Lock in `Setup P2 -> Pocket Lock`.
+- On older builds (before the `PLAY`-wake snapshot fix), stock `nv_init_load` overwrote `M_NV_BLOCK+0x3E4` (`boot_mode`) w/ `0` before `boot_pocket_lock_hook` ran, so **`PLAY` alone did not bypass Pocket Lock**. Boot w/ **`AEL + Power`** & disable Pocket Lock in `Setup P2 -> Display & Power -> Pocket Lock`.
 - On current builds, both `AEL + Power` & `PLAY`-only wake bypass Pocket Lock.
 
 ## Step 2: Basic checks (dark LCD / SD / battery)

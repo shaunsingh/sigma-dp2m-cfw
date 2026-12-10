@@ -297,10 +297,17 @@ void iq_set_aspect(uint32_t v) { ov_bits_set(0u, 7u, v <= 6u ? v : 0u); }
 uint32_t iq_get_level(void) { return ov_bits_get(3u, 1u); }
 void iq_set_level(uint32_t v) { ov_bits_set(3u, 1u, v ? 1u : 0u); }
 uint32_t iq_peaking_on(void) { return ov_bits_get(4u, 1u); }
-uint32_t iq_get_peaking(void) {
-    if (!iq_peaking_on()) return 0u;
+void iq_set_peaking_on(uint32_t v) { ov_bits_set(4u, 1u, v ? 1u : 0u); }
+uint32_t iq_get_peak_level(void) {
     uint32_t s = nv_get_peaksens();
-    return s == 2u ? 1u : s == 0u ? 2u : s == 1u ? 3u : 4u;
+    return s == 2u ? 0u : s == 0u ? 1u : s == 1u ? 2u : 3u;
+}
+void iq_set_peak_level(uint32_t v) {
+    if (v > 3u) v = 1u;
+    nv_set_peaksens(v == 0u ? 2u : v == 1u ? 0u : v == 2u ? 1u : 3u);
+}
+uint32_t iq_get_peaking(void) {
+    return iq_peaking_on() ? iq_get_peak_level() + 1u : 0u;
 }
 void iq_set_peaking(uint32_t v) {
     if (!v || v > 4u) {
@@ -308,7 +315,7 @@ void iq_set_peaking(uint32_t v) {
         return;
     }
     ov_bits_set(4u, 1u, 1u);
-    nv_set_peaksens(v == 1u ? 2u : v == 2u ? 0u : v == 3u ? 1u : 3u);
+    iq_set_peak_level(v - 1u);
 }
 uint32_t iq_get_meter(void) { uint32_t v = ov_bits_get(5u, 7u); return v <= 4u ? v : 0u; }
 void iq_set_meter(uint32_t v) { ov_bits_set(5u, 7u, v <= 4u ? v : 0u); }

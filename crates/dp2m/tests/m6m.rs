@@ -197,24 +197,26 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x15);
 
-            // Shoot P5: AF Limit Mode (row 3) -> Screen 0x1C, and Focus Settings (row 5) -> Screen 0x22 on DP1M & DP3M
+            // Shoot P5 row 5 = Focus Settings (Screen 0x22): row 0 AF Limit Mode -> Screen 0x1C, row 1 Focus Ring Control
             cam.press(Key::Menu);
             for _ in 0..2 {
                 cam.press(Key::Right);
             }
-            for _ in 0..4 {
-                cam.press(Key::Down); // row 3 = AF Limit Mode (kept on stock Shoot P5)
+            for _ in 0..6 {
+                cam.press(Key::Down); // row 5 = Focus Settings (Screen 0x22)
             }
             cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x22, "{} Shoot P5 row 5 Focus Settings must open Screen 0x22", model.name());
+            cam.press(Key::Ok); // row 0 = AF Limit Mode
             if model == CameraModel::Dp1m {
                 // DP1M defaults AF Limit Mode to Off (0); DP3M defaults to On (1)
                 cam.press(Key::Down);
             }
             cam.press(Key::Right);
-            assert_eq!(cam.screen_id(), 0x1C, "{} AF Limit Mode -> On -> Right must launch Screen 0x1C", model.name());
+            assert_eq!(cam.screen_id(), 0x1C, "{} Focus Settings row 0 AF Limit Mode -> On -> Right must launch Screen 0x1C", model.name());
             cam.press(Key::Right);
             cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x1B, "{} OK on Screen 0x1C must return to Menu 0x1B", model.name());
+            assert_eq!(cam.screen_id(), 0x22, "{} OK on Screen 0x1C must return to Screen 0x22", model.name());
             let exp_step1 = if model == CameraModel::Dp1m { -357i16 } else { -1678i16 };
             assert_eq!(
                 cam.cpu().r16_be(s.nv_block + 0x96) as i16,
@@ -222,11 +224,7 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
                 "{} Screen 0x1C 1 step right must save {exp_step1}",
                 model.name()
             );
-            cam.press(Key::Down); // row 4 = Face detection AF
-            cam.press(Key::Down); // row 5 = Focus Settings (Screen 0x22)
-            cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x22, "{} Shoot P5 row 5 Focus Settings must open Screen 0x22", model.name());
-            // toggle Focus Ring Control (row 1, below Speed Priority AF) -> Linear Fast (1) and pop back through 0x1B -> 0x15
+            // toggle Focus Ring Control (row 1, below AF Limit Mode) -> Linear Fast (1) and pop back through 0x1B -> 0x15
             cam.press(Key::Down);
             cam.press(Key::Ok);
             cam.press(Key::Down);
@@ -290,27 +288,27 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Ok);
             assert_eq!(cam.cpu().r8(s.nv_block + 0x13) & 3, 2, "{} Film row 3 must set Highlight Diffusion", model.name());
 
-            for _ in 0..5 {
-                cam.press(Key::DialRight); // page 2 (Film) -> page 7 (Setup P1)
+            for _ in 0..6 {
+                cam.press(Key::DialRight); // page 2 (Film) -> page 8 (Setup P2)
             }
-            for _ in 0..4 {
-                cam.press(Key::Down); // row 3 = Image Processing (Screen 0x26)
-            }
-            cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x26, "{} Setup P1 row 3 must open Image Processing (Screen 0x26)", model.name());
-            for _ in 0..5 {
-                cam.press(Key::Down); // row 5 = Extended EXIF
+            for _ in 0..3 {
+                cam.press(Key::Down); // row 2 = Extended EXIF
             }
             cam.press(Key::Ok);
             cam.press(Key::Down); // Off (1)
             cam.press(Key::Ok);
-            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Image Processing row 5 must toggle Extended EXIF Off", model.name());
+            assert_eq!(cam.cpu().r8(s.nv_block + 0x12), 1, "{} Setup P2 row 2 must toggle Extended EXIF Off", model.name());
             cam.cpu_mut().w8(s.nv_block + 0x12, 0);
-            cam.press(Key::Down); // row 6 = X3F Compatibility Mode (scrolled)
+            cam.press(Key::Down); // row 3 = Image Processing (Screen 0x26)
+            cam.press(Key::Ok);
+            assert_eq!(cam.screen_id(), 0x26, "{} Setup P2 row 3 must open Image Processing (Screen 0x26)", model.name());
+            for _ in 0..5 {
+                cam.press(Key::Down); // row 5 = X3F Compatibility Mode
+            }
             cam.press(Key::Ok);
             cam.press(Key::Down); // On (1)
             cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x26, "{} Image Processing row 6 must return to Screen 0x26", model.name());
+            assert_eq!(cam.screen_id(), 0x26, "{} Image Processing row 5 must return to Screen 0x26", model.name());
             while cam.screen_id() != 0x15 {
                 cam.press(Key::Menu);
             }

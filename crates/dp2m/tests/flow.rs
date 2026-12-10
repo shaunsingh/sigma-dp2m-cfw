@@ -859,25 +859,19 @@ fn saved_photo_menu_and_crop_capture_flow() {
     cam.press(Key::Play);
     assert!(!cam.in_playback());
 
-    // main menu -> Shoot P4 (idx 3) -> Grid Segment Display (row 2 -> Screen 0x23) -> Match LV Mask (row 3)
+    // main menu -> Shoot P4 (idx 3) -> row 3 = Match LV Mask (top-level directly under Grid Segment Display)
     cam.press(Key::Menu);
     for _ in 0..3 {
         cam.press(Key::Right);
     }
-    for _ in 0..3 {
-        cam.press(Key::Down);
+    for _ in 0..4 {
+        cam.press(Key::Down); // row 3 = Match LV Mask
     }
-    cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x23, "Shoot P4 row 2 (Grid Segment Display) must open overlay submenu (Screen 0x23)");
-    cam.press(Key::Down); // row 1 = Aspect Mask
-    cam.press(Key::Down); // row 2 = Outer Frame
-    cam.press(Key::Down); // row 3 = Match LV Mask
-    cam.press(Key::Ok);   // open Match LV Mask submenu
+    cam.press(Key::Ok);   // open Match LV Mask picker
     cam.press(Key::Down); // select On
     cam.press(Key::Ok);
     assert!(cam.cpu().last_error.is_none(), "Match LV Mask menu hit CPU error: {:?}", cam.cpu().last_error);
-    assert_eq!(cam.cpu().r8(NV_SAVED_CROP), 1, "Match LV Mask submenu must persist On to NV_SAVED_CROP");
-    cam.press(Key::Menu); // Screen 0x23 -> Menu 0x1B
+    assert_eq!(cam.cpu().r8(NV_SAVED_CROP), 1, "Match LV Mask row on Shoot P4 must persist On to NV_SAVED_CROP");
     cam.press(Key::Menu); // Menu 0x1B -> LV 0x15
     assert_eq!(cam.screen_id(), 0x15);
 
@@ -1328,18 +1322,20 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -691);
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, 0);
 
-    // menu -> Shoot P5 (idx 4) -> row 3 (AF Limit Mode) -> On -> Screen 0x1C
+    // menu -> Shoot P5 (idx 4) -> row 5 = Focus Settings (Screen 0x22) -> row 0 (AF Limit Mode) -> On -> Screen 0x1C
     cam.press(Key::Menu);
     for _ in 0..4 {
         cam.press(Key::Right);
     }
-    for _ in 0..4 {
-        cam.press(Key::Down); // row 3 = AF Limit Mode
+    for _ in 0..6 {
+        cam.press(Key::Down); // row 5 = Focus Settings
     }
     cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x22, "Focus Settings row 5 must open Screen 0x22");
+    cam.press(Key::Ok); // row 0 = AF Limit Mode
     cam.press(Key::Down);
-    cam.press(Key::Right); // stock Menu 0x1B launches row.extra() on Right (just like ISO Auto / AEL Custom)
-    assert_eq!(cam.screen_id(), 0x1C, "AF Limit Mode -> On -> Right must launch stock Screen 0x1C");
+    cam.press(Key::Right);
+    assert_eq!(cam.screen_id(), 0x1C, "Focus Settings row 0 AF Limit Mode -> On -> Right must launch stock Screen 0x1C");
     assert_eq!(cam.cpu().r8(NV_AF_LIMIT_EN), 1, "launching Screen 0x1C must enable NV AF Limit Mode");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 
@@ -1350,7 +1346,7 @@ fn af_limit_screen_and_clamp_flow() {
     cam.press(Key::Down);
     cam.press(Key::Left);
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x1B, "OK on Screen 0x1C must return to Menu 0x1B");
+    assert_eq!(cam.screen_id(), 0x22, "OK on Screen 0x1C must return to Focus Settings (Screen 0x22)");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "Near stop must save 0.5m (-349)");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "Far stop must save 2m (-80)");
 
@@ -1360,15 +1356,9 @@ fn af_limit_screen_and_clamp_flow() {
     assert_eq!(cam.screen_id(), 0x1C, "re-entering AF Limit Mode -> On -> Right must reopen Screen 0x1C");
     cam.press(Key::Right);
     cam.press(Key::Menu);
-    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x1C must cancel back to Menu 0x1B");
+    assert_eq!(cam.screen_id(), 0x22, "MENU on Screen 0x1C must cancel back to Focus Settings (Screen 0x22)");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_NEAR) as i16, -349, "cancel must preserve saved Near stop");
     assert_eq!(cam.cpu().r16_be(NV_CUSTOM_FAR) as i16, -80, "cancel must preserve saved Far stop");
-
-    // Shoot P5 row 5 = Focus Settings (Screen 0x22); configure rows 1..5 without clobbering Focus Peaking Color/Level
-    cam.press(Key::Down); // row 4 = Face detection AF
-    cam.press(Key::Down); // row 5 = Focus Settings
-    cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x22, "Focus Settings row 5 must open Screen 0x22");
     cam.cpu_mut().w8(NV_PEAKCOL, 2); // White
     cam.cpu_mut().w8(NV_PEAKSENS, 1); // High
     cam.press(Key::Down); // row 1: Focus Ring Control -> Linear Medium (2)
@@ -1408,48 +1398,51 @@ fn af_limit_screen_and_clamp_flow() {
     }
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x23, "Shoot P4 row 2 (Grid Segment Display) must open Screen 0x23");
-    cam.press(Key::Down); // row 1: Aspect Mask
-    cam.press(Key::Down); // row 2: Outer Frame -> Black (1)
+    for _ in 0..5 {
+        cam.press(Key::Down); // row 5: Center Mark
+    }
     cam.press(Key::Ok);
+    cam.press(Key::Down); // Dot (1)
+    cam.press(Key::Down); // Cross (2)
+    cam.press(Key::Ok);
+    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "Grid Segment Display row 5 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
+    cam.press(Key::Menu); // Screen 0x23 -> Menu 0x1B (Shoot P4 row 2)
+    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x23 must pop back to Menu 0x1B");
+
+    // Setup P1 (page 7: 0x14) row 3 = Live View (Screen 0x24) -> Outer Frame, Zebra Level/Color, then row 4 = LCD Wake Delay
+    for _ in 0..3 {
+        cam.press(Key::Up); // back to tab bar
+    }
+    for _ in 0..4 {
+        cam.press(Key::Right); // Shoot P4 (3) -> Setup P1 (7)
+    }
+    for _ in 0..4 {
+        cam.press(Key::Down); // row 3: Live View (Screen 0x24)
+    }
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x24, "Setup P1 row 3 (Live View) must open Screen 0x24");
+    cam.press(Key::Ok); // row 0: Outer Frame -> Black (1)
     cam.press(Key::Down);
     cam.press(Key::Ok);
-    for _ in 0..6 {
-        cam.press(Key::Down); // row 3..7 -> row 8: Zebra Pattern Level -> 70% IRE (4)
-    }
+    cam.press(Key::Down); // row 1: Zebra Pattern Level -> 70% IRE (4)
     cam.press(Key::Ok);
     for _ in 0..4 {
         cam.press(Key::Down);
     }
     cam.press(Key::Ok);
-    cam.press(Key::Down); // row 9: Zebra Pattern Color -> Yellow (2)
+    cam.press(Key::Down); // row 2: Zebra Pattern Color -> Yellow (2)
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(NV_ZEBRALVL), 4 | (2 << 3) | (1 << 5), "NV_ZEBRALVL must pack lvl=4, col=2, outer_frame=1");
-    cam.press(Key::Down); // row 10: Center Mark
-    cam.press(Key::Ok);
-    cam.press(Key::Down); // Dot (1)
-    cam.press(Key::Down); // Cross (2)
-    cam.press(Key::Ok);
-    assert_eq!((cam.cpu().r8(NV_PEAKCOL) >> 6) & 3, 2, "Grid Segment Display row 10 (Center Mark) must set NV_PEAKCOL[7:6]=2 (Cross)");
-    cam.press(Key::Menu); // Screen 0x23 -> Menu 0x1B (Shoot P4 row 2)
-    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x23 must pop back to Menu 0x1B");
-
-    // Play P2 (page 6: 0x13) row 5: LCD Wake Delay -> 0 sec. (1)
-    for _ in 0..3 {
-        cam.press(Key::Up); // back to tab bar
-    }
-    for _ in 0..3 {
-        cam.press(Key::Right); // Shoot P4 (3) -> Shoot P5 (4) -> Play P1 (5) -> Play P2 (6)
-    }
-    for _ in 0..6 {
-        cam.press(Key::Down); // row 5: LCD Wake Delay
-    }
+    cam.press(Key::Menu); // Screen 0x24 -> Menu 0x1B (Setup P1 row 3)
+    assert_eq!(cam.screen_id(), 0x1B, "MENU on Screen 0x24 must pop back to Menu 0x1B");
+    cam.press(Key::Down); // row 4: LCD Wake Delay
     cam.press(Key::Ok);
     cam.press(Key::Down); // 0 sec. (1)
     cam.press(Key::Ok);
-    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Play P2 row 5 (LCD Wake Delay -> 0 sec.) must set NV_PEAKSENS[6]=1");
+    assert_eq!((cam.cpu().r8(NV_PEAKSENS) >> 6) & 1, 1, "Setup P1 row 4 (LCD Wake Delay -> 0 sec.) must set NV_PEAKSENS[6]=1");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15, "MENU must exit back to Live View");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
@@ -2148,36 +2141,28 @@ fn diffusion_hdf_and_quartz_date_ui_cqs_and_m5_capture_flow() {
     cam.press(Key::Ok);
     assert_eq!(cam.cpu().r8(nv_extra) & 3, 3, "Film row 3 -> Highlight Diffusion must set NV_EXTRA_FX[1:0] = 3");
 
-    // tab bar (Up x 4) -> Setup P1 (page 7: 0x14) -> row 3 Image Processing (Screen 0x26) -> row 5 Extended EXIF (0x12C)
+    // tab bar (Up x 4) -> Setup P2 (page 8: 0x15) -> row 2 Extended EXIF (0x12C)
     for _ in 0..4 {
         cam.press(Key::Up);
     }
-    for _ in 0..5 {
-        cam.press(Key::Right); // Film (page 2) -> Setup P1 (page 7)
+    for _ in 0..6 {
+        cam.press(Key::Right); // Film (page 2) -> Setup P2 (page 8)
     }
-    for _ in 0..4 {
-        cam.press(Key::Down);
-    }
-    cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x26, "Setup P1 row 3 must open Image Processing (Screen 0x26)");
-    for _ in 0..5 {
-        cam.press(Key::Down); // row 5 = Extended EXIF
+    for _ in 0..3 {
+        cam.press(Key::Down); // row 2 = Extended EXIF
     }
     cam.press(Key::Ok);
     cam.press(Key::Down); // Off (1)
     cam.press(Key::Ok);
     let nv_exif = cam.stock().nv_block + 0x12;
-    assert_eq!(cam.cpu().r8(nv_exif), 1, "Image Processing -> Extended EXIF must set NV_EXIF_META = 1");
+    assert_eq!(cam.cpu().r8(nv_exif), 1, "Setup P2 row 2 -> Extended EXIF must set NV_EXIF_META = 1");
     cam.write_u8(nv_exif, 0);
-    cam.press(Key::Menu); // back to Menu 0x1B on Setup P1 row 3
 
-    // tab bar (Up x 4) -> Setup P3 (page 9: 0x16) -> row 4 = Quartz Date (0x12E, below Date / Time) -> YYYY MM DD (2)
-    for _ in 0..4 {
+    // tab bar (Up x 3) -> Setup P3 (page 9: 0x16) -> row 4 = Quartz Date (0x12E, below Date / Time) -> YYYY MM DD (2)
+    for _ in 0..3 {
         cam.press(Key::Up);
     }
-    for _ in 0..2 {
-        cam.press(Key::Right);
-    }
+    cam.press(Key::Right);
     for _ in 0..5 {
         cam.press(Key::Down);
     }
@@ -2288,17 +2273,17 @@ fn lens_vignette_and_long_exp_nr_flow() {
     // Seed HDF=2 and Quartz Date=3 so we prove Vignetting menu preserves both fields
     cam.write_u8(nv_extra, (3u8 << 2) | 2u8);
 
-    // Menu -> Setup P1 (page 7) -> row 3 = Image Processing -> opens Screen 0x26
+    // Menu -> Setup P2 (page 8) -> row 3 = Image Processing -> opens Screen 0x26
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
-    for _ in 0..7 {
-        cam.press(Key::Right); // page 0 -> page 7 (Setup P1)
+    for _ in 0..8 {
+        cam.press(Key::Right); // page 0 -> page 8 (Setup P2)
     }
     for _ in 0..4 {
         cam.press(Key::Down); // tab bar -> rows 0..2, 3 (Image Processing)
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x26, "Setup P1 row 3 (Image Processing) must open Screen 0x26");
+    assert_eq!(cam.screen_id(), 0x26, "Setup P2 row 3 (Image Processing) must open Screen 0x26");
     // Toggle Chroma NR (row 0 -> Off=1) and Luma NR (row 1 -> Off=1)
     cam.press(Key::Ok);
     cam.press(Key::Down);
@@ -2315,10 +2300,10 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x26 must pop back to Menu 0x1B");
 
-    // 1. Setup P1 (page 7) row 4 = Lens & Shutter -> opens Screen 0x25
+    // 1. Setup P2 (page 8) row 4 = Lens & Shutter -> opens Screen 0x25
     cam.press(Key::Down); // row 3 -> row 4 (Lens & Shutter)
     cam.press(Key::Ok);
-    assert_eq!(cam.screen_id(), 0x25, "Setup P1 row 4 (Lens & Shutter) must open Screen 0x25");
+    assert_eq!(cam.screen_id(), 0x25, "Setup P2 row 4 (Lens & Shutter) must open Screen 0x25");
 
     // Verify Screen 0x25 navigation wrap: Up from row 0 wraps to last row, Down wraps back to row 0
     cam.press(Key::Up);
@@ -2387,26 +2372,24 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x25 must pop back to Menu 0x1B");
 
-    // 2. Setup P2 (page 8) keeps stock LCD Brightness (row 2) and LCD Off (row 3) directly on the page
-    for _ in 0..5 {
-        cam.press(Key::Up); // Setup P1 row 4 -> tab bar
-    }
-    cam.press(Key::Right); // page 7 (Setup P1) -> page 8 (Setup P2)
-    for _ in 0..3 {
-        cam.press(Key::Down); // tab bar -> row 2 (LCD Brightness)
-    }
+    // 2. Setup P2 (page 8) row 5 = Display & Power (Screen 0x2B) -> row 0 = LCD Brightness
+    cam.press(Key::Down); // row 4 -> row 5 (Display & Power)
     cam.press(Key::Ok);
-    assert_ne!(cam.screen_id(), 0x1B, "Setup P2 row 2 (LCD Brightness) must open stock brightness screen");
+    assert_eq!(cam.screen_id(), 0x2B, "Setup P2 row 5 (Display & Power) must open Screen 0x2B");
+    cam.press(Key::Ok); // row 0 = LCD Brightness
+    assert_ne!(cam.screen_id(), 0x2B, "Display & Power row 0 (LCD Brightness) must open stock brightness screen");
     cam.press(Key::Menu);
-    assert_eq!(cam.screen_id(), 0x1B, "MENU from LCD Brightness must return to Menu 0x1B");
+    assert_eq!(cam.screen_id(), 0x2B, "MENU from LCD Brightness must return to Display & Power (Screen 0x2B)");
+    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x1B, "MENU from Display & Power must return to Menu 0x1B");
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x15);
 
     // 3. Custom QS (Screen 0x44): bind Shutter Mode (0x33F) to QS1 Up and Quartz Date (0x32E) to QS1 Left via real UI keys
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B);
-    for _ in 0..3 {
-        cam.press(Key::Up); // retained Setup P2 row 2 -> tab bar
+    for _ in 0..6 {
+        cam.press(Key::Up); // retained Setup P2 row 5 -> tab bar
     }
     cam.press(Key::Left); // Setup P2 (page 8) -> Setup P1 (page 7)
     cam.press(Key::Down); // row 0
@@ -2672,19 +2655,25 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
     cam.press(Key::Menu);
     assert_eq!(cam.screen_id(), 0x1B, "MENU from Screen 0x29 must pop back to Menu 0x1B");
 
-    // Setup P2 (page 8) -> row 5 = Pocket Lock -> On
+    // Setup P2 (page 8) -> row 5 = Display & Power (Screen 0x2B) -> row 3 = Pocket Lock -> On
     cam.press(Key::Up); // Shoot P2 row 0 -> tab bar
     for _ in 0..7 {
         cam.press(Key::Right); // Shoot P2 (1) -> Setup P2 (8)
     }
     for _ in 0..6 {
-        cam.press(Key::Down); // tab bar -> row 5 = Pocket Lock
+        cam.press(Key::Down); // tab bar -> row 5 = Display & Power
     }
-    cam.press(Key::Ok);   // open Pocket Lock picker (Off / AEL + Power)
-    cam.press(Key::Down); // Off(0) -> AEL + Power(1)
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x2B, "Setup P2 row 5 must open Display & Power (Screen 0x2B)");
+    for _ in 0..3 {
+        cam.press(Key::Down); // row 3 = Pocket Lock
+    }
+    cam.press(Key::Ok);   // open Pocket Lock picker (Off / On)
+    cam.press(Key::Down); // Off(0) -> On(1)
     cam.press(Key::Ok);   // commit
-    assert_eq!(cam.screen_id(), 0x1B, "Pocket Lock picker commit must stay on Menu 0x1B");
-    cam.press(Key::Menu);
+    assert_eq!(cam.screen_id(), 0x2B, "Pocket Lock picker commit must stay on Screen 0x2B");
+    cam.press(Key::Menu); // Screen 0x2B -> Menu 0x1B
+    cam.press(Key::Menu); // Menu 0x1B -> LV 0x15
     assert_eq!(cam.screen_id(), 0x15);
 
     // Verify Vivid is hidden in QS (open QS1 -> QS2; Right+Down focuses Color Mode)
@@ -2704,12 +2693,17 @@ fn color_modes_filter_pocket_lock_and_btop_flow() {
         cold.press(Key::Right); // Setup P2
     }
     for _ in 0..6 {
-        cold.press(Key::Down); // row 5 = Pocket Lock
+        cold.press(Key::Down); // row 5 = Display & Power
     }
-    cold.press(Key::Ok); // opens on current value (1 = AEL + Power)
+    cold.press(Key::Ok);
+    assert_eq!(cold.screen_id(), 0x2B);
+    for _ in 0..3 {
+        cold.press(Key::Down); // row 3 = Pocket Lock
+    }
+    cold.press(Key::Ok); // opens on current value (1 = On)
     cold.press(Key::Up); // 1 -> 0 (Off)
     cold.press(Key::Ok);
-    assert_eq!(cold.screen_id(), 0x1B);
+    assert_eq!(cold.screen_id(), 0x2B);
     assert!(cold.cpu().last_error.is_none(), "{:?}", cold.cpu().last_error);
 }
 

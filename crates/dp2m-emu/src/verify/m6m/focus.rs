@@ -146,11 +146,12 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(p4.len(), 6, "Shoot P5 (0x11) retains exact 6 rows");
     let unmapped_sentinel = m.menu_table(0x114)?;
     r.check(
-        p4.iter().any(|row| row.sid() == 354)
+        p4.iter().any(|row| row.sid() == 355)
+            && !p4.iter().any(|row| row.sid() == 354)
             && p4[5].extra() == (b.sym("focus_screen_open") | 1)
             && m.ui_string(p4[5].sid(), 0)?.as_deref() == Some("Focus Settings")
             && m.menu_table(p4[5].id())? == unmapped_sentinel,
-        "Shoot P5 keeps AF Limit Mode in stock slot and places Focus Settings launcher at row 5",
+        "Shoot P5 keeps Speed Priority AF in stock slot and places Focus Settings launcher at row 5",
     );
     let fm_ptr = m.menu_table(stock::MENU_FOCUSING)?;
     let fm = read_rows_mach(&m, fm_ptr, 16);
@@ -180,7 +181,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         ),
         (
             8,
-            Some("Speed Priority AF"),
+            Some("AF Limit Mode"),
             Some("Focus Ring Control"),
             Some("Auto Magnification"),
             Some("Focus Peaking Mode"),
@@ -190,7 +191,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Some("Focus Bracketing"),
             vec![2, 4, 5, 2, 2, 2, 9, 1],
         ),
-        "MENU_FOCUSING (0x12F) has 8 rows (AF Limit Mode kept on Shoot P5) with option counts [2, 4, 5, 2, 2, 2, 9, 1]",
+        "MENU_FOCUSING (0x12F) has 8 rows (AF Limit Mode at row 0) with option counts [2, 4, 5, 2, 2, 2, 9, 1]",
     );
 
     // 1b. Grid Segment Display submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
@@ -211,24 +212,57 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (ov.len(), ov_names, ov_lens),
         (
-            11,
+            6,
             vec![
                 Some("Grid Lines"),
                 Some("Aspect Mask"),
-                Some("Outer Frame"),
-                Some("Match LV Mask"),
                 Some("Electronic Level"),
                 Some("Focus Peaking"),
-                Some("Focus Peaking Color"),
                 Some("Exposure Assist"),
-                Some("Zebra Pattern Level"),
-                Some("Zebra Pattern Color"),
                 Some("Center Mark"),
             ],
-            vec![8, 7, 2, 2, 2, 5, 4, 5, 5, 4, 3],
+            vec![8, 7, 2, 2, 5, 3],
         ),
-        "Grid Segment Display submenu (0x135) has Grid Lines + 10 composable overlay rows",
+        "Grid Segment Display submenu (0x135) has 6 overlay toggle/selector rows",
     );
+    let lvs_ptr = m.menu_table(stock::MENU_LV_SETTINGS)?;
+    let lvs = read_rows_mach(&m, lvs_ptr, 16);
+    let lvs_sids: Vec<Option<String>> = lvs
+        .iter()
+        .map(|row| m.ui_string(row.sid(), 0))
+        .collect::<Result<_, _>>()?;
+    let lvs_lens: Vec<usize> = lvs
+        .iter()
+        .map(|row| {
+            let ptr = m.menu_table(row.id())?;
+            Ok(read_rows_mach(&m, ptr, 16).len())
+        })
+        .collect::<Result<_, String>>()?;
+    let lvs_names: Vec<Option<&str>> = lvs_sids.iter().map(|s| s.as_deref()).collect();
+    r.eq(
+        (lvs.len(), lvs_names, lvs_lens),
+        (
+            6,
+            vec![
+                Some("Outer Frame"),
+                Some("Zebra Pattern Level"),
+                Some("Zebra Pattern Color"),
+                Some("Focus Peaking Level"),
+                Some("Focus Peaking Color"),
+                Some("Night Vision LV"),
+            ],
+            vec![2, 5, 4, 4, 4, 4],
+        ),
+        "Live View settings submenu (0x18C) has 6 overlay config rows",
+    );
+    // Focus Peaking On/Off preserves Focus Peaking Level
+    m.call(b.sym("iq_set_peak_level"), &[2])?; // High
+    m.call(b.sym("iq_set_peaking_on"), &[0])?; // Off
+    let pk_off = (m.call(b.sym("iq_peaking_on"), &[])?, m.call(b.sym("iq_get_peak_level"), &[])?, m.call(b.sym("iq_get_peaking"), &[])?);
+    m.call(b.sym("iq_set_peaking_on"), &[1])?; // On
+    let pk_on = (m.call(b.sym("iq_peaking_on"), &[])?, m.call(b.sym("iq_get_peak_level"), &[])?, m.call(b.sym("iq_get_peaking"), &[])?);
+    m.call(b.sym("iq_set_peaking_on"), &[0])?;
+    r.eq((pk_off, pk_on), ((0, 2, 0), (1, 2, 3)), "Focus Peaking On/Off toggle preserves chosen Focus Peaking Level");
 
     // 1c. OK Shortcut factory default -> Magnify (0x0006)
     r.eq(

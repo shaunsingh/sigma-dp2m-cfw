@@ -2,7 +2,7 @@
 #include "dp2m.h"
 #include "catalog.h"
 
-#define SUB_SLOTS 6u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom */
+#define SUB_SLOTS 8u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom, 6=lv_settings, 7=disp_power */
 #define SUB_MAGIC 0x53554231u /* "SUB1" */
 
 struct sub_state {
@@ -194,4 +194,6 @@ SUB_SCREEN_DEF(lens_shutter_screen_open, lens_shutter_screen, SCREEN_LENS_SHUTTE
 SUB_SCREEN_DEF(iq_screen_open,           iq_screen,           SCREEN_IQ_PIPE,      3u, MENU_IQ_PIPE,      SID_IQ_PIPE,      DP2M_IQ_ROWS)
 SUB_SCREEN_DEF(fbrk_screen_open,         fbrk_screen,         SCREEN_FBRK,         4u, MENU_FBRK,         SID_FBRK,         DP2M_FBRK_ROWS)
 SUB_SCREEN_DEF(ael_custom_screen_open,   ael_custom_screen,   SCREEN_AEL_CUSTOM,   5u, MENU_AEL_CUSTOM,   SID_AEL_CUSTOM,   DP2M_AEL_ROWS)
+SUB_SCREEN_DEF(lv_settings_screen_open,  lv_settings_screen,  SCREEN_LV_SETTINGS,  6u, MENU_LV_SETTINGS,  SID_LV_SETTINGS,  DP2M_LV_SET_ROWS)
+SUB_SCREEN_DEF(disp_power_screen_open,   disp_power_screen,   SCREEN_DISP_POWER,   7u, MENU_DISP_POWER,   SID_DISP_POWER,   DP2M_DP_ROWS)
 

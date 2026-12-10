@@ -386,14 +386,14 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_DOOM         0x21u
 #define SCREEN_FOCUSING     0x22u
 #define SCREEN_LV_OVERLAYS  0x23u
-#define SCREEN_OTHER        0x24u
+#define SCREEN_LV_SETTINGS  0x24u
 #define SCREEN_LENS_SHUTTER 0x25u
 #define SCREEN_IQ_PIPE      0x26u
 #define SCREEN_FBRK         0x27u
 #define SCREEN_AEL_CUSTOM   0x28u
 #define SCREEN_CM_FILTER    0x29u
 #define SCREEN_LUT_IMPORT   0x2Au
-#define SCREEN_CM_FAV       0x2Bu
+#define SCREEN_DISP_POWER   0x2Bu
 #define FILM_MODE0          9u
 #define CM_FAV_MAX          32u
 
@@ -594,6 +594,10 @@ uint32_t fbrk_screen_open(void);
 uint32_t fbrk_screen(uint32_t msg, uint32_t arg);
 uint32_t ael_custom_screen_open(void);
 uint32_t ael_custom_screen(uint32_t msg, uint32_t arg);
+uint32_t lv_settings_screen_open(void);
+uint32_t lv_settings_screen(uint32_t msg, uint32_t arg);
+uint32_t disp_power_screen_open(void);
+uint32_t disp_power_screen(uint32_t msg, uint32_t arg);
 
 /* lutimp.c & cmfav.c */
 void li_text(uint32_t lang, const char *s, uint32_t y);
@@ -681,6 +685,9 @@ void iq_set_aspect(uint32_t v);
 uint32_t iq_get_level(void);
 void iq_set_level(uint32_t v);
 uint32_t iq_peaking_on(void);
+void iq_set_peaking_on(uint32_t v);
+uint32_t iq_get_peak_level(void);
+void iq_set_peak_level(uint32_t v);
 uint32_t iq_get_peaking(void);
 void iq_set_peaking(uint32_t v);
 uint32_t iq_get_meter(void);

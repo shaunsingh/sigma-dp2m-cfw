@@ -273,45 +273,50 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let shoot_p4_rows = read_rows_mach(&m, shoot_p4_tbl, 16);
     let shoot_p4_ids: Vec<u32> = shoot_p4_rows.iter().map(|r| r.id()).collect();
     r.check(
-        shoot_p4_ids.len() == 5
+        shoot_p4_ids.len() == 6
             && shoot_p4_ids[2] == 0x116
             && shoot_p4_rows[2].sid() == 399
-            && shoot_p4_rows[2].extra() == (b.sym("overlay_screen_open") | 1),
-        "Shoot P4 (0x10) keeps 5 stock rows with Grid Segment Display opening overlay submenu (0x23)",
+            && shoot_p4_rows[2].extra() == (b.sym("overlay_screen_open") | 1)
+            && shoot_p4_ids[3] == stock::MENU_SAVED_CROP,
+        "Shoot P4 (0x10) has 5 stock rows + Match LV Mask directly under Grid Segment Display (0x23)",
     );
     let shoot_p5_tbl = m.menu_table(0x11)?;
     let shoot_p5_rows = read_rows_mach(&m, shoot_p5_tbl, 16);
     let shoot_p5_ids: Vec<u32> = shoot_p5_rows.iter().map(|r| r.id()).collect();
+    let focus_tbl = m.menu_table(stock::MENU_FOCUSING)?;
+    let focus_rows = read_rows_mach(&m, focus_tbl, 16);
     r.check(
         shoot_p5_ids.len() == 6
             && shoot_p5_ids.first() == Some(&0x23)
-            && shoot_p5_rows.iter().any(|row| row.sid() == 354)
+            && shoot_p5_rows.iter().any(|row| row.sid() == 355)
+            && !shoot_p5_rows.iter().any(|row| row.sid() == 354)
             && shoot_p5_ids[5] == 0x115
             && shoot_p5_rows[5].extra() == (b.sym("focus_screen_open") | 1)
+            && focus_rows.first().map(|row| row.sid()) == Some(354)
             && !shoot_p5_ids.contains(&stock::MENU_PEAKCOL),
-        "Shoot P5 (0x11) keeps AEL Button Settings + AF Limit Mode and puts Focus Settings (0x115) at row 5",
+        "Shoot P5 (0x11) keeps Speed Priority AF & puts AF Limit Mode at Focus Settings (0x22) row 0",
     );
     let play_p2_tbl = m.menu_table(0x13)?;
     let play_p2_rows = read_rows_mach(&m, play_p2_tbl, 16);
-    let play_p2_ids: Vec<u32> = play_p2_rows.iter().map(|r| r.id()).collect();
     r.check(
-        play_p2_ids.len() == 6
-            && play_p2_ids[4] == stock::MENU_NIGHT_LV
-            && play_p2_ids[5] == stock::MENU_LCD_WAKE,
-        "Play P2 (0x13) keeps 4 stock rows and appends Night Vision LV + LCD Wake Delay",
+        play_p2_rows.len() == 4,
+        "Play P2 (0x13) stays stock (4 rows)",
     );
     let setup_p1_tbl = m.menu_table(0x14)?;
     let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
     let setup_p1_ids: Vec<u32> = setup_p1_rows.iter().map(|r| r.id()).collect();
+    let lv_ov_ids = page_ids(&mut m, stock::MENU_LV_OVERLAYS)?;
+    let lv_set_ids = page_ids(&mut m, stock::MENU_LV_SETTINGS)?;
     r.check(
         setup_p1_ids.len() == 6
-            && setup_p1_ids[3] == 0x119
-            && setup_p1_rows[3].extra() == (b.sym("iq_screen_open") | 1)
-            && setup_p1_ids[4] == 0x118
-            && setup_p1_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
+            && setup_p1_ids[3] == 0x11C
+            && setup_p1_rows[3].extra() == (b.sym("lv_settings_screen_open") | 1)
+            && setup_p1_ids[4] == stock::MENU_LCD_WAKE
             && setup_p1_ids[5] == stock::MENU_USB_MODE
-            && !setup_p1_rows.iter().any(|row| row.sid() == 428),
-        "Setup P1 (0x14) drops Sound Settings and ends with Image Processing (0x119) + Lens & Shutter (0x118) + USB Mode (0x13A)",
+            && !setup_p1_rows.iter().any(|row| row.sid() == 428)
+            && lv_ov_ids == vec![s.menu_grid, stock::MENU_ASPECT, stock::MENU_LEVEL, stock::MENU_PEAK_ON, stock::MENU_EXPOSURE_HUD, stock::MENU_CENTER_MARK]
+            && lv_set_ids == vec![stock::MENU_OUTER_FRAME, stock::MENU_ZEBRALVL, stock::MENU_ZEBRA_COL, stock::MENU_PEAK_LVL, stock::MENU_PEAKCOL, stock::MENU_NIGHT_LV],
+        "Setup P1 (0x14) puts Live View (0x24) + LCD Wake Delay + USB Mode; Grid Segment Display (6) & Live View (6) match",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -335,18 +340,27 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let iq_tbl = m.menu_table(stock::MENU_IQ_PIPE)?;
     let iq_rows = read_rows_mach(&m, iq_tbl, 16);
     let iq_ids: Vec<u32> = iq_rows.iter().map(|r| r.id()).collect();
+    let dp_tbl = m.menu_table(stock::MENU_DISP_POWER)?;
+    let dp_rows = read_rows_mach(&m, dp_tbl, 16);
     let exp_iq_ids = vec![
         stock::MENU_CHROMA_NR,
         stock::MENU_LUMA_NR,
         stock::MENU_SHARP_MODE,
         stock::MENU_DR_MODE,
         stock::MENU_HL_PROTECT,
-        stock::MENU_EXIF_META,
         stock::MENU_X3F_COMPAT,
     ];
     r.check(
         setup_p2_ids.len() == 6
-            && setup_p2_ids[5] == stock::MENU_POCKET_LOCK
+            && setup_p2_ids[2] == stock::MENU_EXIF_META
+            && setup_p2_ids[3] == 0x119
+            && setup_p2_rows[3].extra() == (b.sym("iq_screen_open") | 1)
+            && setup_p2_ids[4] == 0x118
+            && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
+            && setup_p2_ids[5] == 0x117
+            && setup_p2_rows[5].extra() == (b.sym("disp_power_screen_open") | 1)
+            && dp_rows.len() == 4
+            && dp_rows[3].id() == stock::MENU_POCKET_LOCK
             && iq_ids == exp_iq_ids
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
@@ -354,10 +368,8 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 MENU_SHUTTER_TYPE,
                 stock::MENU_LONG_EXP_NR,
                 stock::MENU_AUTO_HORIZON,
-            ]
-            && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
-            && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) keeps 5 stock rows + Pocket Lock; Image Processing & Lens & Shutter rows match expected layout",
+            ],
+        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B)",
     );
     let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
     r.eq(
@@ -366,7 +378,6 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         "Long Exposure NR rows are ordered Auto, Off, Cached",
     );
     let retired_lookups = [
-        m.call(b.sym("menu_lookup") | 1, &[0x13D])?,
         m.call(b.sym("menu_lookup") | 1, &[0x174])?,
         m.call(b.sym("menu_lookup") | 1, &[0x176])?,
         m.call(b.sym("menu_lookup") | 1, &[0x17F])?,
@@ -374,8 +385,8 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     ];
     r.eq(
         retired_lookups,
-        [0, 0, 0, 0, 0],
-        "retired menus (0x13D, 0x174, 0x176, 0x17F Long Exp Timer, 0x180) return NULL",
+        [0, 0, 0, 0],
+        "retired menus (0x174, 0x176, 0x17F Long Exp Timer, 0x180) return NULL",
     );
     let dr_tbl = m.menu_table(stock::MENU_DR_MODE)?;
     let dr_rows = read_rows_mach(&m, dr_tbl, 16);

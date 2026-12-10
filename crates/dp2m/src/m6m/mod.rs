@@ -262,12 +262,14 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
     let doom_scr = elf.symbol("doom_screen").map(|s| s.value);
     let focus_scr = elf.symbol("focus_screen").ok_or("payload lacks focus_screen")?.value;
     let overlay_scr = elf.symbol("overlay_screen").ok_or("payload lacks overlay_screen")?.value;
+    let lv_settings_scr = elf.symbol("lv_settings_screen").ok_or("payload lacks lv_settings_screen")?.value;
     let lens_shutter_scr = elf.symbol("lens_shutter_screen").ok_or("payload lacks lens_shutter_screen")?.value;
     let iq_scr = elf.symbol("iq_screen").ok_or("payload lacks iq_screen")?.value;
     let fbrk_scr = elf.symbol("fbrk_screen").ok_or("payload lacks fbrk_screen")?.value;
     let ael_scr = elf.symbol("ael_custom_screen").ok_or("payload lacks ael_custom_screen")?.value;
     let cm_filter_scr = elf.symbol("cm_filter_screen").ok_or("payload lacks cm_filter_screen")?.value;
     let lutimp_scr = elf.symbol("lutimp_screen").ok_or("payload lacks lutimp_screen")?.value;
+    let disp_power_scr = elf.symbol("disp_power_screen").ok_or("payload lacks disp_power_screen")?.value;
     for slot in (spec.dead_screen_slots.0..spec.dead_screen_slots.1).step_by(4) {
         let old = be32(stock_s3, slot);
         if !(spec.regions[0].1..spec.regions[0].2).contains(&(old & !1)) {
@@ -279,6 +281,8 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             focus_scr
         } else if slot == spec.dead_screen_slots.0 + 8 {
             overlay_scr
+        } else if slot == spec.dead_screen_slots.0 + 12 {
+            lv_settings_scr
         } else if slot == spec.dead_screen_slots.0 + 16 {
             lens_shutter_scr
         } else if slot == spec.dead_screen_slots.0 + 20 {
@@ -291,6 +295,8 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
             cm_filter_scr
         } else if slot == spec.dead_screen_slots.0 + 36 {
             lutimp_scr
+        } else if slot == spec.dead_screen_slots.0 + 40 {
+            disp_power_scr
         } else {
             ret0
         };

@@ -349,6 +349,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         stock::MENU_LUMA_NR,
         stock::MENU_SHARP_MODE,
         stock::MENU_DR_MODE,
+        stock::MENU_DR_KNEE,
+        stock::MENU_DR_SHAPE,
+        stock::MENU_DR_LIMIT,
         stock::MENU_HL_PROTECT,
         stock::MENU_X3F_COMPAT,
     ];
@@ -403,10 +406,29 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             dr_vals,
         ),
         (
-            vec![Some("Off"), Some("DR200"), Some("DR400")],
-            vec![0, 1, 2],
+            vec![Some("Off"), Some("DR200"), Some("DR400"), Some("DR100+"), Some("DR200+"), Some("DR400+")],
+            vec![0, 1, 2, 3, 4, 5],
         ),
-        "MENU_DR_MODE (0x173) has 3 rows [Off, DR200, DR400]",
+        "MENU_DR_MODE (0x173) has 6 rows [Off, DR200, DR400, DR100+, DR200+, DR400+]",
+    );
+    let mut drp_menus = Vec::new();
+    for (id, acc) in [(stock::MENU_DR_KNEE, "knee"), (stock::MENU_DR_SHAPE, "shape"), (stock::MENU_DR_LIMIT, "limit")] {
+        let tbl = m.menu_table(id)?;
+        let rows = read_rows_mach(&m, tbl, 16);
+        let (get, set) = (b.sym(&format!("iq_get_dr_{acc}")) & !1, b.sym(&format!("iq_set_dr_{acc}")) & !1);
+        let bound = rows.iter().all(|row| row.get() & !1 == get && row.set() & !1 == set);
+        let lbls: Vec<String> = rows.iter().map(|row| m.ui_string(row.sid(), 0).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
+        drp_menus.push((lbls, rows.iter().map(|row| row.value()).collect::<Vec<_>>(), bound));
+    }
+    let strs = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+    r.eq(
+        drp_menus,
+        vec![
+            (strs(&["Auto", "30%", "40%", "50%", "60%", "70%", "80%", "90%"]), vec![0, 1, 2, 3, 4, 5, 6, 7], true),
+            (strs(&["Even", "Moderate", "Soft", "Follow Curve"]), vec![1, 0, 2, 3], true),
+            (strs(&["0 EV", "-0.25 EV", "-0.5 EV", "-1.0 EV"]), vec![0, 1, 2, 3], true),
+        ],
+        "DR+ Knee (0x18D) [Auto, 30..90%], Shoulder (0x18E) [Even, Moderate, Soft, Follow Curve], Highlight Limit (0x18F) [0..-1 EV] bound to iq_get/set_dr_*",
     );
 
     let setup_p3_tbl = m.menu_table(0x16)?;

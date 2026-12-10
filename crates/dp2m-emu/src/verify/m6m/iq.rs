@@ -357,20 +357,25 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     let iso_dgain_fn = b.sym("stock_fpga_iso_to_dgain");
     let tv_to_sec_fn = b.sym("stock_tv_to_sec");
 
-    // 1. dr_mode 0..=2 (clamped >=3), long_exp 0..=9 (clamped >9), & cs prefs sanitization via nv_load_copy
+    // 1. dr_mode 0..=5 (Off, DR200, DR400, DR100+, DR200+, DR400+; clamped >=6), long_exp 0..=9 (clamped >9),
+    //    & cs prefs sanitization via nv_load_copy
     let mut m = b.mach(0);
     m.load_nv_defaults();
     let mut dr_bad = Vec::new();
-    for v in 0u32..=2 {
+    for v in 0u32..=5 {
         m.call(b.sym("iq_set_dr_mode"), &[v])?;
         let got = m.call(b.sym("iq_get_dr_mode"), &[])?;
+        let lvl = m.call(b.sym("iq_get_dr_level"), &[])?;
+        let fit = m.call(b.sym("iq_get_dr_fit"), &[])?;
         let w = m.call(b.sym("iq_pipe_word"), &[])?;
-        if got != v || (w & !0x3F) != 0 {
+        // (gain level, fit): DR100+ keeps the 1x gain level 0
+        let exp = [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)][v as usize];
+        if got != v || (lvl, fit) != exp || (w & !0x3F) != 0 {
             dr_bad.push((v, got, w));
         }
     }
-    m.call(b.sym("iq_set_dr_mode"), &[3])?;
-    let dr_clamp3 = m.call(b.sym("iq_get_dr_mode"), &[])?;
+    m.call(b.sym("iq_set_dr_mode"), &[6])?;
+    let dr_clamp6 = m.call(b.sym("iq_get_dr_mode"), &[])?;
     m.call(b.sym("iq_set_dr_mode"), &[99])?;
     let dr_clamp99 = m.call(b.sym("iq_get_dr_mode"), &[])?;
 
@@ -389,10 +394,10 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     let le_clamp15 = m.call(b.sym("iq_get_long_exp"), &[])?;
     r.eq(
         (
-            dr_bad, dr_clamp3, dr_clamp99, le_bad, le_clamp10, le_clamp15,
+            dr_bad, dr_clamp6, dr_clamp99, le_bad, le_clamp10, le_clamp15,
         ),
         (vec![], 0, 0, vec![], 0, 0),
-        "iq_dr_mode (0..=2 + clamp >=3) and iq_long_exp (0..=9 + clamp >9) round-trip cleanly",
+        "iq_dr_mode (0..=5 + clamp >=6) and iq_long_exp (0..=9 + clamp >9) round-trip cleanly",
     );
 
     // cs prefs sanitize via nv_load_copy + nv_flush_write capture
@@ -427,14 +432,80 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
         ))
     };
     // raw_gl = (iq0 << 24) | (iq1 << 16) | prefs
-    // valid: iq0=0x80 (dr=2), iq1=0xE4 (hi bits stripped + long_exp=9), prefs=0xFE00 (hi bits stripped, pocket_lock=1, x3f_compat=1)
+    // valid: iq0=0x80 (dr=2), iq1=0xE4 (bit 7 stripped, bit 6 DR+ fit kept -> DR400+, long_exp=9),
+    // prefs=0xFE00 (hi bits stripped, pocket_lock=1, x3f_compat=1)
     let san_valid = test_sanitize(&mut m, 0x80E4_FE00)?;
-    // bad: iq0=0xC0 (dr=3 -> 0), iq1=0x28 (long_exp=10 -> 0), prefs=0x01F0 (fbrk_cnt=7->0, fbrk_dir=3->0)
-    let san_bad = test_sanitize(&mut m, 0xC028_01F0)?;
+    // bad: iq0=0xC0 (dr=3 = DR100+ kept), iq1=0x68 (long_exp=10 -> 0, fit bit dropped: DR100+ has no fit bit),
+    // prefs=0x01F0 (fbrk_cnt=7->0, fbrk_dir=3->0)
+    let san_bad = test_sanitize(&mut m, 0xC068_01F0)?;
+    // DR off drops a stray fit bit; DR200 keeps it (DR200+) even when long_exp=10 is cleared
+    let san_fit_off = test_sanitize(&mut m, 0x0041_0000)?;
+    let san_fit_200 = test_sanitize(&mut m, 0x406B_0000)?;
     r.eq(
-        (san_valid, san_bad),
-        ((2, 9, 0x8024_0600), (0, 0, 0x0000_0000)),
-        "cs sanitize preserves dr=2 + long_exp=9 + pocket_lock + x3f_compat & strips OOB & reserved bits",
+        (san_valid, san_bad, san_fit_off, san_fit_200),
+        ((5, 9, 0x8064_0600), (3, 0, 0xC000_0000), (0, 0, 0x0001_0000), (4, 0, 0x4043_0000)),
+        "cs sanitize preserves dr=2 + fit (DR400+) + long_exp=9 + pocket_lock + x3f_compat, keeps dr=3 (DR100+), keeps fit only with DR200/DR400, & strips long_exp>9, fbrk_cnt>4, fbrk_dir>2 & reserved bits",
+    );
+
+    // cs.drp (cs +0x1BE, NOR 0x5BE, after ov): DR+ knee [2:0] / shape [4:3] / limit [6:5]; out-of-range sets fall back to 0
+    // (Auto / Moderate / 0 EV); a torn tail magic resets, nv_load_copy keeps [6:0] & zeroes the pad byte
+    let drp_get = |mach: &mut Machine| -> Result<[u32; 4], String> {
+        Ok([
+            mach.call(b.sym("iq_get_dr_knee"), &[])?,
+            mach.call(b.sym("iq_get_dr_shape"), &[])?,
+            mach.call(b.sym("iq_get_dr_limit"), &[])?,
+            mach.call(b.sym("iq_dr_params"), &[])?,
+        ])
+    };
+    let drp_after_gl = drp_get(&mut m)?;
+    let mut drp_steps = Vec::new();
+    for (sym, v) in [("knee", 5u32), ("shape", 2), ("limit", 3), ("knee", 8), ("shape", 4), ("limit", 9), ("knee", 3), ("shape", 1), ("limit", 2)] {
+        m.call(b.sym(&format!("iq_set_dr_{sym}")), &[v])?;
+        drp_steps.push(drp_get(&mut m)?[3]);
+    }
+    let nor_drp = 0x400 + stock::CS_DRP_OFF as u32;
+    let flushed_dr = Rc::new(std::cell::RefCell::new(Vec::new()));
+    {
+        let fd = Rc::clone(&flushed_dr);
+        m.stub_on(b.sym("stock_nor_write"), move |cpu| {
+            let (off, n, buf) = (cpu.r[0], cpu.r[1], cpu.r[2]);
+            if off <= nor_drp && off + n >= nor_drp + 2 {
+                let at = buf + (nor_drp - off);
+                *fd.borrow_mut() = vec![u32::from(cpu.r8(at)), u32::from(cpu.r8(at + 1))];
+            }
+            Some(0)
+        });
+    }
+    let flush_dr = |mach: &mut Machine| -> Result<Vec<u32>, String> {
+        flushed_dr.borrow_mut().clear();
+        mach.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
+        Ok(flushed_dr.borrow().clone())
+    };
+    let dr_saved = flush_dr(&mut m)?;
+    let load_dr = |mach: &mut Machine, tail: u32, drp: [u8; 2]| -> Result<[u32; 4], String> {
+        mach.wr(nor_buf, &[0u8; 0x600]);
+        mach.w32(nor_buf + 0x400, stock::CS_MAGIC);
+        mach.wr(nor_buf + nor_drp, &drp);
+        mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, tail);
+        mach.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+        drp_get(mach)
+    };
+    let dr_junk = load_dr(&mut m, stock::CS_TAIL_MAGIC, [0xFF, 0x12])?;
+    let dr_junk_saved = flush_dr(&mut m)?;
+    let dr_kept = load_dr(&mut m, stock::CS_TAIL_MAGIC, [0x4B, 0])?;
+    let dr_torn = load_dr(&mut m, stock::CS_TAIL_MAGIC ^ 1, [0x4B, 0])?;
+    r.eq(
+        (drp_after_gl, drp_steps, dr_saved, dr_junk, dr_junk_saved, dr_kept, dr_torn),
+        (
+            [0, 0, 0, 0],
+            vec![0x05, 0x15, 0x75, 0x70, 0x60, 0x00, 0x03, 0x0B, 0x4B],
+            vec![0x4B, 0],
+            [7, 3, 3, 0x7F],
+            vec![0x7F, 0],
+            [3, 1, 2, 0x4B],
+            [0, 0, 0, 0],
+        ),
+        "cs.drp knee/shape/limit round-trip (out of range -> 0), persist at NOR 0x5BE, sanitize bit 7 + pad, reset on a torn tail",
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching
@@ -504,7 +575,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     };
 
     let mut dr_dgain_bad = Vec::new();
-    for &dr in &[0u32, 1, 2] {
+    for &dr in &[0u32, 1, 2, 3, 4, 5] {
         gm.call(b.sym("iq_set_dr_mode"), &[dr])?;
         for &iso in &[100u32, 200, 400, 1600] {
             gm.w16(meta_a + 0xEFC, iso as u16);
@@ -519,7 +590,8 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
             ];
             let m5_rgb = call_dgain(&mut gm, m5_dg_hk, 5, meta_a, iso)?;
             let qv_rgb = call_dgain(&mut gm, qv_dg_hk, 6, meta_a, iso)?;
-            let exp_dr = match (dr, iso) {
+            // DR200+/DR400+ (4/5) share DR200/DR400 gain and ISO gating; DR100+ (3) keeps the ISO gain
+            let exp_dr = match ([0, 1, 2, 0, 1, 2][dr as usize], iso) {
                 (1, i) if i >= 200 => 1u32,
                 (2, i) if i >= 400 => 2u32,
                 (2, i) if i >= 200 => 1u32,
@@ -538,7 +610,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     r.eq(
         dr_dgain_bad,
         vec![],
-        "m5_dgain_hook applies DR200 (0.5x) / DR400 (0.25x) with exact B=(R+1)/2-1 while qv_dgain_hook stays unshifted",
+        "m5_dgain_hook applies DR200/DR200+ (0.5x) / DR400/DR400+ (0.25x) with exact B=(R+1)/2-1 while qv_dgain_hook stays unshifted",
     );
 
     // combined fast electronic shutter (1/8000s, k_roll < 1.0) + dr200/dr400 + post-release tone_curve mutation latch
@@ -558,6 +630,9 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     for (dr, shift, k_comb) in [
         (1u32, 1u32, (k_roll_8000 + 1) >> 1),
         (2u32, 2u32, (k_roll_8000 + 2) >> 2),
+        (3u32, 0u32, k_roll_8000),
+        (4u32, 1u32, (k_roll_8000 + 1) >> 1),
+        (5u32, 2u32, (k_roll_8000 + 2) >> 2),
     ] {
         gm.call(b.sym("iq_set_dr_mode"), &[dr])?;
         gm.call(roll_wrap, &[job_va])?;
@@ -580,11 +655,13 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
             &[(0, 0x55), (1, 0x3F80_0000), (4, cmd_va)],
         )?;
         let ipc_dr = (gm.u8(cmd_va + 0x31) as u32 >> 6) & 3;
+        let ipc_fit = gm.u8(cmd_va + 0x32) as u32;
         if qv_fast_std[0] >= stock_r400
             || qv_c != qv_fast_std
             || m5_fast_std != qv_fast_std
             || m5_c != exp_m5
             || ipc_dr != shift
+            || ipc_fit != u32::from(dr >= 3)
         {
             combo_bad.push((dr, shift, ipc_dr, m5_c, exp_m5, qv_c));
         }
@@ -620,27 +697,33 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
             [0; 3],
         ));
     }
-    // unlatched fallback in ipc_pack reads iso from meta - 0x64
-    gm.call(b.sym("iq_set_dr_mode"), &[2])?;
-    gm.w16(meta_unlatched + 0xEFC, 400);
-    let ipc_unlatched = meta_unlatched + 0xF60;
-    gm.wr(ipc_unlatched + 0x1D, &[1u8, 3u8]);
-    gm.w32(STACK.1 + 0x04, 0);
-    gm.w32(STACK.1 + 0x14, ipc_unlatched);
-    gm.wr(cmd_va, &[0u8; 0x36]);
-    gm.run_slice(
-        s.ipc_cmd20,
-        s.ipc_cmd20 + 6,
-        1_000_000,
-        STACK.1,
-        &[(0, 0x55), (1, 0x3F80_0000), (4, cmd_va)],
-    )?;
-    let fb_c31 = gm.u8(cmd_va + 0x31) as u32;
-    let fb_c32 = gm.u8(cmd_va + 0x32) as u32;
+    // unlatched fallback in ipc_pack reads iso from meta - 0x64: DR400 @ 400, DR100+ @ 100 (no ISO gating),
+    // DR200+ @ 100 (gated off, fit dropped), DR400+ @ 200 (one stop)
+    let mut fb_bad = Vec::new();
+    for (dr, iso, exp_shift, exp_fit) in [(2u32, 400u16, 2u32, 0u32), (3, 100, 0, 1), (4, 100, 0, 0), (5, 200, 1, 1)] {
+        gm.call(b.sym("iq_set_dr_mode"), &[dr])?;
+        gm.w16(meta_unlatched + 0xEFC, iso);
+        let ipc_unlatched = meta_unlatched + 0xF60;
+        gm.wr(ipc_unlatched + 0x1D, &[1u8, 3u8]);
+        gm.w32(STACK.1 + 0x04, 0);
+        gm.w32(STACK.1 + 0x14, ipc_unlatched);
+        gm.wr(cmd_va, &[0u8; 0x36]);
+        gm.run_slice(
+            s.ipc_cmd20,
+            s.ipc_cmd20 + 6,
+            1_000_000,
+            STACK.1,
+            &[(0, 0x55), (1, 0x3F80_0000), (4, cmd_va)],
+        )?;
+        let fb = ((gm.u8(cmd_va + 0x31) as u32 >> 6) & 3, gm.u8(cmd_va + 0x32) as u32);
+        if fb != (exp_shift, exp_fit) {
+            fb_bad.push((dr, iso, fb));
+        }
+    }
     r.eq(
-        (combo_bad, (fb_c31 >> 6) & 3, fb_c32),
-        (vec![], 2, 0),
-        "Fast shutter + DR200/DR400 composes cleanly, latches across post-release tone change in m5_dgain & ipc_pack, and unlatched ipc_pack falls back to ISO",
+        (combo_bad, fb_bad),
+        (vec![], vec![]),
+        "Fast shutter + DR200/DR400/DR100+/DR200+/DR400+ composes cleanly, latches shift + fit across post-release tone change in m5_dgain & ipc_pack, and unlatched ipc_pack falls back to ISO (DR100+ ungated)",
     );
 
     // 3. extended timed long exposure (45s..600s) gating, shutter mode force, tv_to_sec f32 bits, exif_tv_rat_hook

@@ -818,7 +818,7 @@ fn pbt_iq_cs_clamping_and_torn_nor() {
     assert_eq!(call(&mut cam, va("iq_get_x3f_compat") | 1, &[]), 1);
 
     // out-of-range setters clamp independently instead of poisoning the per-slot iq word
-    call(&mut cam, va("iq_set_dr_mode") | 1, &[3]);
+    call(&mut cam, va("iq_set_dr_mode") | 1, &[6]); // 3/4/5 are DR100+/DR200+/DR400+
     call(&mut cam, va("iq_set_long_exp") | 1, &[15]);
     call(&mut cam, va("iq_set_fbrk_count") | 1, &[7]);
     call(&mut cam, va("iq_set_fbrk_dir") | 1, &[3]);
@@ -841,7 +841,7 @@ fn pbt_iq_cs_clamping_and_torn_nor() {
             .unwrap_or_else(|e| panic!("torn NOR trial {trial} failed to boot: {e}"));
         assert_eq!(c.screen_id(), 0x15, "torn NOR trial {trial} did not reach LV");
         assert!(call(&mut c, va("iq_pipe_word") | 1, &[]) & !0x3F == 0, "trial {trial}: iq_pipe_word leaked non-shooting bits");
-        assert!(call(&mut c, va("iq_get_dr_mode") | 1, &[]) <= 2, "trial {trial}: invalid dr");
+        assert!(call(&mut c, va("iq_get_dr_mode") | 1, &[]) <= 5, "trial {trial}: invalid dr");
         assert!(call(&mut c, va("iq_get_long_exp") | 1, &[]) <= 9, "trial {trial}: invalid long_exp");
         assert!(call(&mut c, va("iq_get_fbrk_count") | 1, &[]) <= 4, "trial {trial}: invalid fbrk count");
         assert!(call(&mut c, va("iq_get_fbrk_dir") | 1, &[]) <= 2, "trial {trial}: invalid fbrk dir");
@@ -850,4 +850,18 @@ fn pbt_iq_cs_clamping_and_torn_nor() {
         assert!(call(&mut c, va("cm_row_enabled") | 1, &[63]) == 0, "trial {trial}: out-of-range color-mode row accepted");
         assert!(c.cpu().last_error.is_none(), "trial {trial}: CPU error {:?}", c.cpu().last_error);
     }
+
+    // cs.drp at NOR 0x5BE (after ov): junk DR+ params sanitize to [6:0] & the pad byte to 0, a torn tail magic resets them to
+    // Auto / Moderate / 0 EV
+    base.flush_nvram();
+    let mut cur = base.nor_bytes();
+    let drp = 0x400 + dp2m_emu::stock::CS_DRP_OFF;
+    cur[drp..drp + 2].copy_from_slice(&[0xFF, 0xAA]);
+    let mut c = Camera::from_package_cold_boot_fill(&img.pkg, Some(&cur), Some(0xA5), true).expect("drp junk boot");
+    assert_eq!(call(&mut c, va("iq_dr_params") | 1, &[]), 0x7F);
+    assert_eq!(call(&mut c, va("iq_get_dr_shape") | 1, &[]), 3);
+    cur[0x400 + dp2m_emu::stock::CS_TAIL_OFF..0x400 + dp2m_emu::stock::CS_SIZE].fill(0xFF);
+    let mut c = Camera::from_package_cold_boot_fill(&img.pkg, Some(&cur), Some(0xA5), true).expect("drp torn boot");
+    assert_eq!(call(&mut c, va("iq_dr_params") | 1, &[]), 0);
+    assert!(c.cpu().last_error.is_none(), "drp torn: CPU error {:?}", c.cpu().last_error);
 }

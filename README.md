@@ -30,7 +30,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - Composable Live View overlays (framing grids, aspect masks, electronic level, zebras, RGB histogram, false color, luma waveform) & "Night Vision"
   - HW-accelerated focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
-  - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400`), & Highlight Protect
+  - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400` & `DR100+`/`DR200+`/`DR400+` w/ adjustable knee, shoulder & highlight limit), & Highlight Protect
   - Distortion correction, vignetting, & auto-horizon
   - Electronic shutter (up to `1/8000s`), long(er) exposures (w/ opt-in Cached dark-frame NR), focus bracketing, interval timer
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50

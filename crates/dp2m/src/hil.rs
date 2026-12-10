@@ -453,7 +453,8 @@ impl CsRecordState {
     /// mirrors `iq_pair_sanitize` in `custom.c`
     pub fn iq_cur_valid(&self) -> bool {
         let [iq0, iq1] = self.iq_cur;
-        (iq0 >> 6) <= 2 && (iq1 & 0xC0) == 0 && ((iq1 >> 2) & 0xF) <= 9
+        let fit_ok = iq1 & 0x40 == 0 || matches!(iq0 >> 6, 1 | 2);
+        iq1 & 0x80 == 0 && fit_ok && ((iq1 >> 2) & 0xF) <= 9
     }
 }
 
@@ -1733,9 +1734,13 @@ mod tests {
         let mut cs = CsRecordState::decode(&cs_buf).expect("decode zeroed cs");
         assert!(!cs.all_magics_valid() && cs.prefs_clean() && cs.iq_cur_valid());
         cs.iq_cur = [0xC0, 0];
-        assert!(!cs.iq_cur_valid(), "dr=3 is sanitized to 0 by firmware");
-        cs.iq_cur = [0x80, 0x24];
-        assert!(cs.iq_cur_valid(), "dr=2 long_exp=9");
+        assert!(cs.iq_cur_valid(), "dr=3 = DR100+");
+        cs.iq_cur = [0xC0, 0x40];
+        assert!(!cs.iq_cur_valid(), "DR100+ has no fit bit");
+        cs.iq_cur = [0x80, 0x64];
+        assert!(cs.iq_cur_valid(), "dr=2 + fit (DR400+) long_exp=9");
+        cs.iq_cur = [0, 0x80];
+        assert!(!cs.iq_cur_valid(), "iq_cur[1] bit 7");
         cs.iq_cur = [0, 0x28];
         assert!(!cs.iq_cur_valid(), "long_exp=10");
         cs.prefs = 5 << 4;
@@ -1743,7 +1748,7 @@ mod tests {
         cs.prefs = 3 << 7;
         assert!(!cs.prefs_clean(), "fbrk_dir=3");
         assert!(CsRecordState::decode(&cs_buf[..CS_STRUCT_SIZE as usize - 1]).is_err());
-        cs_buf[dp2m_emu::stock::CS_IQ_CUR_OFF] = 0xC0;
+        cs_buf[dp2m_emu::stock::CS_IQ_CUR_OFF + 1] = 0x40;
         assert!(!CsRecordState::decode(&cs_buf).unwrap().iq_cur_valid());
     }
 

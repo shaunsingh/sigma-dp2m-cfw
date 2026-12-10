@@ -1,10 +1,13 @@
 // m5slave hardware iq pipeline hooks
-//   - per-job iq word unpacked from ipc cmd[0x31..0x32] into SCRATCH_JOB_IQ[slot & 15]
+//   - per-job iq word unpacked from ipc cmd[0x31..0x32] (+ dr+ params cmd[0x34]) into SCRATCH_JOB_IQ[slot & 15]
 //   - stage 2 hn (0x4D6EE0 / 0x540A70 / 0x540A90): shift alpha ramp thresholds >> dr_shift for dr200/dr400
 //   - b2y ynr luma nr (0x40100700): std / off / low / high
 //   - im_spr chroma nr: std / off / low / high
 //   - b2y sharpness: std / off (true-zero + gain restore) / anti-halo / clarity (r=2 kernel)
-//   - b2y linear-light dr200/dr400 shoulder remap + 0.00 s hw r/g/b 1d lut toners (GMACTL=0)
+//   - b2y linear-light dr200/dr400 shoulder remap + 0.00 s hw r/g/b 1d lut toners (GMACTL=0);
+//     dr100+/dr200+/dr400+ fit the shoulder between the curve's knee & white level instead (iq_dr_fit):
+//     the classic one runs to index 4095 but stock standard is white from ~2700 at 1x, so dr200/dr400 only buy
+//     +0.14/+0.47 ev there. the fit's curves matched DP1M shots at iso 200 (flat scan) & 400 (portra endura)
 
 .include "../addrs.inc"
 
@@ -30,19 +33,33 @@
     ldi:20  #0x0014C, r13
     st      r1, @(r13, r5)
 iie_iq:
-    // unpack cmd[0x31..0x32]: [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr_shift (0..2), [15:8]=0
+    // unpack cmd[0x31..0x32]: [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr_shift (0..2), [8]=dr fit
+    // (fit with dr_shift 0 = dr100+; invalid dr_shift 3 clears both shift and fit)
     ldi:8   #0x32, r13
     ldub    @(r13, r0), r3
-    cmp     #0, r3
-    bne     iie_zero
+    cmp     #1, r3
+    bhi     iie_zero                    // cmd[0x32] [7:1] are guard bits: any set zeroes the whole iq word
+    lsl     #8, r3
     ldi:8   #0x31, r13
     ldub    @(r13, r0), r2
+    or      r3, r2
     mov     r2, r3
     lsr     #6, r3
+    ldi:8   #3, r12
+    and     r12, r3
     cmp     #3, r3
-    bne     iie_store
+    bne     iie_par
     ldi:8   #0x3F, r3
     and     r3, r2
+iie_par:
+    // cmd[0x34]: [6:0] = dr+ shoulder params -> word [15:9]; a set guard bit 7 drops them
+    ldi:8   #0x34, r13
+    ldub    @(r13, r0), r3
+    ldi:8   #0x7F, r12
+    cmp     r12, r3
+    bhi     iie_store
+    lsl     #9, r3
+    or      r3, r2
     bra     iie_store
 iie_zero:
     ldi:8   #0, r2
@@ -465,8 +482,9 @@ ich_valid:
     ldi:32  #SYM_CONTRAST_UPD, r12
     jmp     @r12
 
-// called from hook_mcas.fr80 in place of SYM_STOCK_MCAS_PRE(r4=packed_cm, r5=lut_ptr, r6=0x1000)
-// remaps linear-light dr200/dr400 and routes bw toners / duotone through per-channel r/g/b 1d luts
+// called from hooks/mcas.fr80 in place of SYM_STOCK_MCAS_PRE(r4=packed_cm, r5=lut_ptr, r6=0x1000)
+// remaps linear-light dr200/dr400 (or builds the dr100+/dr200+/dr400+ shoulder via iq_dr_fit) and routes
+// bw toners / duotone through per-channel r/g/b 1d luts
 .section iq_lut1d_commit
     st      r6, @-r15
     st      r7, @-r15
@@ -486,12 +504,26 @@ ich_valid:
     beq     ilc_valid
     ldi:8   #0, r0
 ilc_valid:
+    mov     r0, r1
     lsr     #6, r0
     ldi:8   #3, r2
-    and     r2, r0
+    and     r2, r0                      // r0 = dr_shift
+    cmp     #3, r0
+    beq     ilc_chk_toner               // invalid dr_shift 3 leaves lut_ptr unchanged
+
+    // dr100+/dr200+/dr400+ (word bit 8): shoulder fitted to the live curve's white point, level = dr_shift
+    lsr     #8, r1
+    ldi:8   #1, r2
+    and     r2, r1
+    beq     ilc_classic
+    ldi:32  #VA_IQ_DR_FIT, r12
+    call    @r12
+    bra     ilc_chk_toner
+
+ilc_classic:
     add2    #-1, r0
     cmp     #1, r0
-    bhi     ilc_chk_toner               // dr_shift 0 or 3 leaves lut_ptr unchanged
+    bhi     ilc_chk_toner               // dr_shift 0 without fit leaves lut_ptr unchanged
 
     // remap in 12-bit linear light before gamma and hw toner expansion, preserving r4
     lsl     #13, r0
@@ -662,4 +694,284 @@ itl_exp_lp:
     ld      @r15+, r8
     ld      @r15+, r7
     ld      @r15+, r6
+    ret
+
+// dr100+/dr200+/dr400+: rebuild SCRATCH_DR_LUT1D (12-bit index -> 8-bit out) from the live curve
+// params (SCRATCH_IQ_ACTIVE[15:9]): [2:0] knee (0 = auto per level), [4:3] shape (0 moderate, 1 even, 2 soft,
+//   3 follow curve), [6:5] highlight limit (0 / -1/4 / -1/2 / -1 EV below the 12-bit top at the job's gain)
+// Tv = lut[4095], W = first index w/ lut == Tv, K = (W * kq10) >> 10, x = i << level, X = (4095 << level) * 2^-limit
+// shapes 0..2, output space: out = lut[x] up to K, then lut[K] + ((Tv - lut[K]) * g + 2048) >> 12
+//   u = EV position of x between K & X = (log2 x - log2 K) / (log2 X - log2 K), Q16, clamped to 1
+//     (log2 from VA_IQ_LOG2; range >= 1/16 EV; reciprocal rounded up so u hits 1.0 exactly at X)
+//   g = u (1 + c) / (1 + c u), Q12, c = 1 moderate / 0 even / 3 soft (even skips the divide: g = u >> 4)
+//   g(0) = 0, g(1) = 1, g'(0) = 1 + c: even gives every stop above the knee the same output,
+//   bigger c lifts the first stops & squeezes the top ones
+// shape 3, follow curve (index space): squeeze index [K, X] onto [K, W] w/ slope 1 at K & y(X) = W, out = lut[y],
+//   so the curve keeps its own shoulder: d = x - K, A = W - K, B = X - K, R = ((B - A) << 16) / B (0 if B <= A),
+//   den = A + ((d * R) >> 16), y = K + (d * A + den / 2) / den, clamped monotonic & <= W (R = 0 -> y = x)
+// in: r0 = level (0 dr100+, 1 dr200+, 2 dr400+), r8 = lut_ptr; out: r8 = SCRATCH_DR_LUT1D
+// keeps r4 (packed_cm for ilc_chk_toner) & r14; clobbers r0..r3, r5..r7, r9..r13, MDH/MDL
+//   (iq_lut1d_commit saves r6..r11, the rest is dead there after the call)
+.section iq_dr_fit
+    st      RP, @-r15
+    st      r4, @-r15
+    mov     r0, r10                     // r10 = level
+    ldi:32  #SCRATCH_IQ_ACTIVE, r12
+    ld      @r12, r4
+    lsr     #9, r4
+    ldi:8   #0x7F, r1
+    and     r1, r4                      // r4 = params
+    ldi:20  #4095, r13
+    ldub    @(r13, r8), r3              // r3 = Tv
+    ldi:8   #0, r13
+idf_w_lp:
+    ldub    @(r13, r8), r1
+    cmp     r3, r1
+    beq     idf_w_done
+    add     #1, r13
+    bra     idf_w_lp
+idf_w_done:
+    mov     r13, r9                     // r9 = W
+    mov     r4, r0
+    ldi:8   #7, r1
+    and     r1, r0
+    bne     idf_kq
+    ldi:8   #8, r0
+    add     r10, r0                     // auto knee: entry 8 + level
+idf_kq:
+    lsl     #1, r0
+    ldi:32  #VA_IQ_DR_TBL, r13
+    lduh    @(r13, r0), r11
+    mul     r9, r11
+    mov     MDL, r11
+    lsr     #10, r11                    // r11 = K
+    mov     r4, r6
+    lsr     #5, r6
+    ldi:8   #3, r1
+    and     r1, r6
+    lsl     #1, r6                      // r6 = 2 * limit
+    mov     r4, r0
+    lsr     #3, r0
+    and     r1, r0                      // r0 = shape
+    cmp     #3, r0
+    beq.far idf_curve
+
+    // output space: c -> r7, LK -> r5, Tv - LK -> r3, log2 K - 4096 * level -> r9, 2^24 / range -> r6
+    lsl     #1, r0
+    ldi:32  #VA_IQ_DR_TBL + 0x28, r13
+    lduh    @(r13, r0), r7              // r7 = c
+    cmp     #0, r11
+    bne     idf_k_ok
+    ldi:8   #1, r11                     // K = 0 (W <= 3) -> 1: keeps log2 K defined (VA_IQ_LOG2[0] = 0 = log2 1)
+idf_k_ok:
+    mov     r11, r13
+    ldub    @(r13, r8), r5              // r5 = LK
+    sub     r5, r3                      // r3 = Tv - LK
+    ldi:32  #VA_IQ_LOG2, r13
+    mov     r11, r0
+    lsl     #1, r0
+    lduh    @(r13, r0), r9              // r9 = log2 K (Q12)
+    ldi:20  #8190, r0
+    lduh    @(r13, r0), r2              // r2 = log2 4095
+    mov     r10, r0
+    lsl     #12, r0
+    add     r0, r2
+    ldi:32  #VA_IQ_DR_TBL + 0x18, r13
+    lduh    @(r13, r6), r0
+    sub     r0, r2                      // r2 = log2 X
+    sub     r9, r2                      // r2 = range
+    ldi:20  #256, r0
+    cmp     r0, r2
+    bge     idf_rng
+    mov     r0, r2
+idf_rng:
+    mov     r7, r6                      // keep c across the divide (clobbers r2, r7, r13)
+    mov     r2, r1
+    ldi:32  #0x01000000, r0
+    add     r1, r0
+    add2    #-1, r0                     // ceil: u reaches 1.0 exactly at X
+    call    idf_udiv
+    mov     r6, r7                      // r7 = c
+    mov     r0, r6                      // r6 = 2^24 / range
+    mov     r10, r0
+    lsl     #12, r0
+    sub     r0, r9                      // r9 = log2 K - 4096 * level
+    mov     r11, r1                     // r1 = K >> level (last linear index)
+    cmp     #0, r10
+    beq     idf_ik
+    lsr     #1, r1
+    cmp     #1, r10
+    beq     idf_ik
+    lsr     #1, r1
+idf_ik:
+    // loop a (linear part): r4 = i, r12 = out, r1 = K >> level; out[i] = lut[i << level]
+    ldi:32  #SCRATCH_DR_LUT1D, r12
+    ldi:8   #0, r4
+idf_a_lp:
+    cmp     r1, r4
+    bhi     idf_b
+    mov     r4, r0
+    cmp     #0, r10
+    beq     idf_a_x
+    lsl     #1, r0
+    cmp     #1, r10
+    beq     idf_a_x
+    lsl     #1, r0
+idf_a_x:
+    mov     r0, r13
+    ldub    @(r13, r8), r2
+    mov     r4, r13
+    stb     r2, @(r13, r12)
+    add     #1, r4
+    bra     idf_a_lp                    // no i < 4096 bound: K >> level <= 4095, so loop a always ends in loop b
+idf_b:
+    // loop b (shoulder): r4 = i, r12 = out, r9 = log2 K - 4096 * level, r6 = 2^24 / range, r5 = LK, r3 = Tv - LK
+    mov     r7, r10                     // r10 = c
+    mov     r7, r11
+    add     #1, r11                     // r11 = 1 + c
+    ldi:32  #VA_IQ_LOG2, r8             // r8 = log2 table (lut_ptr done: LK & Tv - LK live in r5 / r3)
+idf_b_lp:
+    mov     r4, r0
+    lsl     #1, r0
+    mov     r8, r13
+    lduh    @(r13, r0), r0
+    sub     r9, r0                      // log2 x - log2 K
+    cmp     #0, r0
+    bge     idf_b_nn
+    ldi:8   #0, r0
+idf_b_nn:
+    mul     r6, r0
+    mov     MDL, r0
+    lsr     #8, r0                      // u (Q16): Q12 log diff * 2^24 / Q12 range = Q24 (< 2^32), >> 8
+    ldi:20  #0x10000, r1
+    cmp     r1, r0
+    bls     idf_b_u
+    mov     r1, r0
+idf_b_u:
+    cmp     #0, r10
+    bne     idf_b_rat
+    lsr     #4, r0                      // even: g = u >> 4
+    bra     idf_b_out
+idf_b_rat:
+    mov     r0, r2
+    mul     r10, r2
+    mov     MDL, r2
+    add     r2, r1                      // den = 65536 (r1, left by the u clamp) + c * u
+    mul     r11, r0
+    mov     MDL, r0
+    lsl     #12, r0                     // (u * (1 + c)) << 12 <= 2^31
+    call    idf_udiv                    // g (Q12)
+idf_b_out:
+    mul     r3, r0
+    mov     MDL, r0
+    ldi:20  #2048, r1
+    add     r1, r0
+    asr     #12, r0
+    add     r5, r0
+    mov     r4, r13
+    stb     r0, @(r13, r12)
+    add     #1, r4
+    ldi:20  #4096, r0
+    cmp     r0, r4
+    blt     idf_b_lp
+    bra.far idf_done
+
+    // follow curve (index space): A -> r6, B -> r7, R -> r5
+idf_curve:
+    ldi:32  #VA_IQ_DR_TBL + 0x20, r13
+    lduh    @(r13, r6), r0              // 2^-limit (Q10)
+    ldi:20  #4095, r7
+    cmp     #0, r10
+    beq     idf_c_x
+    lsl     #1, r7
+    cmp     #1, r10
+    beq     idf_c_x
+    lsl     #1, r7
+idf_c_x:
+    mul     r0, r7
+    mov     MDL, r7
+    lsr     #10, r7
+    sub     r11, r7                     // r7 = B
+    mov     r9, r6
+    sub     r11, r6                     // r6 = A
+    ldi:8   #0, r5
+    cmp     r6, r7
+    ble     idf_c_r
+    mov     r7, r0
+    sub     r6, r0
+    lsl2    #16, r0
+    mov     r7, r1
+    call    idf_udiv
+    mov     r0, r5                      // r5 = R (q16)
+idf_c_r:
+    ldi:8   #0, r3                      // r3 = previous y
+    ldi:8   #0, r4                      // r4 = i
+    ldi:32  #SCRATCH_DR_LUT1D, r12
+idf_lp:
+    mov     r4, r0
+    cmp     #0, r10
+    beq     idf_x
+    lsl     #1, r0
+    cmp     #1, r10
+    beq     idf_x
+    lsl     #1, r0
+idf_x:
+    cmp     r11, r0
+    bls     idf_clamp                   // x <= K: y = x
+    sub     r11, r0                     // d
+    mov     r0, r2
+    mul     r5, r0
+    mov     MDL, r0
+    lsr2    #16, r0
+    add     r6, r0
+    mov     r0, r1                      // den = A + ((d * R) >> 16)
+    mov     r2, r0
+    mul     r6, r0
+    mov     MDL, r0
+    mov     r1, r2
+    lsr     #1, r2
+    add     r2, r0                      // d * A + den / 2
+    call    idf_udiv
+    add     r11, r0                     // y
+idf_clamp:
+    cmp     r3, r0
+    bhs     idf_ge
+    mov     r3, r0
+idf_ge:
+    cmp     r9, r0
+    bls     idf_st
+    mov     r9, r0
+idf_st:
+    mov     r0, r3
+    mov     r0, r13
+    ldub    @(r13, r8), r1
+    mov     r4, r13
+    stb     r1, @(r13, r12)
+    add     #1, r4
+    ldi:20  #4096, r0
+    cmp     r0, r4
+    blt     idf_lp
+idf_done:
+    mov     r12, r8
+    ld      @r15+, r4
+    ld      @r15+, RP
+    ret
+
+// r0 = n, r1 = d (> 0) -> r0 = n / d (restoring shift-subtract, 32 steps); clobbers r2, r7, r13
+idf_udiv:
+    ldi:8   #0, r2
+    ldi:8   #32, r13
+idf_du_lp:
+    mov     r0, r7
+    lsr2    #31, r7
+    lsl     #1, r2
+    or      r7, r2
+    lsl     #1, r0
+    cmp     r1, r2
+    blo     idf_du_nx
+    sub     r1, r2
+    add     #1, r0
+idf_du_nx:
+    add2    #-1, r13
+    bne     idf_du_lp
     ret

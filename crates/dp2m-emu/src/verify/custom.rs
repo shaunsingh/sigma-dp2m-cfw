@@ -176,7 +176,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&[0u8; 32]);
-    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // ov + ov_pad
+    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // ov + drp (Auto knee / Moderate / 0 EV) + pad
     cs_rom.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
     r.eq(cs_rom.len(), cs_sz, "cs_rom layout matches sizeof cs");
 
@@ -209,7 +209,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     fav[..3].copy_from_slice(&[9, 3, 4]);
     cs_test.extend_from_slice(&fav);
     cs_test.extend_from_slice(&0x0019u16.to_be_bytes()); // aspect=1 (21:9), level=1, peak=1
-    cs_test.extend_from_slice(&0u16.to_be_bytes());
+    cs_test.extend_from_slice(&[0x4B, 0]); // DR+ knee 50% / Even / -0.5 EV, pad
     cs_test.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
     r.eq(cs_test.len(), cs_sz, "cs_test layout matches sizeof cs");
 

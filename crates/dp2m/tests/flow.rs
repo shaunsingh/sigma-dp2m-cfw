@@ -2288,6 +2288,30 @@ fn lens_vignette_and_long_exp_nr_flow() {
     cam.press(Key::Down);
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x26);
+    // DR+ Knee (row 4): Auto -> 50% (3); DR+ Shoulder (row 5, rows Even/Moderate/Soft/Follow Curve, opens on
+    // Moderate): -> Soft (2); DR+ Highlight Limit (row 6): 0 EV -> -0.5 EV (2)
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    for _ in 0..3 {
+        cam.press(Key::Down);
+    }
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    cam.press(Key::Down);
+    cam.press(Key::Down);
+    cam.press(Key::Ok);
+    assert_eq!(cam.screen_id(), 0x26, "DR+ pickers must commit back to Screen 0x26");
+    cam.flush_nvram();
+    let nor = cam.nor_bytes();
+    let drp = 0x400 + dp2m_emu::stock::CS_DRP_OFF;
+    assert_eq!(nor[drp..drp + 2], [3 | (2 << 3) | (2 << 5), 0], "DR+ knee 50% / Soft / -0.5 EV saved in cs.drp");
     let s26_lcd = cam.render_lcd();
     let s26_px = s26_lcd.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180).count();
     assert!(s26_px > 4_000, "Screen 0x26 must render title and Image Processing rows cleanly (s26_px={s26_px})");

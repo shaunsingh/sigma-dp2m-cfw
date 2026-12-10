@@ -19,8 +19,8 @@
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
-#define FX_IQ0_IDX   14u /* [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr(0..2) */
-#define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9) */
+#define FX_IQ0_IDX   14u /* [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr (0 Off, 1 DR200, 2 DR400, 3 DR100+) */
+#define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9), [6]=DR+ fit (DR200+/DR400+) */
 #define FX_N         16u
 #define FOCUS_MASK   0x3Cu
 #define GL_PREFS_MASK 0x07FFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [10]=x3f_compat */
@@ -64,7 +64,8 @@ static struct {
     uint32_t cm_mask_hi;
     uint8_t  fav[CM_FAV_MAX];
     uint16_t ov;
-    uint16_t ov_pad;
+    uint8_t  drp;      /* DR+ shoulder: [2:0] knee, [4:3] shape, [6:5] highlight limit */
+    uint8_t  drp_pad;
     uint32_t tail_magic;
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
@@ -73,10 +74,11 @@ static __attribute__((noinline)) uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
 }
 
+// iq_cur[0][7:6]: 0 Off, 1 DR200, 2 DR400, 3 DR100+ (older fw sanitizes 3 -> Off)
+// iq_cur[1][6]: DR+ fit for DR200/DR400 (-> DR200+/DR400+), dropped w/ any other DR
 static void iq_pair_sanitize(uint8_t p[2]) {
-    if (((p[0] >> 6) & 3u) > 2u) p[0] &= 0x3Fu;
-    p[1] &= 0x3Fu;
-    if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x03u;
+    p[1] &= ((p[0] >> 6) - 1u) < 2u ? 0x7Fu : 0x3Fu;
+    if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x43u;
 }
 
 static void fx_sanitize(void) {
@@ -144,8 +146,38 @@ uint32_t iq_get_luma_nr(void) { return iq_cur_get(0u, 2u, 3u); }
 void iq_set_luma_nr(uint32_t v) { iq_cur_set(0u, 2u, 3u, v); }
 uint32_t iq_get_sharp_mode(void) { return iq_cur_get(0u, 4u, 3u); }
 void iq_set_sharp_mode(uint32_t v) { iq_cur_set(0u, 4u, 3u, v); }
-uint32_t iq_get_dr_mode(void) { uint32_t v = iq_cur_get(0u, 6u, 3u); return v <= 2u ? v : 0u; }
-void iq_set_dr_mode(uint32_t v) { iq_cur_set(0u, 6u, 3u, v <= 2u ? v : 0u); }
+// DR menu value: 0 Off, 1 DR200, 2 DR400, 3 DR100+, 4 DR200+, 5 DR400+
+// + = shoulder fitted to the curve's white point; DR100+ keeps the ISO gain, so no ISO gating
+// level = gain step before ISO gating: 0 = 1x (Off, DR100+), 1 = DR200(+), 2 = DR400(+)
+uint32_t iq_get_dr_level(void) { uint32_t v = iq_cur_get(0u, 6u, 3u); return v <= 2u ? v : 0u; }
+uint32_t iq_get_dr_mode(void) {
+    uint32_t v = iq_cur_get(0u, 6u, 3u);
+    return v - 1u < 2u && iq_cur_get(1u, 6u, 1u) ? v + 3u : v;
+}
+uint32_t iq_get_dr_fit(void) { return iq_get_dr_mode() >= 3u; }
+void iq_set_dr_mode(uint32_t v) {
+    if (v > 5u) v = 0u;
+    iq_cur_set(0u, 6u, 3u, v > 3u ? v - 3u : v);
+    iq_cur_set(1u, 6u, 1u, v > 3u);
+}
+
+// cs.drp (global, sent as cmd[0x34]): knee 0 Auto / 1..7 = 30..90% of the curve's white index,
+// shape 0 Moderate / 1 Even / 2 Soft / 3 Follow Curve, highlight limit 0 / -1/4 / -1/2 / -1 EV
+static __attribute__((noinline)) uint32_t drp_get(uint32_t shift, uint32_t mask) {
+    return cs.magic == CS_MAGIC ? (((uint32_t)cs.drp >> shift) & mask) : 0u;
+}
+static __attribute__((noinline)) void drp_set(uint32_t shift, uint32_t mask, uint32_t v) {
+    cs_ready();
+    if (v > mask) v = 0u;
+    cs.drp = (uint8_t)((cs.drp & ~(mask << shift)) | (v << shift));
+}
+uint32_t iq_dr_params(void) { return drp_get(0u, 0x7Fu); }
+uint32_t iq_get_dr_knee(void) { return drp_get(0u, 7u); }
+void iq_set_dr_knee(uint32_t v) { drp_set(0u, 7u, v); }
+uint32_t iq_get_dr_shape(void) { return drp_get(3u, 3u); }
+void iq_set_dr_shape(uint32_t v) { drp_set(3u, 3u, v); }
+uint32_t iq_get_dr_limit(void) { return drp_get(5u, 3u); }
+void iq_set_dr_limit(uint32_t v) { drp_set(5u, 3u, v); }
 uint32_t iq_get_auto_horizon(void) { return iq_cur_get(1u, 0u, 1u); }
 void iq_set_auto_horizon(uint32_t v) { iq_cur_set(1u, 0u, 1u, v); }
 uint32_t iq_get_hl_protect(void) { return iq_cur_get(1u, 1u, 1u); }
@@ -549,7 +581,8 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
         if ((ov & 7u) > 6u) ov &= ~7u;
         if (((ov >> 5) & 7u) > 4u) ov &= ~(7u << 5);
         cs.ov = (uint16_t)ov;
-        cs.ov_pad = 0u;
+        cs.drp &= 0x7Fu; // any [6:0] is valid; bit 7 is the cmd[0x34] guard
+        cs.drp_pad = 0u;
     }
     df_nr_sync();
 }

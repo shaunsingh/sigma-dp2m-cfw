@@ -425,21 +425,33 @@ pub(super) fn check_ipc(
         "iq_set_sharp_mode",
         "iq_set_dr_mode",
         "iq_pipe_word",
+        "iq_set_dr_knee",
+        "iq_set_dr_shape",
+        "iq_set_dr_limit",
     ]) {
         let mut bad_iq = Vec::new();
         m.w16(meta - 0x64, 400); // ISO 400 so DR200 (1) and DR400 (2) both pass ISO gating
-        for (c, l, sh, dr) in [
-            (0u32, 0, 0, 0),
-            (1, 2, 3, 1),
-            (3, 1, 2, 2),
-            (2, 3, 1, 0),
+        // drp = DR+ knee [2:0] | shape [4:3] | limit [6:5], sent as cmd[0x34] whatever the DR mode
+        for (c, l, sh, dr, drp) in [
+            (0u32, 0, 0, 0, 0u32),
+            (1, 2, 3, 1, 0x75),
+            (3, 1, 2, 2, 0x4B),
+            (2, 3, 1, 0, 0x18),
+            (1, 1, 1, 3, 0x7F),
+            (3, 2, 0, 4, 0x01),
+            (2, 0, 3, 5, 0x60),
         ] {
             m.call(b.sym("iq_set_chroma_nr"), &[c])?;
             m.call(b.sym("iq_set_luma_nr"), &[l])?;
             m.call(b.sym("iq_set_sharp_mode"), &[sh])?;
             m.call(b.sym("iq_set_dr_mode"), &[dr])?;
+            m.call(b.sym("iq_set_dr_knee"), &[drp & 7])?;
+            m.call(b.sym("iq_set_dr_shape"), &[(drp >> 3) & 3])?;
+            m.call(b.sym("iq_set_dr_limit"), &[drp >> 5])?;
             let exp_w = c | (l << 2) | (sh << 4);
-            let exp_c31 = exp_w | (dr << 6);
+            // DR100+/DR200+/DR400+ (3/4/5) pack as dr_shift 0/1/2 plus cmd[0x32] bit 0
+            let exp_c31 = exp_w | ([0, 1, 2, 0, 1, 2][dr as usize] << 6);
+            let exp_c32 = u32::from(dr >= 3);
             let got_w = m.call(b.sym("iq_pipe_word"), &[])?;
             let got_g = (
                 m.call(b.sym("iq_get_chroma_nr"), &[])?,
@@ -465,9 +477,9 @@ pub(super) fn check_ipc(
             if got_w != exp_w
                 || got_g != (c, l, sh, dr)
                 || c31 != exp_c31
-                || c32 != 0
+                || c32 != exp_c32
                 || c33 != 0
-                || c34 != 0
+                || c34 != drp
             {
                 bad_iq.push((exp_c31, got_w, c31, c32, c33, c34));
             }
@@ -477,10 +489,13 @@ pub(super) fn check_ipc(
             "iq_set_luma_nr",
             "iq_set_sharp_mode",
             "iq_set_dr_mode",
+            "iq_set_dr_knee",
+            "iq_set_dr_shape",
+            "iq_set_dr_limit",
         ] {
             m.call(b.sym(sym), &[0])?;
         }
-        r.eq(bad_iq, vec![], "HW IQ getters/setters round-trip and pack into cmd[0x31] with cmd[0x32..=0x34]=0");
+        r.eq(bad_iq, vec![], "HW IQ getters/setters round-trip and pack into cmd[0x31], DR+ fit into cmd[0x32] bit 0, cmd[0x33]=0, DR+ params into cmd[0x34]");
     }
 
     if let Some(&sc_addr) = addrs.get("saved_crop") {

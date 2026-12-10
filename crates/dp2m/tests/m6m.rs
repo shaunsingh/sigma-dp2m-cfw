@@ -303,13 +303,13 @@ fn multi_merrill_dp1m_dp3m_verify_and_sim() {
             cam.press(Key::Down); // row 3 = Image Processing (Screen 0x26)
             cam.press(Key::Ok);
             assert_eq!(cam.screen_id(), 0x26, "{} Setup P2 row 3 must open Image Processing (Screen 0x26)", model.name());
-            for _ in 0..5 {
-                cam.press(Key::Down); // row 5 = X3F Compatibility Mode
+            for _ in 0..8 {
+                cam.press(Key::Down); // row 8 = X3F Compatibility Mode (below the DR+ rows)
             }
             cam.press(Key::Ok);
             cam.press(Key::Down); // On (1)
             cam.press(Key::Ok);
-            assert_eq!(cam.screen_id(), 0x26, "{} Image Processing row 5 must return to Screen 0x26", model.name());
+            assert_eq!(cam.screen_id(), 0x26, "{} Image Processing row 8 must return to Screen 0x26", model.name());
             while cam.screen_id() != 0x15 {
                 cam.press(Key::Menu);
             }

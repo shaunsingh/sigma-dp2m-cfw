@@ -123,7 +123,7 @@ fn emu_job<'a>(s2: &'a [u8], img: &Ycc) -> (Emulator<'a>, [usize; 3], usize) {
 }
 
 fn emu_check_guards(e: &Emulator) -> Result<(), String> {
-    if GUARDS.iter().any(|&(va, _, fill)| e.sdram.iter().find(|r| r.base == va).unwrap().data.iter().any(|&b| b != fill)) {
+    if GUARDS.iter().any(|&(va, _, fill)| e.sdram.iter().find(|r| r.base == va).expect("guard region mapped").data.iter().any(|&b| b != fill)) {
         return Err("CRITICAL: M5Slave scratch touched PREVIEW, THUMB_Y, or RAW/RGB SDRAM!".into());
     }
     Ok(())

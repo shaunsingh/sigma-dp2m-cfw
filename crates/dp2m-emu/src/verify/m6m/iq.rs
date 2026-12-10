@@ -715,10 +715,17 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     cur_tv.set(0);
     lm.call(b.sym("iq_set_long_exp"), &[0])?;
     let mut osd_labels = Vec::new();
+    let mut wid_vals = Vec::new();
     let fake_stock_tbl = 0xA07F_0000u32;
+    lm.stub_on(b.sym("stock_tv_wid_get"), {
+        let tv = Rc::clone(&cur_tv);
+        move |_| Some(tv.get())
+    });
     for _ in 0..10 {
         lm.call(b.sym("long_exp_dial_dec"), &[])?;
-        let ent = lm.call(b.sym("tv_osd_entry"), &[0, fake_stock_tbl])?;
+        let wid_v = lm.call(b.sym("tv_wid_get_hook"), &[])?;
+        wid_vals.push(wid_v);
+        let ent = lm.call(b.sym("tv_osd_entry"), &[wid_v, fake_stock_tbl])?;
         let sp = lm.u32(ent + 4);
         let mut s_out = String::new();
         for k in 0..8u32 {
@@ -733,26 +740,30 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     for _ in 0..10 {
         inc_consumed += lm.call(b.sym("long_exp_dial_inc"), &[])?;
     }
-    let back_to_30 = lm.call(b.sym("tv_osd_entry"), &[0, fake_stock_tbl])?;
+    let wid_back_30 = lm.call(b.sym("tv_wid_get_hook"), &[])?;
+    let back_to_30 = lm.call(b.sym("tv_osd_entry"), &[wid_back_30, fake_stock_tbl])?;
     let at_25 = lm.call(b.sym("tv_osd_entry"), &[1, fake_stock_tbl])?;
     // stale long_exp cleared by long_exp_clear() so dialing down into 30s lands on 30s first
     lm.call(b.sym("iq_set_long_exp"), &[4])?;
     lm.call(b.sym("long_exp_clear"), &[])?;
     let cleared_idx = lm.call(b.sym("iq_get_long_exp"), &[])?;
+    let exp_wid: Vec<u32> = (1u32..=9).chain(std::iter::once(9)).map(|i| i << 8).collect();
     r.eq(
-        (dec_clamped, inc_consumed, back_to_30 == fake_stock_tbl, at_25 == fake_stock_tbl + 8, cleared_idx, osd_labels),
+        (dec_clamped, inc_consumed, wid_back_30, back_to_30 == fake_stock_tbl, at_25 == fake_stock_tbl + 8, cleared_idx, wid_vals, osd_labels),
         (
             9,
             9,
+            0,
             true,
             true,
             0,
+            exp_wid,
             vec!["45s", "60s", "90s", "120s", "180s", "240s", "300s", "480s", "600s", "600s"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>(),
         ),
-        "native shutter dial dec/inc steps 30s..600s..30s, long_exp_clear resets stale idx, & tv_osd_entry formats 45s..600s",
+        "native shutter dial steps 30s..600s..30s w/ distinct tv_wid_get_hook values per click & tv_osd_entry labels",
     );
 
     // shutter_mode_impl forces mechanical shutter over Electronic when long_exp is active; roll_close_impl does not skip leaf close

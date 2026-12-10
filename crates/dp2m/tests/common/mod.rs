@@ -1,21 +1,50 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dp2m_emu::image::{load_syms, Sym};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
+
+/// built DP2M firmware package, M5 image, & M6M symbol table cached once per test binary
+#[expect(clippy::allow_attributes, reason = "shared helper used by a subset of integration test binaries")]
+#[allow(dead_code, reason = "shared across integration test targets")]
+pub struct BuiltDp2m {
+    pub pkg: Vec<u8>,
+    pub firm: Vec<u8>,
+    pub syms: BTreeMap<String, Sym>,
+}
+
+#[expect(clippy::allow_attributes, reason = "shared helper used by a subset of integration test binaries")]
+#[allow(dead_code, reason = "shared across integration test targets")]
+pub fn built_dp2m() -> &'static BuiltDp2m {
+    static IMG: OnceLock<BuiltDp2m> = OnceLock::new();
+    IMG.get_or_init(|| {
+        with_fresh_build(|out, _| {
+            let pkg = std::fs::read(out.join("DP2MV200.bin")).expect("read DP2MV200.bin");
+            let firm = std::fs::read(out.join("Firm.bin")).expect("read Firm.bin");
+            let syms = load_syms(&out.join("m6m/m6m.syms")).expect("read m6m.syms");
+            BuiltDp2m { pkg, firm, syms }
+        })
+    })
+}
 
 /// deterministic RNG honoring `DP2M_PBT_SEED` (decimal or `0x` hex) mixed w/ per-test tag
 #[expect(clippy::allow_attributes, reason = "shared helper used by a subset of integration test binaries")]
 #[allow(dead_code, reason = "shared across integration test targets")]
 pub fn seeded_rng(tag: u64) -> StdRng {
-    let base = std::env::var("DP2M_PBT_SEED").ok().and_then(|s| {
-        let s = s.trim();
-        s.strip_prefix("0x")
-            .or_else(|| s.strip_prefix("0X"))
-            .map_or_else(|| s.parse::<u64>().ok(), |h| u64::from_str_radix(h, 16).ok())
-    }).unwrap_or(0xD200_2026_5EED_0001);
+    let base = std::env::var("DP2M_PBT_SEED")
+        .ok()
+        .and_then(|s| {
+            let s = s.trim();
+            s.strip_prefix("0x")
+                .or_else(|| s.strip_prefix("0X"))
+                .map_or_else(|| s.parse::<u64>().ok(), |h| u64::from_str_radix(h, 16).ok())
+        })
+        .unwrap_or(0xD200_2026_5EED_0001);
     StdRng::seed_from_u64(base ^ tag.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 

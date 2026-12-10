@@ -518,6 +518,8 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_TV_DIAL_CMP30", 0xA003_F00E),
     ("M_TV_DIAL_DEC", 0xA003_F09C),
     ("M_TV_OSD_SITE", 0xA016_BFBA),
+    ("M_TV_WID_GET_SITE", 0xA016_ABB0),
+    ("M_TV_WID_GET_OLD", 0xA003_F246),
     ("M_TV_IDX_TO_CODE_SW8", 0xA000_16BE),
     ("M_TV_IDX_TO_Q16_SW8", 0xA000_17D8),
     ("M_SWITCH8_OLD", 0xA017_3588),
@@ -796,6 +798,7 @@ const DP1M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_ae_p_prog_tv", 0xA000_E205),
     ("stock_ae_ui_bkt_mode", 0xA016_8313),
     ("stock_nv_get_tv", 0xA016_7BAD),
+    ("stock_tv_wid_get", 0xA003_F247),
     ("stock_nv_set_tv", 0xA016_7DA5),
     ("stock_nv_get_av", 0xA016_7DC1),
     ("stock_ae_sync_tv_from_nv", 0xA003_EFE5),
@@ -1301,6 +1304,8 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_TV_DIAL_CMP30", 0xA003_EDFA),
     ("M_TV_DIAL_DEC", 0xA003_EE88),
     ("M_TV_OSD_SITE", 0xA016_BDA2),
+    ("M_TV_WID_GET_SITE", 0xA016_A998),
+    ("M_TV_WID_GET_OLD", 0xA003_F032),
     ("M_TV_IDX_TO_CODE_SW8", 0xA000_16BE),
     ("M_TV_IDX_TO_Q16_SW8", 0xA000_17D8),
     ("M_SWITCH8_OLD", 0xA017_3358),
@@ -1579,6 +1584,7 @@ const DP2M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_ae_p_prog_tv", 0xA000_E219),
     ("stock_ae_ui_bkt_mode", 0xA016_80FB),
     ("stock_nv_get_tv", 0xA016_7995),
+    ("stock_tv_wid_get", 0xA003_F033),
     ("stock_nv_set_tv", 0xA016_7B8D),
     ("stock_nv_get_av", 0xA016_7BA9),
     ("stock_ae_sync_tv_from_nv", 0xA003_EDD1),
@@ -2084,6 +2090,8 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_TV_DIAL_CMP30", 0xA003_F30A),
     ("M_TV_DIAL_DEC", 0xA003_F398),
     ("M_TV_OSD_SITE", 0xA016_C306),
+    ("M_TV_WID_GET_SITE", 0xA016_AEFC),
+    ("M_TV_WID_GET_OLD", 0xA003_F542),
     ("M_TV_IDX_TO_CODE_SW8", 0xA000_16BE),
     ("M_TV_IDX_TO_Q16_SW8", 0xA000_17D8),
     ("M_SWITCH8_OLD", 0xA017_3918),
@@ -2360,6 +2368,7 @@ const DP3M_STOCK_SYMS: &[(&str, u32)] = &[
     ("stock_ae_p_prog_tv", 0xA000_E201),
     ("stock_ae_ui_bkt_mode", 0xA016_85E9),
     ("stock_nv_get_tv", 0xA016_7ED7),
+    ("stock_tv_wid_get", 0xA003_F543),
     ("stock_nv_set_tv", 0xA016_80CF),
     ("stock_nv_get_av", 0xA016_80E9),
     ("stock_ae_sync_tv_from_nv", 0xA003_F2E1),
@@ -2509,7 +2518,7 @@ mod tests {
 
             // all cave regions positive, aligned, pairwise disjoint, & disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
-            assert_eq!(sorted.len(), 17);
+            assert_eq!(sorted.len(), ModelSpec::for_model(CameraModel::Dp2m).regions.len());
             assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
             assert!(spec.focus.k_fast > spec.focus.k_med && spec.focus.k_med > spec.focus.k_fine && spec.focus.k_fine > 0);
             sorted.sort_by_key(|r| r.1);

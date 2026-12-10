@@ -314,10 +314,10 @@ pub fn run(root: &Path, a: BenchArgs) -> Result<(), String> {
         scores.push(ModelScore { model: *model, audit, m5: m5_stats });
     }
 
-    let firm = dp2m_firm.as_deref().unwrap();
-    let stock_s2 = dp2m_stock_s2.as_deref().unwrap();
-    let pkg = dp2m_pkg.as_deref().unwrap();
-    let syms_path = dp2m_syms.as_deref().unwrap();
+    let firm = dp2m_firm.as_deref().expect("at least one firmware built");
+    let stock_s2 = dp2m_stock_s2.as_deref().expect("at least one firmware built");
+    let pkg = dp2m_pkg.as_deref().expect("at least one firmware built");
+    let syms_path = dp2m_syms.as_deref().expect("at least one firmware built");
 
     let arm_rows = bench_arm9_hooks(pkg, syms_path)?;
     let m5_suite = bench_m5_captures(firm, &m5_src)?;

@@ -102,7 +102,7 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
             .chunks(chunk)
             .map(|ch| s.spawn(|| ch.iter().map(&f).collect::<Vec<_>>()))
             .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        handles.into_iter().flat_map(|h| h.join().expect("worker thread panicked")).collect()
     })
 }
 const VA_HALO_OPT_LUT: u32 = 0x005D_2000;

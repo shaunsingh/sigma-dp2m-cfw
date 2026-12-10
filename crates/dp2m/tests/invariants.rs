@@ -6,14 +6,12 @@
 mod common;
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
-use rand::Rng;
+use common::built_dp2m;
 use dp2m_emu::fr80::Emulator as Fr80Emu;
-use dp2m_emu::image::{load_syms, Sym};
 use dp2m_emu::sim::{Camera, Key, LCD_W, LV_H};
+use rand::Rng;
 
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 100_000_000;
@@ -48,23 +46,7 @@ const M5_GUARDS: [(u32, usize, u8); 3] = [
     (0x8104_B590, 0x4000, 0xA5),
 ];
 
-struct BuiltImage {
-    pkg: Vec<u8>,
-    firm: Vec<u8>,
-    syms: BTreeMap<String, Sym>,
-}
 
-fn built_dp2m() -> &'static BuiltImage {
-    static IMG: OnceLock<BuiltImage> = OnceLock::new();
-    IMG.get_or_init(|| {
-        common::with_fresh_build(|out, _| {
-            let pkg = std::fs::read(out.join("DP2MV200.bin")).expect("read DP2MV200.bin");
-            let firm = std::fs::read(out.join("Firm.bin")).expect("read Firm.bin");
-            let syms = load_syms(&out.join("m6m/m6m.syms")).expect("read m6m.syms");
-            BuiltImage { pkg, firm, syms }
-        })
-    })
-}
 
 /// crop rect [x, y, w, h] matching firmware/m5/hook_crop.fr80 for mode 0..=6
 const fn expected_crop_rect(w: u16, h: u16, mode: u32) -> [u32; 4] {

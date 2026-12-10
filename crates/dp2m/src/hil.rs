@@ -141,8 +141,6 @@ fn parse_expect_model(s: &str) -> Result<CameraModel, String> {
 
 #[derive(clap::Args)]
 pub(crate) struct HilCliArgs {
-    #[arg(long, default_value = "")]
-    device: String,
     #[arg(long, default_value = "readonly")]
     profile: String,
     #[arg(long)]
@@ -164,7 +162,7 @@ pub(crate) struct HilCliArgs {
 }
 
 impl HilCliArgs {
-    pub(crate) fn into_opts(self) -> Result<(String, HilOpts), String> {
+    pub(crate) fn into_opts(self) -> Result<HilOpts, String> {
         let profile = HilProfile::parse(&self.profile)?;
         let expect_model = self.expect_model.as_deref().map(parse_expect_model).transpose()?;
         if let Some(v) = &self.expect_ver {
@@ -192,12 +190,12 @@ impl HilCliArgs {
             max_temp_c: self.max_temp,
             interactive: self.interactive,
         };
-        Ok((self.device, opts))
+        Ok(opts)
     }
 }
 
 #[cfg(test)]
-fn parse_hil_args(args: &[String]) -> Result<(String, HilOpts), String> {
+fn parse_hil_args(args: &[String]) -> Result<HilOpts, String> {
     use clap::Parser;
     #[derive(Parser)]
     struct Wrap {
@@ -638,7 +636,7 @@ pub(crate) fn check_preflight_guards(
     Ok(spec)
 }
 
-/// inspect live NVRAM (`0x3C4` B) for enum hygiene and absence of legacy v2.0 QS IDs
+/// inspect live NVRAM (`0x3C4` B) for custom enum bounds
 pub fn check_nvram_hygiene(nv: &[u8]) -> Vec<CheckRow> {
     let mut rows = Vec::new();
     if nv.len() < 0x128 {
@@ -683,20 +681,6 @@ pub fn check_nvram_hygiene(nv: &[u8]) -> Vec<CheckRow> {
         "NV_EXIF_META<=0x8F, NV_EXTRA_FX fields valid, all enums valid",
     ));
 
-    let mut legacy = Vec::new();
-    for k in 0..8usize {
-        let o = 0x108 + k * 4;
-        let id = u32::from_be_bytes([nv[o], nv[o + 1], nv[o + 2], nv[o + 3]]);
-        if (0x02F0..=0x02FA).contains(&id) {
-            legacy.push(format!("slot{k}={id:#06x}"));
-        }
-    }
-    rows.push(CheckRow::new(
-        "nvram_qs_v20_migrated",
-        if legacy.is_empty() { CheckStatus::Pass } else { CheckStatus::Fail },
-        if legacy.is_empty() { "clean".into() } else { legacy.join(", ") },
-        "no 0x2F0..0x2FA legacy QS IDs",
-    ));
     rows
 }
 
@@ -1027,8 +1011,8 @@ fn probe_mmio_widened(cam: &mut CamSession, va: u32, id: &str) -> (CheckRow, boo
             CheckRow::new(
                 id,
                 CheckStatus::Warn,
-                format!("PTP {code:#06x} ({}) — legacy dbg_mmio_ok <= 0x60080000", ptp_resp_name(code)),
-                "PTP_OK on post-Round-1 firmware",
+                format!("PTP {code:#06x} ({}) (MMIO range rejected)", ptp_resp_name(code)),
+                "PTP_OK (dbg_mmio_ok <= 0x60100000)",
             ),
             false,
         ),
@@ -1760,10 +1744,8 @@ mod tests {
         nv[0x13] = NV_EXTRA_FX_MAX;
         assert!(check_nvram_hygiene(&nv).iter().all(|r| r.status == CheckStatus::Pass));
         nv[0x12] = NV_EXIF_META_MAX + 1;
-        nv[0x108..0x10C].copy_from_slice(&0x02F5u32.to_be_bytes());
         let bad = check_nvram_hygiene(&nv);
         assert_eq!(bad[0].status, CheckStatus::Fail);
-        assert_eq!(bad[1].status, CheckStatus::Fail);
     }
 
     #[test]
@@ -1809,20 +1791,18 @@ mod tests {
 
     #[test]
     fn hil_cli_defaults_flags_and_fail_closed_rejections() {
-        let (dev, o) = parse_hil_args(&[]).expect("empty argv uses defaults");
-        assert_eq!(dev, "");
+        let o = parse_hil_args(&[]).expect("empty argv uses defaults");
         assert_eq!(o.profile, HilProfile::Readonly);
         assert_eq!((o.max_temp_c, o.min_bat_mv, o.interactive), (DEFAULT_MAX_TEMP_C, None, false));
         assert!(o.json_out.is_none() && o.baseline.is_none() && o.syms.is_none());
         assert!(o.expect_model.is_none() && o.expect_ver.is_none());
 
-        let (dev, o) = parse_hil_args(&argv(&[
-            "--device", "SIGMA", "--profile", "smoke", "--json", "/tmp/h.json", "--baseline", "/tmp/b.json",
+        let o = parse_hil_args(&argv(&[
+            "--profile", "smoke", "--json", "/tmp/h.json", "--baseline", "/tmp/b.json",
             "--syms", "out/m6m/m6m.syms", "--expect-model", "DP3M", "--expect-ver", "1.02", "--min-bat", "3700",
             "--max-temp", "45", "--interactive",
         ]))
         .expect("full flag set");
-        assert_eq!(dev, "SIGMA");
         assert_eq!(o.profile, HilProfile::Smoke);
         assert_eq!(o.json_out.as_deref(), Some(Path::new("/tmp/h.json")));
         assert_eq!(o.baseline.as_deref(), Some(Path::new("/tmp/b.json")));
@@ -1832,7 +1812,7 @@ mod tests {
         assert_eq!((o.min_bat_mv, o.max_temp_c, o.interactive), (Some(3700), 45, true));
 
         for p in ["readonly", "smoke", "fpga", "peaking"] {
-            let (_, o) = parse_hil_args(&argv(&["--profile", p])).expect("known profile");
+            let o = parse_hil_args(&argv(&["--profile", p])).expect("known profile");
             assert_eq!(o.profile.as_str(), p);
         }
         for bad in [

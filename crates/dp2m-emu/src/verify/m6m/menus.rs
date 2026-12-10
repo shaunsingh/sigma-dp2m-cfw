@@ -1369,7 +1369,7 @@ pub(super) fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), Strin
     r.eq(
         b.img.u8(s.nv_defaults + 0x12),
         0,
-        "stock NV_DEFAULTS + 0x12 (NV_EXIF_META, FX05 slot 11) defaults to 0 (On)",
+        "stock NV_DEFAULTS + 0x12 (NV_EXIF_META, FX07 slot 11) defaults to 0 (On)",
     );
     Ok(())
 }

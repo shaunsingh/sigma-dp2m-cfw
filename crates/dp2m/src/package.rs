@@ -22,7 +22,7 @@ pub fn build(stock: &[u8], firm: &[u8], c78: &[u8], cfg: &Config) -> Result<Vec<
     if stock.len() != s3_off + C78_LEN {
         return Err(format!("stock {} package size {} != expected {}", model.name(), stock.len(), s3_off + C78_LEN));
     }
-    if u32::from_le_bytes(stock[0x64..0x68].try_into().unwrap()) as usize != s3_off || stock[0x70] & 0x31 != 0x31 {
+    if u32::from_le_bytes(stock[0x64..0x68].try_into().expect("4-byte offset")) as usize != s3_off || stock[0x70] & 0x31 != 0x31 {
         return Err(format!("unexpected {} package layout (segment offset / stage flags)", model.name()));
     }
     if firm.len() != S2_LEN || c78.len() != C78_LEN {

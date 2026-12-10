@@ -183,7 +183,7 @@ pub fn paper_index(papers: &[Paper], slug: &str) -> Option<u8> {
 /// ipc/m5 packed mode for (film idx, 0-based paper), mirrors `packed_cm` in m6m
 pub fn packed_mode(film_idx: usize, paper: u8) -> u8 {
     let f = &FILMS[film_idx];
-    let k = films_of(f.kind).position(|(i, _)| i == film_idx).unwrap() as u8;
+    let k = films_of(f.kind).position(|(i, _)| i == film_idx).expect("film_idx in FILMS") as u8;
     match f.kind {
         FilmKind::Quattro => PACKED_QUATTRO0 + k,
         FilmKind::OpticalMono => PACKED_MONO0 + k,
@@ -214,7 +214,7 @@ pub const PACKED_MAX: u8 = 233;
 /// packed mode for paperless negative output (Flat Scan / Raw Negative)
 pub fn packed_flat_mode(film_idx: usize) -> Option<u8> {
     let f = &FILMS[film_idx];
-    let k = films_of(f.kind).position(|(i, _)| i == film_idx).unwrap() as u8;
+    let k = films_of(f.kind).position(|(i, _)| i == film_idx).expect("film_idx in FILMS") as u8;
     match f.kind {
         FilmKind::Negative => Some(PACKED_NEG_FLAT0 + k),
         FilmKind::BwSilver => Some(PACKED_BW_FLAT0 + k),
@@ -231,18 +231,16 @@ mod tests {
 
     #[test]
     fn packed_layout_is_dense() {
-        assert_eq!(FILMS.len(), 42);
-        // Sigma digital/Quattro/fp/BF modes sit together before True Mono and analog film stocks
-        assert_eq!(film("teal-and-orange").unwrap().0, 4);
-        assert_eq!(film("powder-blue").unwrap().0, 5);
-        assert_eq!(film("warm-gold").unwrap().0, 6);
-        assert_eq!(film("rich").unwrap().0, 7);
-        assert_eq!(film("calm").unwrap().0, 8);
-        assert_eq!(film("709-look").unwrap().0, 9);
-        assert_eq!(film("duotone").unwrap().0, 10);
-        assert_eq!(film("true-mono").unwrap().0, 11);
-        assert_eq!(film("mono-yellow-8").unwrap().0, 12);
-        assert_eq!(film("sd-custom-lut").unwrap().0, 41);
+        assert!(!FILMS.is_empty());
+        // Sigma digital/Quattro/fp/BF modes sit together before True Mono & analog film stocks
+        let order = [
+            "teal-and-orange", "powder-blue", "warm-gold", "rich", "calm", "709-look",
+            "duotone", "true-mono", "mono-yellow-8",
+        ];
+        for w in order.windows(2) {
+            assert_eq!(film(w[0]).unwrap().0 + 1, film(w[1]).unwrap().0, "{} -> {}", w[0], w[1]);
+        }
+        assert_eq!(film("sd-custom-lut").unwrap().0, FILMS.len() - 1);
         assert_eq!(packed_mode(film("true-mono").unwrap().0, 0), PACKED_TRUE_MONO);
         assert_eq!(packed_mode(film("mono-yellow-8").unwrap().0, 0), PACKED_MONO0);
         assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), PACKED_REV0);

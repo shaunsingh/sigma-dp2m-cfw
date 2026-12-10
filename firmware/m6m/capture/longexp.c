@@ -171,10 +171,23 @@ uint32_t long_exp_dial_inc(void) {
     return 1u;
 }
 
+// encode active long-exp step in high byte so stock LV widget dirty-check redraws on every dial click
+uint32_t tv_wid_get_hook(void) {
+    uint32_t tv = stock_tv_wid_get();
+    if (tv == 0u) {
+        uint32_t idx = long_exp_active_idx();
+        if (idx != 0u) return idx << 8;
+    }
+    return tv;
+}
+HOOK_CALL(M_TV_WID_GET_SITE, tv_wid_get_hook, M_TV_WID_GET_OLD);
+
 // native LV OSD shutter string table lookup (returns stock_tbl[tv_idx] or "45s".."600s")
 const void *tv_osd_entry(uint32_t tv_idx, const void *stock_tbl) {
+    uint32_t idx = tv_idx >> 8;
+    if (idx >= 1u && idx <= 9u) return &long_exp_osd[idx - 1u];
     if (tv_idx == 0u) {
-        uint32_t idx = long_exp_active_idx();
+        idx = long_exp_active_idx();
         if (idx != 0u) return &long_exp_osd[idx - 1u];
     }
     return (const uint8_t *)stock_tbl + (tv_idx << 3);

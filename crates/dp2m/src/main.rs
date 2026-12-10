@@ -138,10 +138,7 @@ enum Cmd {
     /// firmware benchmarks & hardware-constraint report
     Bench(bench::BenchArgs),
     /// live USB/PTP camera debug, transfer, & HIL CLI
-    Cam {
-        #[command(subcommand)]
-        cmd: cam::CamCmd,
-    },
+    Cam(cam::CamArgs),
     /// disassemble an FR80 VA range from Firm.bin
     DisasmFr80 {
         firm: PathBuf,
@@ -321,7 +318,7 @@ fn build(
         let elf_bytes = read(&m6m_work.join("m6m.elf"))?;
         let rep = m6m::audit::audit_m6m_elf(&elf_bytes, m6m::model::ModelSpec::for_model(model))?;
         m6m::audit::enforce_m6m_audit(&rep)?;
-        let firm = m5_job.join().unwrap()?;
+        let firm = m5_job.join().expect("m5 builder thread panicked")?;
         Ok((firm, c78))
     })?;
     let pkg = package::build(&fw, &firm, &c78, &cfg)?;
@@ -417,7 +414,7 @@ fn inspect(path: &Path) -> Result<(), String> {
         let field = |o: usize| String::from_utf8_lossy(&b[o..o + 16]).trim_end_matches('\0').to_owned();
         println!("Type : {} updater package\nVer  : {} ({})", model.name(), field(0x10), field(0x50));
     } else if b.len() >= 32 && b.starts_with(b"D2AP") {
-        let u32be = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
+        let u32be = |o: usize| u32::from_be_bytes(b[o..o + 4].try_into().expect("4-byte field"));
         println!(
             "Type : DP2M standalone applet (D2AP v{})\nLoad : {:#010x}..{:#010x} (entry {:#010x}, bss_end {:#010x}, flags {:#x})",
             u32be(4), u32be(8), u32be(8).wrapping_add(u32be(16)), u32be(12), u32be(20), u32be(24)
@@ -1012,7 +1009,7 @@ fn run() -> Result<(), CliError> {
         }
         Cmd::Audit(a) => m6m::audit::run(&root, a),
         Cmd::Bench(a) => bench::run(&root, a),
-        Cmd::Cam { cmd } => return cam::run(&root, cmd),
+        Cmd::Cam(args) => return cam::run(&root, args),
         Cmd::DisasmFr80 { firm, va_start, va_end } => {
             let buf = read(&firm)?;
             for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&va_start)?, parse_hex(&va_end)?, m5::DELTA) {

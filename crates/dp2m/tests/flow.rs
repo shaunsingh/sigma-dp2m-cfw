@@ -1,17 +1,11 @@
 mod common;
 
 use std::fmt::Write as _;
-use std::sync::OnceLock;
 
 use dp2m_emu::sim::{Camera, Key, LCD_H, LCD_W};
 
 fn pkg_bytes() -> &'static [u8] {
-    static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    PACKAGE.get_or_init(|| {
-        common::with_fresh_build(|out, _| {
-            std::fs::read(out.join("DP2MV200.bin")).expect("read freshly built camera-flow package")
-        })
-    })
+    &common::built_dp2m().pkg
 }
 
 #[test]
@@ -206,39 +200,46 @@ fn film_menu_selects_end_of_full_catalog() {
     cam.press(Key::Down); // row 0 = Color Mode
     cam.press(Key::Right);
 
-    // Integrated Color Mode screen (0x29): auto-focuses Standard (row 1), followed by stock & film modes
+    let built = common::built_dp2m();
+    let n_films = cam.cpu().r32(built.syms["dp2m_film_count"].addr);
+    let last_cm = 9 + n_films - 1;
+    let total_modes = 8 + n_films;
+
+    // integrated Color Mode screen (0x29): auto-focuses Standard (row 1), followed by stock & film modes
     assert_eq!(cam.screen_id(), 0x29);
-    for _ in 0..49 {
+    for _ in 0..(total_modes - 1) {
         cam.press(Key::Down);
         assert!(cam.cpu().last_error.is_none(), "Color Mode scroll failed: {:?}", cam.cpu().last_error);
     }
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 50, "SD Custom LUT must be selectable at the end of the full menu");
+    assert_eq!(cam.color_mode(), last_cm, "SD Custom LUT must be selectable at the end of the full menu");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 
     cam.press(Key::Right); // reopen auto-focused at SD Custom LUT
     cam.press(Key::Up);
     cam.press(Key::Ok);
-    assert_eq!(cam.color_mode(), 49, "Rollei Retro 80S must be selectable right above SD Custom LUT");
+    assert_eq!(cam.color_mode(), last_cm - 1, "last B&W stock must be selectable right above SD Custom LUT");
     assert!(cam.cpu().last_error.is_none(), "Color Mode selection failed: {:?}", cam.cpu().last_error);
 }
 
 #[test]
 fn quick_set_wraps_to_end_of_full_catalog() {
-    let mut cam = Camera::from_package(pkg_bytes()).expect("boot DP2M simulator");
+    let built = common::built_dp2m();
+    let mut cam = Camera::from_package(&built.pkg).expect("boot DP2M simulator");
+    let last_cm = 9 + cam.cpu().r32(built.syms["dp2m_film_count"].addr) - 1;
     for key in [Key::Qs, Key::Qs, Key::Right, Key::Down] {
         cam.press(key); // Color Mode is the lower-right slot on QS page 2
     }
     assert_eq!(cam.screen_id(), 0x1A);
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 50, "QS must wrap from Standard to SD Custom LUT");
+    assert_eq!(cam.color_mode(), last_cm, "QS must wrap from Standard to SD Custom LUT");
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 49, "QS must reach Rollei Retro 80S");
+    assert_eq!(cam.color_mode(), last_cm - 1, "QS must step to last B&W stock");
     cam.press(Key::DialLeft);
-    assert_eq!(cam.color_mode(), 48, "QS must reach Kodak T-Max 100");
+    assert_eq!(cam.color_mode(), last_cm - 2, "QS must step back two modes from end");
     cam.press(Key::Ok);
     assert_eq!(cam.screen_id(), 0x15);
-    assert_eq!(cam.color_mode(), 48);
+    assert_eq!(cam.color_mode(), last_cm - 2);
     assert!(cam.cpu().last_error.is_none(), "QS selection failed: {:?}", cam.cpu().last_error);
 }
 

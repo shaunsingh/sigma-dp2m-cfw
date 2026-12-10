@@ -48,7 +48,7 @@ impl<'a> Cursor<'a> {
     }
 
     fn read_u32(&mut self) -> Result<u32, String> {
-        Ok(u32::from_be_bytes(self.read_bytes(4)?.try_into().unwrap()))
+        Ok(u32::from_be_bytes(self.read_bytes(4)?.try_into().expect("4-byte slice")))
     }
 
     fn read_i16_array<const N: usize>(&mut self) -> Result<[i16; N], String> {
@@ -113,7 +113,7 @@ impl FilmPack {
             });
         }
 
-        // skip legacy 20x4096 B LV curves + 20x18 B LV CMCMs (computed directly from color_recipes)
+        // skip unused 20x4096 B LV curves + 20x18 B LV CMCMs (computed directly from color_recipes)
         c.read_bytes(20 * (4096 + 9 * 2))?;
 
         let mut bw_recipes = Vec::with_capacity(n_bw);
@@ -256,8 +256,8 @@ fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
                 *slot = 1.0 + (k as f64) / denom;
             }
         } else if sat + 1 < n {
-            let x0 = *kx.last().unwrap();
-            let y0 = *ky.last().unwrap();
+            let x0 = *kx.last().expect("non-empty knots");
+            let y0 = *ky.last().expect("non-empty knots");
             let span = ((n - 1) as f64) - x0;
             let dy = (2.0 - y0).max(0.0);
             let a = (m0 * span).clamp(0.0, 2.0 * dy);

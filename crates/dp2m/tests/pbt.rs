@@ -2,31 +2,12 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
-
-use rand::Rng;
-use dp2m_emu::image::{load_syms, Sym};
+use common::{built_dp2m, BuiltDp2m as BuiltImage};
 use dp2m_emu::sim::{Camera, Key};
+use rand::Rng;
 
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 100_000_000;
-
-struct BuiltImage {
-    pkg: Vec<u8>,
-    syms: BTreeMap<String, Sym>,
-}
-
-fn built_dp2m() -> &'static BuiltImage {
-    static IMG: OnceLock<BuiltImage> = OnceLock::new();
-    IMG.get_or_init(|| {
-        common::with_fresh_build(|out, _| {
-            let pkg = std::fs::read(out.join("DP2MV200.bin")).expect("read DP2MV200.bin");
-            let syms = load_syms(&out.join("m6m/m6m.syms")).expect("read m6m.syms");
-            BuiltImage { pkg, syms }
-        })
-    })
-}
 
 /// greedy delta-debugging minimizer for failing action sequences
 fn minimize_actions<T: Clone>(actions: &[T], mut fails: impl FnMut(&[T]) -> bool) -> Vec<T> {

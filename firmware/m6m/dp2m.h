@@ -214,6 +214,7 @@ int32_t stock_ae_get_max_tv(uint32_t flag);
 int32_t stock_ae_p_prog_tv(uint32_t mode, uint32_t sel, int32_t ev_q16);
 uint32_t stock_ae_ui_bkt_mode(void);
 uint32_t stock_nv_get_tv(void);
+uint32_t stock_tv_wid_get(void);
 void stock_nv_set_tv(uint32_t idx);
 uint32_t stock_nv_get_av(void);
 void stock_ae_sync_tv_from_nv(void);

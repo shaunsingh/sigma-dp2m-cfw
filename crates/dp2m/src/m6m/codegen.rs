@@ -1717,8 +1717,10 @@ mod tests {
         let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("filmpack.bin");
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
-        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 42 films");
-        assert!(gen_all.stats.contains("films=42/42 grids=1/1"), "stats={}", gen_all.stats);
+        let n_films = crate::catalog::FILMS.len();
+        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen full film catalog");
+        let want_stats = format!("films={n_films}/{n_films} grids=1/1");
+        assert!(gen_all.stats.contains(&want_stats), "stats={}", gen_all.stats);
         assert!(cfg_all.m6m.eos_tether, "example config must enable eos-tether by default");
         let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
         assert_eq!(parsed_all.menus["m_f"][0][7], "cm_filter_screen_open", "Shoot P2 Color Mode opens integrated Color Mode screen");

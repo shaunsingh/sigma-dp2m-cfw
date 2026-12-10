@@ -2,8 +2,6 @@ mod common;
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -16,12 +14,7 @@ const SCREEN_LV: u32 = 0x15;
 const SCREEN_DOOM: u32 = 0x21;
 
 fn pkg_bytes() -> &'static [u8] {
-    static PACKAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    PACKAGE.get_or_init(|| {
-        common::with_fresh_build(|out, _| {
-            std::fs::read(out.join("DP2MV200.bin")).expect("read freshly built package")
-        })
-    })
+    &common::built_dp2m().pkg
 }
 
 

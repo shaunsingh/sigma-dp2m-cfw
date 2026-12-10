@@ -30,12 +30,12 @@ pub struct Elf<'a> {
 
 fn be32(b: &[u8], o: usize) -> Result<u32, String> {
     let s = b.get(o..o + 4).ok_or_else(|| format!("ELF truncated at offset {o:#x}"))?;
-    Ok(u32::from_be_bytes(s.try_into().unwrap()))
+    Ok(u32::from_be_bytes(s.try_into().expect("4-byte slice")))
 }
 
 fn be16(b: &[u8], o: usize) -> Result<usize, String> {
     let s = b.get(o..o + 2).ok_or_else(|| format!("ELF truncated at offset {o:#x}"))?;
-    Ok(u16::from_be_bytes(s.try_into().unwrap()) as usize)
+    Ok(u16::from_be_bytes(s.try_into().expect("2-byte slice")) as usize)
 }
 
 fn cstr(b: &[u8], o: usize) -> Result<String, String> {

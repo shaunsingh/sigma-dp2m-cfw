@@ -682,6 +682,8 @@ uint32_t iq_get_pocket_lock(void);
 void iq_set_pocket_lock(uint32_t v);
 uint32_t iq_get_x3f_compat(void);
 void iq_set_x3f_compat(uint32_t v);
+uint32_t iq_get_qs_cap_pos(void);
+void iq_set_qs_cap_pos(uint32_t v);
 uint32_t iq_get_aspect(void);
 void iq_set_aspect(uint32_t v);
 uint32_t iq_get_level(void);

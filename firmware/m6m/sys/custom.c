@@ -23,7 +23,7 @@
 #define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9), [6]=DR+ fit (DR200+/DR400+) */
 #define FX_N         16u
 #define FOCUS_MASK   0x3Cu
-#define GL_PREFS_MASK 0x07FFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [10]=x3f_compat */
+#define GL_PREFS_MASK 0x1FFFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [10]=x3f_compat, [12:11]=qs_cap_pos */
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
 static const uint8_t fx_off[FX_RAW_N] = {
@@ -197,6 +197,8 @@ uint32_t iq_get_pocket_lock(void) { return gl_pref_get(9u, 1u); }
 void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
 uint32_t iq_get_x3f_compat(void) { return gl_pref_get(10u, 1u); }
 void iq_set_x3f_compat(uint32_t v) { gl_pref_set(10u, 1u, v ? 1u : 0u); }
+uint32_t iq_get_qs_cap_pos(void) { uint32_t v = gl_pref_get(11u, 3u); return v <= 2u ? v : 0u; }
+void iq_set_qs_cap_pos(uint32_t v) { gl_pref_set(11u, 3u, v <= 2u ? v : 0u); }
 
 static __attribute__((noinline)) uint32_t ov_bits_get(uint32_t shift, uint32_t mask) {
     return cs.magic == CS_MAGIC ? (((uint32_t)cs.ov >> shift) & mask) : 0u;
@@ -573,6 +575,7 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
         cs.prefs &= GL_PREFS_MASK;
         if (((cs.prefs >> 4) & 7u) > 4u) cs.prefs &= (uint16_t)~(7u << 4);
         if (((cs.prefs >> 7) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 7);
+        if (((cs.prefs >> 11) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 11);
         if (!ael_id_valid(MENU_AEL_TAP, cs.ael_tap)) cs.ael_tap = (uint16_t)AEL_TAP_DEF;
         if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
         if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;

@@ -84,6 +84,7 @@ pub const MENU_LV_SETTINGS: u32 = 0x18C;
 pub const MENU_DR_KNEE: u32 = 0x18D;
 pub const MENU_DR_SHAPE: u32 = 0x18E;
 pub const MENU_DR_LIMIT: u32 = 0x18F;
+pub const MENU_QS_CAPTION: u32 = 0x190;
 pub const CS_MAGIC: u32 = 0x4432_4D32;      // "D2M2"
 pub const CS_TAIL_MAGIC: u32 = 0x324D_3244; // "2M2D"
 pub const CS_FX_OFF: usize = 0x11C;

@@ -10,7 +10,7 @@ use dp2m_emu::stock::{
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
     MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_LV_SETTINGS, MENU_MF_DOF,
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
-    MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_LVL, MENU_PEAK_MODE, MENU_PEAK_ON, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_LVL, MENU_PEAK_MODE, MENU_PEAK_ON, MENU_POCKET_LOCK, MENU_QS_CAPTION, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
     MENU_VIGNETTE, MENU_X3F_COMPAT, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
@@ -942,6 +942,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
         .collect();
     menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
+    // zh QS caption box: under the cross, or lower-left / upper-left corner
+    let t_qs_caption = st.add("QS Caption");
+    let qs_caption_rows: Vec<Row> = ["Below Cross", "Lower Left", "Upper Left"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_qs_cap_pos"), Fp::Sym("iq_set_qs_cap_pos")))
+        .collect();
+    menus.push((MENU_QS_CAPTION, ".menu", qs_caption_rows));
     // Grid Segment Display submenu (Screen 0x23): 6 top-level overlay toggles/selectors
     let lv_overlay_rows = vec![
         Row::page(spec.menu_grid, t_grid_lines),
@@ -1006,6 +1014,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(Row::stock)
         .collect();
     disp_power_rows.push(Row::page(MENU_POCKET_LOCK, t_pocket_lock));
+    disp_power_rows.push(Row::page(MENU_QS_CAPTION, t_qs_caption));
     let dp_row_count = disp_power_rows.len() as u32;
     menus.push((MENU_DISP_POWER, ".qsmenu.menu", disp_power_rows));
     let mut setup_p2_rows: Vec<Row> = setup_p2_stock
@@ -1964,8 +1973,9 @@ mod tests {
         assert_eq!(parsed_all.menus["m_15"][3][7], "iq_screen_open");
         assert_eq!(parsed_all.menus["m_15"][4][7], "lens_shutter_screen_open");
         assert_eq!(parsed_all.menus["m_15"][5][7], "disp_power_screen_open");
-        assert_eq!(parsed_all.menus["m_13d"].len(), 4, "Display & Power (0x13D) must have LCD Brightness, LCD Off, Auto Power Off, Pocket Lock");
+        assert_eq!(parsed_all.menus["m_13d"].len(), 5, "Display & Power (0x13D) must have LCD Brightness, LCD Off, Auto Power Off, Pocket Lock, QS Caption");
         assert_eq!(parsed_all.menus["m_13d"][3][0], format!("{MENU_POCKET_LOCK:#X}"));
+        assert_eq!(parsed_all.menus["m_13d"][4][0], format!("{MENU_QS_CAPTION:#X}"));
         assert_eq!(parsed_all.menus["m_10"].len(), 6, "Shoot P4 must have 5 stock rows + Match LV Mask under Grid Segment Display");
         assert_eq!(parsed_all.menus["m_10"][2][7], "overlay_screen_open");
         assert_eq!(parsed_all.menus["m_10"][3][0], format!("{MENU_SAVED_CROP:#X}"));
@@ -1980,6 +1990,7 @@ mod tests {
         assert_eq!(parsed_all.menus["m_175"].last().expect("iq rows")[0], format!("{MENU_X3F_COMPAT:#X}"));
         assert_eq!(parsed_all.menus["m_140"].len(), 5, "MENU_LENS_SHUTTER must have 5 rows (no Long Exp Timer)");
         assert_eq!(parsed_all.menus["m_135"].len(), 6, "Grid Segment Display submenu must have 6 overlay rows");
+        assert_eq!(parsed_all.menus["m_190"].len(), 3, "QS Caption must offer Below Cross / Lower Left / Upper Left");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + DOOM");
         assert_eq!(parsed_all.menus["m_17"][5][7], "doom_open");
         assert_eq!(parsed_all.menus["m_186"].len(), 7, "MENU_ASPECT must hold Off + 6 aspect masks");

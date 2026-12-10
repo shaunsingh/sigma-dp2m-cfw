@@ -408,6 +408,24 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         (2, 1, 3, 2, 4, 2, 1),
         "Advanced capture NVRAM fields round-trip in iq_cur/prefs without perturbing iq_pipe_word() (0x3F)",
     );
+    let mut cap_rt = Vec::new();
+    m.call(b.sym("iq_set_x3f_compat"), &[1])?;
+    for v in [2u32, 1, 3, 0] {
+        m.call(b.sym("iq_set_qs_cap_pos"), &[v])?;
+        cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
+    }
+    m.call(b.sym("iq_set_qs_cap_pos"), &[2])?;
+    cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
+    cap_rt.push(m.call(b.sym("iq_get_fbrk_dir"), &[])?);
+    cap_rt.push(m.call(b.sym("iq_get_night_lv"), &[])?);
+    cap_rt.push(m.call(b.sym("iq_get_x3f_compat"), &[])?);
+    m.call(b.sym("iq_set_qs_cap_pos"), &[0])?;
+    m.call(b.sym("iq_set_x3f_compat"), &[0])?;
+    r.eq(
+        cap_rt,
+        vec![2, 1, 0, 0, 2, 2, 3, 1],
+        "QS Caption position round-trips 0..2 in prefs [12:11], rejects 3, and leaves fbrk_dir/night_lv/x3f_compat intact",
+    );
 
     // 2. Interval Timer Pro: fast floor, trampoline, busy deferral, and INF OSD formatter
     m.call(b.sym("nv_set_shutter_type"), &[0])?;

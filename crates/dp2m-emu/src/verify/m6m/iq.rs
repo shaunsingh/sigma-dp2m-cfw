@@ -433,18 +433,18 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     };
     // raw_gl = (iq0 << 24) | (iq1 << 16) | prefs
     // valid: iq0=0x80 (dr=2), iq1=0xE4 (bit 7 stripped, bit 6 DR+ fit kept -> DR400+, long_exp=9),
-    // prefs=0xFE00 (hi bits stripped, pocket_lock=1, x3f_compat=1)
-    let san_valid = test_sanitize(&mut m, 0x80E4_FE00)?;
+    // prefs=0xF600 (hi bits stripped, qs_cap_pos=2, x3f_compat=1, pocket_lock=1)
+    let san_valid = test_sanitize(&mut m, 0x80E4_F600)?;
     // bad: iq0=0xC0 (dr=3 = DR100+ kept), iq1=0x68 (long_exp=10 -> 0, fit bit dropped: DR100+ has no fit bit),
-    // prefs=0x01F0 (fbrk_cnt=7->0, fbrk_dir=3->0)
-    let san_bad = test_sanitize(&mut m, 0xC068_01F0)?;
+    // prefs=0x19F0 (qs_cap_pos=3->0, fbrk_cnt=7->0, fbrk_dir=3->0)
+    let san_bad = test_sanitize(&mut m, 0xC068_19F0)?;
     // DR off drops a stray fit bit; DR200 keeps it (DR200+) even when long_exp=10 is cleared
     let san_fit_off = test_sanitize(&mut m, 0x0041_0000)?;
     let san_fit_200 = test_sanitize(&mut m, 0x406B_0000)?;
     r.eq(
         (san_valid, san_bad, san_fit_off, san_fit_200),
-        ((5, 9, 0x8064_0600), (3, 0, 0xC000_0000), (0, 0, 0x0001_0000), (4, 0, 0x4043_0000)),
-        "cs sanitize preserves dr=2 + fit (DR400+) + long_exp=9 + pocket_lock + x3f_compat, keeps dr=3 (DR100+), keeps fit only with DR200/DR400, & strips long_exp>9, fbrk_cnt>4, fbrk_dir>2 & reserved bits",
+        ((5, 9, 0x8064_1600), (3, 0, 0xC000_0000), (0, 0, 0x0001_0000), (4, 0, 0x4043_0000)),
+        "cs sanitize preserves dr=2 + fit (DR400+) + long_exp=9 + qs_cap_pos=2 + x3f_compat + pocket_lock, keeps dr=3 (DR100+), keeps fit only with DR200/DR400, & strips long_exp>9, fbrk_cnt>4, fbrk_dir>2, qs_cap_pos=3 & reserved bits",
     );
 
     // cs.drp (cs +0x1BE, NOR 0x5BE, after ov): DR+ knee [2:0] / shape [4:3] / limit [6:5]; out-of-range sets fall back to 0

@@ -40,7 +40,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - Live debug/flash & control bridge
   - Emulated Canon EOS tethering (live view, remote capture, etc.)
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Service Menus (Imager temp readout, real shutter count, & screenshot capture) & Simplified Chinese UI
+- Service Menus (Imager temp readout, real shutter count, & screenshot capture) & Simplified Chinese UI (QS caption under the cross or in a corner)
 - DOOM
 - Wasm emulator
 

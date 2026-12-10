@@ -364,8 +364,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
             && setup_p2_ids[5] == 0x117
             && setup_p2_rows[5].extra() == (b.sym("disp_power_screen_open") | 1)
-            && dp_rows.len() == 4
+            && dp_rows.len() == 5
             && dp_rows[3].id() == stock::MENU_POCKET_LOCK
+            && dp_rows[4].id() == stock::MENU_QS_CAPTION
             && iq_ids == exp_iq_ids
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
@@ -374,7 +375,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_LONG_EXP_NR,
                 stock::MENU_AUTO_HORIZON,
             ],
-        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B)",
+        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B, Pocket Lock + QS Caption last)",
     );
     let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
     r.eq(

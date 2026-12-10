@@ -445,9 +445,12 @@ impl CsRecordState {
         self.magics == ["D2M2", "2M2D"]
     }
 
-    /// mirrors `gl_pref_set` masking & fbrk_cnt/fbrk_dir clamps in `custom.c`
+    /// mirrors `gl_pref_set` masking & fbrk_cnt/fbrk_dir/qs_cap_pos clamps in `custom.c`
     pub fn prefs_clean(&self) -> bool {
-        (self.prefs & !0x07FF) == 0 && ((self.prefs >> 4) & 7) <= 4 && ((self.prefs >> 7) & 3) <= 2
+        (self.prefs & !0x1FFF) == 0
+            && ((self.prefs >> 4) & 7) <= 4
+            && ((self.prefs >> 7) & 3) <= 2
+            && ((self.prefs >> 11) & 3) <= 2
     }
 
     /// mirrors `iq_pair_sanitize` in `custom.c`
@@ -1747,6 +1750,10 @@ mod tests {
         assert!(!cs.prefs_clean(), "fbrk_cnt=5");
         cs.prefs = 3 << 7;
         assert!(!cs.prefs_clean(), "fbrk_dir=3");
+        cs.prefs = 2 << 11;
+        assert!(cs.prefs_clean(), "qs_cap_pos=2");
+        cs.prefs = 3 << 11;
+        assert!(!cs.prefs_clean(), "qs_cap_pos=3");
         assert!(CsRecordState::decode(&cs_buf[..CS_STRUCT_SIZE as usize - 1]).is_err());
         cs_buf[dp2m_emu::stock::CS_IQ_CUR_OFF + 1] = 0x40;
         assert!(!CsRecordState::decode(&cs_buf).unwrap().iq_cur_valid());

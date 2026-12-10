@@ -167,7 +167,6 @@ pub(super) fn check_shutter_mode_and_screen25(
                 Some("Shutter Mode"),
                 Some("Long Exposure NR"),
                 Some("Auto Horizon"),
-                Some("Long Exp Timer"),
             ],
             vec![Some("Mechanical"), Some("Electronic")],
             vec![Some("Off"), Some("On")],
@@ -270,10 +269,9 @@ pub(super) fn check_shutter_mode_and_screen25(
                 (2, 0, "Shutter Mode".to_owned(), "Mechanical".to_owned()),
                 (3, 0, "Long Exposure NR".to_owned(), "Auto".to_owned()),
                 (4, 0, "Auto Horizon".to_owned(), "Off".to_owned()),
-                (5, 0, "Long Exp Timer".to_owned(), "Off".to_owned()),
             ],
         ),
-        "Screen 0x25 open draws title 'Lens & Shutter' and all 6 default rows",
+        "Screen 0x25 open draws title 'Lens & Shutter' and all 5 default rows",
     );
 
     // Refresh (msg=4, arg=2) redraws cleanly
@@ -284,7 +282,7 @@ pub(super) fn check_shutter_mode_and_screen25(
         "Screen 0x25 refresh (4, 2) commits OSD",
     );
 
-    // wrap test: up from row 0 wraps to row 6 (scrolled slot 5 = Long Exp Timer); down wraps back to row 0
+    // wrap test: up from row 0 wraps to row 4 (Auto Horizon); down wraps back to row 0
     drawn_rows.borrow_mut().clear();
     sm.call(ls_scr, &[5, 2])?;
     let sel_after_up = drawn_rows
@@ -301,8 +299,8 @@ pub(super) fn check_shutter_mode_and_screen25(
         .map(|r| (r.0, r.2.clone()));
     r.eq(
         (sel_after_up, sel_after_down),
-        (Some((5, "Long Exp Timer".to_owned())), Some((0, "Vignetting".to_owned()))),
-        "Screen 0x25 Up/Down scrolls and wraps cleanly between row 0 (Vignetting) and row 6 (Long Exp Timer)",
+        (Some((4, "Auto Horizon".to_owned())), Some((0, "Vignetting".to_owned()))),
+        "Screen 0x25 Up/Down wraps cleanly between row 0 (Vignetting) and row 4 (Auto Horizon)",
     );
 
     // Toggle all 4 rows via picker keys (plus cancel check on Row 2)

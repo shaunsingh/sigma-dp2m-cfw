@@ -255,7 +255,7 @@ fn check_corruption(build: &Build, producer: &mut Producer, consumer: &mut Consu
     };
     let cmd = producer.valid(ext, [26, 4, 20]);
     let expected = expected_m5(ext, 3);
-    producer.m.w8(META + 0x1E, 26); // Velvia 100
+    producer.m.w8(META + 0x1E, 25); // Velvia 100
     let film = producer.valid(ext, [26, 4, 20]);
     assert_eq!(validate_cmd20_wire(&film), Ok(ext));
     assert_eq!(film[5], 19); // first packed reversal mode

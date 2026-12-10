@@ -1,4 +1,4 @@
-// label icons: dp2m strings drawn by the stock font into cached 8bpp tiles in the stock label style
+// runtime label icons rendered via stock font into cached 8bpp tiles
 #include "dp2m.h"
 #include "catalog.h"
 

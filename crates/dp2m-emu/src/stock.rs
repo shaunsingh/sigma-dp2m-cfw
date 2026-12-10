@@ -68,7 +68,6 @@ pub const MENU_FBRK_DIR: u32 = 0x17C;
 pub const MENU_FBRK_ARM: u32 = 0x17D;
 pub const MENU_AE_ETTR: u32 = 0x17E;
 pub const MENU_HL_PROTECT: u32 = MENU_AE_ETTR;
-pub const MENU_LONG_EXP: u32 = 0x17F;
 pub const MENU_AEL_CUSTOM: u32 = 0x181;
 pub const MENU_AEL_TAP: u32 = 0x182;
 pub const MENU_AEL_HOLD: u32 = 0x183;

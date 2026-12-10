@@ -1,7 +1,4 @@
-//! `DP{1,2,3}MVxxx.bin` package for the stock updater: header + stock bridge M6M + M5 + final M6M
-//!
-//! running firmware flashes bridge (segment 1, header 0x70 bit 0), reboots into it;
-//! bridge flashes M5 (bit 5, after segment 1) and final M6M (bit 4, LE u32 @ 0x64)
+//! stock-updater DP{1,2,3}MVxxx.bin package builder (bridge M6M -> M5 -> final M6M)
 
 use dp2m_emu::image::CameraModel;
 

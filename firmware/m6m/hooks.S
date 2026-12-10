@@ -907,6 +907,12 @@ ae_p_iso_dn_hook:
     .thumb_func
 tv_dial_inc_hook:
     push {r0, r1, r2, r3, r4, lr}
+    cmp  r0, #0
+    bne  .Ldial_chk_fast
+    bl   long_exp_dial_inc
+    cmp  r0, #0
+    bne  .Ldial_stop
+.Ldial_chk_fast:
     bl   es_fast_active
     cmp  r0, #0
     beq  .Ldial_mech
@@ -926,6 +932,38 @@ tv_dial_inc_hook:
     bx   r1
     .size tv_dial_inc_hook, . - tv_dial_inc_hook
     hook HOOK_BL, M_TV_DIAL_CMP30, tv_dial_inc_hook, 0x2830D03C
+
+    .section .code_text.tv_dial_dec_hook, "ax", %progbits
+    .balign 2
+    .globl tv_dial_dec_hook
+    .type tv_dial_dec_hook, %function
+    .thumb_func
+tv_dial_dec_hook:
+    push {r0, r1, r2, r3, r4, lr}
+    cmp  r0, #0
+    beq  .Ldec_lexp
+    bl   long_exp_clear
+    pop  {r0, r1, r2, r3, r4, pc}
+.Ldec_lexp:
+    bl   long_exp_dial_dec
+    pop  {r0, r1, r2, r3, r4}
+    pop  {r1}
+    adds r1, #0x1E
+    bx   r1
+    .size tv_dial_dec_hook, . - tv_dial_dec_hook
+    hook HOOK_BL, M_TV_DIAL_DEC, tv_dial_dec_hook, 0x2800D00E
+
+    .section .code_text.tv_osd_str_hook, "ax", %progbits
+    .balign 2
+    .globl tv_osd_str_hook
+    .type tv_osd_str_hook, %function
+    .thumb_func
+tv_osd_str_hook:
+    push {r1, r2, r3, lr}
+    bl   tv_osd_entry
+    pop  {r1, r2, r3, pc}
+    .size tv_osd_str_hook, . - tv_osd_str_hook
+    hook HOOK_BL, M_TV_OSD_SITE, tv_osd_str_hook, 0x00C01840
 
     .section .code_text.tv_idx_to_code_hook, "ax", %progbits
     .balign 2

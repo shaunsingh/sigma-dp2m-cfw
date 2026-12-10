@@ -10,49 +10,22 @@ use std::time::Instant;
 use dp2m_emu::image::{load_syms, write_rgb_png};
 
 use crate::hil::{HilModelSpec, PowerTelemetry, BAT_ACTIVE_MV, BAT_LV_SAG_MV, SOC_LEVEL4_PCT};
-use crate::{parse_hex, read, write, Args, CliError};
-
-const CAM_USAGE: &str = "usage:
-  dp2m cam info [--device <name>]
-  dp2m cam ls [--device <name>]
-  dp2m cam pull <handle_hex|all> [--out <file|dir>] [--device <name>]
-  dp2m cam bench [--handle <hex>] [--bytes <N>] [--device <name>]
-  dp2m cam peek <va|sym> [len] [--syms <m6m.syms>] [--mmio] [--out <file>] [--device <name>]
-  dp2m cam poke <va|sym> <val> [--width 1|2|4] [--mmio] [--syms <m6m.syms>] [--device <name>]
-  dp2m cam act <screen|post|focus|refresh|flush> [a1] [a2] [--device <name>]
-  dp2m cam fpga <read <reg>|write <reg> <val>|dump [--out <file>] [--diff <base.bin>]> [--device <name>]
-  dp2m cam imager <read <reg>|write <reg> <val>|dump [--out <file>] [--diff <base.bin>]> [--device <name>]
-  dp2m cam snap [--out <file.jpg>] [--timeout <secs>] [--device <name>]
-  dp2m cam nvram [--out <file>] [--diff <base.bin>] [--device <name>]
-  dp2m cam screen <out.png|out.ppm> [--osd-only] [--device <name>]
-  dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--confirm] [--force-battery] [--device <name>]
-  dp2m cam hil [--profile readonly|smoke|fpga|peaking] [--json <out.json>] [--baseline <base.json>] [--syms <m6m.syms>]
-               [--expect-model dp1m|dp2m|dp3m] [--expect-ver <M.mm>] [--min-bat <mV>] [--max-temp <C>] [--interactive] [--device <name>]
-  dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>] [--device <name>]";
+use crate::{parse_hex, read, write, CliError};
 
 pub(crate) const PTP_OK: u16 = 0x2001;
 const PTP_OP_NOT_SUPPORTED: u16 = 0x2005;
 const PTP_BRIDGE_MAGIC: u32 = 0x314D_3244; // "D2M1"
 const PTP_READ_CHUNK: u32 = 0xFFF0; // 65,520 B (<= 0xFFF4 max PTP Data payload, 16B aligned)
 
-/// macOS ImageCaptureCore persistent PTP session bridge (compiled once with swiftc -O and cached)
-const SWIFT_HELPER_SRC: &str = include_str!("ptp.swift");
+/// macOS ImageCaptureCore persistent PTP session bridge (compiled once w/ swiftc -O & cached)
+const SWIFT_HELPER_SRC: &str = include_str!("../../../data/ptp.swift");
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
-/// ensure the compiled macOS ImageCaptureCore helper binary is up to date in $TMPDIR
+/// ensure compiled macOS ImageCaptureCore helper binary is up to date in $TMPDIR
 fn ensure_helper_bin() -> Result<PathBuf, String> {
     if !cfg!(target_os = "macos") {
         return Err("`dp2m cam` ImageCaptureCore transport currently requires macOS".into());
     }
-    let tag = format!("{:016x}", fnv1a64(SWIFT_HELPER_SRC.as_bytes()));
+    let tag = format!("{:08x}", crc32fast::hash(SWIFT_HELPER_SRC.as_bytes()));
     let bin = std::env::temp_dir().join(format!("dp2m-ptp-helper-{tag}"));
     if bin.is_file() {
         return Ok(bin);
@@ -915,17 +888,6 @@ fn validate_flash_opts(opts: FlashOpts) -> Result<(), String> {
     Ok(())
 }
 
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
-}
 
 #[derive(Debug, PartialEq, Eq)]
 struct FwPkgMeta {
@@ -1068,7 +1030,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     validate_flash_opts(opts)?;
     let bytes = read(fw_path)?;
     let meta = validate_fw_package(&bytes)?;
-    let host_crc = crc32_ieee(&bytes);
+    let host_crc = crc32fast::hash(&bytes);
 
     let info = cam.bridge_info()?;
     if info.model_digit != meta.model_digit {
@@ -1389,51 +1351,177 @@ fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -
     Ok(())
 }
 
-pub fn run(root: &Path, args: &[String]) -> Result<(), CliError> {
-    if args.first().map(String::as_str) == Some("hil") {
-        let (device, opts) = crate::hil::parse_hil_args(&args[1..])?;
+#[derive(clap::Subcommand)]
+pub(crate) enum CamCmd {
+    /// query bridge info, battery, temp, & framebuffer pointers
+    Info {
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// list SD card objects over PTP
+    Ls {
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// pull one object handle or `all` from SD card
+    Pull {
+        target: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// benchmark USB PTP read throughput
+    Bench {
+        #[arg(long)]
+        handle: Option<String>,
+        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        bytes: u32,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// read M6M RAM/MMIO by VA or symbol name
+    Peek {
+        target: String,
+        #[arg(default_value = "64")]
+        len: String,
+        #[arg(long)]
+        syms: Option<PathBuf>,
+        #[arg(long)]
+        mmio: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// write M6M RAM/MMIO by VA or symbol name
+    Poke {
+        target: String,
+        val: String,
+        #[arg(long, default_value_t = 4)]
+        width: u32,
+        #[arg(long)]
+        mmio: bool,
+        #[arg(long)]
+        syms: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// trigger firmware action (screen|post|focus|refresh|flush)
+    Act {
+        kind: String,
+        a1: Option<String>,
+        a2: Option<String>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// read/write/dump FPGA registers
+    Fpga {
+        sub: String,
+        args: Vec<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// read/write/dump F20 imager registers
+    Imager {
+        sub: String,
+        args: Vec<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// trigger shutter & pull captured image
+    Snap {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// dump & inspect live NVRAM
+    Nvram {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// capture live LCD (LV + OSD) to PNG or PPM
+    Screen {
+        out: PathBuf,
+        #[arg(long)]
+        osd_only: bool,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// stage or flash updater package over USB PTP
+    Flash {
+        fw: PathBuf,
+        #[arg(long)]
+        stage_only: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        force_battery: bool,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+    /// automated HIL telemetry & regression ledger
+    Hil(crate::hil::HilCliArgs),
+    /// send raw PTP opcode w/ optional u32 params
+    Raw {
+        opcode: String,
+        params: Vec<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        device: String,
+    },
+}
+
+pub(crate) fn run(root: &Path, cmd: CamCmd) -> Result<(), CliError> {
+    if let CamCmd::Hil(a) = cmd {
+        let (device, opts) = a.into_opts()?;
         let mut cam = CamSession::open(&device, 6.0)?;
         return crate::hil::cmd_hil(root, &mut cam, &opts);
     }
-    run_cmd(root, args).map_err(CliError::from)
+    run_cmd(root, cmd).map_err(CliError::from)
 }
 
-fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    let Some(sub) = args.first().map(String::as_str) else {
-        return Err(CAM_USAGE.into());
-    };
-    let rest = &args[1..];
-    match sub {
-        "info" => {
-            let a = Args::parse(rest, &["--device"], &[])?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+fn run_cmd(root: &Path, cmd: CamCmd) -> Result<(), String> {
+    match cmd {
+        CamCmd::Hil(_) => unreachable!(),
+        CamCmd::Info { device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
             cmd_info(&mut cam)
         }
-        "ls" => {
-            let a = Args::parse(rest, &["--device"], &[])?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+        CamCmd::Ls { device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
             cmd_ls(&mut cam)
         }
-        "pull" => {
-            let a = Args::parse(rest, &["--device", "--out"], &[])?;
-            let target = a.positional.first().ok_or("usage: dp2m cam pull <handle_hex|all> [--out <file|dir>]")?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_pull(&mut cam, target, a.path("--out"))
+        CamCmd::Pull { target, out, device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_pull(&mut cam, &target, out)
         }
-        "bench" => {
-            let a = Args::parse(rest, &["--device", "--handle", "--bytes"], &[])?;
-            let max_bytes: u32 = a.get("--bytes", 8 * 1024 * 1024)?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_bench(&mut cam, a.value("--handle"), max_bytes)
+        CamCmd::Bench { handle, bytes, device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_bench(&mut cam, handle.as_deref(), bytes)
         }
-        "peek" => {
-            let a = Args::parse(rest, &["--device", "--syms", "--out"], &["--mmio"])?;
-            let tok = a.positional.first().ok_or("usage: dp2m cam peek <va|sym> [len] [--mmio] [--out <file>]")?;
-            let va = parse_u32_or_sym(root, tok, a.path("--syms"))?;
-            let len = a.positional.get(1).map_or(Ok(64u32), |s| parse_u32_auto(s))?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            let data = cam.read_mem(va, len, a.has("--mmio"))?;
-            if let Some(p) = a.path("--out") {
+        CamCmd::Peek { target, len, syms, mmio, out, device } => {
+            let va = parse_u32_or_sym(root, &target, syms)?;
+            let len = parse_u32_auto(&len)?;
+            let mut cam = CamSession::open(&device, 6.0)?;
+            let data = cam.read_mem(va, len, mmio)?;
+            if let Some(p) = out {
                 write(&p, &data)?;
                 println!("wrote {} B from {va:#010x} to {}", data.len(), p.display());
             } else {
@@ -1441,14 +1529,10 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        "poke" => {
-            let a = Args::parse(rest, &["--device", "--syms", "--width"], &["--mmio"])?;
-            let tok = a.positional.first().ok_or("usage: dp2m cam poke <va|sym> <val> [--width 1|2|4] [--mmio]")?;
-            let val_s = a.positional.get(1).ok_or("usage: dp2m cam poke <va|sym> <val> [--width 1|2|4] [--mmio]")?;
-            let va = parse_u32_or_sym(root, tok, a.path("--syms"))?;
-            let val = parse_u32_auto(val_s)?;
-            let width: u32 = a.get("--width", 4)?;
-            let p3 = if a.has("--mmio") {
+        CamCmd::Poke { target, val, width, mmio, syms, device } => {
+            let va = parse_u32_or_sym(root, &target, syms)?;
+            let val = parse_u32_auto(&val)?;
+            let p3 = if mmio {
                 if width != 2 && width != 4 {
                     return Err("--mmio poke requires --width 2 or 4".into());
                 }
@@ -1456,32 +1540,30 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             } else {
                 width
             };
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+            let mut cam = CamSession::open(&device, 6.0)?;
             let r = cam.send(0x9503, &[va, val, p3], &[])?;
             if r.code != PTP_OK {
                 return Err(format!("Dp2mWriteMem({va:#010x}, {val:#x}, w={width}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
             }
-            println!("wrote {val:#x} ({width} B{}) -> {va:#010x} [OK]", if a.has("--mmio") { " MMIO" } else { "" });
+            println!("wrote {val:#x} ({width} B{}) -> {va:#010x} [OK]", if mmio { " MMIO" } else { "" });
             Ok(())
         }
-        "fpga" | "imager" => {
-            let a = Args::parse(rest, &["--device", "--out", "--diff"], &[])?;
-            let rsub = a.positional.first().copied().ok_or_else(|| {
-                format!("usage: dp2m cam {sub} <read <reg>|write <reg> <val>|dump [--out <file>] [--diff <base.bin>]>")
-            })?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_reg_io(&mut cam, sub, rsub, &a.positional, a.path("--out"), a.path("--diff"))
+        CamCmd::Fpga { sub, args, out, diff, device } => {
+            let pos: Vec<&str> = std::iter::once(sub.as_str()).chain(args.iter().map(String::as_str)).collect();
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_reg_io(&mut cam, "fpga", &sub, &pos, out, diff)
         }
-        "snap" => {
-            let a = Args::parse(rest, &["--device", "--out", "--timeout"], &[])?;
-            let timeout: u64 = a.get("--timeout", 20)?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_snap(&mut cam, a.path("--out"), timeout)
+        CamCmd::Imager { sub, args, out, diff, device } => {
+            let pos: Vec<&str> = std::iter::once(sub.as_str()).chain(args.iter().map(String::as_str)).collect();
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_reg_io(&mut cam, "imager", &sub, &pos, out, diff)
         }
-        "act" => {
-            let a = Args::parse(rest, &["--device"], &[])?;
-            let kind = a.positional.first().copied().ok_or("usage: dp2m cam act <screen|post|focus|refresh|flush> [a1] [a2]")?;
-            let (id, need) = match kind {
+        CamCmd::Snap { out, timeout, device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_snap(&mut cam, out, timeout)
+        }
+        CamCmd::Act { kind, a1, a2, device } => {
+            let (id, need) = match kind.as_str() {
                 "screen" => (1u32, 1usize),
                 "post" => (2, 2),
                 "focus" => (3, 2),
@@ -1489,56 +1571,39 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
                 "flush" => (5, 0),
                 _ => return Err(format!("unknown action '{kind}' (expected screen|post|focus|refresh|flush)")),
             };
-            if a.positional.len() - 1 < need {
+            let got = usize::from(a1.is_some()) + usize::from(a2.is_some());
+            if got < need {
                 return Err(format!("action '{kind}' requires {need} argument(s)"));
             }
-            let a1 = a.positional.get(1).map_or(Ok(0), |s| parse_u32_auto(s))?;
-            let a2 = a.positional.get(2).map_or(Ok(0), |s| parse_u32_auto(s))?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            let r = cam.send(0x9504, &[id, a1, a2], &[])?;
+            let v1 = a1.as_deref().map_or(Ok(0), parse_u32_auto)?;
+            let v2 = a2.as_deref().map_or(Ok(0), parse_u32_auto)?;
+            let mut cam = CamSession::open(&device, 6.0)?;
+            let r = cam.send(0x9504, &[id, v1, v2], &[])?;
             if r.code != PTP_OK {
                 return Err(format!("Dp2mAction({kind}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
             }
-            println!("action {kind}({a1:#x}, {a2:#x}) -> OK");
+            println!("action {kind}({v1:#x}, {v2:#x}) -> OK");
             Ok(())
         }
-        "nvram" => {
-            let a = Args::parse(rest, &["--device", "--out", "--diff"], &[])?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_nvram(&mut cam, a.path("--out"), a.path("--diff"))
+        CamCmd::Nvram { out, diff, device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_nvram(&mut cam, out, diff)
         }
-        "screen" => {
-            let a = Args::parse(rest, &["--device"], &["--osd-only"])?;
-            let out = PathBuf::from(a.positional.first().ok_or("usage: dp2m cam screen <out.png|out.ppm> [--osd-only]")?);
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            cmd_screen(&mut cam, &out, a.has("--osd-only"))
+        CamCmd::Screen { out, osd_only, device } => {
+            let mut cam = CamSession::open(&device, 6.0)?;
+            cmd_screen(&mut cam, &out, osd_only)
         }
-        "flash" => {
-            let a = Args::parse(rest, &["--device"], &["--stage-only", "--confirm", "--force-battery"])?;
-            let fw = PathBuf::from(
-                a.positional
-                    .first()
-                    .ok_or("usage: dp2m cam flash <DPxMVxxx.bin> [--stage-only] [--confirm] [--force-battery]")?,
-            );
-            let opts = FlashOpts {
-                stage_only: a.has("--stage-only"),
-                confirm: a.has("--confirm"),
-                force_battery: a.has("--force-battery"),
-            };
+        CamCmd::Flash { fw, stage_only, confirm, force_battery, device } => {
+            let opts = FlashOpts { stage_only, confirm, force_battery };
             validate_flash_opts(opts)?;
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
+            let mut cam = CamSession::open(&device, 6.0)?;
             cmd_flash(&mut cam, &fw, opts)
         }
-        "raw" => {
-            let a = Args::parse(rest, &["--device", "--out"], &[])?;
-            let op_s = a.positional.first().ok_or("usage: dp2m cam raw <opcode_hex> [p1 p2 ...] [--out <file>]")?;
-            let op = u16::try_from(parse_hex(op_s)?).map_err(|_| format!("opcode '{op_s}' out of u16 range"))?;
-            let mut params = Vec::new();
-            for p in a.positional.iter().skip(1) {
-                params.push(parse_u32_auto(p)?);
-            }
-            let mut cam = CamSession::open(a.value("--device").unwrap_or(""), 6.0)?;
-            let r = cam.send(op, &params, &[])?;
+        CamCmd::Raw { opcode, params, out, device } => {
+            let op = u16::try_from(parse_hex(&opcode)?).map_err(|_| format!("opcode '{opcode}' out of u16 range"))?;
+            let pvals: Vec<u32> = params.iter().map(|p| parse_u32_auto(p)).collect::<Result<_, _>>()?;
+            let mut cam = CamSession::open(&device, 6.0)?;
+            let r = cam.send(op, &pvals, &[])?;
             println!(
                 "op {op:#06x} -> resp {:#06x} ({}) params={:x?} data={} B",
                 r.code,
@@ -1546,7 +1611,7 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
                 r.params,
                 r.data.len()
             );
-            if let Some(p) = a.path("--out") {
+            if let Some(p) = out {
                 write(&p, &r.data)?;
                 println!("wrote {} B to {}", r.data.len(), p.display());
             } else if !r.data.is_empty() {
@@ -1557,10 +1622,8 @@ fn run_cmd(root: &Path, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err(CAM_USAGE.into()),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1597,7 +1660,7 @@ mod tests {
 
     #[test]
     fn fw_flash_crc_validate_and_chunking() {
-        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
         let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DP2MV105.bin"))
             .expect("read stock DP2M package");
         let meta = validate_fw_package(&bytes).expect("valid DP2M 1.05 package");

@@ -10,16 +10,13 @@ use dp2m_emu::image::CameraModel;
 use crate::cam::{
     decode_fw_upd_err, parse_fw_upd_state, parse_u32_or_sym, ptp_resp_name, BridgeInfo, CamSession, PTP_OK,
 };
-use crate::{read, write, Args, CliError};
-
-pub(crate) const HIL_USAGE: &str = "usage: dp2m cam hil [--profile readonly|smoke|fpga|peaking] [--json <out.json>] \
-[--baseline <base.json>] [--syms <m6m.syms>] [--expect-model dp1m|dp2m|dp3m] [--expect-ver <M.mm>] \
-[--min-bat <mV>] [--max-temp <C>] [--interactive] [--device <name>]";
+use crate::{read, write, CliError};
 
 /// canonical JSON ledger schema identifier
 pub const HIL_SCHEMA_V1: &str = "dp2m-hil-v1";
 
 /// stock dark-frame cache exposure cutoff in microseconds (2.5 s, verified on DP1M/DP2M/DP3M)
+#[cfg(test)]
 pub const DARK_CACHE_CUTOFF_US: u32 = 0x0026_25A0;
 
 /// model-invariant Milbeaut M-6M SoC MMIO addresses (verified across DP1M/DP2M/DP3M)
@@ -142,60 +139,73 @@ fn parse_expect_model(s: &str) -> Result<CameraModel, String> {
     }
 }
 
-/// parse `dp2m cam hil` flags into (device filter, options) without touching USB
-pub(crate) fn parse_hil_args(args: &[String]) -> Result<(String, HilOpts), String> {
-    let a = Args::parse(
-        args,
-        &[
-            "--device",
-            "--profile",
-            "--json",
-            "--baseline",
-            "--syms",
-            "--expect-model",
-            "--expect-ver",
-            "--min-bat",
-            "--max-temp",
-        ],
-        &["--interactive"],
-    )?;
-    if let Some(p) = a.positional.first() {
-        return Err(format!("unexpected argument '{p}'\n{HIL_USAGE}"));
-    }
-    let profile = a.value("--profile").map_or(Ok(HilProfile::Readonly), HilProfile::parse)?;
-    let expect_model = a.value("--expect-model").map(parse_expect_model).transpose()?;
-    let expect_ver = a.value("--expect-ver").map(str::to_owned);
-    if let Some(v) = &expect_ver {
-        let b = v.as_bytes();
-        if !(b.len() == 4 && b[0].is_ascii_digit() && b[1] == b'.' && b[2].is_ascii_digit() && b[3].is_ascii_digit()) {
-            return Err(format!("invalid --expect-ver '{v}' (expected M.mm, e.g. 1.05)"));
+#[derive(clap::Args)]
+pub(crate) struct HilCliArgs {
+    #[arg(long, default_value = "")]
+    device: String,
+    #[arg(long, default_value = "readonly")]
+    profile: String,
+    #[arg(long)]
+    json: Option<PathBuf>,
+    #[arg(long)]
+    baseline: Option<PathBuf>,
+    #[arg(long)]
+    syms: Option<PathBuf>,
+    #[arg(long)]
+    expect_model: Option<String>,
+    #[arg(long)]
+    expect_ver: Option<String>,
+    #[arg(long)]
+    min_bat: Option<u32>,
+    #[arg(long, default_value_t = DEFAULT_MAX_TEMP_C, allow_hyphen_values = true)]
+    max_temp: i32,
+    #[arg(long)]
+    interactive: bool,
+}
+
+impl HilCliArgs {
+    pub(crate) fn into_opts(self) -> Result<(String, HilOpts), String> {
+        let profile = HilProfile::parse(&self.profile)?;
+        let expect_model = self.expect_model.as_deref().map(parse_expect_model).transpose()?;
+        if let Some(v) = &self.expect_ver {
+            let b = v.as_bytes();
+            if !(b.len() == 4 && b[0].is_ascii_digit() && b[1] == b'.' && b[2].is_ascii_digit() && b[3].is_ascii_digit()) {
+                return Err(format!("invalid --expect-ver '{v}' (expected M.mm, e.g. 1.05)"));
+            }
         }
+        if let Some(mv) = self.min_bat
+            && mv < BAT_FLOOR_MV
+        {
+            return Err(format!("--min-bat {mv} mV is below the {BAT_FLOOR_MV} mV hard floor"));
+        }
+        if !(-99..=DEFAULT_MAX_TEMP_C).contains(&self.max_temp) {
+            return Err(format!("--max-temp {} C outside -99..={DEFAULT_MAX_TEMP_C} C (may only tighten)", self.max_temp));
+        }
+        let opts = HilOpts {
+            profile,
+            json_out: self.json,
+            baseline: self.baseline,
+            syms: self.syms,
+            expect_model,
+            expect_ver: self.expect_ver,
+            min_bat_mv: self.min_bat,
+            max_temp_c: self.max_temp,
+            interactive: self.interactive,
+        };
+        Ok((self.device, opts))
     }
-    let min_bat_mv = a
-        .value("--min-bat")
-        .map(|v| v.parse::<u32>().map_err(|_| format!("invalid --min-bat '{v}'")))
-        .transpose()?;
-    if let Some(mv) = min_bat_mv
-        && mv < BAT_FLOOR_MV
-    {
-        return Err(format!("--min-bat {mv} mV is below the {BAT_FLOOR_MV} mV hard floor"));
+}
+
+#[cfg(test)]
+fn parse_hil_args(args: &[String]) -> Result<(String, HilOpts), String> {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Wrap {
+        #[command(flatten)]
+        hil: HilCliArgs,
     }
-    let max_temp_c: i32 = a.get("--max-temp", DEFAULT_MAX_TEMP_C)?;
-    if !(-99..=DEFAULT_MAX_TEMP_C).contains(&max_temp_c) {
-        return Err(format!("--max-temp {max_temp_c} C outside -99..={DEFAULT_MAX_TEMP_C} C (may only tighten)"));
-    }
-    let opts = HilOpts {
-        profile,
-        json_out: a.path("--json"),
-        baseline: a.path("--baseline"),
-        syms: a.path("--syms"),
-        expect_model,
-        expect_ver,
-        min_bat_mv,
-        max_temp_c,
-        interactive: a.has("--interactive"),
-    };
-    Ok((a.value("--device").unwrap_or("").to_owned(), opts))
+    let argv = std::iter::once("hil".to_owned()).chain(args.iter().cloned());
+    Wrap::try_parse_from(argv).map_err(|e| e.to_string())?.hil.into_opts()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,7 +356,8 @@ impl PowerTelemetry {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
     Pass,
     Warn,
@@ -364,18 +375,9 @@ impl CheckStatus {
         }
     }
 
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s {
-            "pass" => Ok(Self::Pass),
-            "warn" => Ok(Self::Warn),
-            "fail" => Ok(Self::Fail),
-            "skip" => Ok(Self::Skip),
-            _ => Err(format!("invalid check status '{s}'")),
-        }
-    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckRow {
     pub id: String,
     pub status: CheckStatus,
@@ -452,10 +454,11 @@ impl DualClockState {
 }
 
 /// 16-byte stock FPGA dark-frame cache descriptor (4 entries = 64 B at `HilModelSpec::dark_cache`)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DarkCacheDesc {
     pub slot: u8,
     pub temp_c: i8,
+    #[serde(with = "hex32")]
     pub owner: u32,
     pub exposure_us: u32,
     pub reset_mode: u8,
@@ -492,6 +495,7 @@ impl DarkCacheDesc {
     }
 
     /// true when exposure key is strictly below stock 2.5 s lookup cutoff (`0x0026_25A0`)
+    #[cfg(test)]
     pub const fn is_cacheable(self) -> bool {
         self.exposure_us < DARK_CACHE_CUTOFF_US
     }
@@ -696,7 +700,54 @@ pub fn check_nvram_hygiene(nv: &[u8]) -> Vec<CheckRow> {
     rows
 }
 
-#[derive(Clone, Debug, PartialEq)]
+mod hex32 {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde(with) requires &T")]
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{v:#010x}"))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let raw = String::deserialize(d)?;
+        let h = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).unwrap_or(&raw);
+        u32::from_str_radix(h, 16).map_err(|_| D::Error::custom(format!("bad hex u32 '{raw}'")))
+    }
+}
+
+mod opt_hex32 {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    #[expect(clippy::ref_option, clippy::trivially_copy_pass_by_ref, reason = "serde(with) requires &Option<T>")]
+    pub fn serialize<S: Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(n) => s.serialize_str(&format!("{n:#010x}")),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+        Option::<String>::deserialize(d)?.map(|raw| {
+            let h = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).unwrap_or(&raw);
+            u32::from_str_radix(h, 16).map_err(|_| D::Error::custom(format!("bad hex u32 '{raw}'")))
+        }).transpose()
+    }
+}
+
+mod opt_hex16 {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    #[expect(clippy::ref_option, clippy::trivially_copy_pass_by_ref, reason = "serde(with) requires &Option<T>")]
+    pub fn serialize<S: Serializer>(v: &Option<u16>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(n) => s.serialize_str(&format!("{n:#06x}")),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+        Option::<String>::deserialize(d)?.map(|raw| {
+            let h = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).unwrap_or(&raw);
+            u16::from_str_radix(h, 16).map_err(|_| D::Error::custom(format!("bad hex u16 '{raw}'")))
+        }).transpose()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HilSnapshot {
     pub schema: String,
     pub timestamp_utc: u64,
@@ -705,30 +756,49 @@ pub struct HilSnapshot {
     pub bridge_ver: String,
     pub uptime_ms: u32,
     pub battery_mv: u32,
+    #[serde(default)]
     pub battery_soc_pct: Option<u8>,
+    #[serde(default)]
     pub battery_boot_mv: Option<u16>,
     pub temp_c: i32,
     pub shutter_count: u32,
+    #[serde(with = "hex32")]
     pub screen_id: u32,
     pub fcnt: u32,
     pub fps: f64,
+    #[serde(default, with = "opt_hex32")]
     pub clk_120: Option<u32>,
+    #[serde(default, with = "opt_hex32")]
     pub clk_12c: Option<u32>,
+    #[serde(default, with = "opt_hex32")]
     pub gpio_led: Option<u32>,
+    #[serde(default, with = "opt_hex32")]
     pub gpio_fpga_susp: Option<u32>,
+    #[serde(default, with = "opt_hex32")]
     pub gpio_fpga_ack: Option<u32>,
+    #[serde(default, with = "opt_hex32")]
     pub gpio_vtt: Option<u32>,
+    #[serde(default, with = "opt_hex32")]
     pub gpio_f20_pwr: Option<u32>,
+    #[serde(default)]
     pub mmio_widened_ok: Option<bool>,
+    #[serde(default)]
     pub rec_refcnt_hex: Option<String>,
+    #[serde(default)]
     pub upd_can_update: Option<u16>,
+    #[serde(default)]
     pub upd_err_code: Option<u16>,
+    #[serde(default)]
     pub img_state_hex: Option<String>,
+    #[serde(default, with = "opt_hex16")]
     pub fpga_clients: Option<u16>,
     pub fpga_anchors: BTreeMap<String, String>,
+    #[serde(default)]
     pub fpga_mirror_match: Option<u32>,
+    #[serde(default)]
     pub fpga_dump_hex: Option<String>,
     pub f20_anchors: BTreeMap<String, String>,
+    #[serde(default)]
     pub f20_dump_hex: Option<String>,
     pub dark_cache: Vec<DarkCacheDesc>,
     pub cs_magics: Vec<String>,
@@ -738,210 +808,17 @@ pub struct HilSnapshot {
 
 impl HilSnapshot {
     pub fn to_json(&self) -> String {
-        let mut s = String::with_capacity(4096);
-        s.push_str("{\n");
-        let _ = writeln!(s, "  \"schema\": {},", json_str(&self.schema));
-        let _ = writeln!(s, "  \"timestamp_utc\": {},", self.timestamp_utc);
-        let _ = writeln!(s, "  \"profile\": {},", json_str(&self.profile));
-        let _ = writeln!(s, "  \"model\": {},", json_str(&self.model));
-        let _ = writeln!(s, "  \"bridge_ver\": {},", json_str(&self.bridge_ver));
-        let _ = writeln!(s, "  \"uptime_ms\": {},", self.uptime_ms);
-        let _ = writeln!(s, "  \"battery_mv\": {},", self.battery_mv);
-        let _ = writeln!(
-            s,
-            "  \"battery_soc_pct\": {},",
-            self.battery_soc_pct.map_or_else(|| "null".into(), |v| v.to_string())
-        );
-        let _ = writeln!(
-            s,
-            "  \"battery_boot_mv\": {},",
-            self.battery_boot_mv.map_or_else(|| "null".into(), |v| v.to_string())
-        );
-        let _ = writeln!(s, "  \"temp_c\": {},", self.temp_c);
-        let _ = writeln!(s, "  \"shutter_count\": {},", self.shutter_count);
-        let _ = writeln!(s, "  \"screen_id\": {},", json_hex32(self.screen_id));
-        let _ = writeln!(s, "  \"fcnt\": {},", self.fcnt);
-        let _ = writeln!(s, "  \"fps\": {:.2},", self.fps);
-        let _ = writeln!(s, "  \"clk_120\": {},", json_opt_hex32(self.clk_120));
-        let _ = writeln!(s, "  \"clk_12c\": {},", json_opt_hex32(self.clk_12c));
-        let _ = writeln!(s, "  \"gpio_led\": {},", json_opt_hex32(self.gpio_led));
-        let _ = writeln!(s, "  \"gpio_fpga_susp\": {},", json_opt_hex32(self.gpio_fpga_susp));
-        let _ = writeln!(s, "  \"gpio_fpga_ack\": {},", json_opt_hex32(self.gpio_fpga_ack));
-        let _ = writeln!(s, "  \"gpio_vtt\": {},", json_opt_hex32(self.gpio_vtt));
-        let _ = writeln!(s, "  \"gpio_f20_pwr\": {},", json_opt_hex32(self.gpio_f20_pwr));
-        let _ = writeln!(
-            s,
-            "  \"mmio_widened_ok\": {},",
-            self.mmio_widened_ok.map_or("null", |b| if b { "true" } else { "false" })
-        );
-        let _ = writeln!(s, "  \"rec_refcnt_hex\": {},", json_opt_str(self.rec_refcnt_hex.as_deref()));
-        let _ = writeln!(
-            s,
-            "  \"upd_can_update\": {},",
-            self.upd_can_update.map_or_else(|| "null".into(), |v| v.to_string())
-        );
-        let _ = writeln!(
-            s,
-            "  \"upd_err_code\": {},",
-            self.upd_err_code.map_or_else(|| "null".into(), |v| v.to_string())
-        );
-        let _ = writeln!(s, "  \"img_state_hex\": {},", json_opt_str(self.img_state_hex.as_deref()));
-        let _ = writeln!(
-            s,
-            "  \"fpga_clients\": {},",
-            self.fpga_clients.map_or_else(|| "null".into(), |v| json_str(&format!("{v:#06x}")))
-        );
-        s.push_str("  \"fpga_anchors\": {");
-        for (i, (k, v)) in self.fpga_anchors.iter().enumerate() {
-            if i > 0 {
-                s.push_str(", ");
-            }
-            let _ = write!(s, "{}: {}", json_str(k), json_str(v));
-        }
-        s.push_str("},\n");
-        let _ = writeln!(
-            s,
-            "  \"fpga_mirror_match\": {},",
-            self.fpga_mirror_match.map_or_else(|| "null".into(), |v| v.to_string())
-        );
-        let _ = writeln!(s, "  \"fpga_dump_hex\": {},", json_opt_str(self.fpga_dump_hex.as_deref()));
-        s.push_str("  \"f20_anchors\": {");
-        for (i, (k, v)) in self.f20_anchors.iter().enumerate() {
-            if i > 0 {
-                s.push_str(", ");
-            }
-            let _ = write!(s, "{}: {}", json_str(k), json_str(v));
-        }
-        s.push_str("},\n");
-        let _ = writeln!(s, "  \"f20_dump_hex\": {},", json_opt_str(self.f20_dump_hex.as_deref()));
-        s.push_str("  \"dark_cache\": [");
-        for (i, d) in self.dark_cache.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            let _ = write!(
-                s,
-                "\n    {{\"slot\": {}, \"temp_c\": {}, \"owner\": {}, \"exposure_us\": {}, \"reset_mode\": {}, \"size\": {}, \"fbid\": {}, \"cacheable\": {}}}",
-                d.slot,
-                d.temp_c,
-                json_hex32(d.owner),
-                d.exposure_us,
-                d.reset_mode,
-                d.size,
-                d.fbid,
-                if d.is_cacheable() { "true" } else { "false" }
-            );
-        }
-        if !self.dark_cache.is_empty() {
-            s.push_str("\n  ");
-        }
-        s.push_str("],\n");
-        s.push_str("  \"cs_magics\": [");
-        for (i, m) in self.cs_magics.iter().enumerate() {
-            if i > 0 {
-                s.push_str(", ");
-            }
-            s.push_str(&json_str(m));
-        }
-        s.push_str("],\n");
-        s.push_str("  \"checks\": [");
-        for (i, c) in self.checks.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            let _ = write!(
-                s,
-                "\n    {{\"id\": {}, \"status\": {}, \"observed\": {}, \"expected\": {}}}",
-                json_str(&c.id),
-                json_str(c.status.as_str()),
-                json_str(&c.observed),
-                json_str(&c.expected)
-            );
-        }
-        if !self.checks.is_empty() {
-            s.push_str("\n  ");
-        }
-        s.push_str("],\n");
-        let _ = writeln!(s, "  \"verdict\": {}", json_str(&self.verdict));
-        s.push_str("}\n");
+        let mut s = serde_json::to_string_pretty(self).expect("serialize HilSnapshot");
+        s.push('\n');
         s
     }
 
     pub fn from_json(src: &str) -> Result<Self, String> {
-        let root = JsonVal::parse(src)?;
-        let obj = root.as_obj()?;
-        let schema = obj.req_str("schema")?.to_owned();
-        if schema != HIL_SCHEMA_V1 {
-            return Err(format!("unsupported HIL ledger schema '{schema}' (expected '{HIL_SCHEMA_V1}')"));
+        let snap: Self = serde_json::from_str(src).map_err(|e| format!("parse HIL JSON: {e}"))?;
+        if snap.schema != HIL_SCHEMA_V1 {
+            return Err(format!("unsupported HIL ledger schema '{}' (expected '{HIL_SCHEMA_V1}')", snap.schema));
         }
-        let mut dark_cache = Vec::new();
-        for item in obj.req_arr("dark_cache")? {
-            let d = item.as_obj()?;
-            dark_cache.push(DarkCacheDesc {
-                slot: d.req_int("slot")?,
-                temp_c: d.req_int("temp_c")?,
-                owner: d.req_hex_u32("owner")?,
-                exposure_us: d.req_int("exposure_us")?,
-                reset_mode: d.req_int("reset_mode")?,
-                size: d.req_int("size")?,
-                fbid: d.req_int("fbid")?,
-            });
-        }
-        let mut cs_magics = Vec::new();
-        for item in obj.req_arr("cs_magics")? {
-            cs_magics.push(item.as_str()?.to_owned());
-        }
-        let mut checks = Vec::new();
-        for item in obj.req_arr("checks")? {
-            let c = item.as_obj()?;
-            checks.push(CheckRow {
-                id: c.req_str("id")?.to_owned(),
-                status: CheckStatus::parse(c.req_str("status")?)?,
-                observed: c.req_str("observed")?.to_owned(),
-                expected: c.req_str("expected")?.to_owned(),
-            });
-        }
-        Ok(Self {
-            schema,
-            timestamp_utc: obj.req_u64("timestamp_utc")?,
-            profile: obj.req_str("profile")?.to_owned(),
-            model: obj.req_str("model")?.to_owned(),
-            bridge_ver: obj.req_str("bridge_ver")?.to_owned(),
-            uptime_ms: obj.req_int("uptime_ms")?,
-            battery_mv: obj.req_int("battery_mv")?,
-            battery_soc_pct: obj.opt_int("battery_soc_pct")?,
-            battery_boot_mv: obj.opt_int("battery_boot_mv")?,
-            temp_c: obj.req_int("temp_c")?,
-            shutter_count: obj.req_int("shutter_count")?,
-            screen_id: obj.req_hex_u32("screen_id")?,
-            fcnt: obj.req_int("fcnt")?,
-            fps: obj.req_f64("fps")?,
-            clk_120: obj.opt_hex_u32("clk_120")?,
-            clk_12c: obj.opt_hex_u32("clk_12c")?,
-            gpio_led: obj.opt_hex_u32("gpio_led")?,
-            gpio_fpga_susp: obj.opt_hex_u32("gpio_fpga_susp")?,
-            gpio_fpga_ack: obj.opt_hex_u32("gpio_fpga_ack")?,
-            gpio_vtt: obj.opt_hex_u32("gpio_vtt")?,
-            gpio_f20_pwr: obj.opt_hex_u32("gpio_f20_pwr")?,
-            mmio_widened_ok: obj.opt_bool("mmio_widened_ok")?,
-            rec_refcnt_hex: obj.opt_str("rec_refcnt_hex")?.map(str::to_owned),
-            upd_can_update: obj.opt_int("upd_can_update")?,
-            upd_err_code: obj.opt_int("upd_err_code")?,
-            img_state_hex: obj.opt_str("img_state_hex")?.map(str::to_owned),
-            fpga_clients: obj
-                .opt_hex_u32("fpga_clients")?
-                .map(|v| u16::try_from(v).map_err(|_| format!("JSON key 'fpga_clients' out of range: {v:#x}")))
-                .transpose()?,
-            fpga_anchors: obj.req_str_map("fpga_anchors")?,
-            fpga_mirror_match: obj.opt_int("fpga_mirror_match")?,
-            fpga_dump_hex: obj.opt_str("fpga_dump_hex")?.map(str::to_owned),
-            f20_anchors: obj.req_str_map("f20_anchors")?,
-            f20_dump_hex: obj.opt_str("f20_dump_hex")?.map(str::to_owned),
-            dark_cache,
-            cs_magics,
-            checks,
-            verdict: obj.req_str("verdict")?.to_owned(),
-        })
+        Ok(snap)
     }
 }
 
@@ -1591,331 +1468,6 @@ pub(crate) fn cmd_hil(root: &Path, cam: &mut CamSession, opts: &HilOpts) -> Resu
     Err(CliError::with_code(final_verdict.exit_code(), msg))
 }
 
-// minimal zero-dependency JSON writer and parser for `dp2m-hil-v1`
-
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn json_opt_str(s: Option<&str>) -> String {
-    s.map_or_else(|| "null".into(), json_str)
-}
-
-fn json_hex32(v: u32) -> String {
-    json_str(&format!("{v:#010x}"))
-}
-
-fn json_opt_hex32(v: Option<u32>) -> String {
-    v.map_or_else(|| "null".into(), json_hex32)
-}
-
-#[derive(Debug)]
-enum JsonVal {
-    Null,
-    Bool(bool),
-    Num(String),
-    Str(String),
-    Arr(Vec<JsonVal>),
-    Obj(BTreeMap<String, JsonVal>),
-}
-
-struct JsonObj<'a>(&'a BTreeMap<String, JsonVal>);
-
-impl<'a> JsonObj<'a> {
-    fn get(&self, k: &str) -> Result<&'a JsonVal, String> {
-        self.0.get(k).ok_or_else(|| format!("missing JSON key '{k}'"))
-    }
-    fn req_str(&self, k: &str) -> Result<&'a str, String> {
-        self.get(k)?.as_str()
-    }
-    fn opt_str(&self, k: &str) -> Result<Option<&'a str>, String> {
-        match self.0.get(k) {
-            None | Some(JsonVal::Null) => Ok(None),
-            Some(v) => Ok(Some(v.as_str()?)),
-        }
-    }
-    fn opt_bool(&self, k: &str) -> Result<Option<bool>, String> {
-        match self.0.get(k) {
-            None | Some(JsonVal::Null) => Ok(None),
-            Some(JsonVal::Bool(b)) => Ok(Some(*b)),
-            Some(_) => Err(format!("JSON key '{k}' expected bool or null")),
-        }
-    }
-    fn req_u64(&self, k: &str) -> Result<u64, String> {
-        match self.get(k)? {
-            JsonVal::Num(n) => n.parse::<u64>().map_err(|_| format!("bad u64 for '{k}': {n}")),
-            _ => Err(format!("JSON key '{k}' expected number")),
-        }
-    }
-    fn opt_u64(&self, k: &str) -> Result<Option<u64>, String> {
-        match self.0.get(k) {
-            None | Some(JsonVal::Null) => Ok(None),
-            Some(JsonVal::Num(n)) => n.parse::<u64>().map(Some).map_err(|_| format!("bad u64 for '{k}': {n}")),
-            Some(_) => Err(format!("JSON key '{k}' expected number or null")),
-        }
-    }
-    fn req_i64(&self, k: &str) -> Result<i64, String> {
-        match self.get(k)? {
-            JsonVal::Num(n) => n.parse::<i64>().map_err(|_| format!("bad i64 for '{k}': {n}")),
-            _ => Err(format!("JSON key '{k}' expected integer")),
-        }
-    }
-    fn req_int<T: TryFrom<i64>>(&self, k: &str) -> Result<T, String> {
-        let v = self.req_i64(k)?;
-        T::try_from(v).map_err(|_| format!("JSON key '{k}' out of range: {v}"))
-    }
-    fn opt_int<T: TryFrom<u64>>(&self, k: &str) -> Result<Option<T>, String> {
-        self.opt_u64(k)?
-            .map(|v| T::try_from(v).map_err(|_| format!("JSON key '{k}' out of range: {v}")))
-            .transpose()
-    }
-    fn req_f64(&self, k: &str) -> Result<f64, String> {
-        match self.get(k)? {
-            JsonVal::Num(n) => n.parse::<f64>().map_err(|_| format!("bad f64 for '{k}': {n}")),
-            _ => Err(format!("JSON key '{k}' expected float")),
-        }
-    }
-    fn req_hex_u32(&self, k: &str) -> Result<u32, String> {
-        let s = self.req_str(k)?;
-        let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-        u32::from_str_radix(h, 16).map_err(|_| format!("bad hex u32 for '{k}': {s}"))
-    }
-    fn opt_hex_u32(&self, k: &str) -> Result<Option<u32>, String> {
-        match self.opt_str(k)? {
-            None => Ok(None),
-            Some(s) => {
-                let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-                u32::from_str_radix(h, 16)
-                    .map(Some)
-                    .map_err(|_| format!("bad hex u32 for '{k}': {s}"))
-            }
-        }
-    }
-    fn req_arr(&self, k: &str) -> Result<&'a [JsonVal], String> {
-        match self.get(k)? {
-            JsonVal::Arr(v) => Ok(v),
-            _ => Err(format!("JSON key '{k}' expected array")),
-        }
-    }
-    fn req_str_map(&self, k: &str) -> Result<BTreeMap<String, String>, String> {
-        let o = self.get(k)?.as_obj()?;
-        let mut out = BTreeMap::new();
-        for (mk, mv) in o.0 {
-            out.insert(mk.clone(), mv.as_str()?.to_owned());
-        }
-        Ok(out)
-    }
-}
-
-impl JsonVal {
-    fn as_obj(&self) -> Result<JsonObj<'_>, String> {
-        match self {
-            Self::Obj(m) => Ok(JsonObj(m)),
-            _ => Err("expected JSON object".into()),
-        }
-    }
-
-    fn as_str(&self) -> Result<&str, String> {
-        match self {
-            Self::Str(s) => Ok(s),
-            _ => Err("expected JSON string".into()),
-        }
-    }
-
-    fn parse(src: &str) -> Result<Self, String> {
-        let mut p = JsonParser { b: src.as_bytes(), i: 0, depth: 0 };
-        let v = p.val()?;
-        p.ws();
-        if p.i != p.b.len() {
-            return Err(format!("trailing JSON bytes at offset {}", p.i));
-        }
-        Ok(v)
-    }
-}
-
-/// ledger nesting is 2 levels; the cap keeps hostile baselines from overflowing the stack
-const JSON_MAX_DEPTH: usize = 16;
-
-struct JsonParser<'a> {
-    b: &'a [u8],
-    i: usize,
-    depth: usize,
-}
-
-impl JsonParser<'_> {
-    fn ws(&mut self) {
-        while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
-            self.i += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.b.get(self.i).copied()
-    }
-
-    fn eat(&mut self, ch: u8) -> Result<(), String> {
-        self.ws();
-        if self.peek() == Some(ch) {
-            self.i += 1;
-            Ok(())
-        } else {
-            Err(format!("expected '{}' at offset {}", char::from(ch), self.i))
-        }
-    }
-
-    fn val(&mut self) -> Result<JsonVal, String> {
-        self.ws();
-        match self.peek().ok_or("unexpected EOF in JSON")? {
-            c @ (b'{' | b'[') => {
-                if self.depth >= JSON_MAX_DEPTH {
-                    return Err(format!("JSON nesting exceeds {JSON_MAX_DEPTH} levels at offset {}", self.i));
-                }
-                self.depth += 1;
-                let v = if c == b'{' { self.obj() } else { self.arr() };
-                self.depth -= 1;
-                v
-            }
-            b'"' => self.str_val().map(JsonVal::Str),
-            b't' => self.lit(b"true", JsonVal::Bool(true)),
-            b'f' => self.lit(b"false", JsonVal::Bool(false)),
-            b'n' => self.lit(b"null", JsonVal::Null),
-            b'-' | b'0'..=b'9' => self.num(),
-            c => Err(format!("unexpected JSON char '{}' at offset {}", char::from(c), self.i)),
-        }
-    }
-
-    fn lit(&mut self, pat: &[u8], val: JsonVal) -> Result<JsonVal, String> {
-        if self.b[self.i..].starts_with(pat) {
-            self.i += pat.len();
-            Ok(val)
-        } else {
-            Err(format!("invalid JSON literal at offset {}", self.i))
-        }
-    }
-
-    fn num(&mut self) -> Result<JsonVal, String> {
-        let start = self.i;
-        if self.peek() == Some(b'-') {
-            self.i += 1;
-        }
-        while self.i < self.b.len()
-            && matches!(self.b[self.i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-        {
-            self.i += 1;
-        }
-        let s = std::str::from_utf8(&self.b[start..self.i]).map_err(|_| "invalid UTF-8 number")?;
-        Ok(JsonVal::Num(s.to_owned()))
-    }
-
-    fn str_val(&mut self) -> Result<String, String> {
-        self.eat(b'"')?;
-        let mut out = String::new();
-        while self.i < self.b.len() {
-            let c = self.b[self.i];
-            self.i += 1;
-            match c {
-                b'"' => return Ok(out),
-                b'\\' => {
-                    let esc = *self.b.get(self.i).ok_or("unterminated JSON escape")?;
-                    self.i += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let hex = self.b.get(self.i..self.i + 4).ok_or("short \\u escape")?;
-                            self.i += 4;
-                            let code = u32::from_str_radix(
-                                std::str::from_utf8(hex).map_err(|_| "bad \\u utf8")?,
-                                16,
-                            )
-                            .map_err(|_| "bad \\u hex")?;
-                            out.push(char::from_u32(code).ok_or("invalid unicode scalar")?);
-                        }
-                        other => return Err(format!("unknown JSON escape '\\{}'", char::from(other))),
-                    }
-                }
-                _ => {
-                    let start = self.i - 1;
-                    while self.i < self.b.len() && self.b[self.i] != b'"' && self.b[self.i] != b'\\' {
-                        self.i += 1;
-                    }
-                    let chunk = std::str::from_utf8(&self.b[start..self.i]).map_err(|_| "invalid UTF-8 in JSON string")?;
-                    out.push_str(chunk);
-                }
-            }
-        }
-        Err("unterminated JSON string".into())
-    }
-
-    fn arr(&mut self) -> Result<JsonVal, String> {
-        self.eat(b'[')?;
-        let mut out = Vec::new();
-        self.ws();
-        if self.peek() == Some(b']') {
-            self.i += 1;
-            return Ok(JsonVal::Arr(out));
-        }
-        loop {
-            out.push(self.val()?);
-            self.ws();
-            match self.peek() {
-                Some(b',') => self.i += 1,
-                Some(b']') => {
-                    self.i += 1;
-                    return Ok(JsonVal::Arr(out));
-                }
-                _ => return Err(format!("expected ',' or ']' at offset {}", self.i)),
-            }
-        }
-    }
-
-    fn obj(&mut self) -> Result<JsonVal, String> {
-        self.eat(b'{')?;
-        let mut out = BTreeMap::new();
-        self.ws();
-        if self.peek() == Some(b'}') {
-            self.i += 1;
-            return Ok(JsonVal::Obj(out));
-        }
-        loop {
-            self.ws();
-            let k = self.str_val()?;
-            self.eat(b':')?;
-            let v = self.val()?;
-            out.insert(k, v);
-            self.ws();
-            match self.peek() {
-                Some(b',') => self.i += 1,
-                Some(b'}') => {
-                    self.i += 1;
-                    return Ok(JsonVal::Obj(out));
-                }
-                _ => return Err(format!("expected ',' or '}}' at offset {}", self.i)),
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2509,10 +2061,5 @@ mod tests {
         assert!(HilSnapshot::from_json(&good.replace("\"status\": \"pass\"", "\"status\": \"ok\"")).is_err());
         assert!(HilSnapshot::from_json(&good[..good.len() - 3]).is_err());
         assert!(HilSnapshot::from_json(&format!("{good}x")).is_err());
-        assert!(JsonVal::parse(&"[".repeat(10_000)).is_err());
-        assert!(JsonVal::parse(&format!("{}{}", "[".repeat(JSON_MAX_DEPTH), "]".repeat(JSON_MAX_DEPTH))).is_ok());
-        assert!(JsonVal::parse(&format!("{}{}", "[".repeat(JSON_MAX_DEPTH + 1), "]".repeat(JSON_MAX_DEPTH + 1))).is_err());
-        assert!(JsonVal::parse("\"\\ud800\"").is_err());
-        assert!(JsonVal::parse("\"\\u00").is_err());
     }
 }

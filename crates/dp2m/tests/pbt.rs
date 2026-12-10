@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use dp2m::pbt::{shrink_actions, Rng};
+use rand::Rng;
 use dp2m_emu::image::{load_syms, Sym};
 use dp2m_emu::sim::{Camera, Key};
 
@@ -28,9 +28,33 @@ fn built_dp2m() -> &'static BuiltImage {
     })
 }
 
+/// greedy delta-debugging minimizer for failing action sequences
+fn minimize_actions<T: Clone>(actions: &[T], mut fails: impl FnMut(&[T]) -> bool) -> Vec<T> {
+    let mut cur = actions.to_vec();
+    let mut chunk = cur.len() / 2;
+    while chunk > 0 {
+        let mut i = 0;
+        let mut removed = false;
+        while i + chunk <= cur.len() && cur.len() > chunk {
+            let mut cand = Vec::with_capacity(cur.len() - chunk);
+            cand.extend_from_slice(&cur[..i]);
+            cand.extend_from_slice(&cur[i + chunk..]);
+            if !cand.is_empty() && fails(&cand) {
+                cur = cand;
+                removed = true;
+            } else {
+                i += chunk;
+            }
+        }
+        if !removed {
+            chunk /= 2;
+        }
+    }
+    cur
+}
 #[derive(Clone, Debug)]
 enum FsmAction {
-    SetColorMode(u8),        // 0..=48 (all 49 color modes)
+    SetColorMode(u8),
     SetColorEffect(u8),      // 0..=10 (0, +1..+5, -1..-5)
     SetColorPaper(u8),       // 0..=10
     SetBwPaper(u8),          // 0..=10
@@ -266,11 +290,17 @@ fn run_fsm_sequence(img: &BuiltImage, actions: &[FsmAction]) -> Result<(), Strin
 #[test]
 fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
     let img = built_dp2m();
-    let mut rng = Rng::from_env(0xF541_0001);
+    let mut rng = common::seeded_rng(0xF541_0001);
 
-    // 1. Deterministic full-coverage sweep of all 51 color modes (0..=50) + all 4 QS banks + cold reboot
+    let max_cm = {
+        let cam = Camera::from_package(&img.pkg).expect("boot DP2M");
+        let va = img.syms.get("dp2m_film_count").expect("dp2m_film_count").va();
+        9 + cam.cpu().r32_be(va) as u8 - 1
+    };
+
+    // 1. Deterministic full-coverage sweep of all catalog color modes + QS banks + cold reboot
     {
-        let mut sweep: Vec<FsmAction> = (0u8..=50).map(FsmAction::SetColorMode).collect();
+        let mut sweep: Vec<FsmAction> = (0u8..=max_cm).map(FsmAction::SetColorMode).collect();
         for hops in 0u8..4 {
             sweep.push(FsmAction::QsAutoHideAndRestore(hops));
         }
@@ -282,51 +312,50 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
         sweep.push(FsmAction::SetShutterType(false));
         sweep.push(FsmAction::CaptureAndPlayback);
         if let Err(e) = run_fsm_sequence(img, &sweep) {
-            panic!("51-color-mode sweep failed: {e}");
+            panic!("full color-mode sweep (0..={max_cm}) failed: {e}");
         }
     }
 
-    // 2. Randomized stateful PBT sequences with automatic counterexample shrinking
+    // 2. Randomized stateful sequences w/ greedy delta-debugging minimization on failure
     let cases = 14usize;
     for case in 0..cases {
-        let len = rng.range_incl(7, 13) as usize;
+        let len: usize = rng.random_range(7..=13);
         let mut seq = Vec::with_capacity(len);
         let mut had_reboot = false;
         let mut had_capture = false;
         for _ in 0..len {
-            let pick = rng.range_incl(0, 12);
-            let act = match pick {
-                0 => FsmAction::SetColorMode(rng.range_incl(0, 50) as u8),
-                1 => FsmAction::SetColorEffect(rng.range_incl(0, 10) as u8),
-                2 => FsmAction::SetColorPaper(rng.range_incl(0, 10) as u8),
-                3 => FsmAction::SetBwPaper(rng.range_incl(0, 10) as u8),
-                4 => FsmAction::SetGrain(rng.range_incl(0, 4) as u8),
-                5 => FsmAction::SetHalation(rng.range_incl(0, 4) as u8),
-                6 => FsmAction::SetLensDist(rng.bool()),
-                7 => FsmAction::SetShutterType(rng.bool()),
-                8 => FsmAction::SetAfLimit(rng.bool()),
-                9 => FsmAction::StepExpoMode(rng.range_incl(1, 5) as u8),
-                10 => FsmAction::QsAutoHideAndRestore(rng.range_incl(0, 3) as u8),
+            let act = match rng.random_range(0u8..=12) {
+                0 => FsmAction::SetColorMode(rng.random_range(0..=max_cm)),
+                1 => FsmAction::SetColorEffect(rng.random_range(0..=10)),
+                2 => FsmAction::SetColorPaper(rng.random_range(0..=10)),
+                3 => FsmAction::SetBwPaper(rng.random_range(0..=10)),
+                4 => FsmAction::SetGrain(rng.random_range(0..=4)),
+                5 => FsmAction::SetHalation(rng.random_range(0..=4)),
+                6 => FsmAction::SetLensDist(rng.random()),
+                7 => FsmAction::SetShutterType(rng.random()),
+                8 => FsmAction::SetAfLimit(rng.random()),
+                9 => FsmAction::StepExpoMode(rng.random_range(1..=5)),
+                10 => FsmAction::QsAutoHideAndRestore(rng.random_range(0..=3)),
                 11 => {
                     had_capture = true;
                     FsmAction::CaptureAndPlayback
                 }
                 _ => {
                     had_reboot = true;
-                    FsmAction::FlushAndColdReboot(rng.next_u8())
+                    FsmAction::FlushAndColdReboot(rng.random())
                 }
             };
             seq.push(act);
         }
         if !had_reboot {
-            seq.push(FsmAction::FlushAndColdReboot(rng.next_u8()));
+            seq.push(FsmAction::FlushAndColdReboot(rng.random()));
         }
         if !had_capture {
             seq.push(FsmAction::CaptureAndPlayback);
         }
 
         if let Err(err) = run_fsm_sequence(img, &seq) {
-            let minimal = shrink_actions(&seq, |cand| run_fsm_sequence(img, cand).is_err());
+            let minimal = minimize_actions(&seq, |cand| run_fsm_sequence(img, cand).is_err());
             let min_err = run_fsm_sequence(img, &minimal).unwrap_err();
             panic!(
                 "stateful Camera FSM PBT failed on case {case} (shrunk {} -> {} steps):\n  minimal trace: {minimal:?}\n  error: {min_err}\n  original error: {err}",
@@ -422,7 +451,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
     }
 
     // 2. Cold-boot dirty-NOR + dirty-.bss stress on boundary & randomized corrupt flash patterns
-    let mut rng = Rng::from_env(0x9A04_00FF);
+    let mut rng = common::seeded_rng(0x9A04_00FF);
     for pattern in [0x00u8, 0x01, 0x0B, 0x55, 0x7F, 0x80, 0xAA, 0xFE, 0xFF] {
         // corrupt custom slots in live RAM, flush to NOR, then cold-boot with dirty .bss & early LV gamma
         for off in 0x04u32..=0x13u32 {
@@ -431,7 +460,7 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
         cam.flush_nvram();
         let nor = cam.nor_bytes();
 
-        let dirty_bss = pattern ^ (rng.next_u8() | 0x01);
+        let dirty_bss = pattern ^ (rng.random::<u8>() | 0x01);
         let mut cold = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(dirty_bss), true)
             .unwrap_or_else(|e| panic!("cold boot failed for NVRAM={pattern:#04x}, bss={dirty_bss:#04x}: {e}"));
         assert_eq!(cold.screen_id(), 0x15);
@@ -454,18 +483,11 @@ fn pbt_nvram_exhaustive_00_to_ff_sanitizer() {
 #[test]
 fn pbt_qs4_nor_corruption_and_cold_boot() {
     // NOR bank 0 offsets for struct cs at NOR_REC = 0x400:
-    // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic@0x51C,
-    // FX04: qs@0x568, FX05: qs@0x570, FX06: qs@0x574, FX07: qs@0x580 (uint16_t qs[8]@+4)
+    // magic("C4C5")@0x400, slot[2][0x8C]@0x404, fx_magic("FX07")@0x51C, qs_magic("QS04")@0x580
     const NOR_CS_MAGIC: usize = 0x400;
     const NOR_FX_MAGIC: usize = 0x51C;
-    const NOR_QS_MAGIC_V4: usize = 0x568;
-    const NOR_QS_SLOTS_V4: usize = 0x56C;
-    const NOR_QS_MAGIC_V5: usize = 0x570;
-    const NOR_QS_SLOTS_V5: usize = 0x574;
-    const NOR_QS_MAGIC_V6: usize = 0x574;
-    const NOR_QS_SLOTS_V6: usize = 0x578;
-    const NOR_QS_MAGIC_V7: usize = 0x580;
-    const NOR_QS_SLOTS_V7: usize = 0x584;
+    const NOR_QS_MAGIC: usize = 0x580;
+    const NOR_QS_SLOTS: usize = 0x584;
 
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
@@ -503,31 +525,24 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
         assert_ne!(ok, 0, "Custom QS entry {id:#x} must be accepted by qs_slot_valid");
     }
 
-    let mut rng = Rng::from_env(0x0504_CAFE);
+    let mut rng = common::seeded_rng(0x0504_CAFE);
     for trial in 0..16usize {
         let mut nor = base_nor;
-        // Test FX07 (@0x580), legacy FX06 (@0x574), FX05 (@0x570), and FX04 (@0x568) migration across trials
-        let (magic, nor_qs_magic, nor_qs_slots) = match trial % 4 {
-            0 => (b"FX07", NOR_QS_MAGIC_V7, NOR_QS_SLOTS_V7),
-            1 => (b"FX06", NOR_QS_MAGIC_V6, NOR_QS_SLOTS_V6),
-            2 => (b"FX05", NOR_QS_MAGIC_V5, NOR_QS_SLOTS_V5),
-            _ => (b"FX04", NOR_QS_MAGIC_V4, NOR_QS_SLOTS_V4),
-        };
         nor[NOR_CS_MAGIC..NOR_CS_MAGIC + 4].copy_from_slice(b"C4C5");
-        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(magic);
+        nor[NOR_FX_MAGIC..NOR_FX_MAGIC + 4].copy_from_slice(b"FX07");
         let bad_magic = trial < 2;
         if bad_magic {
             let fill = if trial == 0 { 0xFF } else { 0x00 };
-            nor[nor_qs_magic..nor_qs_magic + 4].fill(fill);
+            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].fill(fill);
         } else {
-            nor[nor_qs_magic..nor_qs_magic + 4].copy_from_slice(b"QS04");
+            nor[NOR_QS_MAGIC..NOR_QS_MAGIC + 4].copy_from_slice(b"QS04");
         }
 
-        // mix valid custom overrides (including Distortion Correction 0x33E & Shutter Mode 0x33F) with random corrupt bytes in cs.qs[0..8]
+        // mix valid custom overrides w/ random corrupt bytes in cs.qs[0..8]
         let mut preserved_valid = [None::<u16>; 8];
         for (i, slot) in preserved_valid.iter_mut().enumerate() {
-            let off = nor_qs_slots + i * 2;
-            if !bad_magic && rng.range_incl(0, 2) == 0 {
+            let off = NOR_QS_SLOTS + i * 2;
+            if !bad_magic && rng.random_range(0..=2) == 0 {
                 let valid_id = match i {
                     0 => 0x032Eu16, // Quartz Date QS copy
                     1 => 0x033Fu16, // Shutter Mode QS copy
@@ -536,15 +551,14 @@ fn pbt_qs4_nor_corruption_and_cold_boot() {
                 nor[off..off + 2].copy_from_slice(&valid_id.to_be_bytes());
                 *slot = Some(valid_id);
             } else {
-                // inject random corrupt bytes (including 0x0000, 0xFFFF, random u16)
-                let b0 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.next_u8() };
-                let b1 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.next_u8() };
+                let b0 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.random() };
+                let b1 = if trial == 2 { 0xFF } else if trial == 3 { 0x00 } else { rng.random() };
                 nor[off] = b0;
                 nor[off + 1] = b1;
             }
         }
 
-        let dirty_bss = rng.next_u8();
+        let dirty_bss: u8 = rng.random();
         let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(dirty_bss), true)
             .unwrap_or_else(|e| panic!("QS04 corrupt trial {trial} (bss={dirty_bss:#04x}) cold boot failed: {e}"));
         assert_eq!(cam.screen_id(), 0x15);
@@ -793,7 +807,7 @@ fn fw_updater_screen_3b_confirm_event_contract() {
 }
 
 #[test]
-fn pbt_iq_fx07_gl01_migration_and_torn_nor() {
+fn pbt_iq_fx07_gl01_clamping_and_torn_nor() {
     let img = built_dp2m();
     let va = |name: &str| img.syms.get(name).unwrap_or_else(|| panic!("missing {name}")).va();
     let call = |cam: &mut Camera, addr: u32, args: &[u32]| -> u32 {
@@ -804,33 +818,21 @@ fn pbt_iq_fx07_gl01_migration_and_torn_nor() {
     call(&mut base, va("iq_set_chroma_nr") | 1, &[1]);
     call(&mut base, va("iq_set_luma_nr") | 1, &[2]);
     call(&mut base, va("iq_set_sharp_mode") | 1, &[1]);
+    call(&mut base, va("iq_set_dr_mode") | 1, &[2]);
+    call(&mut base, va("iq_set_auto_horizon") | 1, &[1]);
+    call(&mut base, va("iq_set_hl_protect") | 1, &[1]);
+    call(&mut base, va("iq_set_long_exp") | 1, &[9]);
+    call(&mut base, va("iq_set_night_lv") | 1, &[3]);
+    call(&mut base, va("iq_set_fbrk_step") | 1, &[2]);
+    call(&mut base, va("iq_set_fbrk_count") | 1, &[4]);
+    call(&mut base, va("iq_set_fbrk_dir") | 1, &[2]);
+    call(&mut base, va("iq_set_pocket_lock") | 1, &[1]);
     assert_eq!(call(&mut base, va("iq_pipe_word") | 1, &[]), 0x19, "iq_pipe_word must expose only the six per-slot shooting bits");
 
-    // legacy fx06/iq01 migration preserves global ael/cm records and remaps iq into fx07/gl01
     base.flush_nvram();
-    let mut nor = base.nor_bytes();
-    nor[0x51C..0x520].copy_from_slice(b"FX06");
-    nor[0x574..0x578].copy_from_slice(b"QS04");
-    let old_qs = nor[0x584..0x594].to_vec();
-    nor[0x578..0x588].copy_from_slice(&old_qs);
-    nor[0x588..0x58C].copy_from_slice(b"IQ01");
-    let old_iq = (1u32 << 31) | (9 << 24) | (1 << 23) | (1 << 21) | (2 << 19) | (4 << 16) | (2 << 14) | (3 << 12) | (1 << 11) | (3 << 6) | 0x15;
-    nor[0x58C..0x590].copy_from_slice(&old_iq.to_be_bytes());
-    nor[0x590..0x594].copy_from_slice(b"AE01");
-    nor[0x594..0x596].copy_from_slice(&0x013Fu16.to_be_bytes());
-    nor[0x596..0x598].copy_from_slice(&0x0001u16.to_be_bytes());
-    nor[0x598..0x59C].copy_from_slice(b"CM01");
-    nor[0x59C..0x5A0].copy_from_slice(&0x1357_9BDFu32.to_be_bytes());
-    nor[0x5A0..0x5A4].copy_from_slice(&0x2468_ACE0u32.to_be_bytes());
-    nor[0x20 + 0x12] |= 0x04; // legacy fx06 live P/A/S/M inverted distortion bit must reset to default off
-    for i in 0..6usize {
-        nor[0x520 + i * 14 + 11] |= 0x04; // legacy fx06 custom-slot inverted distortion bit must reset to default off
-    }
-
-    let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(0xA5), true).expect("fx06 -> fx07/gl01 migration");
-    let nv_exif_meta = cam.cpu().r8(cam.model().stock().nv_block + 0x12);
-    assert_eq!(nv_exif_meta & 0x04, 0, "live dst[0x12] distortion bit must reset to default off on fx06 -> fx07 migration");
-    assert_eq!(call(&mut cam, va("iq_pipe_word") | 1, &[]), old_iq & 0x3F);
+    let nor = base.nor_bytes();
+    let mut cam = Camera::from_package_cold_boot_fill(&img.pkg, Some(&nor), Some(0xA5), true).expect("fx07/gl01 round-trip");
+    assert_eq!(call(&mut cam, va("iq_pipe_word") | 1, &[]), 0x19);
     assert_eq!(call(&mut cam, va("iq_get_dr_mode") | 1, &[]), 2);
     assert_eq!(call(&mut cam, va("iq_get_auto_horizon") | 1, &[]), 1);
     assert_eq!(call(&mut cam, va("iq_get_hl_protect") | 1, &[]), 1);
@@ -840,12 +842,6 @@ fn pbt_iq_fx07_gl01_migration_and_torn_nor() {
     assert_eq!(call(&mut cam, va("iq_get_fbrk_count") | 1, &[]), 4);
     assert_eq!(call(&mut cam, va("iq_get_fbrk_dir") | 1, &[]), 2);
     assert_eq!(call(&mut cam, va("iq_get_pocket_lock") | 1, &[]), 1);
-    assert_eq!(call(&mut cam, va("nv_get_lens_dist") | 1, &[]), 0, "legacy inverted distortion bit must reset to default off");
-    assert_eq!(call(&mut cam, va("ael_get_tap") | 1, &[]), 0x013F);
-    assert_eq!(call(&mut cam, va("ael_get_hold") | 1, &[]), 0x0001);
-    call(&mut cam, va("cm_mask_get") | 1, &[0xA2B0_0200, 0xA2B0_0204]);
-    assert_eq!(cam.cpu().r32(0xA2B0_0200), 0x1357_9BDF);
-    assert_eq!(cam.cpu().r32(0xA2B0_0204), 0x2468_ACE0);
 
     // out-of-range setters clamp independently instead of poisoning the per-slot iq word
     call(&mut cam, va("iq_set_dr_mode") | 1, &[3]);

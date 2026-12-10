@@ -1,5 +1,4 @@
-// composable LV overlays: framing grid (0..6 + diagonal 7), aspect mask (1..6), electronic level,
-// 30 Hz HW Im_REC0 focus peaking (w/ SW Sobel fallback), exposure assist (zebras / RGB hist / false color / waveform), & center mark
+// composable LV overlays (grid, aspect mask, level, HW/SW peaking, zebras/hist/false-color/waveform, & center mark)
 #include "dp2m.h"
 #include "catalog.h"
 

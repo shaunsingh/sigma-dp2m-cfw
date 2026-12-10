@@ -1,4 +1,4 @@
-//! minimal ELF32 big-endian reader: sections & symbols of a linked image
+//! big-endian ELF32 section & symbol reader
 
 pub struct Section<'a> {
     pub name: String,

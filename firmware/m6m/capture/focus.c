@@ -1,4 +1,4 @@
-// focusing hooks: mf auto-magnification, linear focus ring, mf distance/dof hud, full-press snap, af-s priority, lcd wake
+// MF auto-mag, linear focus ring, distance/DoF HUD, snap focus, AF-S priority, & LCD wake
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -11,18 +11,18 @@ static struct {
     volatile uint8_t snap_fired;
     uint8_t _pad;
     volatile uint16_t idle_ticks;
-} foc;
+} focus_state;
 
-static void foc_ensure(void) {
-    if (foc.magic != FOCUS_ST_MAGIC) {
-        memset(&foc, 0, sizeof foc);
-        foc.magic = FOCUS_ST_MAGIC;
+static void focus_ensure(void) {
+    if (focus_state.magic != FOCUS_ST_MAGIC) {
+        memset(&focus_state, 0, sizeof focus_state);
+        focus_state.magic = FOCUS_ST_MAGIC;
     }
 }
 
 void focus_boot_reset(void) {
-    memset(&foc, 0, sizeof foc);
-    foc.magic = FOCUS_ST_MAGIC;
+    memset(&focus_state, 0, sizeof focus_state);
+    focus_state.magic = FOCUS_ST_MAGIC;
 }
 
 // suppress 3s temporary wake on s1/shutter, dial, focus ring & d-pad in disp mode 3
@@ -39,11 +39,11 @@ HOOK_CALL(M_TEMP_WAKE_KEY_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 
 // auto magnification: trigger stock mf loupe only in manual focus (focus_mode == 4)
 uint32_t focus_auto_enlarge_gate(void) {
-    foc_ensure();
+    focus_ensure();
     if (stock_get_focus_mode() != 4u) return 0u;
     if (nv_get_mf_enlarge() != 0u) {
-        foc.auto_enlarged = 1u;
-        foc.idle_ticks = 0u;
+        focus_state.auto_enlarged = 1u;
+        focus_state.idle_ticks = 0u;
         return 1u;
     }
     return stock_s1_half_pressed() == 1u ? 1u : 0u;
@@ -51,30 +51,30 @@ uint32_t focus_auto_enlarge_gate(void) {
 HOOK_CALL(M_MF_SPOT_S1_HOOK, focus_auto_enlarge_gate, M_MF_SPOT_S1_OLD);
 
 void focus_mf_idle_ev3_hook(uint32_t ev, uint32_t a1, uint32_t a2, uint32_t a3) {
-    foc_ensure();
-    if (foc.auto_enlarged && nv_get_mf_enlarge() != 0u && REG8(M_MF_SPOT_STATE) == 2u)
+    focus_ensure();
+    if (focus_state.auto_enlarged && nv_get_mf_enlarge() != 0u && REG8(M_MF_SPOT_STATE) == 2u)
         return;
-    foc.auto_enlarged = 0u;
-    foc.idle_ticks = 0u;
+    focus_state.auto_enlarged = 0u;
+    focus_state.idle_ticks = 0u;
     stock_mf_spot_post(ev, a1, a2, a3);
 }
 HOOK_CALL(M_MF_IDLE_EV3_HOOK, focus_mf_idle_ev3_hook, M_MF_SPOT_POST_OLD);
 
 uint32_t focus_mf_tick_hook(int32_t delta) {
-    foc_ensure();
+    focus_ensure();
     if (REG8(M_MF_SPOT_STATE) != 2u) {
-        foc.auto_enlarged = 0u;
-        foc.idle_ticks = 0u;
-    } else if (foc.auto_enlarged) {
+        focus_state.auto_enlarged = 0u;
+        focus_state.idle_ticks = 0u;
+    } else if (focus_state.auto_enlarged) {
         if (delta != 0) {
-            foc.idle_ticks = 0u;
+            focus_state.idle_ticks = 0u;
         } else {
             uint32_t mode = nv_get_mf_enlarge();
             if (mode >= 1u && mode <= 3u) {
                 static const uint16_t lim[4] = { 0u, 33u, 67u, 167u };
-                if (++foc.idle_ticks >= lim[mode]) {
-                    foc.auto_enlarged = 0u;
-                    foc.idle_ticks = 0u;
+                if (++focus_state.idle_ticks >= lim[mode]) {
+                    focus_state.auto_enlarged = 0u;
+                    focus_state.idle_ticks = 0u;
                     stock_mf_spot_post(3u, 2u, 0u, 0u);
                 }
             }
@@ -85,10 +85,10 @@ uint32_t focus_mf_tick_hook(int32_t delta) {
 HOOK_CALL(M_MF_TICK_TOP_HOOK, focus_mf_tick_hook, M_MF_TICK_MODE_OLD);
 
 void focus_mf_spot_exit_hook(void) {
-    foc_ensure();
-    if (!foc.auto_enlarged) return;
-    foc.auto_enlarged = 0u;
-    foc.idle_ticks = 0u;
+    focus_ensure();
+    if (!focus_state.auto_enlarged) return;
+    focus_state.auto_enlarged = 0u;
+    focus_state.idle_ticks = 0u;
     stock_mf_spot_st2_ev3();
 }
 HOOK_WORD(M_MF_SPOT_ST2_EV2, focus_mf_spot_exit_hook, 0x00000000u);
@@ -276,11 +276,11 @@ static __attribute__((noinline)) int32_t snap_target_pulse(uint32_t mode) {
 }
 
 uint32_t snap_afproc_hook(void) {
-    foc_ensure();
-    foc.snap_ctx = 1u;
-    foc.snap_fired = 0u;
+    focus_ensure();
+    focus_state.snap_ctx = 1u;
+    focus_state.snap_fired = 0u;
     uint32_t r = stock_afproc();
-    foc.snap_ctx = 0u;
+    focus_state.snap_ctx = 0u;
     return r;
 }
 HOOK_CALL(M_SNAP_S2_SITE_0, snap_afproc_hook, M_SNAP_AFPROC_OLD);
@@ -289,11 +289,11 @@ HOOK_CALL(M_SNAP_S2_SITE_2, snap_afproc_hook, M_SNAP_AFPROC_OLD);
 HOOK_CALL(M_SNAP_S2_SITE_3, snap_afproc_hook, M_SNAP_AFPROC_OLD);
 
 void snap_af_start_hook(void (*cb)(void)) {
-    foc_ensure();
+    focus_ensure();
     uint32_t mode = nv_get_snap_focus();
-    if (foc.snap_ctx && mode != 0u && stock_get_focus_mode() != 4u) {
+    if (focus_state.snap_ctx && mode != 0u && stock_get_focus_mode() != 4u) {
         stock_afif_move_abs(snap_target_pulse(mode), 1u);
-        foc.snap_fired = 1u;
+        focus_state.snap_fired = 1u;
         if (cb) cb();
         return;
     }
@@ -303,13 +303,13 @@ HOOK_CALL(M_SNAP_AF_START_HOOK, snap_af_start_hook, M_SNAP_AF_START_OLD);
 
 // af-s release priority: gate s2 on af_get_result()==1 when focus priority is selected
 uint32_t focus_rls_ready_hook(uint32_t flags) {
-    foc_ensure();
+    focus_ensure();
     if (!stock_rls_ready(flags)) return 0u;
     uint32_t fb = fbrk_s2_intercept();
     if (fb == 1u) return 0u;
     if (fb == 2u) return 1u;
-    if (foc.snap_fired) {
-        foc.snap_fired = 0u;
+    if (focus_state.snap_fired) {
+        focus_state.snap_fired = 0u;
         return 1u;
     }
     if (nv_get_af_priority() != 1u) return 1u;

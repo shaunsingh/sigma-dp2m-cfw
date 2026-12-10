@@ -1,4 +1,4 @@
-// nvram setting accessors, bitfield clamping, and qs slot sanitization
+// NVRAM accessors, bitfield clamping, & QS slot sanitization
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -122,13 +122,11 @@ uint32_t qs_slot_valid(uint32_t v) {
     return 0u;
 }
 
-// migrate v2.0 custom qs ids (0x2f0..0x2fa -> 0x320..0x32a) and sanitize bitfields
 void qs_sanitize_nv(uint8_t *nv_base) {
     volatile uint32_t *slots = (volatile uint32_t *)(nv_base + NV_QS_SLOTS_OFF);
     const uint32_t *def = (const uint32_t *)ROM_QS_SLOTS;
     for (uint32_t k = 0u; k < 8u; k++) {
         uint32_t v = slots[k];
-        if (v >= 0x2F0u && v <= 0x2FAu) v += 0x30u;
         if (!qs_slot_valid(v)) v = def[k];
         slots[k] = v;
     }

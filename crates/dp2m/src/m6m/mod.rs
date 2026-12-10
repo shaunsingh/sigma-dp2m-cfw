@@ -1,4 +1,4 @@
-//! m6m (arm946e-s BE, `C77/C78/C79FRM.bin`): link the C/asm payload into reclaimed S3 regions & apply its hooks
+//! M6M ARM946E-S BE image builder & hook patcher
 
 pub mod audit;
 #[cfg(test)]
@@ -205,13 +205,13 @@ pub fn build_m6m(fw_raw: &[u8], pack: &FilmPack, src: &Path, work: &Path, cfg: &
 
     let tc = Toolchain { src, work, boot_trace: cfg.m6m.boot_trace, eos_tether: cfg.m6m.eos_tether };
     let mut sources = Vec::new();
-    for dir in [src.to_path_buf(), src.join("arm")] {
-        if !dir.is_dir() {
-            continue;
-        }
+    let mut stack = vec![src.to_path_buf()];
+    while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
             let p = entry.map_err(|e| e.to_string())?.path();
-            if matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "S")) {
+            if p.is_dir() {
+                stack.push(p);
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("c" | "S")) {
                 sources.push(p);
             }
         }

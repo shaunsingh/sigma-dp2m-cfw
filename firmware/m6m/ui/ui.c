@@ -1,4 +1,4 @@
-// capture IPC packing, QV/LV DuoTone & crop, playback resize, menu/string lookup, tabs, and AF limit
+// capture IPC packing, QV/LV DuoTone & crop, playback resize, menu/string lookup, tabs, & AF limit
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -419,7 +419,6 @@ static __attribute__((noinline)) const struct menu_row *qs_copy_table(uint32_t i
 
 const struct menu_row *menu_lookup(uint32_t id) {
     if (id == 0x09u) return cm_filtered_table();
-    if (id >= 0x2F0u && id <= 0x2FAu) id += 0x30u;
     if (id - M_MENU_QS_SLOT0 < 8u) return qs_slot_table(id - M_MENU_QS_SLOT0);
     if (id - MENU_QS3_SLOT0 < 8u) return qs_slot_table(8u + (id - MENU_QS3_SLOT0));
     if ((id & ~MENU_QS_COPY) == MENU_PAPER) id += MENU_PAPER_CLS0 - MENU_PAPER + paper_cls();

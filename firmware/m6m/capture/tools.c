@@ -1,4 +1,4 @@
-// interval timer pro, focus bracketing, night-vision lv, 4-orientation auto-horizon, and highlight protect ae
+// interval timer, focus bracketing, night-vision LV, auto-horizon, & highlight protect AE
 #include "dp2m.h"
 #include "catalog.h"
 

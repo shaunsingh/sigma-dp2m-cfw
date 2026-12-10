@@ -1,4 +1,4 @@
-// reusable submenu engine with per-screen cursor preservation (supports nested 0x22 -> 0x27)
+// reusable submenu engine w/ per-screen cursor state
 #include "dp2m.h"
 #include "catalog.h"
 

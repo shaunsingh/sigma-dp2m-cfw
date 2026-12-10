@@ -1,4 +1,4 @@
-//! per-camera M6M address specs and generated `model.h`, `stock.S`, `regions.ld`
+//! per-camera M6M address specs & generated model headers
 
 use std::fmt::Write;
 
@@ -22,6 +22,7 @@ pub struct StockMenus {
     pub shoot_p2: u32,
     pub shoot_p3: u32,
     pub shoot_p4: u32,
+    pub play_p2: u32,
     pub setup_p1: u32,
     pub setup_p2: u32,
     pub setup_p3: u32,
@@ -515,6 +516,8 @@ const DP1M_MACROS: &[(&str, u32)] = &[
     ("M_TV_SCAN_4", 0xA000_DDC0),
     ("M_TV_SCAN_5", 0xA000_DE36),
     ("M_TV_DIAL_CMP30", 0xA003_F00E),
+    ("M_TV_DIAL_DEC", 0xA003_F09C),
+    ("M_TV_OSD_SITE", 0xA016_BFBA),
     ("M_TV_IDX_TO_CODE_SW8", 0xA000_16BE),
     ("M_TV_IDX_TO_Q16_SW8", 0xA000_17D8),
     ("M_SWITCH8_OLD", 0xA017_3588),
@@ -887,6 +890,7 @@ pub static DP1M: ModelSpec = ModelSpec {
         shoot_p2: 0xA07E_AD5C,
         shoot_p3: 0xA07E_AE3C,
         shoot_p4: 0xA07E_AEFC,
+        play_p2: 0xA07E_B0BC,
         setup_p1: 0xA07E_B15C,
         setup_p2: 0xA07E_B1FC,
         setup_p3: 0xA07E_B2BC,
@@ -1295,6 +1299,8 @@ const DP2M_MACROS: &[(&str, u32)] = &[
     ("M_TV_SCAN_4", 0xA000_DDD4),
     ("M_TV_SCAN_5", 0xA000_DE4A),
     ("M_TV_DIAL_CMP30", 0xA003_EDFA),
+    ("M_TV_DIAL_DEC", 0xA003_EE88),
+    ("M_TV_OSD_SITE", 0xA016_BDA2),
     ("M_TV_IDX_TO_CODE_SW8", 0xA000_16BE),
     ("M_TV_IDX_TO_Q16_SW8", 0xA000_17D8),
     ("M_SWITCH8_OLD", 0xA017_3358),
@@ -1667,6 +1673,7 @@ pub static DP2M: ModelSpec = ModelSpec {
         shoot_p2: 0xA07E_A60C,
         shoot_p3: 0xA07E_A6EC,
         shoot_p4: 0xA07E_A7AC,
+        play_p2: 0xA07E_A96C,
         setup_p1: 0xA07E_AA0C,
         setup_p2: 0xA07E_AAAC,
         setup_p3: 0xA07E_AB6C,
@@ -2075,6 +2082,8 @@ const DP3M_MACROS: &[(&str, u32)] = &[
     ("M_TV_SCAN_4", 0xA000_DDBC),
     ("M_TV_SCAN_5", 0xA000_DE32),
     ("M_TV_DIAL_CMP30", 0xA003_F30A),
+    ("M_TV_DIAL_DEC", 0xA003_F398),
+    ("M_TV_OSD_SITE", 0xA016_C306),
     ("M_TV_IDX_TO_CODE_SW8", 0xA000_16BE),
     ("M_TV_IDX_TO_Q16_SW8", 0xA000_17D8),
     ("M_SWITCH8_OLD", 0xA017_3918),
@@ -2445,6 +2454,7 @@ pub static DP3M: ModelSpec = ModelSpec {
         shoot_p2: 0xA07E_B13C,
         shoot_p3: 0xA07E_B21C,
         shoot_p4: 0xA07E_B2DC,
+        play_p2: 0xA07E_B49C,
         setup_p1: 0xA07E_B53C,
         setup_p2: 0xA07E_B5DC,
         setup_p3: 0xA07E_B69C,
@@ -2474,17 +2484,8 @@ mod tests {
     use crate::config::Config;
     use std::path::Path;
 
-    struct Rng(u64);
-    impl Rng {
-        fn new(seed: u64) -> Self { Self(seed) }
-        fn next_u64(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-    }
+    use rand::rngs::StdRng;
+    use rand::{RngCore as _, SeedableRng as _};
 
     fn eval_fnl(src: &str, tag: &str) -> Result<Config, String> {
         let dir = std::env::temp_dir().join(format!("dp2m-prop-cfg-{}", std::process::id()));
@@ -2506,7 +2507,7 @@ mod tests {
             assert_eq!(spec.model, model);
             example.version_pair_for(model).unwrap_or_else(|e| panic!("{model:?}: example version rejected: {e}"));
 
-            // all 17 regions positive, aligned, pairwise disjoint, and disjoint from protected stock ranges
+            // all cave regions positive, aligned, pairwise disjoint, & disjoint from protected stock ranges
             let mut sorted = spec.regions.to_vec();
             assert_eq!(sorted.len(), 17);
             assert!(spec.focus.hard_near < -400 && spec.focus.hard_far > 50);
@@ -2637,7 +2638,7 @@ mod tests {
         assert_ne!(shutter_sites[0], shutter_sites[2]);
 
         // randomized valid Fennel dp2m.fnl configs
-        let mut rng = Rng::new(0xF344_E100_9876_5432u64);
+        let mut rng = StdRng::seed_from_u64(0xF344_E100_9876_5432);
         for trial in 0..24 {
             let mut films_str = String::from("{");
             for f in catalog::FILMS {

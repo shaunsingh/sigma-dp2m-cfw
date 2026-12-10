@@ -13,8 +13,6 @@ mod m5;
 mod m6m;
 mod pack;
 mod package;
-#[cfg(test)]
-mod pbt;
 
 use std::env;
 use std::fs;
@@ -22,31 +20,228 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Duration;
 
+use clap::{Parser, Subcommand};
 use dp2m_emu::image::CameraModel;
 
 use config::Config;
 use pack::FilmPack;
 
-const USAGE: &str = "usage:
-  dp2m build [DP2MV105.bin] [--config dp2m.fnl] [--out <dir>] [--pack <filmpack.bin>] [--skip-verify] [--boot-trace]
-  dp2m build-doom [--doomgeneric <dir>] [--config dp2m.fnl] [--out <dir>] [--warp]
-  dp2m verify [out_dir|Firm.bin] [--fw <DP2MV105.bin>] [--suite m6m|custom|labels|m5] [--artifacts <dir>] [--quiet]
-  dp2m re [--fw <DP2MV105.bin>] [--image <C78FRM.bin>] [--syms <m6m.syms>] <package|dis|xrefs|callers|sid|strings|menus|screens|icons|nvram|liveness|text> ...
-  dp2m x3f <file.X3F> [--dump <out.camf>] [--all]
-  dp2m lut <input.cube> <LUTn.BIN> [--grain N] [--grain-profile 0|1|2] [--halo N] [--halo-tint 0|1|2] [--tag NAME]
-  dp2m lut inspect <LUTn.BIN>
-  dp2m stage [--config dp2m.fnl] [--from <out_dir>] [--to <sd_mount>] [--wad <DOOM1.WAD>]
-  dp2m sim [--config dp2m.fnl] [--from <out_dir>] [--wad <DOOM1.WAD>] [--port <port>]
-  dp2m sim-trace [DP2MVxxx.bin] [--config dp2m.fnl] [--sd NAME=PATH] [--keys k1,k2,...] [--ppm <out.ppm>] [--watch-text]
-  dp2m audit [out_dir] [--top N] [--model dp1m|dp2m|dp3m]
-  dp2m bench [--md <out.md>] [--save <snap>] [--compare <snap>] [--dp1m <bin>] [--dp2m <bin>] [--dp3m <bin>]
-  dp2m cam <info|ls|pull|bench|peek|poke|act|fpga|imager|snap|nvram|screen|flash|hil|raw> ...
-  dp2m disasm-fr80 <Firm.bin> <va_start_hex> <va_end_hex>
-  dp2m inspect <file.bin>";
+#[derive(Parser)]
+#[command(name = "dp2m", about = "Sigma DP1/DP2/DP3 Merrill dual-chip firmware toolkit")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// build M5Slave + M6M firmware images & updater package
+    Build {
+        firmware: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        pack: Option<PathBuf>,
+        #[arg(long)]
+        skip_verify: bool,
+        #[arg(long)]
+        boot_trace: bool,
+    },
+    /// build standalone DOOM.BIN SD applet
+    BuildDoom {
+        #[arg(long)]
+        doomgeneric: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        warp: bool,
+    },
+    /// run emulated firmware verification suites
+    Verify {
+        target: Option<PathBuf>,
+        #[arg(long)]
+        fw: Option<PathBuf>,
+        #[arg(long)]
+        suite: Vec<String>,
+        #[arg(long)]
+        artifacts: Option<PathBuf>,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// reverse-engineering inspection & disassembly tools
+    Re(ReArgs),
+    /// extract & inspect X3F CAMF metadata
+    X3f {
+        file: PathBuf,
+        #[arg(long)]
+        dump: Option<PathBuf>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// compile .cube -> D2ML LUT or inspect a D2ML binary (`dp2m lut inspect <LUTn.BIN>`)
+    Lut {
+        input: String,
+        output: PathBuf,
+        #[arg(long, default_value_t = 28)]
+        grain: u8,
+        #[arg(long, default_value_t = 0)]
+        grain_profile: u8,
+        #[arg(long, default_value_t = 64)]
+        halo: u8,
+        #[arg(long, default_value_t = 0)]
+        halo_tint: u8,
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// copy built images to mounted SD card w/ read-back verification
+    Stage {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        from: Option<PathBuf>,
+        #[arg(long)]
+        to: Option<PathBuf>,
+        #[arg(long)]
+        wad: Option<PathBuf>,
+    },
+    /// build wasm simulator & serve locally
+    Sim {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        from: Option<PathBuf>,
+        #[arg(long)]
+        wad: Option<PathBuf>,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+    },
+    /// headless emulator key-sequence trace & PPM dump
+    SimTrace {
+        pkg: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        sd: Vec<String>,
+        #[arg(long)]
+        keys: Option<String>,
+        #[arg(long)]
+        ppm: Option<PathBuf>,
+        #[arg(long)]
+        watch_text: bool,
+    },
+    /// static ISA, stack-depth, veneer, & cave-headroom audit
+    Audit(m6m::audit::AuditArgs),
+    /// firmware benchmarks & hardware-constraint report
+    Bench(bench::BenchArgs),
+    /// live USB/PTP camera debug, transfer, & HIL CLI
+    Cam {
+        #[command(subcommand)]
+        cmd: cam::CamCmd,
+    },
+    /// disassemble an FR80 VA range from Firm.bin
+    DisasmFr80 {
+        firm: PathBuf,
+        va_start: String,
+        va_end: String,
+    },
+    /// identify & summarize a firmware, M6M, M5, or applet binary
+    Inspect {
+        file: PathBuf,
+    },
+}
+
+#[derive(clap::Args)]
+struct ReArgs {
+    #[arg(long, global = true)]
+    fw: Option<PathBuf>,
+    #[arg(long, global = true)]
+    image: Option<PathBuf>,
+    #[arg(long, global = true)]
+    syms: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: ReCmd,
+}
+
+#[derive(Subcommand)]
+enum ReCmd {
+    Package { file: Option<PathBuf> },
+    Dis {
+        va: String,
+        end: Option<String>,
+        #[arg(short = 'n', default_value_t = 40)]
+        count: usize,
+        #[arg(long)]
+        arm: bool,
+    },
+    Xrefs {
+        va: String,
+        #[arg(long)]
+        kinds: Option<String>,
+    },
+    Callers { va: String },
+    Sid {
+        sids: Vec<String>,
+        #[arg(long)]
+        find: Option<String>,
+        #[arg(long, default_value = "0")]
+        lang: String,
+    },
+    Strings {
+        pattern: Option<String>,
+        #[arg(long, default_value_t = 4)]
+        min: usize,
+        #[arg(long)]
+        refs: bool,
+    },
+    Menus { ids: Vec<String> },
+    Screens,
+    Icons { ids: Vec<String> },
+    Nvram {
+        #[arg(long)]
+        window: Option<String>,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long)]
+        len: Option<String>,
+        #[arg(long)]
+        offset: Vec<String>,
+    },
+    Liveness {
+        #[arg(long, default_value = "512")]
+        min_size: String,
+        #[arg(long)]
+        stock: Option<PathBuf>,
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        #[arg(long)]
+        tsv: bool,
+    },
+    Text {
+        string: String,
+        #[arg(long, default_value = "18")]
+        px: String,
+        #[arg(long, default_value = "0x22")]
+        style: String,
+        #[arg(long, default_value = "0")]
+        lang: String,
+    },
+}
 
 fn parse_hex(s: &str) -> Result<u32, String> {
     let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
     u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex '{s}'"))
+}
+
+fn parse_u32_auto(s: &str) -> Result<u32, String> {
+    if s.starts_with("0x") || s.starts_with("0X") {
+        parse_hex(s)
+    } else {
+        s.parse::<u32>().map_err(|_| format!("invalid int '{s}'"))
+    }
 }
 
 fn repo_root() -> PathBuf {
@@ -62,53 +257,6 @@ fn load_config(explicit: Option<&Path>, root: &Path) -> Result<Config, String> {
         ["dp2m.fnl", "dp2m.example.fnl"].iter().map(|n| root.join(n)).find(|p| p.is_file())
     });
     path.map_or_else(|| Ok(Config::default()), |p| Config::load(&p))
-}
-
-#[derive(Default)]
-struct Args<'a> {
-    flags: Vec<(&'a str, &'a str)>,
-    switches: Vec<&'a str>,
-    positional: Vec<&'a str>,
-}
-
-impl<'a> Args<'a> {
-    fn parse(args: &'a [String], valued: &[&str], switches: &[&str]) -> Result<Self, String> {
-        let mut a = Self::default();
-        let mut it = args.iter().map(String::as_str);
-        while let Some(s) = it.next() {
-            if valued.contains(&s) {
-                let v = it.next().filter(|v| !valued.contains(v) && !switches.contains(v));
-                a.flags.push((s, v.ok_or_else(|| format!("missing value for {s}"))?));
-            } else if switches.contains(&s) {
-                a.switches.push(s);
-            } else if s.starts_with('-') {
-                return Err(format!("unknown flag '{s}'"));
-            } else {
-                a.positional.push(s);
-            }
-        }
-        Ok(a)
-    }
-
-    fn values<'b>(&'b self, flag: &'b str) -> impl DoubleEndedIterator<Item = &'a str> + 'b {
-        self.flags.iter().filter_map(move |&(f, v)| (f == flag).then_some(v))
-    }
-
-    fn value(&self, flag: &str) -> Option<&'a str> {
-        self.values(flag).next_back()
-    }
-
-    fn get<T: std::str::FromStr>(&self, flag: &str, default: T) -> Result<T, String> {
-        self.value(flag).map_or(Ok(default), |v| v.parse().map_err(|_| format!("invalid {flag} '{v}'")))
-    }
-
-    fn path(&self, flag: &str) -> Option<PathBuf> {
-        self.value(flag).map(PathBuf::from)
-    }
-
-    fn has(&self, flag: &str) -> bool {
-        self.switches.contains(&flag)
-    }
 }
 
 fn output_dir(root: &Path, explicit: Option<PathBuf>, cfg: &Config) -> PathBuf {
@@ -127,22 +275,33 @@ fn write(p: &Path, data: &[u8]) -> Result<(), String> {
     fs::write(p, data).map_err(|e| format!("write {}: {e}", p.display()))
 }
 
-fn build(root: &Path, args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--config", "--out", "--pack"], &["--skip-verify", "--boot-trace"])?;
-    let mut cfg = load_config(a.path("--config").as_deref(), root)?;
-    if a.has("--boot-trace") {
+fn build(
+    root: &Path,
+    firmware: Option<PathBuf>,
+    config: Option<&Path>,
+    out_opt: Option<PathBuf>,
+    pack_opt: Option<PathBuf>,
+    skip_verify: bool,
+    boot_trace: bool,
+) -> Result<(), String> {
+    let mut cfg = load_config(config, root)?;
+    if boot_trace {
         cfg.m6m.boot_trace = true;
         println!("  [boot-trace ENABLED: opt-in M6M top-left 11-milestone LCD strip (-DDP2M_BOOT_TRACE=1)]");
     }
-    let raw = a.positional.first().map(PathBuf::from).or_else(|| cfg.firmware.as_deref().map(|p| rel(root, p))).ok_or("provide <DP2MV105.bin> or set :firmware")?;
-    let out = output_dir(root, a.path("--out"), &cfg);
-    let pack_path = a.path("--pack").or_else(|| cfg.pack.as_deref().map(|p| rel(root, p))).unwrap_or_else(|| root.join("data/filmpack.bin"));
+    let raw = firmware
+        .or_else(|| cfg.firmware.as_deref().map(|p| rel(root, p)))
+        .ok_or("provide <DP2MV105.bin> or set :firmware")?;
+    let out = output_dir(root, out_opt, &cfg);
+    let pack_path = pack_opt
+        .or_else(|| cfg.pack.as_deref().map(|p| rel(root, p)))
+        .unwrap_or_else(|| root.join("data/filmpack.bin"));
 
     let fw = read(&raw)?;
     let model = CameraModel::from_pkg_bytes(&fw)
         .ok_or_else(|| format!("{}: not a Merrill (DP1M/DP2M/DP3M) firmware package", raw.display()))?;
     let pack = FilmPack::load(&pack_path)?;
-    let do_verify = cfg.verify && !a.has("--skip-verify");
+    let do_verify = cfg.verify && !skip_verify;
     let m5_src = root.join("firmware/m5");
     let m6m_src = root.join("firmware/m6m");
     let m6m_work = out.join("m6m");
@@ -179,14 +338,6 @@ fn build(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn build_doom_cmd(root: &Path, args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--doomgeneric", "--config", "--out"], &["--warp"])?;
-    let cfg = load_config(a.path("--config").as_deref(), root)?;
-    let out = output_dir(root, a.path("--out"), &cfg);
-    let dg = doom::resolve_doomgeneric_dir(root, a.path("--doomgeneric").as_deref())?;
-    doom::build_doom(root, &dg, &out, a.has("--warp")).map(|_| ())
-}
-
 fn stage_checked(src: &Path, dst: &Path, label: &str) -> Result<(), String> {
     let data = read(src)?;
     write(dst, &data)?;
@@ -197,11 +348,16 @@ fn stage_checked(src: &Path, dst: &Path, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn stage(root: &Path, args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--config", "--from", "--to", "--wad"], &[])?;
-    let cfg = load_config(a.path("--config").as_deref(), root)?;
-    let from = output_dir(root, a.path("--from"), &cfg);
-    let mount = a.path("--to").or_else(|| cfg.sd.mount.clone()).ok_or("provide --to <sd_mount> or set :sd {:mount ...}")?;
+fn stage(
+    root: &Path,
+    config: Option<&Path>,
+    from_opt: Option<PathBuf>,
+    to_opt: Option<PathBuf>,
+    wad_opt: Option<PathBuf>,
+) -> Result<(), String> {
+    let cfg = load_config(config, root)?;
+    let from = output_dir(root, from_opt, &cfg);
+    let mount = to_opt.or_else(|| cfg.sd.mount.clone()).ok_or("provide --to <sd_mount> or set :sd {:mount ...}")?;
     if !mount.is_dir() {
         return Err(format!("SD mount path does not exist: {}", mount.display()));
     }
@@ -216,7 +372,7 @@ fn stage(root: &Path, args: &[String]) -> Result<(), String> {
     if cfg.m6m.doom && doom_bin.is_file() {
         stage_checked(&doom_bin, &mount.join("DOOM.BIN"), "DOOM.BIN")?;
     }
-    let wad_src = a.path("--wad").or_else(|| {
+    let wad_src = wad_opt.or_else(|| {
         let p = from.join("DOOM1.WAD");
         p.is_file().then_some(p)
     });
@@ -249,9 +405,9 @@ pub(crate) fn detect_out_model(dir: &Path) -> Result<CameraModel, String> {
     }
 }
 
-fn inspect(path: &str) -> Result<(), String> {
-    let b = read(Path::new(path))?;
-    println!("File : {path} ({} B)", b.len());
+fn inspect(path: &Path) -> Result<(), String> {
+    let b = read(path)?;
+    println!("File : {} ({} B)", path.display(), b.len());
     if b.len() == m5::S2_LEN && b.starts_with(b"SIGMA.CODSLRSD15") {
         let hdr = m5::stored_checksum(&b);
         println!("Type : M5Slave (Firm.bin)\nSum  : header {hdr:#010x}, computed {:#010x}", m5::m5_checksum(&b));
@@ -272,14 +428,18 @@ fn inspect(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn sim(root: &Path, args: &[String]) -> Result<(), String> {
+fn sim(
+    root: &Path,
+    config: Option<&Path>,
+    from_opt: Option<PathBuf>,
+    wad_opt: Option<PathBuf>,
+    port: u16,
+) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let a = Args::parse(args, &["--config", "--from", "--wad", "--port"], &[])?;
-    let cfg = load_config(a.path("--config").as_deref(), root)?;
-    let from = output_dir(root, a.path("--from"), &cfg);
-    let port = a.get("--port", 8080u16)?;
+    let cfg = load_config(config, root)?;
+    let from = output_dir(root, from_opt, &cfg);
 
     let status = process::Command::new("cargo")
         .current_dir(root)
@@ -296,7 +456,7 @@ fn sim(root: &Path, args: &[String]) -> Result<(), String> {
     let c78_path = from.join(model.m6m_filename());
     let firm_path = from.join("Firm.bin");
     let doom_path = from.join("DOOM.BIN");
-    let wad_path = a.path("--wad").unwrap_or_else(|| from.join("DOOM1.WAD"));
+    let wad_path = wad_opt.unwrap_or_else(|| from.join("DOOM1.WAD"));
     if !c78_path.is_file() || !firm_path.is_file() {
         return Err(format!(
             "missing {} or Firm.bin in {} (run `dp2m build` first)",
@@ -379,12 +539,21 @@ fn parse_sim_key(name: &str) -> Result<dp2m_emu::sim::Key, String> {
     })
 }
 
-fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
+fn sim_trace(
+    root: &Path,
+    pkg_opt: Option<PathBuf>,
+    config: Option<&Path>,
+    sd_specs: &[String],
+    keys_opt: Option<&str>,
+    ppm_opt: Option<PathBuf>,
+    watch_text: bool,
+) -> Result<(), String> {
     use dp2m_emu::sim::{Camera, LCD_H, LCD_W};
 
-    let a = Args::parse(args, &["--config", "--sd", "--keys", "--ppm"], &["--watch-text"])?;
-    let cfg = load_config(a.path("--config").as_deref(), root)?;
-    let pkg_path = if let Some(p) = a.positional.first() { PathBuf::from(p) } else {
+    let cfg = load_config(config, root)?;
+    let pkg_path = if let Some(p) = pkg_opt {
+        p
+    } else {
         let dir = output_dir(root, None, &cfg);
         let model = detect_out_model(&dir)?;
         dir.join(package::file_name(model, &cfg)?)
@@ -392,12 +561,11 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
 
     let pkg = read(&pkg_path)?;
     let mut cam = Camera::from_package(&pkg)?;
-    for spec in a.values("--sd") {
+    for spec in sd_specs {
         let (name, path_s) = spec.split_once('=').ok_or_else(|| format!("expected NAME=PATH for --sd '{spec}'"))?;
         let data = read(Path::new(path_s))?;
         cam.mount_sd_file(name, data);
     }
-    let watch_text = a.has("--watch-text");
     if watch_text {
         let code_end = cam.model().code_end();
         cam.cpu_mut().set_write_watch(Some((0xA000_0000, code_end)));
@@ -439,7 +607,7 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
 
     report("boot", cam.cpu().total_steps, &mut cam);
 
-    if let Some(keys_str) = a.value("--keys") {
+    if let Some(keys_str) = keys_opt {
         for raw_tok in keys_str.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(rest) = raw_tok.strip_prefix("cm=") {
                 let cm: u32 = rest.parse().map_err(|_| format!("invalid cm '{rest}'"))?;
@@ -491,7 +659,7 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
-    if let Some(ppm_path) = a.path("--ppm") {
+    if let Some(ppm_path) = ppm_opt {
         let fb = cam.render_lcd();
         let mut ppm = format!("P6\n{LCD_W} {LCD_H}\n255\n").into_bytes();
         ppm.reserve(LCD_W * LCD_H * 3);
@@ -504,14 +672,6 @@ fn sim_trace(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_u32_auto(s: &str) -> Result<u32, String> {
-    if s.starts_with("0x") || s.starts_with("0X") {
-        parse_hex(s)
-    } else {
-        s.parse::<u32>().map_err(|_| format!("invalid int '{s}'"))
-    }
-}
-
 fn default_stock_path(root: &Path, model: CameraModel) -> PathBuf {
     root.join(match model {
         CameraModel::Dp1m => "data/ref/DP1MV104.bin",
@@ -520,14 +680,20 @@ fn default_stock_path(root: &Path, model: CameraModel) -> PathBuf {
     })
 }
 
-fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+fn verify_cmd(
+    root: &Path,
+    target_opt: Option<PathBuf>,
+    fw_opt: Option<PathBuf>,
+    suite_list: &[String],
+    artifacts: Option<&Path>,
+    quiet: bool,
+) -> Result<(), String> {
     use dp2m_emu::verify::{Build, run_suites_with_artifacts};
     use std::time::Instant;
 
-    let a = Args::parse(args, &["--fw", "--suite", "--artifacts"], &["--quiet"])?;
-    let target = a.positional.first().map_or_else(|| root.join("out"), PathBuf::from);
-    let verbose = !a.has("--quiet");
-    let suites: Vec<&str> = a.values("--suite").collect();
+    let target = target_opt.unwrap_or_else(|| root.join("out"));
+    let verbose = !quiet;
+    let suites: Vec<&str> = suite_list.iter().map(String::as_str).collect();
     for &s in &suites {
         if !matches!(s, "m6m" | "custom" | "labels" | "m5") {
             return Err(format!("unknown suite '{s}' (expected m6m, custom, labels, or m5)"));
@@ -554,12 +720,12 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     let results = if run_m6m {
-        let fw = a.path("--fw").map_or_else(
+        let fw = fw_opt.map_or_else(
             || detect_out_model(&target).map(|model| default_stock_path(root, model)),
             Ok,
         )?;
         let b = Build::load(&target, &fw)?;
-        run_suites_with_artifacts(&b, &m6m_suites, verbose, a.path("--artifacts").as_deref())
+        run_suites_with_artifacts(&b, &m6m_suites, verbose, artifacts)
     } else {
         Vec::new()
     };
@@ -597,113 +763,103 @@ fn verify_cmd(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+fn re_cmd(root: &Path, a: ReArgs) -> Result<(), String> {
     use dp2m_emu::re::{self, ReCtx, dis, xref::{self, RefKind, XrefIndex}};
     use dp2m_emu::stock;
 
-    let opts = ["--fw", "--image", "--syms"];
-    let mut prefix = 0;
-    while args.get(prefix).is_some_and(|f| opts.contains(&f.as_str())) {
-        prefix = (prefix + 2).min(args.len());
-    }
-    let a = Args::parse(&args[..prefix], &opts, &[])?;
-    let (sub, rest) = args[prefix..].split_first().ok_or(USAGE)?;
-    let fw = a.path("--fw").unwrap_or_else(|| root.join("data/DP2MV105.bin"));
-    let img_path = a.path("--image").unwrap_or_else(|| fw.clone());
-    let syms = a.path("--syms");
+    let fw = a.fw.unwrap_or_else(|| root.join("data/DP2MV105.bin"));
+    let img_path = a.image.unwrap_or_else(|| fw.clone());
+    let syms = a.syms;
 
-    match sub.as_str() {
-        "package" => {
-            let p = rest.first().map_or(img_path, PathBuf::from);
+    match a.cmd {
+        ReCmd::Package { file } => {
+            let p = file.unwrap_or(img_path);
             for line in re::cmd_package(&p, Some(&fw))? {
                 println!("{line}");
             }
         }
-        "dis" => {
-            let a = Args::parse(rest, &["-n"], &["--arm"])?;
+        ReCmd::Dis { va, end, count, arm } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let va = parse_u32_auto(a.positional.first().ok_or("dis <va> [end]")?)?;
-            let end = a.positional.get(1).map(|s| parse_u32_auto(s)).transpose()?;
-            let n: usize = a.get("-n", 40)?;
-            let arm = a.has("--arm");
+            let va = parse_u32_auto(&va)?;
+            let end = end.as_deref().map(parse_u32_auto).transpose()?;
             let (stop, lim) = match end {
                 Some(e) => (e, None),
-                None => (va.saturating_add(u32::try_from(n.saturating_mul(4)).unwrap_or(u32::MAX)), Some(n)),
+                None => (va.saturating_add(u32::try_from(count.saturating_mul(4)).unwrap_or(u32::MAX)), Some(count)),
             };
             for line in dis::dis_range(&ctx.img, &ctx.names, va, stop, lim, arm) {
                 println!("{line}");
             }
         }
-        "xrefs" | "callers" => {
-            let a = Args::parse(rest, &["--kinds"], &[])?;
+        ReCmd::Xrefs { va, kinds } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let val = parse_u32_auto(a.positional.first().ok_or("expected hex address")?)?;
-            let kinds: Option<Vec<RefKind>> = if sub == "callers" {
-                Some(vec![RefKind::Tbl, RefKind::Tblx, RefKind::Abl, RefKind::Ablx])
-            } else if let Some(ks) = a.value("--kinds") {
-                Some(ks.split(',').map(|k| RefKind::parse(k).ok_or_else(|| format!("unknown kind '{k}'"))).collect::<Result<_, _>>()?)
-            } else {
-                None
-            };
+            let val = parse_u32_auto(&va)?;
+            let kinds: Option<Vec<RefKind>> = kinds
+                .as_deref()
+                .map(|ks| ks.split(',').map(|k| RefKind::parse(k).ok_or_else(|| format!("unknown kind '{k}'"))).collect())
+                .transpose()?;
             let idx = XrefIndex::build(&ctx.img);
             for r in idx.refs(val, kinds.as_deref()) {
                 let slot = if r.slot == r.src { String::new() } else { format!(" slot {:#x}", r.slot) };
                 println!("{:08x} {:<5}{slot}  {}", r.src, r.kind.as_str(), ctx.where_va(r.src));
             }
         }
-        "sid" => {
-            let a = Args::parse(rest, &["--find", "--lang"], &[])?;
+        ReCmd::Callers { va } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let find = a.value("--find");
-            let lang = a.value("--lang").map_or(Ok(0), parse_u32_auto)?;
-            let sids: Vec<u32> = a.positional.iter().copied().map(parse_u32_auto).collect::<Result<_, _>>()?;
-            for line in re::cmd_sid(&ctx, &sids, find, lang) {
+            let val = parse_u32_auto(&va)?;
+            let kinds = [RefKind::Tbl, RefKind::Tblx, RefKind::Abl, RefKind::Ablx];
+            let idx = XrefIndex::build(&ctx.img);
+            for r in idx.refs(val, Some(&kinds)) {
+                let slot = if r.slot == r.src { String::new() } else { format!(" slot {:#x}", r.slot) };
+                println!("{:08x} {:<5}{slot}  {}", r.src, r.kind.as_str(), ctx.where_va(r.src));
+            }
+        }
+        ReCmd::Sid { sids, find, lang } => {
+            let ctx = ReCtx::load(&img_path, syms.as_deref())?;
+            let lang = parse_u32_auto(&lang)?;
+            let sids: Vec<u32> = sids.iter().map(|s| parse_u32_auto(s)).collect::<Result<_, _>>()?;
+            for line in re::cmd_sid(&ctx, &sids, find.as_deref(), lang) {
                 println!("{line}");
             }
         }
-        "strings" => {
-            let a = Args::parse(rest, &["--min"], &["--refs"])?;
+        ReCmd::Strings { pattern, min, refs } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let min: usize = a.get("--min", 4)?;
-            let with_refs = a.has("--refs");
-            for line in re::cmd_strings(&ctx, a.positional.first().copied(), min, with_refs) {
+            for line in re::cmd_strings(&ctx, pattern.as_deref(), min, refs) {
                 println!("{line}");
             }
         }
-        "menus" => {
+        ReCmd::Menus { ids } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let ids: Vec<u32> = rest.iter().map(|s| parse_u32_auto(s)).collect::<Result<_, _>>()?;
+            let ids: Vec<u32> = ids.iter().map(|s| parse_u32_auto(s)).collect::<Result<_, _>>()?;
             for line in re::cmd_menus(&ctx, &ids) {
                 println!("{line}");
             }
         }
-        "screens" => {
+        ReCmd::Screens => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
             for line in re::cmd_screens(&ctx) {
                 println!("{line}");
             }
         }
-        "icons" => {
+        ReCmd::Icons { ids } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let ids: Vec<u32> = rest.iter().map(|s| parse_u32_auto(s)).collect::<Result<_, _>>()?;
+            let ids: Vec<u32> = ids.iter().map(|s| parse_u32_auto(s)).collect::<Result<_, _>>()?;
             for line in re::cmd_icons(&ctx, &ids) {
                 println!("{line}");
             }
         }
-        "nvram" => {
-            let a = Args::parse(rest, &["--window", "--block", "--len", "--offset"], &[])?;
+        ReCmd::Nvram { window, block, len, offset } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
             let st = ctx.img.stock();
-            let (lo, hi) = if let Some(w) = a.value("--window") {
+            let (lo, hi) = if let Some(w) = window {
                 let (a_s, b_s) = w.split_once(':').ok_or("expected LO:HI for --window")?;
                 (parse_u32_auto(a_s)?, parse_u32_auto(b_s)?)
             } else {
                 let base = st.nv_block & !0xFF;
                 (base, base + 0x500)
             };
-            let block = a.value("--block").map_or(Ok(st.nv_block), parse_u32_auto)?;
-            let len = a.value("--len").map_or(Ok(stock::NV_LEN), |v| parse_u32_auto(v).map(|x| x as usize))?;
-            let offsets: Vec<u32> = a.values("--offset").map(parse_u32_auto).collect::<Result<_, _>>()?;
+            let block = block.as_deref().map_or(Ok(st.nv_block), parse_u32_auto)?;
+            let len = len.as_deref().map_or(Ok(stock::NV_LEN), |v| parse_u32_auto(v).map(|x| x as usize))?;
+            let offsets: Vec<u32> = offset.iter().map(|s| parse_u32_auto(s)).collect::<Result<_, _>>()?;
             let idx = XrefIndex::build(&ctx.img);
             let (acc, calls) = xref::nvram_scan(&ctx.img, lo, hi, &idx, 48);
             eprintln!("{} accesses, {} calls", acc.len(), calls.len());
@@ -711,13 +867,11 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
                 println!("{line}");
             }
         }
-        "liveness" => {
-            let a = Args::parse(rest, &["--min-size", "--stock", "--elf"], &["--tsv"])?;
+        ReCmd::Liveness { min_size, stock, elf, tsv } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let min_size = a.value("--min-size").map_or(Ok(512), parse_u32_auto)?;
-            let tsv = a.has("--tsv");
+            let min_size = parse_u32_auto(&min_size)?;
             let t0 = std::time::Instant::now();
-            let elf_path = a.path("--elf").or_else(|| {
+            let elf_path = elf.or_else(|| {
                 img_path.parent().map(|p| p.join("m6m/m6m.elf")).filter(|p| p.is_file())
             });
             let mut used: Vec<(u32, u32)> = Vec::new();
@@ -734,7 +888,7 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
                 }
             }
             let lv = re::liveness::analyse(&ctx.img, &[]);
-            let stock_lv = if let Some(sp) = a.path("--stock") {
+            let stock_lv = if let Some(sp) = stock {
                 let simg = dp2m_emu::image::Image::load(&sp)?;
                 Some(re::liveness::analyse(&simg, &[]))
             } else {
@@ -761,38 +915,32 @@ fn re_cmd(root: &Path, args: &[String]) -> Result<(), String> {
                 }
             }
         }
-        "text" => {
-            let a = Args::parse(rest, &["--px", "--style", "--lang"], &[])?;
+        ReCmd::Text { string, px, style, lang } => {
             let ctx = ReCtx::load(&img_path, syms.as_deref())?;
-            let s = a.positional.first().ok_or("usage: dp2m re text <string> [--px N] [--style H] [--lang N]")?;
-            let px = a.value("--px").map_or(Ok(18), parse_u32_auto)?;
-            let style = a.value("--style").map_or(Ok(0x22), parse_u32_auto)?;
-            let lang = a.value("--lang").map_or(Ok(0), parse_u32_auto)?;
-            for line in re::cmd_text(&ctx, s, px, style, lang)? {
+            let px = parse_u32_auto(&px)?;
+            let style = parse_u32_auto(&style)?;
+            let lang = parse_u32_auto(&lang)?;
+            for line in re::cmd_text(&ctx, &string, px, style, lang)? {
                 println!("{line}");
             }
         }
-        _ => return Err(format!("unknown re subcommand '{sub}'")),
     }
     Ok(())
 }
 
-fn x3f_cmd(args: &[String]) -> Result<(), String> {
+fn x3f_cmd(path: &Path, dump: Option<PathBuf>, show_all: bool) -> Result<(), String> {
     use dp2m_emu::x3f;
     const FILTER: &[&str] = &[
         "Color", "CMCM", "CMCC", "MCAS", "CCMatrix", "WBGain", "TC", "Gamma", "Sat",
         "CP1", "CP2", "Camsettings", "Model", "Firmware", "Sharp", "Contrast", "Noise",
         "Mode", "Capture", "WhiteBalance",
     ];
-    let a = Args::parse(args, &["--dump"], &["--all"])?;
-    let path = PathBuf::from(a.positional.first().ok_or("usage: dp2m x3f <file.X3F> [--dump out.camf] [--all]")?);
-    let raw = read(&path)?;
+    let raw = read(path)?;
     let camf = x3f::extract_x3f_camf(&raw)?;
-    if let Some(dp) = a.path("--dump") {
+    if let Some(dp) = dump {
         write(&dp, &camf)?;
     }
     let entries = x3f::parse_camf(&camf);
-    let show_all = a.has("--all");
     println!("Decoded {} B CAMF, {} entries from {}", camf.len(), entries.len(), path.display());
     for e in &entries {
         if show_all || FILTER.iter().any(|w| e.name.contains(w)) {
@@ -805,17 +953,6 @@ fn x3f_cmd(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn lut_cmd(args: &[String]) -> Result<(), String> {
-    if args.first().map(String::as_str) == Some("inspect") {
-        let p = args.get(1).ok_or("usage: dp2m lut inspect <LUTn.BIN>")?;
-        return lut::inspect_d2ml(Path::new(p));
-    }
-    let a = Args::parse(args, &["--grain", "--grain-profile", "--halo", "--halo-tint", "--tag"], &[])?;
-    let input = PathBuf::from(a.positional.first().ok_or("usage: dp2m lut <in.cube> <out.bin>")?);
-    let output = PathBuf::from(a.positional.get(1).ok_or("usage: dp2m lut <in.cube> <out.bin>")?);
-    lut::compile_file(&input, &output, a.get("--grain", 28)?, a.get("--grain-profile", 0)?, a.get("--halo", 64)?, a.get("--halo-tint", 0)?, a.value("--tag"))
 }
 
 /// top-level error carrying its process exit status (1 unless a subcommand defines its own codes)
@@ -844,31 +981,46 @@ impl From<&str> for CliError {
 }
 
 fn run() -> Result<(), CliError> {
-    let args = env::args_os().skip(1).map(|a| a.into_string().map_err(|_| "argument is not valid UTF-8"))
-        .collect::<Result<Vec<_>, _>>()?;
+    let cli = Cli::parse();
     let root = repo_root();
-    let r = match args.first().map(String::as_str) {
-        Some("build") => build(&root, &args[1..]),
-        Some("build-doom") => build_doom_cmd(&root, &args[1..]),
-        Some("verify") => verify_cmd(&root, &args[1..]),
-        Some("re") => re_cmd(&root, &args[1..]),
-        Some("x3f") => x3f_cmd(&args[1..]),
-        Some("lut") => lut_cmd(&args[1..]),
-        Some("stage") => stage(&root, &args[1..]),
-        Some("sim") => sim(&root, &args[1..]),
-        Some("sim-trace") => sim_trace(&root, &args[1..]),
-        Some("audit") => m6m::audit::run(&root, &args[1..]),
-        Some("bench") => bench::run(&root, &args[1..]),
-        Some("cam") => return cam::run(&root, &args[1..]),
-        Some("disasm-fr80") if args.len() == 4 => {
-            let buf = read(Path::new(&args[1]))?;
-            for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&args[2])?, parse_hex(&args[3])?, m5::DELTA) {
+    let r = match cli.cmd {
+        Cmd::Build { firmware, config, out, pack, skip_verify, boot_trace } => {
+            build(&root, firmware, config.as_deref(), out, pack, skip_verify, boot_trace)
+        }
+        Cmd::BuildDoom { doomgeneric, config, out, warp } => {
+            let cfg = load_config(config.as_deref(), &root)?;
+            let out = output_dir(&root, out, &cfg);
+            let dg = doom::resolve_doomgeneric_dir(&root, doomgeneric.as_deref())?;
+            doom::build_doom(&root, &dg, &out, warp).map(|_| ())
+        }
+        Cmd::Verify { target, fw, suite, artifacts, quiet } => {
+            verify_cmd(&root, target, fw, &suite, artifacts.as_deref(), quiet)
+        }
+        Cmd::Re(a) => re_cmd(&root, a),
+        Cmd::X3f { file, dump, all } => x3f_cmd(&file, dump, all),
+        Cmd::Lut { input, output, grain, grain_profile, halo, halo_tint, tag } => {
+            if input == "inspect" {
+                lut::inspect_d2ml(&output)
+            } else {
+                lut::compile_file(Path::new(&input), &output, grain, grain_profile, halo, halo_tint, tag.as_deref())
+            }
+        }
+        Cmd::Stage { config, from, to, wad } => stage(&root, config.as_deref(), from, to, wad),
+        Cmd::Sim { config, from, wad, port } => sim(&root, config.as_deref(), from, wad, port),
+        Cmd::SimTrace { pkg, config, sd, keys, ppm, watch_text } => {
+            sim_trace(&root, pkg, config.as_deref(), &sd, keys.as_deref(), ppm, watch_text)
+        }
+        Cmd::Audit(a) => m6m::audit::run(&root, a),
+        Cmd::Bench(a) => bench::run(&root, a),
+        Cmd::Cam { cmd } => return cam::run(&root, cmd),
+        Cmd::DisasmFr80 { firm, va_start, va_end } => {
+            let buf = read(&firm)?;
+            for line in dp2m_emu::fr80::dis_range(&buf, parse_hex(&va_start)?, parse_hex(&va_end)?, m5::DELTA) {
                 println!("{line}");
             }
             Ok(())
         }
-        Some("inspect") if args.len() == 2 => inspect(&args[1]),
-        _ => Err(USAGE.into()),
+        Cmd::Inspect { file } => inspect(&file),
     };
     r.map_err(CliError::from)
 }

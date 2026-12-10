@@ -18,7 +18,7 @@ use crate::m5::{self, S2_LEN};
 use crate::m6m;
 use crate::pack::FilmPack;
 use crate::package;
-use crate::{load_config, read, Args};
+use crate::{load_config, read};
 
 const CALL_SP: u32 = 0xA200_1000;
 const MAX_STEPS: u64 = 200_000_000;
@@ -123,21 +123,27 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
         rows.push(ArmHookRow { label: "draw_peaking_arm()", insns: pk, notes: "LV focus peaking (ARM)" });
     }
 
-    // 6. grid_draw_hook across stock thirds and custom HUD modes (hud.c: 7=level, 11=peaking, 13=zebras, 14=hist, 17=false-color)
+    // 6. grid_draw_hook across stock thirds & composable HUD overlays
     let draw = va("grid_draw_hook")? | 1;
-    for &(mode, label, notes) in &[
-        (1u32, "grid_draw_hook(1) [thirds]", "stock rule-of-thirds pass-through"),
-        (7u32, "grid_draw_hook(7) [level]", "electronic level overlay"),
-        (11u32, "grid_draw_hook(11) [peaking]", "focus peaking dispatch"),
-        (13u32, "grid_draw_hook(13) [zebras]", "zebras dispatch"),
-        (14u32, "grid_draw_hook(14) [rgb-hist]", "RGB histogram + level dispatch"),
-        (17u32, "grid_draw_hook(17) [false-color]", "false-color IRE dispatch"),
+    for &(grid, level, peak, meter, label, notes) in &[
+        (1u32, 0u32, 0u32, 0u32, "grid_draw_hook [thirds]", "stock rule-of-thirds pass-through"),
+        (0, 1, 0, 0, "grid_draw_hook [level]", "electronic level overlay"),
+        (0, 0, 2, 0, "grid_draw_hook [peaking]", "focus peaking dispatch"),
+        (0, 0, 0, 1, "grid_draw_hook [zebras]", "zebras dispatch"),
+        (0, 1, 0, 2, "grid_draw_hook [rgb-hist+lvl]", "RGB histogram + level dispatch"),
+        (0, 0, 0, 3, "grid_draw_hook [false-color]", "false-color IRE dispatch"),
     ] {
-        cam.set_grid_mode(mode);
+        cam.set_grid_mode(grid);
+        cam.set_level_mode(level);
+        cam.set_peaking_mode(peak);
+        cam.set_meter_mode(meter);
         let (_, insns) = cam.cpu_mut().call(draw, &[0], &[], CALL_SP, MAX_STEPS)?;
         rows.push(ArmHookRow { label, insns, notes });
     }
     cam.set_grid_mode(0);
+    cam.set_level_mode(0);
+    cam.set_peaking_mode(0);
+    cam.set_meter_mode(0);
 
     // 7. QS open -> close
     let qs_open = cam.press(Key::Qs);
@@ -148,7 +154,7 @@ fn bench_arm9_hooks(pkg: &[u8], syms_path: &Path) -> Result<Vec<ArmHookRow>, Str
     Ok(rows)
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct BenchSnap {
     caves: std::collections::BTreeMap<String, (u32, u32)>,
     m5: std::collections::BTreeMap<String, (u32, u32)>,
@@ -158,48 +164,11 @@ struct BenchSnap {
 
 impl BenchSnap {
     fn to_text(&self) -> String {
-        let mut s = String::from("# dp2m-bench-snap v1\n");
-        for (k, (u, l)) in &self.caves {
-            let _ = writeln!(s, "cave\t{k}\t{u}\t{l}");
-        }
-        for (k, (u, l)) in &self.m5 {
-            let _ = writeln!(s, "m5\t{k}\t{u}\t{l}");
-        }
-        for (k, v) in &self.arm {
-            let _ = writeln!(s, "arm\t{k}\t{v}");
-        }
-        for (k, (ins, wcyc)) in &self.fr80 {
-            let _ = writeln!(s, "fr80\t{k}\t{ins:.3}\t{wcyc:.3}");
-        }
-        s
+        serde_json::to_string_pretty(self).expect("serialize BenchSnap")
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        let mut out = Self::default();
-        for (idx, line) in text.lines().enumerate() {
-            let l = line.trim();
-            if l.is_empty() || l.starts_with('#') {
-                continue;
-            }
-            let p: Vec<&str> = l.split('\t').collect();
-            let err = || format!("snapshot line {}: malformed '{l}'", idx + 1);
-            match p.as_slice() {
-                ["cave", k, u, lim] => {
-                    out.caves.insert((*k).to_owned(), (u.parse().map_err(|_| err())?, lim.parse().map_err(|_| err())?));
-                }
-                ["m5", k, u, lim] => {
-                    out.m5.insert((*k).to_owned(), (u.parse().map_err(|_| err())?, lim.parse().map_err(|_| err())?));
-                }
-                ["arm", k, v] => {
-                    out.arm.insert((*k).to_owned(), v.parse().map_err(|_| err())?);
-                }
-                ["fr80", k, ins, wcyc] => {
-                    out.fr80.insert((*k).to_owned(), (ins.parse().map_err(|_| err())?, wcyc.parse().map_err(|_| err())?));
-                }
-                _ => return Err(err()),
-            }
-        }
-        Ok(out)
+        serde_json::from_str(text).map_err(|e| format!("parse bench snapshot: {e}"))
     }
 
     fn diff_md(&self, base: &Self) -> String {
@@ -256,11 +225,30 @@ impl BenchSnap {
     }
 }
 
-pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--config", "--pack", "--md", "--save", "--compare", "--dp1m", "--dp2m", "--dp3m"], &[])?;
-    let cfg = load_config(a.path("--config").as_deref(), root)?;
+#[derive(clap::Args)]
+pub struct BenchArgs {
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[arg(long)]
+    pack: Option<PathBuf>,
+    #[arg(long)]
+    md: Option<PathBuf>,
+    #[arg(long)]
+    save: Option<PathBuf>,
+    #[arg(long)]
+    compare: Option<PathBuf>,
+    #[arg(long)]
+    dp1m: Option<PathBuf>,
+    #[arg(long)]
+    dp2m: Option<PathBuf>,
+    #[arg(long)]
+    dp3m: Option<PathBuf>,
+}
+
+pub fn run(root: &Path, a: BenchArgs) -> Result<(), String> {
+    let cfg = load_config(a.config.as_deref(), root)?;
     let pack_path = a
-        .path("--pack")
+        .pack
         .or_else(|| cfg.pack.as_deref().map(|p| crate::rel(root, p)))
         .unwrap_or_else(|| root.join("data/filmpack.bin"));
     let pack = FilmPack::load(&pack_path)?;
@@ -273,15 +261,15 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let fw_list: Vec<(CameraModel, PathBuf)> = [
         (
             CameraModel::Dp1m,
-            find_model_fw(root, a.path("--dp1m"), "DP1M_FW", &["data/ref/DP1MV104.bin", "data/DP1MV104.bin"]),
+            find_model_fw(root, a.dp1m, "DP1M_FW", &["data/ref/DP1MV104.bin", "data/DP1MV104.bin"]),
         ),
         (
             CameraModel::Dp2m,
-            find_model_fw(root, a.path("--dp2m"), "DP2M_FW", &["data/DP2MV105.bin", "data/ref/DP2MV105.bin"]),
+            find_model_fw(root, a.dp2m, "DP2M_FW", &["data/DP2MV105.bin", "data/ref/DP2MV105.bin"]),
         ),
         (
             CameraModel::Dp3m,
-            find_model_fw(root, a.path("--dp3m"), "DP3M_FW", &["data/ref/DP3MV102.bin", "data/DP3MV102.bin"]),
+            find_model_fw(root, a.dp3m, "DP3M_FW", &["data/ref/DP3MV102.bin", "data/DP3MV102.bin"]),
         ),
     ]
     .into_iter()
@@ -600,17 +588,17 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         let w_cyc = weighted_cyc_per_pair(r.insns_per_pair, r.sram_per_pair, r.sdram_per_pair, r.rom_per_pair);
         snap.fr80.insert(r.label.to_owned(), (r.insns_per_pair, w_cyc));
     }
-    if let Some(cmp_path) = a.path("--compare") {
+    if let Some(cmp_path) = a.compare {
         let raw = fs::read_to_string(&cmp_path).map_err(|e| format!("read {}: {e}", cmp_path.display()))?;
         let base = BenchSnap::parse(&raw)?;
         md.push_str(&snap.diff_md(&base));
     }
-    if let Some(save_path) = a.path("--save") {
+    if let Some(save_path) = a.save {
         fs::write(&save_path, snap.to_text()).map_err(|e| format!("write {}: {e}", save_path.display()))?;
         eprintln!("Saved benchmark snapshot to {}", save_path.display());
     }
 
-    if let Some(out_md) = a.path("--md") {
+    if let Some(out_md) = a.md {
         fs::write(&out_md, &md).map_err(|e| format!("write {}: {e}", out_md.display()))?;
         eprintln!("Wrote benchmark report to {}", out_md.display());
     }

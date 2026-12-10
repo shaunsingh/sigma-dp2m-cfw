@@ -1,5 +1,4 @@
-//! custom suite (133 checks): F1/F2 custom exposure modes, NOR persistence, setter transitions,
-//! slot save/compare/reload, LV widget 0x2E, menu 0x05, MODE screen 23, Custom Mode Setting screen 31.
+//! custom suite: F1/F2 modes, NOR persistence, setter transitions, slot save/reload, & MODE/Custom screens
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,12 +10,8 @@ use super::{Build, Report};
 
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = 0x4334_4335;
-const FX_MAGIC_V4: u32 = 0x4658_3034;
-const FX_MAGIC_V5: u32 = 0x4658_3035;
-const FX_MAGIC_V6: u32 = 0x4658_3036;
 const FX_MAGIC: u32 = 0x4658_3037;
 const QS_MAGIC: u32 = 0x5153_3034;
-const IQ_MAGIC: u32 = 0x4951_3031;
 const GL_MAGIC: u32 = 0x474C_3031;
 const AEL_MAGIC: u32 = 0x4145_3031;
 const CM_MAGIC: u32 = 0x434D_3031;
@@ -192,6 +187,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&FV_MAGIC.to_be_bytes());
     cs_rom.extend_from_slice(&[0u8; 32]);
     cs_rom.extend_from_slice(&OV_MAGIC.to_be_bytes());
+    cs_rom.extend_from_slice(&0u16.to_be_bytes());
     cs_rom.resize(cs_sz, 0);
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -303,15 +299,12 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     nor.data.borrow_mut()[0x400..0x404].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing magic -> ROM defaults");
-    // legacy grid 8..20 upgrade migration (no OV01 magic yet -> migrate into OV01 and reset NV+0x77 = 0)
-    nor.data.borrow_mut()[0x20 + 0x77] = 15; // legacy Focus Peaking
+    // out-of-range grid byte clamps cleanly to 0
+    nor.data.borrow_mut()[0x20 + 0x77] = 15;
     call(&mut m, s.nv_load, &[s.nv_block])?;
-    r.check(
-        m.u8(s.nv_block + 0x77) == 0 && m.call(b.sym("iq_peaking_on"), &[])? == 1,
-        "load: legacy grid 15 migrates into OV01 peaking=1 and clears NV_GRID to 0",
-    );
+    r.eq(m.u8(s.nv_block + 0x77), 0, "load clamps out-of-range NV_GRID to 0");
     nor.data.borrow_mut()[0x20 + 0x77] = 2;
-    // legacy NOR record (valid C4C5 magic, missing FX01 magic): preserves F1/F2 and zero-inits FX
+    // valid C4C5 w/ missing FX magic resets FX slots cleanly
     nor.data.borrow_mut()[0x400..0x404].copy_from_slice(&CS_MAGIC.to_be_bytes());
     nor.data.borrow_mut()[0x51C..0x520].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
@@ -319,110 +312,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
             && m.u32(cs + 0x11C) == FX_MAGIC
             && m.rd(cs + 0x120, 6 * FX_N).iter().all(|&b| b == 0),
-        "load: legacy C4C5 without FX01 preserves F1/F2 and zeroes FX slots",
+        "load w/ missing FX magic zeroes FX slots",
     );
-    // legacy NOR record (valid C4C5 + FX04 + QS04 at old offset 0x168): migrates to FX06 + preserves 12 FX bytes & QS3/QS4
-    {
-        let mut cs_v4 = CS_MAGIC.to_be_bytes().to_vec();
-        cs_v4.extend_from_slice(&pat(0x50, 3));
-        cs_v4.extend_from_slice(&pat(0x60, 4));
-        cs_v4.extend_from_slice(&FX_MAGIC_V4.to_be_bytes());
-        for s in &fx_slots {
-            cs_v4.extend_from_slice(&s[..12]);
-        }
-        cs_v4.extend_from_slice(&fx_bak_init[..12]);
-        cs_v4.extend_from_slice(&QS_MAGIC.to_be_bytes());
-        for v in qs_ext_custom {
-            cs_v4.extend_from_slice(&v.to_be_bytes());
-        }
-        cs_v4.resize(cs_sz, 0);
-        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_v4);
-        call(&mut m, s.nv_load, &[s.nv_block])?;
-        let mut mig_ok = m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
-            && m.u32(cs + 0x11C) == FX_MAGIC
-            && m.u32(cs + qs_off as u32) == QS_MAGIC
-            && m.rd(cs + qs_off as u32 + 4, 16) == cs_test[qs_off + 4..qs_off + 20];
-        for (i, slot) in fx_slots.iter().enumerate() {
-            let got = fx_slot_rd(&m, i);
-            if got[..12] != slot[..12] || got[12] != 0 || got[13] != 0 || got[14] != 0 || got[15] != 0 {
-                mig_ok = false;
-            }
-        }
-        let got_bak = fx_slot_rd(&m, 5);
-        if got_bak[..12] != fx_bak_init[..12] || got_bak[12] != 0 || got_bak[13] != 0 || got_bak[14] != 0 || got_bak[15] != 0 {
-            mig_ok = false;
-        }
-        r.check(mig_ok, "load: legacy C4C5+FX04+QS04 migrates cleanly to FX07 preserving 12 FX bytes + QS3/QS4 with NV_EXTRA_FX=0 & focus/iq=0");
-    }
-    // legacy NOR record (valid C4C5 + FX05 + QS04 at old offset 0x170): migrates to FX07 + preserves all 13 FX bytes & QS3/QS4
-    {
-        let mut cs_v5 = CS_MAGIC.to_be_bytes().to_vec();
-        cs_v5.extend_from_slice(&pat(0x50, 3));
-        cs_v5.extend_from_slice(&pat(0x60, 4));
-        cs_v5.extend_from_slice(&FX_MAGIC_V5.to_be_bytes());
-        for s in &fx_slots {
-            cs_v5.extend_from_slice(&s[..13]);
-        }
-        cs_v5.extend_from_slice(&fx_bak_init[..13]);
-        cs_v5.extend_from_slice(&[0u8; 2]); // old FX05 fx_pad
-        cs_v5.extend_from_slice(&QS_MAGIC.to_be_bytes());
-        for v in qs_ext_custom {
-            cs_v5.extend_from_slice(&v.to_be_bytes());
-        }
-        cs_v5.resize(cs_sz, 0);
-        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_v5);
-        call(&mut m, s.nv_load, &[s.nv_block])?;
-        let mut mig_ok = m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
-            && m.u32(cs + 0x11C) == FX_MAGIC
-            && m.u32(cs + qs_off as u32) == QS_MAGIC
-            && m.rd(cs + qs_off as u32 + 4, 16) == cs_test[qs_off + 4..qs_off + 20];
-        for (i, slot) in fx_slots.iter().enumerate() {
-            let got = fx_slot_rd(&m, i);
-            if got[..13] != slot[..13] || got[13] != 0 || got[14] != 0 || got[15] != 0 {
-                mig_ok = false;
-            }
-        }
-        let got_bak = fx_slot_rd(&m, 5);
-        if got_bak[..13] != fx_bak_init[..13] || got_bak[13] != 0 || got_bak[14] != 0 || got_bak[15] != 0 {
-            mig_ok = false;
-        }
-        r.check(mig_ok, "load: legacy C4C5+FX05+QS04 migrates cleanly to FX07 preserving 13 FX bytes + QS3/QS4 with focus/iq=0");
-    }
-    // legacy NOR record (valid C4C5 + FX06 + QS04 + IQ01): migrates to FX07 + GL01 preserving 14 FX bytes, QS3/QS4, and IQ/prefs
-    {
-        let mut cs_v6 = CS_MAGIC.to_be_bytes().to_vec();
-        cs_v6.extend_from_slice(&pat(0x50, 3));
-        cs_v6.extend_from_slice(&pat(0x60, 4));
-        cs_v6.extend_from_slice(&FX_MAGIC_V6.to_be_bytes());
-        for s in &fx_slots {
-            cs_v6.extend_from_slice(&s[..14]);
-        }
-        cs_v6.extend_from_slice(&fx_bak_init[..14]);
-        cs_v6.extend_from_slice(&QS_MAGIC.to_be_bytes());
-        for v in qs_ext_custom {
-            cs_v6.extend_from_slice(&v.to_be_bytes());
-        }
-        cs_v6.extend_from_slice(&IQ_MAGIC.to_be_bytes());
-        cs_v6.extend_from_slice(&0x83A0_08E5u32.to_be_bytes()); // pocket_lock=1, lexp=3, dr400(bit23+7:6=3), hl=1, horizon=1, cnr=1,lnr=1,sh=2
-        cs_v6.resize(cs_sz, 0);
-        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_v6);
-        call(&mut m, s.nv_load, &[s.nv_block])?;
-        let mut mig_ok = m.rd(cs + 4, 2 * SZ) == cs_test[4..4 + 2 * SZ]
-            && m.u32(cs + 0x11C) == FX_MAGIC
-            && m.u32(cs + qs_off as u32) == QS_MAGIC
-            && m.rd(cs + qs_off as u32 + 4, 16) == cs_test[qs_off + 4..qs_off + 20]
-            && m.u32(cs + (qs_off + 20) as u32) == GL_MAGIC
-            && m.u8(cs + iq_cur_off as u32) == 0xA5
-            && m.u8(cs + iq_cur_off as u32 + 1) == 0x0F
-            && m.u16(cs + (iq_cur_off + 2) as u32) == 0x0200;
-        for (i, slot) in fx_slots.iter().enumerate() {
-            let got = fx_slot_rd(&m, i);
-            if got[..14] != slot[..14] || got[14] != 0xA5 || got[15] != 0x0F {
-                mig_ok = false;
-            }
-        }
-        r.check(mig_ok, "load: legacy C4C5+FX06+QS04+IQ01 migrates cleanly to FX07+GL01 preserving 14 FX bytes, QS3/QS4, and per-slot IQ");
-    }
     // corrupt OOB mf_enlarge (bits[6:4] = 5..7) in FX07 focus byte sanitizes mf_enlarge -> 0 while keeping af_priority & low nibble
     {
         let mut cs_oob = cs_test.clone();
@@ -431,7 +322,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         call(&mut m, s.nv_load, &[s.nv_block])?;
         r.eq(fx_slot_rd(&m, 0)[13], 0x85, "load: OOB FX07 focus mf_enlarge sanitizes to 0 while preserving af_priority & low nibble");
     }
-    // legacy NOR record (valid C4C5 + FX07, missing QS04 magic): preserves F1/F2 + FX and seeds QS3/QS4 defaults
+    // partial NOR record (valid C4C5 + FX07, missing QS04 magic) keeps F1/F2 + FX & seeds QS3/QS4 defaults
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 4].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
@@ -441,7 +332,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
             && m.rd(cs + 0x120, 6 * FX_N) == cs_test[0x120..0x120 + 6 * FX_N]
             && m.u32(cs + qs_off as u32) == QS_MAGIC
             && m.rd(cs + qs_off as u32 + 4, 16) == cs_rom[qs_off + 4..qs_off + 20],
-        "load: legacy C4C5+FX07 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
+        "load: C4C5+FX07 without QS04 preserves F1/F2+FX and seeds QS3/QS4 defaults",
     );
     // corrupt QS3 slot id with valid QS04 magic sanitizes only the corrupt slot to default
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);

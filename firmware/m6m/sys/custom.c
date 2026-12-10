@@ -1,4 +1,4 @@
-// custom modes f1/f2, per-slot shooting iq (fx07) + global prefs (gl01) nor persistence, and pocket lock
+// F1/F2 custom modes, per-slot FX07 + global GL01 NOR state, & pocket lock
 #include "dp2m.h"
 #include "catalog.h"
 
@@ -14,12 +14,8 @@
 #define SLOT_SZ  0x8Cu
 #define NOR_REC  0x400u /* bank 0 offset; stock record ends at 0x3E4 */
 #define CS_MAGIC   0x43344335u /* "C4C5" */
-#define FX04_MAGIC 0x46583034u /* "FX04" 12 B */
-#define FX05_MAGIC 0x46583035u /* "FX05" 13 B */
-#define FX06_MAGIC 0x46583036u /* "FX06" 14 B */
-#define FX_MAGIC   0x46583037u /* "FX07" 13 FX + 1 Focus + 2 per-slot IQ bytes */
+#define FX_MAGIC   0x46583037u /* "FX07" */
 #define QS_MAGIC   0x51533034u /* "QS04" */
-#define IQ01_MAGIC 0x49513031u /* legacy "IQ01" */
 #define GL_MAGIC   0x474C3031u /* "GL01" active iq_cur[2] + global prefs[16] */
 #define AEL_MAGIC  0x41453031u /* "AE01" */
 #define CM_MAGIC   0x434D3031u /* "CM01" */
@@ -581,103 +577,14 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x068u, 0x3092, 0x30E6);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
-// boot load: migrate legacy fx04/fx05/fx06 + iq01 records into fx07 + gl01 seamlessly
 void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
     boot_mark(0u);
     memcpy(dst, src, n);
     if (n >= NV_QS_SLOTS_OFF + 32u) qs_sanitize_nv((uint8_t *)dst);
-    const uint8_t *raw = src - 0x20 + NOR_REC;
-    memcpy(&cs, raw, sizeof cs);
-    if (cs.magic == CS_MAGIC &&
-        (cs.fx_magic == FX04_MAGIC || cs.fx_magic == FX05_MAGIC || cs.fx_magic == FX06_MAGIC)) {
-        uint32_t old_n = cs.fx_magic == FX04_MAGIC ? 12u : cs.fx_magic == FX05_MAGIC ? 13u : 14u;
-        uint32_t old_qoff = cs.fx_magic == FX04_MAGIC ? 0x168u : cs.fx_magic == FX05_MAGIC ? 0x170u : 0x174u;
-        uint32_t old_qsm = 0u;
-        uint16_t old_qs[8];
-        memcpy(&old_qsm, raw + old_qoff, 4u);
-        memcpy(old_qs, raw + old_qoff + 4u, sizeof old_qs);
-
-        uint32_t old_iqm = 0u, old_iq = 0u;
-        uint32_t old_aelm = 0u, old_cmm = 0u, old_lo = 0xFFFFFFFFu, old_hi = 0xFFFFFFFFu;
-        uint16_t old_tap = (uint16_t)AEL_TAP_DEF, old_hold = (uint16_t)AEL_HOLD_DEF;
-        if (cs.fx_magic == FX06_MAGIC) {
-            memcpy(&old_iqm, raw + 0x188u, 4u);
-            memcpy(&old_iq, raw + 0x18Cu, 4u);
-            memcpy(&old_aelm, raw + 0x190u, 4u);
-            memcpy(&old_tap, raw + 0x194u, 2u);
-            memcpy(&old_hold, raw + 0x196u, 2u);
-            memcpy(&old_cmm, raw + 0x198u, 4u);
-            memcpy(&old_lo, raw + 0x19Cu, 4u);
-            memcpy(&old_hi, raw + 0x1A0u, 4u);
-        }
-
-        fx_reset();
-        for (uint32_t i = 0u; i < 6u; i++) {
-            uint8_t *slot_dst = i < 5u ? cs.fx[i] : cs.fx_bak;
-            memcpy(slot_dst, raw + 0x120u + i * old_n, old_n);
-            /* old fx04/05/06 inverted distortion bit (0=on) -> clear to default off (0) on migration */
-            if (old_n >= 12u) slot_dst[11] &= (uint8_t)~0x04u;
-            if (old_n >= 13u) {
-                uint32_t efx = slot_dst[12];
-                if ((efx & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((efx >> 2) & 7u) > 4u)
-                    slot_dst[12] = 0u;
-            }
-        }
-        if (n > 0x12u) ((uint8_t *)dst)[0x12u] &= (uint8_t)~0x04u;
-        cs.qs_magic = old_qsm;
-        memcpy(cs.qs, old_qs, sizeof cs.qs);
-        gl_reset();
-        if (old_iqm == IQ01_MAGIC) {
-            uint32_t dr = ((old_iq >> 6) & 3u) == 3u ? (((old_iq >> 23) & 1u) ? 2u : 1u) : 0u;
-            uint32_t hl = ((old_iq >> 21) & 3u) != 0u ? 1u : 0u;
-            uint32_t lexp = (old_iq >> 24) & 0xFu;
-            if (lexp > 9u) lexp = 0u;
-            cs.iq_cur[0] = (uint8_t)((old_iq & 0x3Fu) | (dr << 6));
-            cs.iq_cur[1] = (uint8_t)(((old_iq >> 11) & 1u) | (hl << 1) | (lexp << 2));
-            cs.prefs = (uint16_t)(
-                (((old_iq >> 12) & 3u) << 0) |
-                (((old_iq >> 14) & 3u) << 2) |
-                (((old_iq >> 16) & 7u) << 4) |
-                (((old_iq >> 19) & 3u) << 7) |
-                (((old_iq >> 31) & 1u) << 9)
-            );
-            for (uint32_t i = 0u; i < 6u; i++) {
-                uint8_t *slot_dst = i < 5u ? cs.fx[i] : cs.fx_bak;
-                slot_dst[FX_IQ0_IDX] = cs.iq_cur[0];
-                slot_dst[FX_IQ1_IDX] = cs.iq_cur[1];
-            }
-        }
-        if (old_aelm == AEL_MAGIC) {
-            cs.ael_magic = AEL_MAGIC;
-            cs.ael_tap = old_tap;
-            cs.ael_hold = old_hold;
-        } else {
-            ael_reset();
-        }
-        if (old_cmm == CM_MAGIC) {
-            cs.cm_magic = CM_MAGIC;
-            cs.cm_mask_lo = old_lo;
-            cs.cm_mask_hi = old_hi;
-        } else {
-            cm_reset();
-        }
-    }
-    uint32_t ov_new = (cs.magic != CS_MAGIC || cs.ov_magic != OV_MAGIC);
+    memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
     cs_ready();
-    if (n > 0x77u) {
-        uint8_t *gp = (uint8_t *)dst + 0x77u;
-        uint32_t g = *gp;
-        if (g >= 8u) {
-            if (ov_new) {
-                if (g <= 13u) cs.ov = (uint16_t)(g - 7u);
-                else if (g == 14u) cs.ov = 1u << 3;
-                else if (g == 15u) cs.ov = 1u << 4;
-                else if (g <= 19u) cs.ov = (uint16_t)((g - 15u) << 5);
-                else if (g == 20u) cs.ov = (1u << 4) | (1u << 5);
-            }
-            *gp = 0u;
-        }
-    }
+    if (n > 0x77u && ((uint8_t *)dst)[0x77u] >= 8u)
+        ((uint8_t *)dst)[0x77u] = 0u;
     fx_sanitize();
     qs_ext_sanitize();
     gl_sanitize();

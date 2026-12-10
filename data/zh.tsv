@@ -13,11 +13,10 @@ Calm	柔和
 709 Look	709 风格
 DuoTone	双色调
 True Mono	纯黑白
-Mono Ortho	黑白 正色
-Mono Yellow	黑白 黄滤镜
-Mono Orange	黑白 橙滤镜
-Mono Red	黑白 红滤镜
-Mono Green	黑白 绿滤镜
+Mono Yellow #8	黑白 黄滤镜 #8
+Mono Orange #21	黑白 橙滤镜 #21
+Mono Red #25	黑白 红滤镜 #25
+Mono Green #11	黑白 绿滤镜 #11
 SD Custom LUT	SD 卡自定义 LUT
 Diagonal	对角线
 Aspect Mask	画幅遮罩
@@ -91,7 +90,6 @@ Electronic	电子
 Long Exposure NR	长时间曝光降噪
 Cached	缓存复用
 Auto Horizon	自动水平校正
-Long Exp Timer	长曝光计时
 Focus Settings	对焦设定
 Focus Ring Control	对焦环控制
 Linear Fast	线性 (快)
@@ -126,7 +124,7 @@ Direction	方向
 Far (+)	远 (+)
 Near (-)	近 (-)
 Both (+/-)	双向 (+/-)
-Live View	实时取景
+Grid Lines	网格线
 Outer Frame	外框
 Semi-transparent	半透明
 Match LV Mask	匹配取景遮罩
@@ -142,7 +140,6 @@ Astro 3fps	星空 3fps
 LCD Wake Delay	LCD 唤醒延迟
 3 sec.	3秒
 0 sec.	0秒
-Color Modes	色彩模式列表
 Favorite	收藏
 Pocket Lock	防误触锁定
 Quartz Date	日期印记

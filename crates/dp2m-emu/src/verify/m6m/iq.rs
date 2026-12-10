@@ -62,13 +62,13 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         Some(0)
     });
 
-    // Legacy FX06 + IQ01 migrates to FX07 + GL01 preserving Pocket Lock, DR400, and long_exp=9
+    // current GL01 NOR round-trip preserves Pocket Lock, DR400, & long_exp=9
     m.wr(nor_buf, &[0u8; 0x600]);
     m.w32(nor_buf + 0x400, 0x4334_4335);
-    m.w32(nor_buf + 0x400 + 0x11C, 0x4658_3036);
-    m.w32(nor_buf + 0x400 + 0x174, 0x5153_3034);
-    m.w32(nor_buf + 0x400 + 0x188, 0x4951_3031);
-    m.w32(nor_buf + 0x400 + 0x18C, 0xD980_00C0);
+    m.w32(nor_buf + 0x400 + 0x11C, 0x4658_3037);
+    m.w32(nor_buf + 0x400 + 0x180, 0x5153_3034);
+    m.w32(nor_buf + 0x400 + 0x194, 0x474C_3031);
+    m.w32(nor_buf + 0x400 + 0x198, 0x8024_0200);
     m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
     m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
     r.eq(
@@ -79,7 +79,7 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
             flushed_gl.get(),
         ),
         (2, 9, 1, (0x474C_3031, 0x8024_0200)),
-        "FX06+IQ01 migration writes GL01 preserving Pocket Lock, DR400, and long_exp=9 while dropping retired fields",
+        "GL01 load & flush preserve Pocket Lock, DR400, & long_exp=9",
     );
 
     let meta_base = 0xA093_2000u32;
@@ -255,17 +255,17 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         });
     }
 
-    // 2a. Short exposure (500 ms = 0x48F42400): delegates to stock_imager_pwr_wait
+    // 2a. Stock <=30s exposure (30s = 0x4BE4E1C0): delegates cleanly to stock_imager_pwr_wait with zero HUD draw
     lm.w32(m_key0, 0);
-    lm.call(b.sym("long_exp_pwr_start_light"), &[0x48F4_2400])?;
+    lm.call(b.sym("long_exp_pwr_start_light"), &[0x4BE4_E1C0])?;
     lm.call(b.sym("long_exp_pwr_wait"), &[])?;
     r.eq(
         (stock_wait_cnt.get(), psave_in.get(), hud_saw_amber.get()),
         (1, 0, false),
-        "long exposure: short exposure (<2s) takes zero-overhead stock_imager_pwr_wait path",
+        "long exposure: <=30s exposure takes zero-overhead stock_imager_pwr_wait path",
     );
 
-    // 2b. 90s long exposure (0x4CABB980) completing past stock's 60s timeout
+    // 2b. 90s long exposure (0x4CABB980) completing past stock's 60s timeout without drawing custom orange HUD
     now_ms.set(10_000);
     alarm_fire_ms.set(10_000 + 89_500);
     ok_press_ms.set(u64::MAX);
@@ -276,15 +276,10 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     lm.w32(m_key0, 0);
     lm.call(b.sym("long_exp_pwr_start_light"), &[0x4CAB_B980])?;
     lm.call(b.sym("long_exp_pwr_wait"), &[])?;
-    let pill_clean = (368u32..408).all(|y| {
-        (120u32..520)
-            .step_by(2)
-            .all(|x| lm.u16(stock::ARGB_FB + (y * 640 + x) * 2) == 0)
-    });
     r.eq(
-        (now_ms.get() >= 10_000 + 89_500, psave_in.get(), psave_rel.get(), hud_saw_amber.get(), pill_clean, !flush_oob.get(), wake_cnt.get(), alarm_stop_id.get()),
-        (true, 0x2000_0000, 0x2000_0000, true, true, true, 1, 6),
-        "long exposure: 90s light exposure survives past 60s stock timeout, draws & clears amber HUD, wakes F20",
+        (now_ms.get() >= 10_000 + 89_500, psave_in.get(), psave_rel.get(), hud_saw_amber.get(), !flush_oob.get(), wake_cnt.get(), alarm_stop_id.get()),
+        (true, 0x2000_0000, 0x2000_0000, false, true, 1, 6),
+        "long exposure: 90s light exposure survives past 60s stock timeout with zero orange HUD, wakes F20",
     );
 
     // 2c. [OK] early-close at 12.5s during 300s (0x4D8F0D18) exposure
@@ -334,20 +329,20 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     lm.call(b.sym("long_exp_pwr_wait"), &[])?;
     r.eq(close_cnt.get(), 0, "long exposure: [OK] early-close skips shutter_close_isr if FLG 0x40 bit 0x1000 already set");
 
-    // 2e. Dark-frame NR draws cool cyan HUD and ignores [OK] early-close
+    // 2e. Extended dark-frame NR (45s = 0x4C2B9A80) ignores [OK] early-close and draws no HUD
     now_ms.set(600_000);
-    alarm_fire_ms.set(600_000 + 5_000);
+    alarm_fire_ms.set(600_000 + 44_500);
     ok_press_ms.set(600_000 + 1_000);
     close_cnt.set(0);
     pol_rc.set(-50);
     hud_saw_cyan.set(false);
     lm.w32(m_key0, 0);
-    lm.call(b.sym("long_exp_pwr_start_dark"), &[0x4A98_9680])?;
+    lm.call(b.sym("long_exp_pwr_start_dark"), &[0x4C2B_9A80])?;
     lm.call(b.sym("long_exp_pwr_wait"), &[])?;
     r.eq(
-        (hud_saw_cyan.get(), close_cnt.get(), now_ms.get() >= 605_000),
-        (true, 0, true),
-        "long exposure: dark-frame NR draws cyan countdown HUD and ignores [OK]",
+        (hud_saw_cyan.get(), close_cnt.get(), now_ms.get() >= 644_500),
+        (false, 0, true),
+        "long exposure: extended dark-frame NR ignores [OK] and draws no HUD",
     );
     Ok(())
 }
@@ -695,7 +690,7 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     }
     cur_emode.set(0);
     cur_esub.set(1);
-    cur_tv.set(4); // faster than 30s..15s long-exp tv threshold -> must gate off
+    cur_tv.set(1); // 25s (faster than 30s anchor) -> must gate off
     gate_got.push(lm.call(b.sym("long_exp_active_idx"), &[])?);
     cur_tv.set(0);
     lm.call(b.sym("iq_set_long_exp"), &[0])?;
@@ -703,7 +698,61 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
     r.eq(
         gate_got,
         vec![5, 5, 5, 0, 0, 0, 0, 0, 0, 0],
-        "long_exp_active_idx gates strictly to Manual still mode with slow Tv (<=3) and blocks P/A/S/Movie/Playback/fast-Tv/Off",
+        "long_exp_active_idx gates strictly to M/S still mode at tv_idx==0 (30s) and blocks P/A/Movie/Playback/faster-Tv/Off",
+    );
+
+    // Native shutter dial dec/inc stepping past 30s (0..9 -> 30s..600s) + native LV OSD string lookup
+    let ae_ui_calls = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let ac = Rc::clone(&ae_ui_calls);
+        lm.stub_on(b.sym("stock_ae_solve_ui"), move |_| {
+            ac.set(ac.get() + 1);
+            Some(0)
+        });
+    }
+    cur_emode.set(0);
+    cur_esub.set(1); // M mode
+    cur_tv.set(0);
+    lm.call(b.sym("iq_set_long_exp"), &[0])?;
+    let mut osd_labels = Vec::new();
+    let fake_stock_tbl = 0xA07F_0000u32;
+    for _ in 0..10 {
+        lm.call(b.sym("long_exp_dial_dec"), &[])?;
+        let ent = lm.call(b.sym("tv_osd_entry"), &[0, fake_stock_tbl])?;
+        let sp = lm.u32(ent + 4);
+        let mut s_out = String::new();
+        for k in 0..8u32 {
+            let ch = lm.u8(sp + k);
+            if ch == 0 { break; }
+            s_out.push(ch as char);
+        }
+        osd_labels.push(s_out);
+    }
+    let dec_clamped = lm.call(b.sym("iq_get_long_exp"), &[])?;
+    let mut inc_consumed = 0u32;
+    for _ in 0..10 {
+        inc_consumed += lm.call(b.sym("long_exp_dial_inc"), &[])?;
+    }
+    let back_to_30 = lm.call(b.sym("tv_osd_entry"), &[0, fake_stock_tbl])?;
+    let at_25 = lm.call(b.sym("tv_osd_entry"), &[1, fake_stock_tbl])?;
+    // stale long_exp cleared by long_exp_clear() so dialing down into 30s lands on 30s first
+    lm.call(b.sym("iq_set_long_exp"), &[4])?;
+    lm.call(b.sym("long_exp_clear"), &[])?;
+    let cleared_idx = lm.call(b.sym("iq_get_long_exp"), &[])?;
+    r.eq(
+        (dec_clamped, inc_consumed, back_to_30 == fake_stock_tbl, at_25 == fake_stock_tbl + 8, cleared_idx, osd_labels),
+        (
+            9,
+            9,
+            true,
+            true,
+            0,
+            vec!["45s", "60s", "90s", "120s", "180s", "240s", "300s", "480s", "600s", "600s"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        ),
+        "native shutter dial dec/inc steps 30s..600s..30s, long_exp_clear resets stale idx, & tv_osd_entry formats 45s..600s",
     );
 
     // shutter_mode_impl forces mechanical shutter over Electronic when long_exp is active; roll_close_impl does not skip leaf close

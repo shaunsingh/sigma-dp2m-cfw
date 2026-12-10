@@ -27,7 +27,7 @@ const DIMS: &[(&str, usize, usize, &[u32])] = &[
 
 const NAMES: &[&str] = &[
     "Velvia 100", "FOV Classic Yellow", "Kodak Tri-X 400", "Teal & Orange", "Cinema", "Portra 800 +2",
-    "Mono Orange", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebra Pattern",
+    "Mono Orange #21", "SD Custom LUT", "Rollei Retro 80S", "Fujicolor C200", "Zebra Pattern",
     "Grain Auto", "Grain High", "Halo Off", "Flat Scan", "Raw Neg", "Mask On", "Aspect 21:9", "Fill +0.5",
 ];
 const QS_ITEMS: &[&str] = &["FFX", "Print Paper", "Film Engine", "Film Grain", "Halation", "X3 Fill Light", "Grid", "LV Mask"];

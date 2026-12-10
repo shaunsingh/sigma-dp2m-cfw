@@ -1,11 +1,11 @@
-// unified Color Modes screen (Setup P1 > Color Modes, screen 0x29):
-// row 0 opens Import .cube LUT (0x2A); remaining rows pin Favorites in saved order above other modes;
-// OK cycles On -> Favorite -> Off (Standard On <-> Favorite); Left/Right reorder a Favorite in place
+// integrated Color Mode screen (Shoot P2 > Color Mode, screen 0x29) w/ favorites, visibility, & .cube import
+// Left/Right reorders Favorites in place (or pages by 6)
 #include "dp2m.h"
 #include "catalog.h"
 
 #define CM_CACHE_MAGIC 0x434D4332u /* "CMC2" */
 #define CM_ORD_IMPORT  0xFFu
+#define SID_COLOR_MODE 93u
 
 static struct {
     volatile uint32_t magic;
@@ -104,30 +104,55 @@ uint32_t cm_row_state(uint32_t idx) {
     return fav_pos(cm_fav_list(), m_9[idx].value) >= 0 ? 2u : 1u;
 }
 
-// OK on a color mode row: On -> Favorite -> Off -> On (Standard On <-> Favorite); returns 1 if just hidden
-uint32_t cm_row_cycle(uint32_t idx) {
+// set row to target state (0 Off, 1 On, 2 Favorite); returns 1 if now Off
+static uint32_t cm_row_set_state(uint32_t idx, uint32_t target) {
     uint8_t *f = cm_fav_buf();
     uint32_t v = m_9[idx].value;
+    if (v == 3u && target == 0u) target = 1u;
     int32_t k = fav_pos(f, v);
     cm_cache_drop();
-    if (k >= 0) {
-        fav_del(f, (uint32_t)k);
-    } else if (!cm_row_enabled(idx)) {
-        cm_row_toggle(idx);
-        return 0u;
-    } else {
-        uint32_t n = fav_count(f);
-        if (n < CM_FAV_MAX) {
-            f[n] = (uint8_t)v;
-            return 0u;
-        }
+    if (target == 0u) {
+        if (k >= 0) fav_del(f, (uint32_t)k);
+        if (cm_row_enabled(idx)) cm_row_toggle(idx);
+        return 1u;
     }
-    if (v == 3u) return 0u;
-    cm_row_toggle(idx);
-    return 1u;
+    if (!cm_row_enabled(idx)) cm_row_toggle(idx);
+    if (target == 2u) {
+        if (k < 0) {
+            uint32_t n = fav_count(f);
+            if (n < CM_FAV_MAX) f[n] = (uint8_t)v;
+        }
+    } else if (k >= 0) {
+        fav_del(f, (uint32_t)k);
+    }
+    return 0u;
 }
 
-// build display order: row 0 = Import .cube LUT, then Favorites in saved order, then remaining modes
+// cycle row state forward (+1: On->Fav->Off->On) or backward (-1: Fav->On->Off->Fav); Standard toggles On<->Fav
+uint32_t cm_row_cycle(uint32_t idx) {
+    uint32_t st = cm_row_state(idx);
+    uint32_t next = (st == 1u) ? 2u : (st == 2u) ? (m_9[idx].value == 3u ? 1u : 0u) : 1u;
+    if (next == 2u && fav_pos(cm_fav_list(), m_9[idx].value) < 0 && fav_count(cm_fav_list()) >= CM_FAV_MAX)
+        next = m_9[idx].value == 3u ? 1u : 0u;
+    return cm_row_set_state(idx, next);
+}
+
+static uint32_t cm_row_step(uint32_t idx, int32_t dir) {
+    uint32_t st = cm_row_state(idx);
+    uint32_t next;
+    if (m_9[idx].value == 3u) {
+        next = st == 2u ? 1u : 2u;
+    } else if (dir > 0) {
+        next = st == 0u ? 1u : st == 1u ? 2u : 0u;
+    } else {
+        next = st == 2u ? 1u : st == 1u ? 0u : 2u;
+    }
+    if (next == 2u && fav_pos(cm_fav_list(), m_9[idx].value) < 0 && fav_count(cm_fav_list()) >= CM_FAV_MAX)
+        next = dir > 0 && m_9[idx].value != 3u ? 0u : 1u;
+    return cm_row_set_state(idx, next);
+}
+
+// build display order: row 0 = Import .cube LUT, then Favorites in saved order, then On modes, then Off modes
 static void cm_build_order(void) {
     const uint8_t *f = cm_fav_list();
     uint32_t n = cm_rows(), out = 0u;
@@ -136,10 +161,28 @@ static void cm_build_order(void) {
         int32_t r = cm_row_of(f[k]);
         if (r >= 0) cm_scr.ord[out++] = (uint8_t)r;
     }
-    for (uint32_t i = 0u; i < n && out < 64u; i++) {
-        if (fav_pos(f, m_9[i].value) < 0) cm_scr.ord[out++] = (uint8_t)i;
+    for (uint32_t pass = 0u; pass < 2u; pass++) {
+        for (uint32_t i = 0u; i < n && out < 64u; i++) {
+            if (fav_pos(f, m_9[i].value) >= 0) continue;
+            uint32_t en = cm_row_enabled(i) ? 1u : 0u;
+            if ((pass == 0u && en) || (pass == 1u && !en))
+                cm_scr.ord[out++] = (uint8_t)i;
+        }
     }
     cm_scr.n_rows = (uint16_t)out;
+}
+
+static void cm_focus_active(void) {
+    uint32_t cur = stock_get_cm();
+    for (uint32_t i = 1u; i < cm_scr.n_rows; i++) {
+        if (m_9[cm_scr.ord[i]].value == cur) {
+            cm_scr.sel = (uint16_t)i;
+            cm_scr.prev = (uint16_t)i;
+            cm_scr.top = i >= 6u ? (uint16_t)(i - 2u) : 0u;
+            return;
+        }
+    }
+    cm_scr.sel = cm_scr.prev = cm_scr.top = 0u;
 }
 
 static void cm_filter_draw(uint32_t force_cur) {
@@ -155,7 +198,7 @@ static void cm_filter_draw(uint32_t force_cur) {
     cm_scr.top = (uint16_t)top;
     uint32_t lang = stock_get_lang();
     if (full) {
-        li_frame(lang, SID_CM_FILTER, 6u);
+        li_frame(lang, SID_COLOR_MODE, 6u);
         cm_scr.full = 0u;
     }
     uint32_t vis = n - top;
@@ -197,7 +240,15 @@ uint32_t cm_filter_screen(uint32_t msg, uint32_t arg) {
                 lutimp_open();
                 return 0u;
             }
-            if (cm_row_cycle(idx) && stock_get_cm() == m_9[idx].value && m_9[idx].set)
+            if (!cm_row_enabled(idx)) {
+                cm_row_toggle(idx);
+                cm_cache_drop();
+            }
+            if (m_9[idx].set) m_9[idx].set(m_9[idx].value);
+            stock_screen_post(3u, 0u);
+        } else if (arg == 0x20u || arg == 0x40u) {
+            if (idx == CM_ORD_IMPORT) return 0u;
+            if (cm_row_step(idx, arg == 0x40u ? 1 : -1) && stock_get_cm() == m_9[idx].value && m_9[idx].set)
                 m_9[idx].set(3u);
             cm_filter_draw(1u);
         } else if (arg == 2u) {
@@ -215,7 +266,7 @@ uint32_t cm_filter_screen(uint32_t msg, uint32_t arg) {
             uint8_t *f = cm_fav_buf();
             int32_t pos = fav_pos(f, m_9[idx].value);
             uint32_t nf = fav_count(f);
-            if (pos >= 0 && nf > 1u) {
+            if (pos >= 0) {
                 uint32_t k = (uint32_t)pos;
                 uint32_t t = arg == 4u ? (k ? k - 1u : 0u) : (k + 1u < nf ? k + 1u : nf - 1u);
                 if (t != k) {
@@ -240,7 +291,7 @@ uint32_t cm_filter_screen(uint32_t msg, uint32_t arg) {
         }
     } else if (msg == 4u && arg <= 3u) {
         cm_build_order();
-        if (arg <= 1u) cm_scr.sel = cm_scr.prev = cm_scr.top = 0u;
+        if (arg <= 1u) cm_focus_active();
         cm_scr.full = 1u;
         cm_filter_draw(0u);
     }

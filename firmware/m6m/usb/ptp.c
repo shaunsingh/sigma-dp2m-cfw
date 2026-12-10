@@ -1,4 +1,4 @@
-// USB MSC/PTP core, DCF object tree, HIL debug/firmware-staging bridge (0x95xx), and cable debouncer
+// USB MSC/PTP core, DCF object tree, 0x95xx debug/flash bridge, & cable debouncer
 #include "dp2m.h"
 
 enum {

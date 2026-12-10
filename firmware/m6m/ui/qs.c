@@ -1,4 +1,4 @@
-// 4-bank QS menu, Custom QS, Picture Settings color effect slider, and AEL custom remap
+// 4-bank QS menu, Custom QS, Picture Settings filter slider, & AEL custom remap
 #include "dp2m.h"
 #include "catalog.h"
 

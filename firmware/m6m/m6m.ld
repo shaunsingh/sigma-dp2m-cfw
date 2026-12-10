@@ -1,7 +1,7 @@
-/* M6M payload placement; MEMORY (regions.ld) is generated from ModelSpec in crates/dp2m/src/m6m/model.rs
- * data-only caves (0xA007_0000..0xA00B_8000): LOOKS, LOOKS2, HIF, MBCH1, MBCH2A, MBCH2B, REC1
- * executable caves: CODE, APPLET, LVCODE, MCAS, FOCUS, EOS, X3F
- * general menu & data caves: MENU, QSMENU, DATA (+ITCM LMA: copied as data by dp2m_itcm_boot, never executed in place)
+/* m6m payload placement -> regions.ld generated from ModelSpec
+ * data-only caves (0xA007_0000..0xA00B_8000) -> LOOKS, LOOKS2, HIF, MBCH1, MBCH2A, MBCH2B, REC1
+ * executable caves -> CODE, APPLET, LVCODE, MCAS, FOCUS, EOS, X3F
+ * menu & data caves -> MENU, QSMENU, DATA (+ITCM LMA copied by dp2m_itcm_boot)
  */
 
 INCLUDE regions.ld
@@ -9,27 +9,26 @@ INCLUDE regions.ld
 ENTRY(dp2m_ret0)
 
 SECTIONS {
-  /* executable caves (per-module placement, zero code in data-only caves) */
   .applet : {
-    */applet.o(.text .text.*)
-    */longexp.o(.text .text.*)
+    */sys/applet.o(.text .text.*)
+    */capture/longexp.o(.text .text.*)
+    */rt.o(.text .text.*)
     *(.applet.text .applet.text.*)
   } > APPLET
 
   .lv_text : {
-    */submenu.o(.text .text.*)
-    */rt.o(.text .text.*)
+    */ui/cmfav.o(.text .text.*)
     *(.lv_text .lv_text.*)
   } > LVCODE
 
   .lv_mcas : {
-    */lv.o(.text .text.*)
+    */lv/lv.o(.text .text.*)
     */arm/hud.o(.text .text.* .lv_mcas .lv_mcas.*)
-    */hud.o(.text .text.*)
-    */qs.o(.text .text.*)
-    */lutfit.o(.text .text.*)
-    */lutimp.o(.text .text.*)
-    */cmfav.o(.text .text.*)
+    */lv/hud.o(.text .text.*)
+    */ui/qs.o(.text .text.*)
+    */ui/submenu.o(.text .text.*)
+    */lut/lutfit.o(.text .text.*)
+    */lut/lutimp.o(.text .text.*)
   } > MCAS
 
   .itcm : ALIGN(4) {
@@ -41,41 +40,40 @@ SECTIONS {
   PROVIDE(__itcm_lma = LOADADDR(.itcm));
 
   .focus : {
-    */tools.o(.text .text.*)
-    */exif.o(.text .text.* .exif_text .exif_text.*)
+    */capture/tools.o(.text .text.*)
+    */capture/exif.o(.text .text.* .exif_text .exif_text.*)
     *(.focus.text .focus.text.*)
   } > FOCUS
 
   .eos : {
-    */nvram.o(.text .text.*)
-    */expcomp.o(.text .text.*)
+    */sys/nvram.o(.text .text.*)
+    */capture/expcomp.o(.text .text.*)
   } > EOS
 
   .x3f : {
-    */ptp.o(.text .text.*)
-    */eos.o(.text .text.*)
-    */focus.o(.text .text.*)
+    */usb/ptp.o(.text .text.*)
+    */usb/eos.o(.text .text.*)
+    */capture/focus.o(.text .text.*)
     *(.x3f_text .x3f_text.*)
   } > X3F
 
   .text : {
     KEEP(*(.text.dp2m_ret0))
     */hooks.o(.text .text.* .code_text .code_text.*)
-    */ui.o(.text .text.*)
-    */custom.o(.text .text.*)
+    */ui/ui.o(.text .text.*)
+    */sys/custom.o(.text .text.*)
     */arm/labels.o(.text .text.*)
-    */labels.o(.text .text.*)
-    */shutter.o(.text .text.*)
+    */ui/labels.o(.text .text.*)
+    */capture/shutter.o(.text .text.*)
     *(.code_text .code_text.*)
     *(.text .text.*)
   } > CODE
 
-  /* data-only caves in 0xA007_0000..0xA00B_8000 (rodata & menu tables only; never executable) */
   .lv : { *(.lv .lv.*) } > LOOKS
 
   .lv2 : {
     *(.lv2 .lv2.*)
-    */shutter.o(.rodata .rodata.*)
+    */capture/shutter.o(.rodata .rodata.*)
     *(.rodata.dp2m_films .rodata.dp2m_qs_slot_gs .rodata.dp2m_tv_min_q16)
   } > LOOKS2
 
@@ -85,40 +83,39 @@ SECTIONS {
 
   .mbch1 : {
     *(.mbch1_rodata .mbch1_rodata.*)
-    */lutfit.o(.rodata .rodata.*)
-    */lutimp.o(.rodata .rodata.*)
-    */cmfav.o(.rodata .rodata.*)
+    */lut/lutfit.o(.rodata .rodata.*)
+    */lut/lutimp.o(.rodata .rodata.*)
+    */ui/cmfav.o(.rodata .rodata.*)
   } > MBCH1
 
   .mbch2a : {
     *(.mbch2a_rodata .mbch2a_rodata.*)
-    */expcomp.o(.rodata .rodata.*)
-    */focus.o(.rodata .rodata.*)
-    */applet.o(.rodata .rodata.*)
-    */custom.o(.rodata .rodata.*)
-    */tools.o(.rodata .rodata.*)
+    */capture/expcomp.o(.rodata .rodata.*)
+    */capture/focus.o(.rodata .rodata.*)
+    */sys/applet.o(.rodata .rodata.*)
+    */sys/custom.o(.rodata .rodata.*)
+    */capture/tools.o(.rodata .rodata.*)
   } > MBCH2A
 
   .mbch2b : {
     *(.mbch2b_rodata .mbch2b_rodata.*)
-    */ptp.o(.rodata .rodata.*)
-    */eos.o(.rodata .rodata.*)
-    */longexp.o(.rodata .rodata.*)
-    */exif.o(.rodata .rodata.*)
-    */labels.o(.rodata .rodata.*)
-    */lv.o(.rodata .rodata.*)
+    */usb/ptp.o(.rodata .rodata.*)
+    */usb/eos.o(.rodata .rodata.*)
+    */capture/longexp.o(.rodata .rodata.*)
+    */capture/exif.o(.rodata .rodata.*)
+    */ui/labels.o(.rodata .rodata.*)
+    */lv/lv.o(.rodata .rodata.*)
   } > MBCH2B
 
   .rec1 : {
     *(.rec1_rodata .rec1_rodata.*)
-    */qs.o(.rodata .rodata.*)
-    */ui.o(.rodata .rodata.*)
+    */ui/qs.o(.rodata .rodata.*)
+    */ui/ui.o(.rodata .rodata.*)
     */arm/hud.o(.rodata .rodata.*)
-    */hud.o(.rodata .rodata.*)
+    */lv/hud.o(.rodata .rodata.*)
     */catalog.o(.rodata .rodata.*)
   } > REC1
 
-  /* general menu & data caves */
   .menu : {
     *(.menu .menu.*)
   } > MENU

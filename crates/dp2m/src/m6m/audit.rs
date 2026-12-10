@@ -1,4 +1,4 @@
-//! static ARM946E-S hardware-constraint auditor and CLI audit runner
+//! static ARM946E-S ISA, stack, veneer, & cave-headroom auditor
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -1324,14 +1324,20 @@ pub fn cave_top_symbols(elf_bytes: &[u8], spec: &ModelSpec, top_n: usize) -> Res
     Ok(out)
 }
 
-/// CLI entrypoint: `dp2m audit [out_dir] [--top N] [--model dp1m|dp2m|dp3m]`
-pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
+#[derive(clap::Args)]
+pub struct AuditArgs {
+    /// output directory or path to m6m.elf
+    out_dir: Option<std::path::PathBuf>,
+    #[arg(long, default_value_t = 5)]
+    top: usize,
+    #[arg(long)]
+    model: Option<String>,
+}
+
+pub fn run(root: &std::path::Path, a: AuditArgs) -> Result<(), String> {
     use dp2m_emu::image::CameraModel;
-    let a = crate::Args::parse(args, &["--top", "--model"], &[])?;
-    let top_n: usize = a.get("--top", 5)?;
-    let out_dir = a
-        .positional
-        .first().map_or_else(|| root.join("out"), std::path::PathBuf::from);
+    let top_n = a.top;
+    let out_dir = a.out_dir.unwrap_or_else(|| root.join("out"));
     let elf_path = if out_dir.is_file() {
         std::borrow::Cow::Borrowed(out_dir.as_path())
     } else if out_dir.join("m6m/m6m.elf").is_file() {
@@ -1341,7 +1347,7 @@ pub fn run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
     };
     let elf_bytes = crate::read(&elf_path)?;
 
-    let model = if let Some(m) = a.value("--model") {
+    let model = if let Some(m) = a.model.as_deref() {
         match m.to_ascii_lowercase().as_str() {
             "dp1m" => CameraModel::Dp1m,
             "dp2m" => CameraModel::Dp2m,

@@ -1,9 +1,4 @@
-// on-camera .cube -> D2ML compiler (fixed-point port of crates/dp2m/src/lut.rs `compile_cube_to_d2ml`)
-// same samples (17^3 RGB lattice x1.0 + 65 gray anchors x2.5), same Sakamoto tetra weights & same
-// Jacobi-PCG system (A^T W A + 0.1 L_aniso + 0.005 I) scaled x200 so every weight is an integer:
-// data 200/500, Y edges 20, Cb/Cr edges 5, Tikhonov 1. Q13 weights, Q16 x/p/z, Q8 r/ap. The matrix does
-// not depend on the .cube (Jacobi-preconditioned condition number ~50): PCG reaches the fixed-point
-// noise floor in ~50 steps and stops once r.z makes no new minimum (iterating on would drift x)
+// fixed-point .cube -> D2ML solver <-> (A^T W A + 0.1 L_aniso + 0.005 I) w/ Jacobi-PCG
 #include "lutfit.h"
 
 void *memcpy(void *d, const void *s, size_t n);

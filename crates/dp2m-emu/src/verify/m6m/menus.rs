@@ -259,19 +259,25 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             .map(crate::verify::MenuRow::id)
             .collect())
     };
-    let shoot_p2_ids = page_ids(&mut m, 0x0F)?;
+    let shoot_p2_tbl = m.menu_table(0x0F)?;
+    let shoot_p2_rows = read_rows_mach(&m, shoot_p2_tbl, 16);
+    let shoot_p2_ids: Vec<u32> = shoot_p2_rows.iter().map(|r| r.id()).collect();
     r.check(
-        shoot_p2_ids.first() == Some(&0x09) && shoot_p2_ids.len() == 6 && !shoot_p2_ids.contains(&0x23),
-        "Shoot P2 (0x0F) puts Color Mode (0x09) at row 0 with 6 stock rows and no AEL Button Settings",
+        shoot_p2_ids.first() == Some(&0x09)
+            && shoot_p2_rows[0].extra() == (b.sym("cm_filter_screen_open") | 1)
+            && shoot_p2_ids.len() == 6
+            && !shoot_p2_ids.contains(&0x23),
+        "Shoot P2 (0x0F) puts Color Mode (0x09 -> integrated Screen 0x29) at row 0 with 6 rows",
     );
     let shoot_p4_tbl = m.menu_table(0x10)?;
     let shoot_p4_rows = read_rows_mach(&m, shoot_p4_tbl, 16);
     let shoot_p4_ids: Vec<u32> = shoot_p4_rows.iter().map(|r| r.id()).collect();
     r.check(
-        shoot_p4_ids.len() == 6
-            && shoot_p4_ids[5] == 0x119
-            && shoot_p4_rows[5].extra() == (b.sym("iq_screen_open") | 1),
-        "Shoot P4 (0x10) keeps 5 stock rows and puts Image Processing (0x119) at row 5",
+        shoot_p4_ids.len() == 5
+            && shoot_p4_ids[2] == 0x116
+            && shoot_p4_rows[2].sid() == 399
+            && shoot_p4_rows[2].extra() == (b.sym("overlay_screen_open") | 1),
+        "Shoot P4 (0x10) keeps 5 stock rows with Grid Segment Display opening overlay submenu (0x23)",
     );
     let shoot_p5_tbl = m.menu_table(0x11)?;
     let shoot_p5_rows = read_rows_mach(&m, shoot_p5_tbl, 16);
@@ -279,25 +285,33 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     r.check(
         shoot_p5_ids.len() == 6
             && shoot_p5_ids.first() == Some(&0x23)
-            && shoot_p5_ids[4] == 0x115
-            && shoot_p5_rows[4].extra() == (b.sym("focus_screen_open") | 1)
-            && shoot_p5_ids[5] == 0x118
-            && shoot_p5_rows[5].extra() == (b.sym("lens_shutter_screen_open") | 1)
+            && shoot_p5_rows.iter().any(|row| row.sid() == 354)
+            && shoot_p5_ids[5] == 0x115
+            && shoot_p5_rows[5].extra() == (b.sym("focus_screen_open") | 1)
             && !shoot_p5_ids.contains(&stock::MENU_PEAKCOL),
-        "Shoot P5 (0x11) keeps AEL Button Settings (0x23) at row 0 and puts Focus Settings (0x115) + Lens & Shutter (0x118) at rows 4-5",
+        "Shoot P5 (0x11) keeps AEL Button Settings + AF Limit Mode and puts Focus Settings (0x115) at row 5",
+    );
+    let play_p2_tbl = m.menu_table(0x13)?;
+    let play_p2_rows = read_rows_mach(&m, play_p2_tbl, 16);
+    let play_p2_ids: Vec<u32> = play_p2_rows.iter().map(|r| r.id()).collect();
+    r.check(
+        play_p2_ids.len() == 6
+            && play_p2_ids[4] == stock::MENU_NIGHT_LV
+            && play_p2_ids[5] == stock::MENU_LCD_WAKE,
+        "Play P2 (0x13) keeps 4 stock rows and appends Night Vision LV + LCD Wake Delay",
     );
     let setup_p1_tbl = m.menu_table(0x14)?;
     let setup_p1_rows = read_rows_mach(&m, setup_p1_tbl, 16);
     let setup_p1_ids: Vec<u32> = setup_p1_rows.iter().map(|r| r.id()).collect();
     r.check(
         setup_p1_ids.len() == 6
-            && setup_p1_ids[3] == 0x116
-            && setup_p1_rows[3].extra() == (b.sym("overlay_screen_open") | 1)
-            && setup_p1_ids[4] == 0x11C
-            && setup_p1_rows[4].extra() == (b.sym("cm_filter_screen_open") | 1)
+            && setup_p1_ids[3] == 0x119
+            && setup_p1_rows[3].extra() == (b.sym("iq_screen_open") | 1)
+            && setup_p1_ids[4] == 0x118
+            && setup_p1_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
             && setup_p1_ids[5] == stock::MENU_USB_MODE
             && !setup_p1_rows.iter().any(|row| row.sid() == 428),
-        "Setup P1 (0x14) drops Sound Settings and ends with Live View (0x116) + Color Modes (0x11C) + USB Mode (0x13A)",
+        "Setup P1 (0x14) drops Sound Settings and ends with Image Processing (0x119) + Lens & Shutter (0x118) + USB Mode (0x13A)",
     );
     let film_ids = page_ids(&mut m, b.cat("MENU_FILM_PAGE"))?;
     r.eq(
@@ -339,11 +353,10 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 MENU_SHUTTER_TYPE,
                 stock::MENU_LONG_EXP_NR,
                 stock::MENU_AUTO_HORIZON,
-                stock::MENU_LONG_EXP,
             ]
             && !setup_p2_ids.contains(&stock::MENU_DIFFUSION)
             && !setup_p2_ids.contains(&stock::MENU_ENGINE),
-        "Setup P2 (0x15) keeps 5 stock rows + Pocket Lock; Image Processing has 6 rows; Lens & Shutter has 6 rows",
+        "Setup P2 (0x15) keeps 5 stock rows + Pocket Lock; Image Processing has 6 rows; Lens & Shutter has 5 rows",
     );
     let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
     r.eq(
@@ -355,12 +368,13 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         m.call(b.sym("menu_lookup") | 1, &[0x13D])?,
         m.call(b.sym("menu_lookup") | 1, &[0x174])?,
         m.call(b.sym("menu_lookup") | 1, &[0x176])?,
+        m.call(b.sym("menu_lookup") | 1, &[0x17F])?,
         m.call(b.sym("menu_lookup") | 1, &[0x180])?,
     ];
     r.eq(
         retired_lookups,
-        [0, 0, 0, 0],
-        "retired menus (0x13D Display & Power, 0x174 RGB LUT, 0x176 TCA, 0x180 B&W Filter) return NULL",
+        [0, 0, 0, 0, 0],
+        "retired menus (0x13D, 0x174, 0x176, 0x17F Long Exp Timer, 0x180) return NULL",
     );
     let dr_tbl = m.menu_table(stock::MENU_DR_MODE)?;
     let dr_rows = read_rows_mach(&m, dr_tbl, 16);
@@ -380,35 +394,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         ),
         "MENU_DR_MODE (0x173) has 3 rows [Off, DR200, DR400]",
     );
-    let le_tbl = m.menu_table(stock::MENU_LONG_EXP)?;
-    let le_rows = read_rows_mach(&m, le_tbl, 16);
-    let le_lbls: Vec<Option<String>> = le_rows
-        .iter()
-        .map(|row| m.ui_string(row.sid(), 0))
-        .collect::<Result<_, _>>()?;
-    let le_vals: Vec<u32> = le_rows.iter().map(|row| row.value()).collect();
-    r.eq(
-        (
-            le_lbls.iter().map(|o| o.as_deref()).collect::<Vec<_>>(),
-            le_vals,
-        ),
-        (
-            vec![
-                Some("Off"),
-                Some("45s"),
-                Some("60s"),
-                Some("90s"),
-                Some("120s"),
-                Some("180s"),
-                Some("240s"),
-                Some("300s"),
-                Some("480s"),
-                Some("600s"),
-            ],
-            (0..=9).collect::<Vec<_>>(),
-        ),
-        "MENU_LONG_EXP (0x17F) has 10 rows [Off, 45s..600s]",
-    );
+
     let setup_p3_tbl = m.menu_table(0x16)?;
     let setup_p3_rows = read_rows_mach(&m, setup_p3_tbl, 16);
     let setup_p3_ids: Vec<u32> = setup_p3_rows.iter().map(|r| r.id()).collect();
@@ -1638,12 +1624,10 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn check_qs_v20_migration(b: &Build, r: &mut Report) -> Result<(), String> {
+pub(super) fn check_qs_sanitize(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let sanitize = b.sym("qs_sanitize_nv");
-    let lookup = b.sym("menu_lookup");
     let qs_slots = s.nv_block + 0x108;
-    let grid_qs = 0x200 | s.menu_grid;
 
     let mut m = Machine::new(&b.img, 0);
     m.load_nv_defaults();
@@ -1651,25 +1635,6 @@ pub(super) fn check_qs_v20_migration(b: &Build, r: &mut Report) -> Result<(), St
         .map(|k| m.u32(s.nv_defaults + 0x108 + k * 4))
         .collect();
 
-    // 1. v2.0 custom QS IDs (0x2F0..0x2FA) migrate in-place to v2.1 (0x320..0x32A)
-    let v20 = [
-        0x0001u32, 0x02F0, 0x02F1, 0x02F5, grid_qs, 0x02F6, 0x02F2, 0x02FA,
-    ];
-    let exp = [
-        0x0001u32, 0x0320, 0x0321, 0x0325, grid_qs, 0x0326, 0x0322, 0x032A,
-    ];
-    for (k, &v) in v20.iter().enumerate() {
-        m.w32(qs_slots + k as u32 * 4, v);
-    }
-    m.call(sanitize, &[s.nv_block])?;
-    let got: Vec<u32> = (0..8u32).map(|k| m.u32(qs_slots + k * 4)).collect();
-    r.eq(
-        got,
-        exp.to_vec(),
-        "qs_sanitize_nv migrates v2.0 custom QS IDs (0x2F0..0x2FA) -> v2.1 (0x320..0x32A)",
-    );
-
-    // 2. Corrupt / removed / unknown QS IDs reset cleanly to stock ROM defaults
     let corrupt = [
         0xFFFF_FFFFu32,
         0xDEAD,
@@ -1689,18 +1654,6 @@ pub(super) fn check_qs_v20_migration(b: &Build, r: &mut Report) -> Result<(), St
         sanitized,
         rom_defs,
         "qs_sanitize_nv resets corrupt/unknown QS slots to stock ROM defaults",
-    );
-
-    // 3. menu_lookup belt-and-suspenders aliases legacy v2.0 IDs (0x2F0..0x2FA) to v2.1 tables
-    let mut alias_ok = true;
-    for legacy in [0x2F0u32, 0x2F1, 0x2F2, 0x2F5, 0x2F6, 0x2FA] {
-        let a = m.call(lookup, &[legacy])?;
-        let b_ptr = m.call(lookup, &[legacy + 0x30])?;
-        alias_ok &= a != 0 && a == b_ptr;
-    }
-    r.check(
-        alias_ok,
-        "menu_lookup aliases legacy v2.0 QS IDs (0x2F0..0x2FA) to valid v2.1 tables",
     );
     Ok(())
 }
@@ -1928,7 +1881,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     let full_tbl = cm_m.call(b.sym("menu_lookup"), &[0x09])?;
     let full_rows = read_rows_mach(&cm_m, full_tbl, 64);
     let n_all = full_rows.len();
-    let has_btop = full_rows.iter().any(|row| row.value() == 9 + 42);
+    let has_btop = full_rows.iter().any(|row| row.value() == 9 + 11);
     // Standard (row 0, value 3) cannot be disabled
     cm_m.call(b.sym("cm_row_toggle"), &[0])?;
     let std_still_on = cm_m.call(b.sym("cm_row_enabled"), &[0])?;

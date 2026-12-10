@@ -1343,8 +1343,8 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
         return Err(format!("0x4D3748 cm=223 expected commit via 0x4D3782, got tgt={tgt223}"));
     }
 
-    // optical mono 14..18 blend Q7 weights toward BT.601 [38, 75, 15]
-    for cm in 14u32..=18 {
+    // optical mono 14..17 blend Q7 weights toward BT.601 [38, 75, 15]
+    for cm in 14u32..=17 {
         let off = va_off(VA_MONO_TABLE + (cm - 14) * 20);
         let w0_src = i16::from_be_bytes([s2[off + 2], s2[off + 3]]) as i32;
         let w2_src = i16::from_be_bytes([s2[off + 6], s2[off + 7]]) as i32;

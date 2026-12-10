@@ -1,4 +1,4 @@
-// saved JPEG EXIF metadata: burst-safe capture snapshot, develop recipe, tail-of-APP1 & X3FillLight
+// saved JPEG EXIF recipe, burst snapshot ring, tail-of-APP1, & X3FillLight
 #include "dp2m.h"
 #include "catalog.h"
 

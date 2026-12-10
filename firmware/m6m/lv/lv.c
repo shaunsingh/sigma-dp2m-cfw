@@ -1,4 +1,4 @@
-// live view: film CMCM @ live CCMatrix, film tone curve, mono routing, -5..+5 effect strength & YCC plane capture
+// LV color matrix, tone curve, mono routing, effect strength, & YCC plane capture
 #include "dp2m.h"
 #include "catalog.h"
 

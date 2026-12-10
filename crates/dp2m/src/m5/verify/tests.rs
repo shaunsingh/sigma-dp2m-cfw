@@ -377,21 +377,8 @@ fn ycc_bench() {
         }
     }
 }
-// deterministic splitmix64 PRNG for randomized invariant tests
-struct Rng(u64);
-impl Rng {
-    fn new(seed: u64) -> Self { Self(seed) }
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn range(&mut self, lo: u32, hi_excl: u32) -> u32 {
-        lo + (self.next_u64() as u32 % (hi_excl - lo))
-    }
-}
+use rand::rngs::StdRng;
+use rand::{Rng as _, SeedableRng as _};
 
 #[test]
 fn prop_color_effect_invariants() {
@@ -400,7 +387,7 @@ fn prop_color_effect_invariants() {
 
     let s2 = &*FIRM;
     let ui_order = [10usize, 9, 8, 7, 6, 0, 1, 2, 3, 4, 5];
-    let mut rng = Rng::new(0xD200_2101_CAFE_BABEu64);
+    let mut rng = StdRng::seed_from_u64(0xD200_2101_CAFE_BABE);
 
     // stock CCMatrix (Q7 signed 12-bit)
     let cc_real: [i32; 9] = [210, -70, -12, -32, 184, -24, -10, -56, 194];
@@ -492,9 +479,9 @@ fn prop_color_effect_invariants() {
     };
 
     // 1. Sample modes covering every packed family across 1..=232 (deterministic randomized + boundaries)
-    let mut modes = vec![4u32, 8, 9, 13, 14, 18, 19, 22, 23, 150, 151, 190, 191, 198, 199, 214, 215, 219, 220, 221, 222, 223, 224, 225, 232];
+    let mut modes = vec![4u32, 8, 9, 13, 14, 17, 19, 22, 23, 150, 151, 190, 191, 198, 199, 214, 215, 219, 220, 221, 222, 223, 224, 225, 232];
     for _ in 0..16 {
-        modes.push(rng.range(1, u32::from(PACKED_MAX) + 1));
+        modes.push(rng.random_range(1..=u32::from(PACKED_MAX)));
     }
 
     for &cm in &modes {
@@ -503,7 +490,7 @@ fn prop_color_effect_invariants() {
                 for &v in &mat {
                     assert!((-2047..=2047).contains(&v), "cm={cm} s={s}: Q7 matrix out of 12-bit signed range: {mat:?}");
                 }
-                if (14..=18).contains(&cm) {
+                if (14..=17).contains(&cm) {
                     assert_eq!(mat[0] + mat[1] + mat[2], 128, "optical mono cm={cm} s={s}: row sum != 128: {mat:?}");
                     assert_eq!(&mat[0..3], &mat[3..6]);
                     assert_eq!(&mat[0..3], &mat[6..9]);
@@ -519,7 +506,7 @@ fn prop_color_effect_invariants() {
     assert!(run_matrix(8, 11).is_none(), "stock cm=8 with corrupted strength > 10 must fall back to stock CM");
 
     // 2. 1D LUT monotonicity + distance-from-baseline monotonicity across randomized film/FP/DuoTone modes x sRGB/AdobeRGB
-    let lut_modes = [19u32, 22, 23, rng.range(23, 151), rng.range(23, 151), 151, rng.range(151, 191), 220, 221, 222, 223, 224, 225, 232];
+    let lut_modes = [19u32, 22, 23, rng.random_range(23..151), rng.random_range(23..151), 151, rng.random_range(151..191), 220, 221, 222, 223, 224, 225, 232];
     for &cm in &lut_modes {
         let is_bw = (151..=190).contains(&cm) || (225..=232).contains(&cm);
         let is_duotone = (225..=232).contains(&cm);
@@ -568,7 +555,7 @@ fn prop_color_effect_invariants() {
     }
 
     // 3. MCAS bounds & identity check across randomized color modes x sRGB/AdobeRGB x strengths
-    for &cm in &[19u32, 23, rng.range(23, 151), 220, 221, 222, 223, 224] {
+    for &cm in &[19u32, 23, rng.random_range(23..151), 220, 221, 222, 223, 224] {
         for cs in [1u32, 2u32] {
             let m0 = run_mcas(cm, cs, 0).expect("mcas commit at s=0");
             let mut prev_dist = 0u64;
@@ -593,7 +580,7 @@ fn prop_color_effect_invariants() {
     }
 
     // 4. 3D LUT vertex scaling bounds & identity across randomized modes x sRGB/AdobeRGB x strengths
-    for &(cm, is_fp) in &[(19u32, false), (rng.range(23, 151), false), (220u32, true), (221u32, true), (222u32, true), (223u32, true)] {
+    for &(cm, is_fp) in &[(19u32, false), (rng.random_range(23..151), false), (220u32, true), (221u32, true), (222u32, true), (223u32, true)] {
         for cs in [1u32, 2u32] {
             let src_va = if is_fp {
                 (if cs == 2 { VA_FP_LUT3D_ARGB } else { VA_FP_LUT3D_SRGB }) + (cm - 220) * LUT3D_STRIDE as u32
@@ -714,13 +701,13 @@ fn prop_raw_negative_and_flat_scan_invariants() {
     assert!(dmax_rgb[0] <= 20.0 && dmax_rgb[1] <= 16.0 && dmax_rgb[2] <= 12.0, "C-41 dmax too bright: {dmax_rgb:?}");
 
     // 3. Randomized 256-pixel RGB -> YCbCr -> FR80 C-41 neg_inv -> analytical inversion round-trip accuracy
-    let mut rng = Rng::new(0xC410_5CA4_1234_5678u64);
+    let mut rng = StdRng::seed_from_u64(0xC410_5CA4_1234_5678);
     let mut pairs = Vec::with_capacity(256);
     let mut img = Ycc { w: 512, h: 1, p: [vec![0; 512], vec![128; 256], vec![128; 256]] };
     for i in 0..256 {
-        let r = rng.range(16, 241) as u8;
-        let g = rng.range(16, 241) as u8;
-        let b = rng.range(16, 241) as u8;
+        let r: u8 = rng.random_range(16..241);
+        let g: u8 = rng.random_range(16..241);
+        let b: u8 = rng.random_range(16..241);
         pairs.push([r, g, b]);
         let y = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).round().clamp(0.0, 255.0) as u8;
         let cb = (128.0 - 0.168736 * f64::from(r) - 0.331264 * f64::from(g) + 0.5 * f64::from(b)).round().clamp(0.0, 255.0) as u8;
@@ -753,8 +740,8 @@ fn prop_raw_negative_and_flat_scan_invariants() {
         let mut base = [0u8; 3];
         let mut dmax = [0u8; 3];
         for c in 0..3 {
-            dmax[c] = rng.range(0, 64) as u8;
-            base[c] = rng.range(u32::from(dmax[c]) + 16, 256) as u8;
+            dmax[c] = rng.random_range(0..64);
+            base[c] = rng.random_range(dmax[c] + 16..=255);
         }
         let (a_q8, b_ycc) = build_neg_affine_q8(base, dmax);
         // Y-to-Y diagonal must be negative (brighter scene -> darker negative) and in [-256, -15]
@@ -1271,57 +1258,49 @@ fn pbt_m5_randomized_captures_and_effects() {
         u32::from(PACKED_DUOTONE0) + 4,
     ];
 
-    crate::pbt::check_prop(
-        "m5_randomized_captures",
-        0x55AA_1234_5678_9ABC,
-        48,
-        |rng| CapCase {
-            cm: cm_pool[rng.usize(cm_pool.len())],
-            cs: rng.range(1, 3),
-            fx: rng.range(0, 8),
-            fill: rng.range(0, 4),
-            grain_lvl: rng.range(0, 4),
-            halo_lvl: rng.range(0, 4),
-            hdf_lvl: rng.range(0, 3),
-            quartz: if rng.range(0, 2) == 1 {
-                rng.range(1, 5) | (26 << 3) | (4 << 10) | (17 << 14)
+    let mut rng = StdRng::seed_from_u64(0x55AA_1234_5678_9ABC);
+    for case in 0..48usize {
+        let c = CapCase {
+            cm: cm_pool[rng.random_range(0..cm_pool.len())],
+            cs: rng.random_range(1..3),
+            fx: rng.random_range(0..8),
+            fill: rng.random_range(0..4),
+            grain_lvl: rng.random_range(0..4),
+            halo_lvl: rng.random_range(0..4),
+            hdf_lvl: rng.random_range(0..3),
+            quartz: if rng.random::<bool>() {
+                rng.random_range(1..5) | (26 << 3) | (4 << 10) | (17 << 14)
             } else {
                 0
             },
-            no_paper: rng.range(0, 2),
-            strength: rng.range(0, 11),
-            scene: rng.usize(scenes.len()),
-        },
-        |_c| Vec::new(),
-        |c| {
-            let img = &scenes[c.scene];
-            let mut sc = vec![0u8; SCRATCH_LEN];
-            let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
-            sc[off..off + 4].copy_from_slice(&c.strength.to_be_bytes());
-            let qoff = (SCRATCH_QUARTZ_DATE - SCRATCH_BASE) as usize;
-            sc[qoff..qoff + 4].copy_from_slice(&c.quartz.to_be_bytes());
-            let p1d = (c.hdf_lvl << 19)
-                | (c.halo_lvl << 13)
-                | (c.grain_lvl << 11)
-                | (c.no_paper << 7)
-                | (c.fill << 5)
-                | (c.fx << 2)
-                | c.cs;
-            let shot = run_driver_with_scratch(&FIRM, c.cm, p1d, img, None, true, Some(&sc))?;
-            if let Some(call) = &shot.call {
-                let (_, _, mem) = run_engine(&FIRM, call, img, None)?;
-                if mem[1] != 0 {
-                    return Err(format!("ycc_engine performed {} NOR accesses (expected 0)", mem[1]));
-                }
-            }
-            if let Some(out) = &shot.out
-                && out.p[0].len() != (img.w * img.h) as usize
-            {
-                return Err("output plane length mismatch".into());
-            }
-            Ok(())
-        },
-    );
+            no_paper: u32::from(rng.random::<bool>()),
+            strength: rng.random_range(0..11),
+            scene: rng.random_range(0..scenes.len()),
+        };
+        let img = &scenes[c.scene];
+        let mut sc = vec![0u8; SCRATCH_LEN];
+        let off = (SCRATCH_STRENGTH - SCRATCH_BASE) as usize;
+        sc[off..off + 4].copy_from_slice(&c.strength.to_be_bytes());
+        let qoff = (SCRATCH_QUARTZ_DATE - SCRATCH_BASE) as usize;
+        sc[qoff..qoff + 4].copy_from_slice(&c.quartz.to_be_bytes());
+        let p1d = (c.hdf_lvl << 19)
+            | (c.halo_lvl << 13)
+            | (c.grain_lvl << 11)
+            | (c.no_paper << 7)
+            | (c.fill << 5)
+            | (c.fx << 2)
+            | c.cs;
+        let shot = run_driver_with_scratch(&FIRM, c.cm, p1d, img, None, true, Some(&sc))
+            .unwrap_or_else(|e| panic!("m5_randomized_captures case {case} ({c:?}): {e}"));
+        if let Some(call) = &shot.call {
+            let (_, _, mem) = run_engine(&FIRM, call, img, None)
+                .unwrap_or_else(|e| panic!("m5_randomized_captures case {case} engine ({c:?}): {e}"));
+            assert_eq!(mem[1], 0, "case {case} ({c:?}): ycc_engine performed {} NOR accesses", mem[1]);
+        }
+        if let Some(out) = &shot.out {
+            assert_eq!(out.p[0].len(), (img.w * img.h) as usize, "case {case} ({c:?}): plane len mismatch");
+        }
+    }
 }
 
 #[test]

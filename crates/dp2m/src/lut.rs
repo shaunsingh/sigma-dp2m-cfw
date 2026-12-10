@@ -1,5 +1,4 @@
-//! zero-dep adobe/resolve `.cube` 3D LUT -> dp2m 4,160 B D2ML sd-card binary (`LUT1.BIN`..`LUT8.BIN`)
-//! fits m5slave 17x9x9x3 Q1 YCbCr tetrahedral residual LUT via Jacobi-PCG on (A^T W A + λ_1 L_aniso + λ_0 I)
+//! .cube -> D2ML 17x9x9x3 Q1 YCbCr tetrahedral residual LUT <-> (A^T W A + λ_1 L_aniso + λ_0 I) w/ Jacobi-PCG
 
 use std::fs;
 use std::path::Path;

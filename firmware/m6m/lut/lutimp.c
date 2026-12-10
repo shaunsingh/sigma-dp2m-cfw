@@ -1,5 +1,4 @@
-// SD .cube import (Setup P1 > Color Modes > Import .cube LUT, screen 0x2A): lists .cube files in
-// the card root, picks a LUT1.BIN..LUT8.BIN slot, compiles on camera (lutfit.c) & writes I:\LUTn.BIN
+// on-camera .cube SD importer (Shoot P2 > Color Mode > Import .cube LUT, screen 0x2A)
 #include "dp2m.h"
 #include "catalog.h"
 #include "lutfit.h"

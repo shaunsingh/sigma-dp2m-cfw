@@ -3,6 +3,22 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+/// deterministic RNG honoring `DP2M_PBT_SEED` (decimal or `0x` hex) mixed w/ per-test tag
+#[expect(clippy::allow_attributes, reason = "shared helper used by a subset of integration test binaries")]
+#[allow(dead_code, reason = "shared across integration test targets")]
+pub fn seeded_rng(tag: u64) -> StdRng {
+    let base = std::env::var("DP2M_PBT_SEED").ok().and_then(|s| {
+        let s = s.trim();
+        s.strip_prefix("0x")
+            .or_else(|| s.strip_prefix("0X"))
+            .map_or_else(|| s.parse::<u64>().ok(), |h| u64::from_str_radix(h, 16).ok())
+    }).unwrap_or(0xD200_2026_5EED_0001);
+    StdRng::seed_from_u64(base ^ tag.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
 struct BuildDir(PathBuf);
 
 impl Drop for BuildDir {
@@ -12,6 +28,8 @@ impl Drop for BuildDir {
 }
 
 /// build firmware once into a private temp dir via `dp2m` (`dp2m.example.fnl`, pinned `SOURCE_DATE_EPOCH`)
+#[expect(clippy::allow_attributes, reason = "shared helper used by a subset of integration test binaries")]
+#[allow(dead_code, reason = "shared across integration test targets")]
 pub fn with_fresh_build<T>(f: impl FnOnce(&Path, &Path) -> T) -> T {
     with_fresh_build_for(None, f)
 }

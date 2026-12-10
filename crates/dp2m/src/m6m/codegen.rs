@@ -1,4 +1,4 @@
-//! C codegen for the M6M payload: strings, menus, film table & live-view looks derived from pack + config
+//! M6M C codegen for strings, menus, films, & LV looks
 
 use std::fmt::Write;
 
@@ -7,7 +7,7 @@ use dp2m_emu::stock::{
     MENU_CENTER_MARK, MENU_CHROMA_NR, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_ENGINE, MENU_EXIF_META,
     MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_FILL,
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
-    MENU_LCD_WAKE, MENU_LONG_EXP, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
+    MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_MF_DOF,
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
     MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_MODE, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
@@ -35,7 +35,6 @@ const SID_ON: u32 = 0x06;
 const SID_ISO50: u32 = 53;
 const SID_AUTO: u32 = 85;
 const SID_USB_MODE: u32 = 319;
-const SID_AF_LIMIT: u32 = 354;
 const SID_SPEED_PRIORITY_AF: u32 = 355;
 const SID_DATE_TIME: u32 = 361;
 const SID_GRID: u32 = 399;
@@ -369,37 +368,18 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_mask_qs = st.intern("LV Mask");
     let t_cfx_qs = st.intern("FFX");
     let t_auto_horizon = st.add("Auto Horizon");
-    let t_long_exp = st.add("Long Exp Timer");
     let auto_horizon_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_auto_horizon"), Fp::Sym("iq_set_auto_horizon")))
         .collect();
     menus.push((MENU_AUTO_HORIZON, ".mbch2b_rodata.menu", auto_horizon_rows));
-    let long_exp_rows: Vec<Row> = [
-        SID_OFF,
-        st.add("45s"),
-        st.add("60s"),
-        st.add("90s"),
-        st.add("120s"),
-        st.add("180s"),
-        st.add("240s"),
-        st.add("300s"),
-        st.add("480s"),
-        st.add("600s"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_long_exp"), Fp::Sym("iq_set_long_exp")))
-    .collect();
-    menus.push((MENU_LONG_EXP, ".mbch2b_rodata.menu", long_exp_rows));
     let ls_rows = vec![
         Row::page(MENU_VIGNETTE, t_vignette),
         Row::page(MENU_LENS_DIST, t_lens_dist),
         Row::page(MENU_SHUTTER_TYPE, t_shutter_type),
         Row::page(MENU_LONG_EXP_NR, t_long_exp_nr),
         Row::page(MENU_AUTO_HORIZON, t_auto_horizon),
-        Row::page(MENU_LONG_EXP, t_long_exp),
     ];
     let ls_row_count = ls_rows.len() as u32;
     menus.push((MENU_LENS_SHUTTER, ".mbch2b_rodata.menu", ls_rows));
@@ -439,7 +419,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_hl_protect"), Fp::Sym("iq_set_hl_protect")))
         .collect();
     menus.push((MENU_HL_PROTECT, ".rec1_rodata.menu", hl_protect_rows));
-    let t_cm_filter = st.add("Color Modes");
+    let t_grid_lines = st.add("Grid Lines");
     let iq_rows = vec![
         Row::page(MENU_CHROMA_NR, t_chroma_nr),
         Row::page(MENU_LUMA_NR, t_luma_nr),
@@ -690,34 +670,32 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Ok(rows)
     };
     let shoot_p2_stock = stock_rows(s3, sm.shoot_p2, 1)?;
-    let cm_row = Row::stock(
+    let mut cm_row = Row::stock(
         shoot_p2_stock
             .iter()
             .copied()
             .find(|w| w[0] == 0x09)
             .ok_or("missing Color Mode row (0x09) in Shoot P2")?,
     );
+    cm_row.extra = Fp::Sym("cm_filter_screen_open");
     let mut shoot_p2_rows = vec![cm_row];
     shoot_p2_rows.extend(shoot_p2_stock.into_iter().filter(|w| w[0] != 0x09).map(Row::stock));
     menus.push((0x0F, ".data.menu", shoot_p2_rows));
-    // Shoot P4 (0x10): 5 stock rows + Image Processing (Screen 0x26); Match LV Mask lives in Live View (0x23)
+    // Shoot P4 (0x10): 5 stock rows; Grid Segment Display opens the composable overlay submenu (Screen 0x23)
     let mut shoot_p3_rows: Vec<Row> = stock_rows(s3, sm.shoot_p3, 1)?.into_iter().map(Row::stock).collect();
-    shoot_p3_rows.push(Row {
-        w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
+    let grid_idx = shoot_p3_rows
+        .iter()
+        .position(|r| (r.w[3] >> 16) == SID_GRID)
+        .ok_or("missing Grid Segment Display row (sid 399) in Shoot P4")?;
+    shoot_p3_rows[grid_idx] = Row {
+        w: [0x116, 0x0100_0000, 0, SID_GRID << 16, 0],
         get: Fp::Null,
         set: Fp::Null,
-        extra: Fp::Sym("iq_screen_open"),
-    });
+        extra: Fp::Sym("overlay_screen_open"),
+    };
     menus.push((0x10, ".data.menu", shoot_p3_rows));
-    // Shoot P5 (0x11): 4 stock rows + Focus Settings (0x22, absorbs AF Limit + Speed Priority AF) + Lens & Shutter (0x25)
+    // Shoot P5 (0x11): 5 stock rows (including AF Limit Mode) + Focus Settings (0x22, absorbs Speed Priority AF)
     let shoot_p4_stock = stock_rows(s3, sm.shoot_p4, 1)?;
-    let af_limit_row = Row::stock(
-        shoot_p4_stock
-            .iter()
-            .copied()
-            .find(|w| (w[3] >> 16) == SID_AF_LIMIT)
-            .ok_or("missing AF Limit Mode row (sid 354) in Shoot P4")?,
-    );
     let speed_af_row = Row::stock(
         shoot_p4_stock
             .iter()
@@ -734,7 +712,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_snap_focus = st.add("Snap Focus");
     let mut shoot_p4_rows: Vec<Row> = shoot_p4_stock
         .into_iter()
-        .filter(|w| !matches!(w[3] >> 16, SID_AF_LIMIT | SID_SPEED_PRIORITY_AF))
+        .filter(|w| (w[3] >> 16) != SID_SPEED_PRIORITY_AF)
         .map(Row::stock)
         .collect();
     shoot_p4_rows.push(Row {
@@ -742,12 +720,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         get: Fp::Null,
         set: Fp::Null,
         extra: Fp::Sym("focus_screen_open"),
-    });
-    shoot_p4_rows.push(Row {
-        w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
-        get: Fp::Null,
-        set: Fp::Null,
-        extra: Fp::Sym("lens_shutter_screen_open"),
     });
     menus.push((0x11, ".menu", shoot_p4_rows));
     let focus_ring_rows: Vec<Row> = ["Standard", "Linear Fast", "Linear Medium", "Linear Fine"]
@@ -841,7 +813,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let fbrk_row_count = fbrk_rows.len() as u32;
     menus.push((MENU_FBRK, ".menu", fbrk_rows));
     let focus_rows = vec![
-        af_limit_row,
         speed_af_row,
         Row::page(MENU_FOCUS_RING, t_focus_ring),
         Row::page(MENU_MF_ENLARGE, t_mf_enlarge),
@@ -858,7 +829,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     ];
     let focus_row_count = focus_rows.len() as u32;
     menus.push((MENU_FOCUSING, ".data.menu", focus_rows));
-    let t_lv_overlays = st.add("Live View");
     let t_outer_frame = st.add("Outer Frame");
     let t_zebra_col = st.add("Zebra Pattern Color");
     let t_center_mark = st.add("Center Mark");
@@ -902,7 +872,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
         .collect();
     menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
+    // Grid Segment Display submenu (Screen 0x23): Grid Lines + composable LV overlays
     let lv_overlay_rows = vec![
+        Row::page(spec.menu_grid, t_grid_lines),
         Row::page(MENU_ASPECT, t_aspect),
         Row::page(MENU_OUTER_FRAME, t_outer_frame),
         Row::page(MENU_SAVED_CROP, t_saved_crop),
@@ -913,12 +885,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Row::page(MENU_ZEBRALVL, t_zebralvl),
         Row::page(MENU_ZEBRA_COL, t_zebra_col),
         Row::page(MENU_CENTER_MARK, t_center_mark),
-        Row::page(MENU_NIGHT_LV, t_night_lv),
-        Row::page(MENU_LCD_WAKE, t_lcd_wake),
     ];
     let lv_row_count = lv_overlay_rows.len() as u32;
     menus.push((MENU_LV_OVERLAYS, ".menu", lv_overlay_rows));
-    // Setup P1 (0x14): 3 stock rows + Live View (0x23) + Color Modes (0x29) + USB Mode
+    // Play P2 (0x13): 4 stock rows + Night Vision LV + LCD Wake Delay
+    menus.push((
+        0x13,
+        ".mbch2b_rodata.menu",
+        page(sm.play_p2, &[Row::page(MENU_NIGHT_LV, t_night_lv), Row::page(MENU_LCD_WAKE, t_lcd_wake)])?,
+    ));
+    // Setup P1 (0x14): 3 stock rows + Image Processing (0x26) + Lens & Shutter (0x25) + USB Mode
     let setup_p1_stock = stock_rows(s3, sm.setup_p1, 1)?;
     let sound_row = Row::stock(
         setup_p1_stock
@@ -933,16 +909,16 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(Row::stock)
         .collect();
     setup_p1_rows.push(Row {
-        w: [0x116, 0x0100_0000, 0, t_lv_overlays << 16, 0],
+        w: [0x119, 0x0100_0000, 0, t_iq_pipe << 16, 0],
         get: Fp::Null,
         set: Fp::Null,
-        extra: Fp::Sym("overlay_screen_open"),
+        extra: Fp::Sym("iq_screen_open"),
     });
     setup_p1_rows.push(Row {
-        w: [0x11C, 0x0100_0000, 0, t_cm_filter << 16, 0],
+        w: [0x118, 0x0100_0000, 0, t_lens_shutter << 16, 0],
         get: Fp::Null,
         set: Fp::Null,
-        extra: Fp::Sym("cm_filter_screen_open"),
+        extra: Fp::Sym("lens_shutter_screen_open"),
     });
     setup_p1_rows.push(Row::page(MENU_USB_MODE, t_usb_mode));
     menus.push((0x14, ".data.menu", setup_p1_rows));
@@ -1075,7 +1051,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_DIFFUSION, t_diffusion),
         (MENU_QUARTZ_DATE, t_qdate),
         (MENU_DR_MODE, t_dr_mode),
-        (MENU_LONG_EXP, t_long_exp),
         (MENU_NIGHT_LV, t_night_lv),
     ] {
         ael_hold_rows.push(value_row(sid, menu_id, Fp::Sym("ael_get_hold"), Fp::Sym("ael_set_hold")));
@@ -1163,7 +1138,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_FBRK_COUNT", MENU_FBRK_COUNT),
         ("MENU_FBRK_DIR", MENU_FBRK_DIR),
         ("MENU_HL_PROTECT", MENU_HL_PROTECT),
-        ("MENU_LONG_EXP", MENU_LONG_EXP),
         ("MENU_AEL_CUSTOM", MENU_AEL_CUSTOM),
         ("MENU_AEL_TAP", MENU_AEL_TAP),
         ("MENU_AEL_HOLD", MENU_AEL_HOLD),
@@ -1175,7 +1149,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_QS_COPY", MENU_QS_COPY),
         ("MENU_QS3_SLOT0", 0x330u32),
         ("SID_FOCUSING", t_focusing),
-        ("SID_LV_OVERLAYS", t_lv_overlays),
+        ("SID_LV_OVERLAYS", SID_GRID),
         ("SID_LENS_SHUTTER", t_lens_shutter),
         ("SID_IQ_PIPE", t_iq_pipe),
         ("SID_FBRK", t_fbrk),
@@ -1185,7 +1159,6 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_LI_MSG0", sid_li_msg0),
         ("SID_LI_NONE", sid_li_none),
         ("SID_LI_BUSY", sid_li_busy),
-        ("SID_CM_FILTER", t_cm_filter),
         ("SID_CM_FAV", sid_cm_fav),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
@@ -1744,22 +1717,25 @@ mod tests {
         let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("filmpack.bin");
 
         let cfg_all = Config::load(&root.join("dp2m.example.fnl")).expect("load the default build config");
-        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 43 films");
-        assert!(gen_all.stats.contains("films=43/43 grids=1/1"), "stats={}", gen_all.stats);
+        let gen_all = generate(s3, spec, &pack, &cfg_all).expect("codegen all 42 films");
+        assert!(gen_all.stats.contains("films=42/42 grids=1/1"), "stats={}", gen_all.stats);
         assert!(cfg_all.m6m.eos_tether, "example config must enable eos-tether by default");
         let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
+        assert_eq!(parsed_all.menus["m_f"][0][7], "cm_filter_screen_open", "Shoot P2 Color Mode opens integrated Color Mode screen");
         assert_eq!(parsed_all.menus["m_15"].len(), 6, "Setup P2 must have 5 stock rows + Pocket Lock");
         assert_eq!(parsed_all.menus["m_15"][5][0], format!("{MENU_POCKET_LOCK:#X}"));
         assert!(!parsed_all.menus.contains_key("m_13d"), "Display & Power (0x13D) must be retired");
-        assert_eq!(parsed_all.menus["m_10"].len(), 6, "Shoot P4 must have 5 stock rows + Image Processing");
-        assert_eq!(parsed_all.menus["m_10"][5][7], "iq_screen_open");
-        assert_eq!(parsed_all.menus["m_11"].len(), 6, "Shoot P5 must have 4 stock rows + Focus Settings + Lens & Shutter");
-        assert_eq!(parsed_all.menus["m_11"][5][7], "lens_shutter_screen_open");
-        assert_eq!(parsed_all.menus["m_14"].len(), 6, "Setup P1 must include Live View, Color Modes, USB Mode");
-        assert_eq!(parsed_all.menus["m_14"][4][7], "cm_filter_screen_open");
+        assert_eq!(parsed_all.menus["m_10"].len(), 5, "Shoot P4 must have 5 stock rows (Grid Segment Display opens overlay submenu)");
+        assert_eq!(parsed_all.menus["m_10"][2][7], "overlay_screen_open");
+        assert_eq!(parsed_all.menus["m_11"].len(), 6, "Shoot P5 must have 5 stock rows (incl. AF Limit Mode) + Focus Settings");
+        assert_eq!(parsed_all.menus["m_11"][5][7], "focus_screen_open");
+        assert_eq!(parsed_all.menus["m_13"].len(), 6, "Play P2 must have 4 stock rows + Night Vision LV + LCD Wake Delay");
+        assert_eq!(parsed_all.menus["m_14"].len(), 6, "Setup P1 must include Image Processing, Lens & Shutter, USB Mode");
+        assert_eq!(parsed_all.menus["m_14"][3][7], "iq_screen_open");
+        assert_eq!(parsed_all.menus["m_14"][4][7], "lens_shutter_screen_open");
         assert_eq!(parsed_all.menus["m_175"].len(), 6, "MENU_IQ_PIPE must have 6 rows");
-        assert_eq!(parsed_all.menus["m_140"].len(), 6, "MENU_LENS_SHUTTER must have 6 rows");
-        assert_eq!(parsed_all.menus["m_135"].len(), 12, "MENU_LV_OVERLAYS must have 12 orthogonal overlay rows");
+        assert_eq!(parsed_all.menus["m_140"].len(), 5, "MENU_LENS_SHUTTER must have 5 rows (no Long Exp Timer)");
+        assert_eq!(parsed_all.menus["m_135"].len(), 11, "Grid Segment Display submenu must have Grid Lines + 10 overlay rows");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + DOOM");
         assert_eq!(parsed_all.menus["m_17"][5][7], "doom_open");
         assert_eq!(parsed_all.menus["m_186"].len(), 7, "MENU_ASPECT must hold Off + 6 aspect masks");
@@ -1788,12 +1764,12 @@ mod tests {
 
         let cfg_sub = load_cfg(
             "sub",
-            "{:films {:mono-red false :rollei-retro-80s {:enabled false}}
+            "{:films {:mono-red-25 false :rollei-retro-80s {:enabled false}}
               :m6m {:grids {:diagonal false}}}",
         );
         let gen_sub = generate(s3, spec, &pack, &cfg_sub).expect("codegen subset films and grids");
-        assert!(gen_sub.stats.contains("films=41/43 grids=0/1"), "stats={}", gen_sub.stats);
-        all_values.retain(|v| !matches!(v, 24 | 50));
+        assert!(gen_sub.stats.contains("films=40/42 grids=0/1"), "stats={}", gen_sub.stats);
+        all_values.retain(|v| !matches!(v, 23 | 49));
         assert_eq!(menu_values(&gen_sub.source, "m_9"), all_values);
         let grids = menu_values(&gen_sub.source, "m_37");
         assert!(!grids.contains(&7));

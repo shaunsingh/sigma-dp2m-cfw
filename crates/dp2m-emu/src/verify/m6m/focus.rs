@@ -146,11 +146,11 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(p4.len(), 6, "Shoot P5 (0x11) retains exact 6 rows");
     let unmapped_sentinel = m.menu_table(0x114)?;
     r.check(
-        p4.iter().all(|row| row.sid() != 354)
-            && p4[4].extra() == (b.sym("focus_screen_open") | 1)
-            && m.ui_string(p4[4].sid(), 0)?.as_deref() == Some("Focus Settings")
-            && m.menu_table(p4[4].id())? == unmapped_sentinel,
-        "Shoot P5 moves AF Limit Mode out and places Focus Settings launcher at row 4 with unmapped sentinel table",
+        p4.iter().any(|row| row.sid() == 354)
+            && p4[5].extra() == (b.sym("focus_screen_open") | 1)
+            && m.ui_string(p4[5].sid(), 0)?.as_deref() == Some("Focus Settings")
+            && m.menu_table(p4[5].id())? == unmapped_sentinel,
+        "Shoot P5 keeps AF Limit Mode in stock slot and places Focus Settings launcher at row 5",
     );
     let fm_ptr = m.menu_table(stock::MENU_FOCUSING)?;
     let fm = read_rows_mach(&m, fm_ptr, 16);
@@ -168,20 +168,18 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (
             fm.len(),
-            fm[0].sid(),
+            fm_sids[0].as_deref(),
             fm_sids[1].as_deref(),
             fm_sids[2].as_deref(),
             fm_sids[3].as_deref(),
             fm_sids[4].as_deref(),
             fm_sids[5].as_deref(),
             fm_sids[6].as_deref(),
-            fm_sids[7].as_deref(),
-            fm_sids.get(8).and_then(|s| s.as_deref()),
+            fm_sids.get(7).and_then(|s| s.as_deref()),
             fm_lens,
         ),
         (
-            9,
-            354,
+            8,
             Some("Speed Priority AF"),
             Some("Focus Ring Control"),
             Some("Auto Magnification"),
@@ -190,12 +188,12 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Some("AF-S Priority"),
             Some("Snap Focus"),
             Some("Focus Bracketing"),
-            vec![2, 2, 4, 5, 2, 2, 2, 9, 1],
+            vec![2, 4, 5, 2, 2, 2, 9, 1],
         ),
-        "MENU_FOCUSING (0x12F) has 9 rows with option counts [2, 2, 4, 5, 2, 2, 2, 9, 1]",
+        "MENU_FOCUSING (0x12F) has 8 rows (AF Limit Mode kept on Shoot P5) with option counts [2, 4, 5, 2, 2, 2, 9, 1]",
     );
 
-    // 1b. LV Overlays submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
+    // 1b. Grid Segment Display submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
     let ov_ptr = m.menu_table(stock::MENU_LV_OVERLAYS)?;
     let ov = read_rows_mach(&m, ov_ptr, 16);
     let ov_sids: Vec<Option<String>> = ov
@@ -213,8 +211,9 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (ov.len(), ov_names, ov_lens),
         (
-            12,
+            11,
             vec![
+                Some("Grid Lines"),
                 Some("Aspect Mask"),
                 Some("Outer Frame"),
                 Some("Match LV Mask"),
@@ -225,12 +224,10 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
                 Some("Zebra Pattern Level"),
                 Some("Zebra Pattern Color"),
                 Some("Center Mark"),
-                Some("Night Vision LV"),
-                Some("LCD Wake Delay"),
             ],
-            vec![7, 2, 2, 2, 5, 4, 5, 5, 4, 3, 4, 2],
+            vec![8, 7, 2, 2, 2, 5, 4, 5, 5, 4, 3],
         ),
-        "MENU_LV_OVERLAYS (0x135) has 12 orthogonal overlay rows",
+        "Grid Segment Display submenu (0x135) has Grid Lines + 10 composable overlay rows",
     );
 
     // 1c. OK Shortcut factory default -> Magnify (0x0006)

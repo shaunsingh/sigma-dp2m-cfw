@@ -1,4 +1,4 @@
-//! zero-dep reader for `data/filmpack.bin` (D2MP v1) + dp2m lut calibration, lv 18-knot packing, mcas structs
+//! D2MP filmpack reader, LUT calibration, LV knots, & MCAS tables
 
 use std::fs;
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! build-time tables for GR HDF highlight scatter and Quartz Date Back optical imprinter
+//! GR HDF highlight scatter & Quartz Date Back optical tables
 
 /// 256-entry GR HDF optical energy curve: 0 for v <= 176, else round(255 * ((v - 176) / 79)^1.55)
 pub(crate) fn build_hdf_opt_lut() -> [u8; 256] {

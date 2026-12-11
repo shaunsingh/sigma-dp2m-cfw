@@ -410,11 +410,11 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
     );
     let mut cap_rt = Vec::new();
     m.call(b.sym("iq_set_x3f_compat"), &[1])?;
-    for v in [2u32, 1, 3, 0] {
+    for v in [3u32, 2, 1, 0] {
         m.call(b.sym("iq_set_qs_cap_pos"), &[v])?;
         cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
     }
-    m.call(b.sym("iq_set_qs_cap_pos"), &[2])?;
+    m.call(b.sym("iq_set_qs_cap_pos"), &[3])?;
     cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
     cap_rt.push(m.call(b.sym("iq_get_fbrk_dir"), &[])?);
     cap_rt.push(m.call(b.sym("iq_get_night_lv"), &[])?);
@@ -423,9 +423,51 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
     m.call(b.sym("iq_set_x3f_compat"), &[0])?;
     r.eq(
         cap_rt,
-        vec![2, 1, 0, 0, 2, 2, 3, 1],
-        "QS Caption position round-trips 0..2 in prefs [12:11], rejects 3, and leaves fbrk_dir/night_lv/x3f_compat intact",
+        vec![3, 2, 1, 0, 3, 2, 3, 1],
+        "QS Caption round-trips 0..3 (Auto/Below/LowerLeft/UpperLeft) in prefs [12:11] w/o perturbing neighbors",
     );
+    // verify qs_draw_caption across lang=0 (English) & lang=7 (Chinese): Auto = Chinese Below Cross / English Off; 1..3 draw in any lang
+    {
+        let mut qm = b.mach(0);
+        qm.load_nv_defaults();
+        let lang_cell = Rc::new(std::cell::Cell::new(0u32));
+        let rects = Rc::new(std::cell::RefCell::new(Vec::<[u16; 4]>::new()));
+        let texts = Rc::new(std::cell::Cell::new(0u32));
+        let lc = Rc::clone(&lang_cell);
+        qm.stub_on(b.sym("stock_get_lang"), move |_| Some(lc.get()));
+        qm.stub_on(b.sym("stock_qs_draw"), |_| Some(0));
+        let rc = Rc::clone(&rects);
+        qm.stub_on(b.sym("stock_osd_rect"), move |cpu| {
+            let p = cpu.r[0];
+            rc.borrow_mut().push([cpu.r16(p), cpu.r16(p + 2), cpu.r16(p + 4), cpu.r16(p + 6)]);
+            Some(0)
+        });
+        let tc = Rc::clone(&texts);
+        qm.stub_on(b.sym("stock_text"), move |_| {
+            tc.set(tc.get() + 1);
+            Some(0)
+        });
+        let mut cap_draw = Vec::new();
+        for (lang, pos) in [(0u32, 0u32), (0, 1), (0, 2), (0, 3), (7, 0)] {
+            lang_cell.set(lang);
+            qm.call(b.sym("iq_set_qs_cap_pos"), &[pos])?;
+            rects.borrow_mut().clear();
+            texts.set(0);
+            qm.call(b.sym("qs_draw_open"), &[])?;
+            cap_draw.push((rects.borrow().first().copied(), texts.get()));
+        }
+        r.eq(
+            cap_draw,
+            vec![
+                (None, 0),
+                (Some([150, 358, 340, 32]), 1),
+                (Some([6, 318, 224, 64]), 2),
+                (Some([6, 8, 224, 64]), 2),
+                (Some([150, 358, 340, 32]), 1),
+            ],
+            "qs_draw_caption renders Auto in Chinese (Below Cross), stays off for English Auto, & draws 1..3 in English",
+        );
+    }
 
     // 2. Interval Timer Pro: fast floor, trampoline, busy deferral, and INF OSD formatter
     m.call(b.sym("nv_set_shutter_type"), &[0])?;

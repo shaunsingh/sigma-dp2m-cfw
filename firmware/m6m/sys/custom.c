@@ -145,7 +145,7 @@ CS_BITS_CLAMP(iq_get_fbrk_count, iq_set_fbrk_count, prefs, uint16_t, 4u, 7u, 4u)
 CS_BITS_CLAMP(iq_get_fbrk_dir, iq_set_fbrk_dir, prefs, uint16_t, 7u, 3u, 2u)
 CS_BOOL(iq_get_pocket_lock, iq_set_pocket_lock, prefs, uint16_t, 9u, (void)0)
 CS_BOOL(iq_get_x3f_compat, iq_set_x3f_compat, prefs, uint16_t, 10u, (void)0)
-CS_BITS_CLAMP(iq_get_qs_cap_pos, iq_set_qs_cap_pos, prefs, uint16_t, 11u, 3u, 2u)
+CS_BITS(iq_get_qs_cap_pos, iq_set_qs_cap_pos, prefs, uint16_t, 11u, 3u, (void)0)
 
 CS_BITS_CLAMP(iq_get_aspect, iq_set_aspect, ov, uint16_t, 0u, 7u, 6u)
 CS_BOOL(iq_get_level, iq_set_level, ov, uint16_t, 3u, (void)0)

@@ -642,10 +642,10 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
             [0; 3],
         ));
     }
-    // unlatched fallback in ipc_pack reads iso from meta - 0x64: DR400 @ 400, DR100+ @ 100 (no ISO gating),
-    // DR200+ @ 100 (gated off, fit dropped), DR400+ @ 200 (one stop)
+    // unlatched fallback in ipc_pack reads iso from meta - 0x64: DR400 @ 400, DR100+ @ 100,
+    // DR200+ @ 100 -> DR100+ (shift 0 + fit), DR400+ @ 200 -> DR200+ (shift 1 + fit)
     let mut fb_bad = Vec::new();
-    for (dr, iso, exp_shift, exp_fit) in [(2u32, 400u16, 2u32, 0u32), (3, 100, 0, 1), (4, 100, 0, 0), (5, 200, 1, 1)] {
+    for (dr, iso, exp_shift, exp_fit) in [(2u32, 400u16, 2u32, 0u32), (3, 100, 0, 1), (4, 100, 0, 1), (5, 200, 1, 1)] {
         gm.call(b.sym("iq_set_dr_mode"), &[dr])?;
         gm.w16(meta_unlatched + 0xEFC, iso);
         let ipc_unlatched = meta_unlatched + 0xF60;

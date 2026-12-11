@@ -414,8 +414,8 @@ static __attribute__((noinline)) const struct menu_row *qs_copy_table(uint32_t i
 // desc = one nibble per menu_row word (id flags icons sid value get set extra, id in [31:28]):
 //   bit 3 = varies per row, [2:0] = BE byte width 0..4, or 5 = 1-byte index into dp2m_menu_fn
 // shm bit f = field f stored >> 16 (sid & most flags have a zero low half)
-// runs from nv_load_copy (early boot reads m_*) & again from labels_boot: stock nv_load (DP1M 0xA0040324)
-// skips the hooked memcpy, & so nv_load_copy, when its 2 KB malloc fails; decoding twice is harmless
+// runs from nv_load_copy (early boot reads m_*) & labels_boot (fallback if stock nv_load 2 KB malloc fails);
+// m_9[0].id != 0 short-circuits the second call in 3 instructions w/ zero extra .bss
 #define MENU_TEXT __attribute__((section(".data_text.menus"), noinline))
 static MENU_TEXT uint32_t mp_rd(const uint8_t **pp, uint32_t code) {
     const uint8_t *p = *pp;
@@ -426,6 +426,7 @@ static MENU_TEXT uint32_t mp_rd(const uint8_t **pp, uint32_t code) {
 }
 
 MENU_TEXT void menus_unpack(void) {
+    if (m_9[0].id) return;
     for (const struct menu_pack *e = dp2m_menu_packs; e->dst; e++) {
         const uint8_t *p = e->src;
         uint32_t n = *p++;

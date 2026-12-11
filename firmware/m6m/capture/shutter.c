@@ -225,10 +225,8 @@ static volatile const uint8_t *roll_active_meta;
 static uint32_t dr_shift_for_iso(uint32_t iso) {
     uint32_t dr = iq_get_dr_level();
     uint32_t s = dr == 1u ? (iso >= 200u ? 1u : 0u) : dr == 2u ? (iso >= 400u ? 2u : iso >= 200u ? 1u : 0u) : 0u;
-    // DR100+ = fit at level 0, any ISO; DR200+/DR400+ step down like DR200/DR400 (DR400+ at ISO 200..399 ->
-    // level 1 + fit) & drop to plain Off below ISO 200. on DP1M photos only classic DR400 at ISO 400 = level 2
-    // is confirmed; the ISO step-downs aren't
-    return s || !dr ? s | (iq_get_dr_fit() << 2) : 0u;
+    // DR200+/DR400+ step down w/ ISO (DR400+ -> DR200+ at ISO 200 -> DR100+ at ISO 100); classic DR drops to Off
+    return s | (iq_get_dr_fit() << 2);
 }
 
 static struct cap_latch *cap_ring_find(const uint8_t *meta) {

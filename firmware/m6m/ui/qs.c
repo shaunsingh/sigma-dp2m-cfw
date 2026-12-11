@@ -287,7 +287,7 @@ static __attribute__((noinline)) uint32_t qs_fmt_pair(char *buf, uint32_t cap, c
     return (uint32_t)(p - buf);
 }
 
-// Simplified Chinese caption of focused QS slot (0 below cross, 1 lower-left, 2 upper-left)
+// focused QS slot caption: 0 Auto (Chinese -> Below Cross, others Off), 1 Below Cross, 2 Lower Left, 3 Upper Left
 static const uint16_t qs_cap_geo[3][4] = {
     { 150u, 358u, 340u, 32u },
     { 6u, 318u, 224u, 64u },
@@ -295,18 +295,21 @@ static const uint16_t qs_cap_geo[3][4] = {
 };
 
 static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
+    uint32_t pos = iq_get_qs_cap_pos();
     uint32_t lang = stock_get_lang();
-    if (lang != QS_CAP_LANG) return;
+    if (pos == 0u) {
+        if (lang != QS_CAP_LANG) return;
+        pos = 1u;
+    }
     const char *name = qs_cur_str(qs_slot_table(bank * 4u + qs_slot_to_k[slot]), lang);
     const char *val = qs_cur_str(stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu), lang);
     if (!name && !val) return;
-    uint32_t pos = iq_get_qs_cap_pos();
-    const uint16_t *g = qs_cap_geo[pos];
+    const uint16_t *g = qs_cap_geo[pos - 1u];
     uint32_t acc = qs_accent[bank & 3u];
     stock_osd_rect(g, acc, acc, 0u);
     uint16_t r[4] = { (uint16_t)(g[0] + 2u), (uint16_t)(g[1] + 2u), (uint16_t)(g[2] - 4u), (uint16_t)(g[3] - 4u) };
     stock_osd_rect(r, 0x98u, 0x98u, 0u);
-    if (pos == 0u) {
+    if (pos == 1u) {
         static char buf[64];
         qs_fmt_pair(buf, sizeof buf, name, val);
         r[0] = 158u; r[1] = 360u; r[2] = 324u; r[3] = 28u;

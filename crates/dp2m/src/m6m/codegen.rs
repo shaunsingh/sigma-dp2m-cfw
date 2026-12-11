@@ -721,7 +721,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let nlv_sids = [SID_OFF, st.add("+2 EV"), st.add("+4 EV"), st.add("Astro 3fps")];
     push_seq(&mut menus, MENU_NIGHT_LV, ".menu", Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv"), &nlv_sids);
     let t_qs_caption = st.add("QS Caption");
-    let qcap_sids = [st.intern("Below Cross"), st.intern("Lower Left"), st.intern("Upper Left")];
+    let qcap_sids = [SID_AUTO, st.intern("Below Cross"), st.intern("Lower Left"), st.intern("Upper Left")];
     push_seq(&mut menus, MENU_QS_CAPTION, ".menu", Fp::Sym("iq_get_qs_cap_pos"), Fp::Sym("iq_set_qs_cap_pos"), &qcap_sids);
     let lv_overlay_rows = vec![
         Row::page(st_map.menu_grid, t_grid_lines),
@@ -1249,12 +1249,6 @@ void ael_set_hold(uint32_t);");
     let mut menu_fns: Vec<String> = vec!["0".to_owned()];
     let mut packs = String::new();
     let mut ram = String::new();
-    let fmt_fp = |f: Fp, cast: &str, nv_pfx: &str| match f {
-        Fp::Null => "0".to_owned(),
-        Fp::Addr(a) => format!("{cast}({a:#010X})"),
-        Fp::Sym(s) => s.to_owned(),
-        Fp::Nv(n) => format!("{nv_pfx}{n}"),
-    };
     for (id, section, rows) in &menus {
         let name = if *id == 0 {
             section
@@ -1267,24 +1261,8 @@ void ael_set_hold(uint32_t);");
         } else {
             format!("{id:x}")
         };
-        let _ = writeln!(c, "\n/* struct menu_row m_{name}[] = {{");
-        for r in rows {
-            let _ = writeln!(
-                c,
-                "    {{ {:#X}, {:#X}, {:#X}, {:#X}, {}, {}, {}, {} }},",
-                r.w[0],
-                r.w[1],
-                r.w[2],
-                r.w[3],
-                r.w[4],
-                fmt_fp(r.get, "G", "nv_get_"),
-                fmt_fp(r.set, "S", "nv_set_"),
-                fmt_fp(r.extra, "G", "nv_get_")
-            );
-        }
-        let _ = writeln!(c, "    {{ 0 }},\n}}; */");
         let bytes = pack_menu(rows, &mut menu_fns)?;
-        let _ = writeln!(c, "static const uint8_t mp_{name}[] __attribute__((section(\"{section}.{name}\"))) = {{");
+        let _ = writeln!(c, "\nstatic const uint8_t mp_{name}[] __attribute__((section(\"{section}.{name}\"))) = {{");
         for chunk in bytes.chunks(16) {
             let hex: Vec<String> = chunk.iter().map(|b| format!("{b:#04X}")).collect();
             let _ = writeln!(c, "    {},", hex.join(", "));
@@ -1335,88 +1313,88 @@ void ael_set_hold(uint32_t);");
 
 /// pack menu table for `menus_unpack` (format in ui.c); symbols interned in `dp2m_menu_fn`
 fn pack_menu(rows: &[Row], fns: &mut Vec<String>) -> Result<Vec<u8>, String> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum V {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Cell {
         Num(u32),
-        Fn(usize),
+        Fn(u8),
     }
     let n = u8::try_from(rows.len()).map_err(|_| format!("menu_pack: {} rows exceed 255", rows.len()))?;
-    let mut fn_index = |e: String| -> usize {
-        fns.iter().position(|f| *f == e).unwrap_or_else(|| {
+    let mut intern = |e: String| -> Result<u8, String> {
+        let idx = fns.iter().position(|f| *f == e).unwrap_or_else(|| {
             fns.push(e);
             fns.len() - 1
-        })
+        });
+        u8::try_from(idx).map_err(|_| "menu_pack: dp2m_menu_fn exceeds 256 entries".to_owned())
     };
-    let mut cols: Vec<Vec<V>> = vec![Vec::new(); 8];
+    let mut cols: [Vec<Cell>; 8] = core::array::from_fn(|_| Vec::with_capacity(rows.len()));
     for r in rows {
-        for (f, &w) in r.w.iter().enumerate() {
-            cols[f].push(V::Num(w));
+        for (col, &w) in cols.iter_mut().zip(&r.w) {
+            col.push(Cell::Num(w));
         }
         for (f, p) in [r.get, r.set, r.extra].into_iter().enumerate() {
             cols[5 + f].push(match p {
-                Fp::Null => V::Num(0),
-                Fp::Addr(a) => V::Num(a),
-                Fp::Sym(s) => V::Fn(fn_index(s.to_owned())),
-                Fp::Nv(name) => V::Fn(fn_index(format!("{}{name}", if f == 1 { "nv_set_" } else { "nv_get_" }))),
+                Fp::Null => Cell::Num(0),
+                Fp::Addr(a) => Cell::Num(a),
+                Fp::Sym(s) => Cell::Fn(intern(s.to_owned())?),
+                Fp::Nv(name) => Cell::Fn(intern(format!("{}{name}", if f == 1 { "nv_set_" } else { "nv_get_" }))?),
             });
         }
     }
     for (f, col) in cols.iter_mut().enumerate().skip(5) {
-        if col.iter().any(|v| matches!(v, V::Fn(_))) {
+        if col.iter().any(|c| matches!(c, Cell::Fn(_))) {
             let cast = if f == 6 { "S" } else { "G" };
-            for v in col.iter_mut() {
-                if let V::Num(a) = *v {
-                    *v = V::Fn(if a == 0 { 0 } else { fn_index(format!("{cast}({a:#010X})")) });
+            for c in col.iter_mut() {
+                if let Cell::Num(a) = *c {
+                    *c = Cell::Fn(if a == 0 { 0 } else { intern(format!("{cast}({a:#010X})"))? });
                 }
             }
         }
     }
-    let width = |v: u32| (0..4u8).find(|&w| u64::from(v) < 1u64 << (8 * u32::from(w))).unwrap_or(4);
+    let min_bytes = |v: u32| (4 - (v.leading_zeros() / 8)) as u8;
+    let put = |out: &mut Vec<u8>, code: u8, c: Cell| match c {
+        Cell::Fn(i) => out.push(i),
+        Cell::Num(x) => out.extend_from_slice(&x.to_be_bytes()[4 - usize::from(code)..]),
+    };
     let (mut desc, mut shm) = (0u32, 0u8);
     let mut consts = Vec::new();
-    let mut fields: Vec<(u8, bool, Vec<V>)> = Vec::new();
-    for (f, col) in cols.iter().enumerate() {
-        let is_fn = matches!(col.first(), Some(V::Fn(_)));
+    let mut varying = Vec::new();
+    for (f, col) in cols.into_iter().enumerate() {
+        let is_fn = matches!(col.first(), Some(Cell::Fn(_)));
         let shift = !is_fn
-            && col.iter().all(|v| matches!(v, V::Num(x) if x.trailing_zeros() >= 16))
-            && col.iter().any(|v| *v != V::Num(0));
-        let vals: Vec<V> = col
-            .iter()
-            .map(|&v| match v {
-                V::Num(x) if shift => V::Num(x >> 16),
+            && col.iter().all(|c| matches!(c, Cell::Num(x) if x.trailing_zeros() >= 16))
+            && col.iter().any(|c| *c != Cell::Num(0));
+        let vals: Vec<Cell> = col
+            .into_iter()
+            .map(|c| match c {
+                Cell::Num(x) if shift => Cell::Num(x >> 16),
                 other => other,
             })
             .collect();
         let code = if is_fn {
             5
         } else {
-            vals.iter().map(|v| if let V::Num(x) = v { width(*x) } else { 1 }).max().unwrap_or(0)
+            vals.iter().filter_map(|c| match *c { Cell::Num(x) => Some(min_bytes(x)), Cell::Fn(_) => None }).max().unwrap_or(0)
         };
         let per_row = vals.windows(2).any(|w| w[0] != w[1]);
         desc |= (u32::from(code) | if per_row { 8 } else { 0 }) << (28 - 4 * f);
         if shift {
             shm |= 1 << f;
         }
-        if !per_row {
-            consts.push((code, vals.first().copied().unwrap_or(V::Num(0))));
+        if per_row {
+            varying.push((code, vals));
+        } else {
+            consts.push((code, vals.first().copied().unwrap_or(Cell::Num(0))));
         }
-        fields.push((code, per_row, vals));
     }
-    let put = |out: &mut Vec<u8>, code: u8, v: V| match v {
-        V::Fn(i) => out.push(i as u8),
-        V::Num(x) => out.extend_from_slice(&x.to_be_bytes()[4 - usize::from(code)..]),
-    };
     let mut out = vec![n];
     out.extend_from_slice(&desc.to_be_bytes());
     out.push(shm);
-    for (code, v) in consts {
-        put(&mut out, code, v);
+    for (code, c) in consts {
+        put(&mut out, code, c);
     }
     for k in 0..rows.len() {
-        for (code, per_row, vals) in &fields {
-            if *per_row {
-                put(&mut out, *code, vals[k]);
-            }
+        for (code, vals) in &varying {
+            put(&mut out, *code, vals[k]);
         }
     }
     Ok(out)
@@ -1668,7 +1646,7 @@ mod tests {
         assert_eq!(parsed_all.menus["m_175"].len(), 9, "Image Processing has 9 rows incl. DR+ Knee/Shoulder/Limit");
         assert_eq!(parsed_all.menus["m_13d"].len(), 5, "Display & Power has 5 rows incl. QS Caption");
         assert_eq!(parsed_all.menus["m_13d"][4][0], format!("{MENU_QS_CAPTION:#X}"));
-        assert_eq!(parsed_all.menus["m_190"].len(), 3, "QS Caption has 3 positions");
+        assert_eq!(parsed_all.menus["m_190"].len(), 4, "QS Caption has Auto + 3 positions");
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);
         assert_eq!(menu_values(&gen_all.source, "m_9"), all_values);

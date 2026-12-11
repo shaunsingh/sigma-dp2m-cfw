@@ -92,6 +92,50 @@ fn extract_block<'a>(text: &'a str, marker: &str) -> Result<Vec<&'a str>, String
     Ok(text[brace..end].lines().collect())
 }
 
+/// decode a packed `mp_*` byte stream back to 8-field menu rows (mirrors `menus_unpack` in ui.c)
+fn unpack_menu(bytes: &[u8], fns: &[String]) -> Result<Vec<Vec<String>>, String> {
+    if bytes.len() < 6 {
+        return Err(format!("packed menu truncated ({} B)", bytes.len()));
+    }
+    let n = usize::from(bytes[0]);
+    let desc = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let shm = bytes[5];
+    let mut pos = 6usize;
+    let mut rd = |f: usize, code: u32| -> Result<String, String> {
+        let len = if code == 5 { 1 } else { code as usize };
+        if pos + len > bytes.len() {
+            return Err(format!("packed menu truncated at offset {pos}"));
+        }
+        let val = bytes[pos..pos + len].iter().fold(0u32, |acc, &b| (acc << 8) | u32::from(b));
+        pos += len;
+        if code == 5 {
+            return fns.get(val as usize).cloned().ok_or_else(|| format!("bad menu fn index {val}"));
+        }
+        let v = val << (((shm >> f) & 1) * 16);
+        Ok(if f == 4 { v.to_string() } else { format!("{v:#X}") })
+    };
+    let mut cst = [const { String::new() }; 8];
+    for (f, slot) in cst.iter_mut().enumerate() {
+        let d = (desc >> (28 - 4 * f)) & 15;
+        if d & 8 == 0 {
+            *slot = rd(f, d)?;
+        }
+    }
+    let mut rows = Vec::with_capacity(n);
+    for _ in 0..n {
+        let mut row = Vec::with_capacity(8);
+        for (f, c) in cst.iter().enumerate() {
+            let d = (desc >> (28 - 4 * f)) & 15;
+            row.push(if d & 8 != 0 { rd(f, d & 7)? } else { c.clone() });
+        }
+        rows.push(row);
+    }
+    if pos != bytes.len() {
+        return Err(format!("packed menu trailing bytes ({pos} != {})", bytes.len()));
+    }
+    Ok(rows)
+}
+
 impl Generated {
     pub fn parse(text: &str) -> Result<Self, String> {
         let pool_start = text
@@ -194,29 +238,27 @@ impl Generated {
         let tv_end = text[tv_brace..].find('}').ok_or("missing '}' in dp2m_tv_min_q16")? + tv_brace;
         let tv_min: Vec<i32> = extract_ints(&text[tv_brace..tv_end]).into_iter().map(|v| v as i32).collect();
 
+        let menu_fns: Vec<String> = extract_block(text, "dp2m_menu_fn[")?
+            .into_iter()
+            .filter_map(|l| l.trim().trim_end_matches(',').strip_prefix("(const void *)"))
+            .map(str::to_owned)
+            .collect();
         let mut menus = BTreeMap::new();
         let mut cursor = 0;
-        let pat = "struct menu_row ";
+        let pat = "static const uint8_t mp_";
         while let Some(pos) = text[cursor..].find(pat) {
             let start = cursor + pos + pat.len();
             let Some(brack) = text[start..].find("[]") else { break };
-            let name = text[start..start + brack].trim().to_owned();
-            if name.starts_with("m_") {
-                let brace = text[start..].find("{\n").ok_or("missing menu brace")? + start + 2;
-                let end = text[brace..].find("\n};").ok_or("missing menu end")? + brace;
-                let mut rows = Vec::new();
-                for line in text[brace..end].lines() {
-                    let inner = line.trim().trim_start_matches('{').trim_end_matches(',').trim_end_matches('}').trim();
-                    let fields: Vec<String> = inner.split(',').map(|f| f.trim().to_owned()).collect();
-                    if fields != ["0"] && !inner.is_empty() {
-                        rows.push(fields);
-                    }
-                }
-                menus.insert(name, rows);
-                cursor = end + 3;
-            } else {
-                cursor = start + brack + 2;
-            }
+            let name = format!("m_{}", text[start..start + brack].trim());
+            let brace = text[start..].find("{\n").ok_or("missing mp_ brace")? + start + 2;
+            let end = text[brace..].find("\n};").ok_or("missing mp_ end")? + brace;
+            let bytes: Vec<u8> = text[brace..end]
+                .lines()
+                .flat_map(extract_ints)
+                .map(|v| v as u8)
+                .collect();
+            menus.insert(name, unpack_menu(&bytes, &menu_fns)?);
+            cursor = end + 3;
         }
 
         Ok(Self { strings, films, looks, lv_mcas, bw_tints, tv_min, menus })

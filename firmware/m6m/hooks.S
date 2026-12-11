@@ -410,13 +410,14 @@ fn sw28_guard_hook
     bne  1f
     movs r0, #1
     pop  {r4, pc}
-1:  cmp  r0, #0x15
+1:  movs r4, r0
+    bl   dial_emu_poll
+    cmp  r4, #0x15
     bne  2f
     bl   fbrk_on_lv
     bl   ael_idle_poll
     b    3f
-2:  movs r4, r0
-    bl   ael_leave_lv
+2:  bl   ael_leave_lv
     bl   fbrk_leave_lv
     cmp  r4, #0x19
     bne  4f

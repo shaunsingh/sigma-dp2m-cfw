@@ -294,7 +294,10 @@ static const uint16_t qs_cap_geo[3][4] = {
     { 6u, 8u, 224u, 64u },
 };
 
+static void dial_draw_pill(void);
+
 static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
+    dial_draw_pill();
     uint32_t pos = iq_get_qs_cap_pos();
     uint32_t lang = stock_get_lang();
     if (pos == 0u) {
@@ -634,7 +637,125 @@ void ael_lv_commit_hook(void) {
         ael_st.toast_expire = 0u;
         stock_osd_rect(ael_toast_box, 0u, 0u, 0u);
     }
+    dial_draw_pill();
     stock_osd_commit();
 }
 HOOK_CALL(M_LV_COMMIT1_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
 HOOK_CALL(M_LV_COMMIT2_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
+
+// LCD Brightness -5..+5 (0..10): keeps stock -3..+3 (35%..95%) intact, extends -5/-4 to 6%/20% & +4/+5 to 98%/100%
+HOOK_HALF(M_LCD_BRI_BASE + 0x000u, 0x2024, 0x202E);
+HOOK_HALF(M_LCD_BRI_BASE + 0x006u, 0x3089, 0x30B3);
+HOOK_HALF(M_LCD_BRI_BASE + 0x00Cu, 0x2C05, 0x2C03);
+HOOK_HALF(M_LCD_BRI_BASE + 0x0A8u, 0x2C0B, 0x2C07);
+HOOK_HALF(M_LCD_BRI_BASE + 0x11Au, 0x290A, 0x2906);
+HOOK_HALF(M_NV_DEFAULTS + 0xF4u,   0x0503, 0x0303);
+
+__attribute__((minsize))
+void lcd_bright_hook(uint32_t level) {
+    static const uint8_t pwm[11] = {
+        0x10u, 0x32u,
+        0x59u, 0x73u, 0x8Cu, 0xA5u, 0xBFu, 0xD8u, 0xF2u,
+        0xF9u, 0xFFu,
+    };
+    stock_lcd_pwm_set(pwm[level <= 10u ? level : 5u]);
+}
+HOOK_CALL(M_LCD_BRI1_SITE, lcd_bright_hook, M_LCD_BRI_OLD);
+HOOK_CALL(M_LCD_BRI2_SITE, lcd_bright_hook, M_LCD_BRI_OLD);
+
+// universal dial emulation (DISP + L/R chord, 400ms DISP sticky 1-hand mode, & Mute Dial for broken encoders)
+static struct {
+    volatile uint8_t  held;
+    volatile uint8_t  used;
+    volatile uint8_t  sticky;
+    volatile uint8_t  pill_expire;
+    volatile uint32_t press_ms;
+} dial_st;
+
+static const uint16_t dial_pill_box[4] = { 280u, 8u, 80u, 28u };
+static const uint16_t dial_pill_in[4]  = { 282u, 10u, 76u, 24u };
+static const uint16_t dial_pill_txt[4] = { 286u, 10u, 68u, 24u };
+
+static inline uint32_t disp_phys_held(void) {
+    return ((REG32(M_KEY0) >> 18) & 3u) != 0u;
+}
+
+__attribute__((noinline, minsize))
+static void dial_draw_pill(void) {
+    if (dial_st.sticky) {
+        stock_osd_rect(dial_pill_box, 0x27u, 0x27u, 0u);
+        stock_osd_rect(dial_pill_in, 0x16u, 0x16u, 0u);
+        stock_text(0u, "DIAL", -1, 24u, 5u, 0u, 1u, dial_pill_txt, 0x22u, 0u);
+    } else if (dial_st.pill_expire) {
+        dial_st.pill_expire = 0u;
+        stock_osd_rect(dial_pill_box, 0u, 0u, 0u);
+    }
+}
+
+static void dial_wake_ui(void) {
+    uint32_t scr = stock_ui_screen_id();
+    if (scr == SCREEN_LV || scr == SCREEN_QS) stock_screen_post(4u, 2u);
+}
+
+__attribute__((minsize))
+void dial_emu_poll(void) {
+    if (!dial_st.held && !dial_st.sticky) return;
+    if (dial_st.held) {
+        if (!disp_phys_held()) {
+            uint32_t used = dial_st.used;
+            dial_st.held = 0u;
+            dial_st.used = 0u;
+            if (!used) stock_screen_post(5u, 0x07u);
+        } else if (!dial_st.used && (uint32_t)(app_get_ms() - dial_st.press_ms) >= 400u) {
+            if (stock_ui_screen_id() != SCREEN_LV || stock_lv_disp_get() != 3u) {
+                dial_st.sticky = 1u;
+                dial_st.used = 1u;
+                dial_st.pill_expire = 0u;
+                dial_wake_ui();
+            }
+        }
+    }
+    if (dial_st.sticky && (REG8(DP2M_RLS_STATE) | REG8(DP2M_RLS_STATE + 1u)) != 0u) {
+        dial_st.sticky = 0u;
+        dial_st.pill_expire = 1u;
+        dial_wake_ui();
+    }
+}
+
+__attribute__((minsize))
+void key_post_hook(uint32_t ev, uint32_t key) {
+    if (key == 0x20u || key == 0x40u) {
+        if (iq_get_mute_dial()) return;
+    } else if (key == 0x07u) {
+        if (dial_st.held) return;
+        if (dial_st.sticky) {
+            dial_st.sticky = 0u;
+            dial_st.pill_expire = 1u;
+            if (disp_phys_held()) {
+                dial_st.held = 1u;
+                dial_st.used = 1u;
+            }
+            dial_wake_ui();
+            return;
+        }
+        if (disp_phys_held()) {
+            dial_st.held = 1u;
+            dial_st.used = 0u;
+            dial_st.press_ms = app_get_ms();
+            return;
+        }
+    } else if (key == 0x04u || key == 0x05u) {
+        if (disp_phys_held()) {
+            dial_st.held = 1u;
+            dial_st.used = 1u;
+            key = key == 0x04u ? 0x20u : 0x40u;
+        } else if (dial_st.sticky) {
+            key = key == 0x04u ? 0x20u : 0x40u;
+        }
+    } else if (dial_st.sticky && (key == 0x06u || key == 0x0Au || key == 0x0Cu)) {
+        dial_st.sticky = 0u;
+        dial_st.pill_expire = 1u;
+    }
+    stock_screen_post(ev, key);
+}
+HOOK_CALL(M_KEY_POST_SITE, key_post_hook, M_SCREEN_POST_OLD);

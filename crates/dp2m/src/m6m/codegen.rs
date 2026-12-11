@@ -10,7 +10,7 @@ use dp2m_emu::stock::{
     MENU_EXPOSURE_HUD, MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP,
     MENU_FILL, MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION,
     MENU_IQ_PIPE, MENU_LCD_WAKE, MENU_LEVEL, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS,
-    MENU_LV_SETTINGS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV,
+    MENU_LV_SETTINGS, MENU_MF_DOF, MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_MUTE_DIAL, MENU_NIGHT_LV,
     MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_LVL,
     MENU_PEAK_MODE, MENU_PEAK_ON, MENU_POCKET_LOCK, MENU_QS_CAPTION, MENU_QS_COPY,
     MENU_QUARTZ_DATE, MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE,
@@ -766,12 +766,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
 
     let t_disp_power = st.add("Display & Power");
     let t_pocket_lock = st.add("Pocket Lock");
+    let t_mute_dial = st.add("Mute Dial");
     push_seq(&mut menus, MENU_POCKET_LOCK, ".hif_rodata.menu", Fp::Sym("iq_get_pocket_lock"), Fp::Sym("iq_set_pocket_lock"), &[SID_OFF, SID_ON]);
+    push_seq(&mut menus, MENU_MUTE_DIAL, ".hif_rodata.menu", Fp::Sym("iq_get_mute_dial"), Fp::Sym("iq_set_mute_dial"), &[SID_OFF, SID_ON]);
     let setup_p2_stock = stock_rows(s3, sm.setup_p2, 5)?;
     let is_disp_power_row = |w: &[u32; 8]| matches!(w[3] >> 16, SID_LCD_BRIGHTNESS | SID_LCD_OFF | SID_AUTO_POWER_OFF);
     let mut disp_power_rows: Vec<Row> = setup_p2_stock.iter().copied().filter(is_disp_power_row).map(Row::stock).collect();
     disp_power_rows.push(Row::page(MENU_POCKET_LOCK, t_pocket_lock));
     disp_power_rows.push(Row::page(MENU_QS_CAPTION, t_qs_caption));
+    disp_power_rows.push(Row::page(MENU_MUTE_DIAL, t_mute_dial));
     let dp_row_count = disp_power_rows.len() as u32;
     menus.push((MENU_DISP_POWER, ".qsmenu.menu", disp_power_rows));
     let mut setup_p2_rows: Vec<Row> = setup_p2_stock.into_iter().filter(|w| !is_disp_power_row(w)).map(Row::stock).collect();
@@ -1644,8 +1647,9 @@ mod tests {
         let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "USB Mode includes EOS/PTP/MSC");
         assert_eq!(parsed_all.menus["m_175"].len(), 9, "Image Processing has 9 rows incl. DR+ Knee/Shoulder/Limit");
-        assert_eq!(parsed_all.menus["m_13d"].len(), 5, "Display & Power has 5 rows incl. QS Caption");
+        assert_eq!(parsed_all.menus["m_13d"].len(), 6, "Display & Power has 6 rows incl. QS Caption & Mute Dial");
         assert_eq!(parsed_all.menus["m_13d"][4][0], format!("{MENU_QS_CAPTION:#X}"));
+        assert_eq!(parsed_all.menus["m_13d"][5][0], format!("{MENU_MUTE_DIAL:#X}"));
         assert_eq!(parsed_all.menus["m_190"].len(), 4, "QS Caption has Auto + 3 positions");
         let mut all_values = vec![3, 4, 5, 6, 7, 8, 2, 1];
         all_values.extend(FILM_MODE0..FILM_MODE0 + FILMS.len() as u8);

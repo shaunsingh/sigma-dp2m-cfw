@@ -293,5 +293,6 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     menus::check_qs_autohide(b, r)?;
     menus::check_pic_settings_color_effect(b, r)?;
     menus::check_pocket_lock_and_cm_filter(b, r)?;
+    menus::check_lcd_and_dial(b, r)?;
     Ok(())
 }

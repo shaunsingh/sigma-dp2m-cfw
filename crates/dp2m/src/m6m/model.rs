@@ -134,7 +134,7 @@ impl ModelSpec {
     }
 }
 
-fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 95] {
+fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 99] {
     [
         ("M_NV_BLOCK", s.nv_block),
         ("M_NV_DEFAULTS", s.nv_defaults),
@@ -216,6 +216,10 @@ fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 95] {
         ("M_LV_CMCM_SITE", s.lv_cmcm_site),
         ("M_GRID_WIDGET_SITE", s.grid_widget_slot),
         ("M_ZOOM_DRAW_SITE", s.zoom_draw_slot),
+        ("M_KEY_POST_SITE", s.key_post_site),
+        ("M_LCD_BRI_BASE", s.lcd_bri_base),
+        ("M_LCD_BRI1_SITE", s.lcd_bri_sites[0]),
+        ("M_LCD_BRI2_SITE", s.lcd_bri_sites[1]),
         ("M_AF_BOX_SAVE_SITE", s.af_box_save_site),
         ("M_LABELS_BOOT_SITE", s.labels_boot_site),
         ("M_MENU_QS_SLOT0", s.menu_qs_slot0),
@@ -255,7 +259,7 @@ fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 
         ("stock_slot_same", Some("M_SLOT_SAME_OLD"), s.slot_same_fn | 1),
         ("stock_text", None, s.text_draw | 1),
         ("stock_disp_init", Some("M_DISP_INIT_OLD"), s.disp_init_old | 1),
-        ("stock_screen_post", None, s.screen_post | 1),
+        ("stock_screen_post", Some("M_SCREEN_POST_OLD"), s.screen_post | 1),
         ("stock_calloc", None, s.calloc | 1),
         ("stock_free", None, s.free | 1),
         ("stock_malloc", None, s.malloc | 1),
@@ -440,6 +444,7 @@ const MACROS: &[(&str, [u32; 3])] = &[
     ("M_NV_RESET_SITE", [0xA016_7796, 0xA016_757E, 0xA016_7A96]),
     ("M_GET_GRID_OLD", [0xA016_81B1, 0xA016_7F99, 0xA016_84A1]),
     ("M_ZOOM_DRAW_OLD", [0xA016_CC43, 0xA016_CA2B, 0xA016_CF8F]),
+    ("M_LCD_BRI_OLD", [0xA001_966A, 0xA001_962A, 0xA001_9772]),
     ("M_GRID_DRAW1_SITE", [0xA016_C920, 0xA016_C708, 0xA016_CC6C]),
     ("M_GRID_DRAW2_SITE", [0xA004_C7C2, 0xA004_C5AE, 0xA004_CABA]),
     ("M_BOOT_SD_SITE", [0xA016_5CBA, 0xA016_5AA2, 0xA016_5FC2]),
@@ -619,6 +624,7 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_lv_cmcm", Some("M_LV_CMCM_OLD"), [0xA003_9F17, 0xA003_9CE3, 0xA003_A1FB]),
     ("stock_grid_draw", Some("M_GRID_DRAW_OLD"), [0xA004_C601, 0xA004_C3ED, 0xA004_C8F9]),
     ("stock_zoom_draw", None, [0xA016_CC43, 0xA016_CA2B, 0xA016_CF8F]),
+    ("stock_lcd_pwm_set", None, [0xA001_965F, 0xA001_961F, 0xA001_9767]),
     ("stock_af_box_save", Some("M_AF_BOX_SAVE_OLD"), [0xA004_C32D, 0xA004_C119, 0xA004_C625]),
     ("stock_fill_rect", None, [0xA004_1BBB, 0xA004_19A7, 0xA004_1EB7]),
     ("stock_flush_rect", None, [0xA004_1E8F, 0xA004_1C7B, 0xA004_218B]),

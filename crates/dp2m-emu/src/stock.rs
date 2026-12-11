@@ -87,6 +87,7 @@ pub const MENU_DR_KNEE: u32 = 0x18D;
 pub const MENU_DR_SHAPE: u32 = 0x18E;
 pub const MENU_DR_LIMIT: u32 = 0x18F;
 pub const MENU_QS_CAPTION: u32 = 0x190;
+pub const MENU_MUTE_DIAL: u32 = 0x191;
 pub const CS_MAGIC: u32 = 0x4432_4D32; // "D2M2"
 pub const CS_FX_OFF: usize = 0x11C;
 pub const CS_FX_BAK_OFF: usize = 0x16C;
@@ -531,6 +532,8 @@ define_stock_maps! {
     pb_resize_fn: u32 = [0xA012_8720, 0xA012_8508, 0xA012_8A28],
     grid_widget_slot: u32 = [0xA07F_ABF4, 0xA07F_A4A4, 0xA07F_AFD4],
     zoom_draw_slot: u32 = [0xA07F_AD78, 0xA07F_A628, 0xA07F_B158],
+    key_post_site: u32 = [0xA004_2DB6, 0xA004_2BA2, 0xA004_30B2],
+    lcd_bri_base: u32 = [0xA006_1258, 0xA006_1044, 0xA006_1560],
     get_ev_f64: u32 = [0xA000_2F9F, 0xA000_2F9F, 0xA000_2F9F],
     get_ev_q16: u32 = [0xA000_2DBB, 0xA000_2DBB, 0xA000_2DBB],
     lv_osd_draw: u32 = [0xA016_C095, 0xA016_BE7D, 0xA016_C3E1],
@@ -657,6 +660,7 @@ define_stock_maps! {
     usb_vbus_bls: [u32; 3] = [[0xA006_7CA2, 0xA006_84D8, 0xA013_891E], [0xA006_7A8E, 0xA006_82C4, 0xA013_8706], [0xA006_7FAA, 0xA006_87E0, 0xA013_8C26]],
     pb_hires_sites: [u32; 2] = [[0xA005_2B92, 0xA005_41B2], [0xA005_297E, 0xA005_3F9E], [0xA005_2E8E, 0xA005_44AE]],
     grid_draw_sites: [u32; 2] = [[0xA016_C920, 0xA004_C7C2], [0xA016_C708, 0xA004_C5AE], [0xA016_CC6C, 0xA004_CABA]],
+    lcd_bri_sites: [u32; 2] = [[0xA016_8DD2, 0xA016_8DFE], [0xA016_8BBA, 0xA016_8BE6], [0xA016_911E, 0xA016_914A]],
     af_box_save_site: u32 = [0xA004_C816, 0xA004_C602, 0xA004_CB0E],
     qs_key_hook: u32 = [0xA004_45BE, 0xA004_43AA, 0xA004_48BA],
     qs_close_hook: u32 = [0xA004_45D0, 0xA004_43BC, 0xA004_48CC],

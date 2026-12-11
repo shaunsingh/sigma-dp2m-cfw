@@ -82,9 +82,11 @@ Yellow #2
     - Shutter Mode -> `Mechanical` or silent `Electronic` (leaf shutter stays open, goes up to `1/8000s`, +0 shutter count; falls back to mechanical w/ flash)
     - Long Exposure NR -> `Auto` (stock dark frame every shot), `Off` (skip dark frame), or `Cached` (reuses one dark frame across matching shots for up to 5 min)
     - Auto Horizon -> automatically levels JPEGs in hardware using the accelerometer roll angle at shutter release
-- Display & Power -> stock LCD Brightness / LCD Off / Auto Power Off, plus:
+- Display & Power -> stock LCD Off / Auto Power Off, plus:
+    - LCD Brightness -> expanded from `-3..+3` to `-5..+5` (keeps stock `-3..+3` 35..95% intact; `-4`/`-5` dim down to 20%/6% for dark shooting, `+4`/`+5` reach 98%/100%)
     - Pocket Lock -> requires holding `AEL` while powering on or the camera blinks green twice & powers right back off
     - QS Caption -> text caption for the focused QS slot (`Auto` = below the cross in Simplified Chinese & off in other languages; or pick `Below Cross` / `Lower Left` / `Upper Left` explicitly in any language)
+    - Mute Dial -> `Off` / `On` to silence erratic clicks from a worn physical command dial (emulated `DISP` dial still works)
 
 Yellow #3
 - Sound Settings -> moved here (replaces stock Video Mode)
@@ -104,6 +106,7 @@ Yellow #4
     - global (shared across all modes) -> composable LV overlays (`Aspect Mask`, `Electronic Level`, `Focus Peaking` on/off, `Exposure Assist`, `Center Mark`), LV appearance (`Outer Frame`, Zebra/Peaking color & level, `Night Vision LV`), `DR+ Knee`/`Shoulder`/`Highlight Limit`, `Focus Bracketing` params, `QS1..QS4` assignments, `AEL Custom` tap/hold, Color Mode enable/favorites list, `Pocket Lock`, `X3F Compatibility`, `QS Caption`, `LCD Wake Delay`, `USB Mode`, & stock setup menus
 - Exposure Comp -> expanded to `±5.0 EV` in 1/3 stops in P/A/S
 - Long Exposures -> in `M` or `S`, turn the shutter dial past `30s` for `45s`..`600s` (press `OK` mid-exposure to end it early)
+- Dial Emulation (broken/worn dials, works everywhere) -> short-tap `DISP` acts as normal `DISP`; hold `DISP` + `Left`/`Right` emulates Dial CCW/CW on any screen (LV aperture/shutter/zoom, QS values, Playback zoom, Color Mode fav toggle); long-hold `DISP` (~0.4s) toggles sticky one-handed `DIAL` mode (top `DIAL` pill, bare `Left`/`Right` turns the dial until `DISP`, `MENU`, `MODE`, `PLAY`, or shutter exits). pair w/ `Mute Dial` -> `On` in Yellow #2 -> Display & Power if the physical encoder jumps on its own
 - OK Shortcut -> defaults to `Magnify` after reset (still changeable in the stock menu)
 - Custom `.cube` LUTs -> either convert on-camera (Blue #2 -> Color Mode -> `Import .cube LUT`) or on a computer w/ `dp2m lut in.cube LUT1.BIN` & drop `LUT1.BIN`..`LUT8.BIN` on the SD root
 

@@ -146,6 +146,7 @@ CS_BITS_CLAMP(iq_get_fbrk_dir, iq_set_fbrk_dir, prefs, uint16_t, 7u, 3u, 2u)
 CS_BOOL(iq_get_pocket_lock, iq_set_pocket_lock, prefs, uint16_t, 9u, (void)0)
 CS_BOOL(iq_get_x3f_compat, iq_set_x3f_compat, prefs, uint16_t, 10u, (void)0)
 CS_BITS(iq_get_qs_cap_pos, iq_set_qs_cap_pos, prefs, uint16_t, 11u, 3u, (void)0)
+CS_BOOL(iq_get_mute_dial, iq_set_mute_dial, prefs, uint16_t, 13u, (void)0)
 
 CS_BITS_CLAMP(iq_get_aspect, iq_set_aspect, ov, uint16_t, 0u, 7u, 6u)
 CS_BOOL(iq_get_level, iq_set_level, ov, uint16_t, 3u, (void)0)
@@ -458,6 +459,7 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
             nv[0x5Bu] = 0u;
             nv[0x64u] = 9u;
             nv[0x77u] = 0u;
+            nv[0xF4u] = 5u;
             memcpy(nv + NV_QS_SLOTS_OFF, (const void *)ROM_QS_SLOTS, 32u);
         }
         cs_reset();
@@ -467,6 +469,7 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
     }
     qs_sanitize_nv(nv);
     if (n > 0x77u && nv[0x77u] >= 8u) nv[0x77u] = 0u;
+    if (n > 0xF4u && nv[0xF4u] > 10u) nv[0xF4u] = 5u;
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
     if (cs.magic != CS_MAGIC || cs.crc32 != cs_calc_crc()) cs_reset();
     df_nr_sync();

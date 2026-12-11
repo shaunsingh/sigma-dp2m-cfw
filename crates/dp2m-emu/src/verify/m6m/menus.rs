@@ -364,9 +364,10 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
             && setup_p2_ids[5] == 0x117
             && setup_p2_rows[5].extra() == (b.sym("disp_power_screen_open") | 1)
-            && dp_rows.len() == 5
+            && dp_rows.len() == 6
             && dp_rows[3].id() == stock::MENU_POCKET_LOCK
             && dp_rows[4].id() == stock::MENU_QS_CAPTION
+            && dp_rows[5].id() == stock::MENU_MUTE_DIAL
             && iq_ids == exp_iq_ids
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
@@ -1025,6 +1026,173 @@ pub(super) fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<()
         "ISO Auto min shutter, A mode: table value 0..=6, r1 kept",
     );
     r.eq(p_bad, vec![], "ISO Auto min shutter, P mode (both sites): table value + 3 EV, Auto -> model stock default");
+    Ok(())
+}
+
+pub(super) fn check_lcd_and_dial(b: &Build, r: &mut Report) -> Result<(), String> {
+    use std::cell::Cell;
+
+    let s = b.img.stock();
+    // 1. LCD Brightness -5..+5 patches on scr 0x40 & NV_DEFAULTS + 0xF4
+    let bri_patches_ok = b.img.u16(s.lcd_bri_base) == 0x2024
+        && b.img.u16(s.lcd_bri_base + 0x006) == 0x3089
+        && b.img.u16(s.lcd_bri_base + 0x00C) == 0x2C05
+        && b.img.u16(s.lcd_bri_base + 0x0A8) == 0x2C0B
+        && b.img.u16(s.lcd_bri_base + 0x11A) == 0x290A
+        && b.img.u16(s.nv_defaults + 0xF4) == 0x0503;
+    r.check(
+        bri_patches_ok,
+        "scr 0x40 LCD Brightness patched to -5..+5 (11 bars, 36px pitch, center=5) & NV default=5",
+    );
+    let lb_hook = b.sym("lcd_bright_hook");
+    r.check(
+        b.img.bl_target(s.lcd_bri_sites[0]) == Some(lb_hook)
+            && b.img.bl_target(s.lcd_bri_sites[1]) == Some(lb_hook)
+            && b.img.bl_target(s.key_post_site) == Some(b.sym("key_post_hook")),
+        "LCD brightness call sites -> lcd_bright_hook & key_post -> key_post_hook",
+    );
+
+    // 2. Execute lcd_bright_hook for levels 0..11: stock -3..+3 preserved, -5/-4 & +4/+5 extended
+    let mut m = b.mach(0);
+    m.load_nv_defaults();
+    let pwms = Rc::new(RefCell::new(Vec::<u32>::new()));
+    {
+        let log = Rc::clone(&pwms);
+        m.stub_on(b.sym("stock_lcd_pwm_set"), move |c| {
+            log.borrow_mut().push(c.r[0]);
+            Some(0)
+        });
+    }
+    for lvl in 0..=11u32 {
+        m.call(lb_hook, &[lvl])?;
+    }
+    r.eq(
+        pwms.borrow().clone(),
+        vec![0x10, 0x32, 0x59, 0x73, 0x8C, 0xA5, 0xBF, 0xD8, 0xF2, 0xF9, 0xFF, 0xA5],
+        "lcd_bright_hook maps -5..+5 (0..10) keeping stock -3..+3 intact & clamping >10 to 0",
+    );
+
+    // 3. Universal dial emulation: DISP chord, deferred short tap, 400ms sticky 1-hand mode, & Mute Dial
+    let kp = b.sym("key_post_hook");
+    let poll = b.sym("dial_emu_poll");
+    let set_mute = b.sym("iq_set_mute_dial");
+    let get_mute = b.sym("iq_get_mute_dial");
+    let posted = Rc::new(RefCell::new(Vec::<(u32, u32)>::new()));
+    let now = Rc::new(Cell::new(1000u32));
+    let scr_id = Rc::new(Cell::new(0x15u32));
+    {
+        let log = Rc::clone(&posted);
+        m.stub_on(b.sym("stock_screen_post"), move |c| {
+            log.borrow_mut().push((c.r[0], c.r[1]));
+            Some(0)
+        });
+        let clk = Rc::clone(&now);
+        m.stub_on(b.sym("app_get_ms"), move |_| Some(clk.get()));
+        let scr = Rc::clone(&scr_id);
+        m.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(scr.get()));
+    }
+    let set_disp = |m: &mut Machine, held: bool| {
+        m.w32(s.key0_word, if held { 1u32 << 18 } else { 0 });
+    };
+    let take = || std::mem::take(&mut *posted.borrow_mut());
+
+    // Mute Dial off: physical dial passes through
+    m.call(set_mute, &[0])?;
+    m.call(kp, &[5, 0x20])?;
+    m.call(kp, &[5, 0x40])?;
+    let unmuted = take();
+
+    // Mute Dial on: physical dial dropped; DISP+L/R chord still emits dial & suppresses DISP tap on release
+    m.call(set_mute, &[1])?;
+    let mute_val = m.call(get_mute, &[])?;
+    m.call(kp, &[5, 0x20])?;
+    m.call(kp, &[5, 0x40])?;
+    let muted_drop = take();
+
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?; // DISP pressed & held
+    m.call(kp, &[5, 0x04])?; // Left while DISP held -> DialLeft
+    m.call(kp, &[5, 0x05])?; // Right while DISP held -> DialRight
+    set_disp(&mut m, false);
+    m.call(poll, &[])?; // release after chord -> NO DISP tap
+    let chord_out = take();
+
+    // Short DISP tap (<400ms, no L/R): deferred 0x07 fires on release
+    now.set(2000);
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    now.set(2150);
+    m.call(poll, &[])?;
+    let mid_tap = take();
+    set_disp(&mut m, false);
+    m.call(poll, &[])?;
+    let rel_tap = take();
+
+    // Long DISP hold (>=400ms): enters sticky 1-hand mode, ignores repeat 0x07, bare L/R -> dial, DISP exits cleanly
+    now.set(3000);
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    now.set(3420);
+    m.call(poll, &[])?; // enters sticky & posts (4,2) wake on LV
+    m.call(kp, &[5, 0x07])?; // key-repeat while still holding DISP -> ignored
+    set_disp(&mut m, false);
+    m.call(poll, &[])?; // release -> no DISP tap
+    m.call(kp, &[5, 0x04])?; // bare Left -> DialLeft
+    m.call(kp, &[5, 0x05])?; // bare Right -> DialRight
+    m.call(kp, &[5, 0x02])?; // bare Up -> stays Up
+    let sticky_ev = take();
+
+    // Tapping DISP exits sticky without sending 0x07; subsequent bare Left is normal Left
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    set_disp(&mut m, false);
+    m.call(poll, &[])?;
+    m.call(kp, &[5, 0x04])?;
+    let exit_ev = take();
+
+    // Shutter press auto-exits sticky mode
+    now.set(4000);
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    now.set(4450);
+    m.call(poll, &[])?;
+    set_disp(&mut m, false);
+    m.call(poll, &[])?;
+    let _ = take();
+    m.w8(s.rls_state, 1); // S1 pressed
+    m.call(poll, &[])?;
+    m.w8(s.rls_state, 0);
+    m.call(kp, &[5, 0x04])?; // back to normal Left
+    let sh_exit = take();
+
+    // DISP == 3 (LCD Off) on LV: long-hold DISP does not enter sticky, release wakes LCD
+    m.w8(s.nv_display_mode, 3);
+    now.set(5000);
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    now.set(5500);
+    m.call(poll, &[])?;
+    set_disp(&mut m, false);
+    m.call(poll, &[])?;
+    m.w8(s.nv_display_mode, 0);
+    let disp3_ev = take();
+
+    m.call(set_mute, &[0])?;
+    r.check(
+        unmuted == vec![(5, 0x20), (5, 0x40)]
+            && mute_val == 1
+            && muted_drop.is_empty()
+            && chord_out == vec![(5, 0x20), (5, 0x40)]
+            && mid_tap.is_empty()
+            && rel_tap == vec![(5, 0x07)]
+            && sticky_ev == vec![(4, 2), (5, 0x20), (5, 0x40), (5, 0x02)]
+            && exit_ev == vec![(4, 2), (5, 0x04)]
+            && sh_exit == vec![(4, 2), (5, 0x04)]
+            && disp3_ev == vec![(5, 0x07)],
+        format!(
+            "dial emulation & Mute Dial: unmuted={unmuted:?} drop={muted_drop:?} chord={chord_out:?} tap={rel_tap:?} sticky={sticky_ev:?} exit={exit_ev:?} sh={sh_exit:?} disp3={disp3_ev:?}"
+        ),
+    );
     Ok(())
 }
 

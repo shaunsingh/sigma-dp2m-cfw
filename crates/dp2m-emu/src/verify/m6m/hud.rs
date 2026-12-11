@@ -229,17 +229,18 @@ pub(super) fn check_hud(
         "grid_widget_get: peaking keys on fcnt (30 Hz), false color on fcnt >> 1 (15 Hz), zebra/hist/wave on fcnt >> 2 (7.5 Hz)",
     );
 
-    // DISP == 3 (LCD Off): widget returns grid (0) and grid_draw_hook writes zero ARGB
+    // DISP == 3 (LCD Off): widget returns grid (0), clears lv_hud_pace, and grid_draw_hook writes zero ARGB
     let nv_disp = s.nv_display_mode;
+    let pace_addr = b.sym("lv_hud_pace");
     m.w8(nv_disp, 3);
     set_ov(&mut m, 13)?;
-    m.cpu.start_write_log(&[STACK]);
+    m.cpu.start_write_log(&[STACK, (pace_addr, pace_addr + 1)]);
     let k_disp3 = m.call(wget, &[])?;
     m.call(gdraw, &[SCRATCH])?;
     let disp3_log = m.cpu.stop_write_log();
     r.check(
-        k_disp3 == 0 && disp3_log.is_empty(),
-        "HUD gated off in DISP 3 (LCD Off): key=grid, zero ARGB writes",
+        k_disp3 == 0 && m.u8(pace_addr) == 0 && disp3_log.is_empty(),
+        "HUD gated off in DISP 3 (LCD Off): key=grid, pace=0, zero ARGB writes",
     );
     m.w8(nv_disp, 0);
 
@@ -2208,6 +2209,190 @@ pub(super) fn check_hud(
         r.check(
             mask_ok && level_ok && peak_ok && hist_ok,
             format!("Orthogonal HUD composition (21:9 + level + peaking + RGB hist): mask={mask_ok} level={level_ok} peak={peak_ok} hist={hist_ok}"),
+        );
+    }
+
+    // Frame-locked LV overlay wakes via lv_ycap_hook -> lv_hud_frame_notify & ael_lv_commit_hook
+    {
+        use std::cell::Cell;
+        let mut mw = b.mach(0);
+        mw.load_nv_defaults();
+        let _mw_rec = crate::sim::install_im_rec(&mut mw.cpu, &rec_fns);
+        let scr_id = Rc::new(Cell::new(0x15u32));
+        let lv_act = Rc::new(Cell::new(1u32));
+        let posts: Rc<RefCell<Vec<(u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let c = Rc::clone(&scr_id);
+            mw.stub_on(b.sym("stock_ui_screen_id"), move |_| Some(c.get()));
+        }
+        {
+            let c = Rc::clone(&lv_act);
+            mw.stub_on(b.sym("stock_lv_active"), move |_| Some(c.get()));
+        }
+        {
+            let p = Rc::clone(&posts);
+            mw.stub_on(b.sym("stock_screen_post"), move |cpu| {
+                p.borrow_mut().push((cpu.r[0], cpu.r[1]));
+                Some(0)
+            });
+        }
+        mw.stub_on(b.sym("stock_osd_commit"), |_| Some(0));
+        mw.stub_on(b.sym("stock_zoom_draw"), |_| Some(0));
+        mw.stub_on(b.sym("stock_flush_rect"), |_| Some(0));
+        mw.stub_on(b.sym("stock_accel_x"), |_| Some(0));
+        mw.stub_on(b.sym("stock_accel_y"), |_| Some(64));
+        mw.stub_on(b.sym("stock_get_focus_mode"), |_| Some(0));
+
+        let pace_va = b.sym("lv_hud_pace");
+        let commit_hook = b.sym("ael_lv_commit_hook");
+        let leave_lv = b.sym("ael_leave_lv");
+        let zdraw = b.sym("zoom_draw_hook");
+        let ycap_site = s.lv_ycap + 2;
+        let ycap_lit = b
+            .stock
+            .u32(((ycap_site + 4) & !3) + ((b.stock.u16(ycap_site) & 0xFF) as u32) * 4);
+        let p_va = SCRATCH + 0x400;
+        mw.w32(p_va, yv);
+        mw.w32(p_va + 4, cbv);
+        mw.w32(p_va + 8, crv);
+        mw.w32(lp + 12, 0);
+        mw.w8(pace_va, 0);
+        mw.w8(s.nv_display_mode, 0);
+        mw.w8(s.zoom_active, 0);
+
+        let step_ycap = |m: &mut Machine| -> Result<bool, String> {
+            m.run_slice(
+                s.lv_ycap,
+                s.lv_ycap_end,
+                1_000_000,
+                STACK.1,
+                &[(0, p_va), (1, 0x1357_2468)],
+            )?;
+            Ok(m.cpu.r[1] == 0x1357_2468 && m.cpu.r[5] == ycap_lit && m.cpu.r[7] == p_va)
+        };
+
+        // 1. Idle (pace=0): fast-skip preserves r1/r5/r7, increments fcnt, posts nothing
+        let mut regs_ok = true;
+        for _ in 0..4 {
+            regs_ok &= step_ycap(&mut mw)?;
+        }
+        let idle_ok = regs_ok && posts.borrow().is_empty() && mw.u32(lp + 12) == 4;
+
+        // 2. Peaking (pace=1): wakes every frame w/ commit, coalesces in-flight, self-heals on 4th frame
+        set_ov(&mut mw, 11)?;
+        mw.call(wget, &[])?;
+        let pace1 = mw.u8(pace_va);
+        posts.borrow_mut().clear();
+        for _ in 0..4 {
+            regs_ok &= step_ycap(&mut mw)?;
+            mw.call(commit_hook, &[])?;
+        }
+        let peak_30hz_ok = pace1 == 1
+            && regs_ok
+            && posts.borrow().len() == 4
+            && posts.borrow().iter().all(|&e| e == (4, 2));
+
+        // Coalesce while pending without commit, then self-heal once delta reaches 4 frames
+        posts.borrow_mut().clear();
+        for _ in 0..4 {
+            regs_ok &= step_ycap(&mut mw)?;
+        }
+        let coal_ok = posts.borrow().len() == 1;
+        regs_ok &= step_ycap(&mut mw)?;
+        let heal_ok = posts.borrow().len() == 2;
+        mw.call(commit_hook, &[])?;
+
+        // 3. False Color & Level (pace=2): wakes on even frames only (4 frames -> 2 wakes)
+        set_ov(&mut mw, 17)?;
+        mw.call(wget, &[])?;
+        let pace_fc = mw.u8(pace_va);
+        set_ov(&mut mw, 7)?;
+        mw.call(wget, &[])?;
+        let pace_lvl = mw.u8(pace_va);
+        mw.w32(lp + 12, 0);
+        posts.borrow_mut().clear();
+        for _ in 0..4 {
+            regs_ok &= step_ycap(&mut mw)?;
+            mw.call(commit_hook, &[])?;
+        }
+        let pace2_ok = pace_fc == 2 && pace_lvl == 2 && posts.borrow().len() == 2;
+
+        // 4. Zebra / Histogram / Waveform (pace=4): wakes every 4th frame (8 frames -> 2 wakes)
+        set_ov(&mut mw, 13)?;
+        mw.call(wget, &[])?;
+        let pace_zeb = mw.u8(pace_va);
+        set_ov(&mut mw, 14)?;
+        mw.call(wget, &[])?;
+        let pace_hist = mw.u8(pace_va);
+        set_ov(&mut mw, 20)?;
+        mw.call(wget, &[])?;
+        let pace_wave = mw.u8(pace_va);
+        mw.w32(lp + 12, 0);
+        posts.borrow_mut().clear();
+        for _ in 0..8 {
+            regs_ok &= step_ycap(&mut mw)?;
+            mw.call(commit_hook, &[])?;
+        }
+        let pace4_ok = pace_zeb == 4 && pace_hist == 4 && pace_wave == 4 && posts.borrow().len() == 2;
+
+        // 5. ael_leave_lv clears pace; non-LV / lv_active!=1 / DISP==3 / unzoomed DISP==2 stop wakes
+        set_ov(&mut mw, 11)?;
+        mw.call(wget, &[])?;
+        mw.call(leave_lv, &[])?;
+        posts.borrow_mut().clear();
+        regs_ok &= step_ycap(&mut mw)?;
+        let leave_ok = mw.u8(pace_va) == 0 && posts.borrow().is_empty();
+
+        let mut guard_ok = true;
+        for (scr, act, disp) in [(0x1Au32, 1u32, 0u8), (0x15, 0, 0), (0x15, 1, 3), (0x15, 1, 2)] {
+            scr_id.set(0x15);
+            lv_act.set(1);
+            mw.w8(s.nv_display_mode, 0);
+            mw.w8(s.zoom_active, 0);
+            mw.call(wget, &[])?;
+            scr_id.set(scr);
+            lv_act.set(act);
+            mw.w8(s.nv_display_mode, disp);
+            posts.borrow_mut().clear();
+            regs_ok &= step_ycap(&mut mw)?;
+            guard_ok &= mw.u8(pace_va) == 0 && posts.borrow().is_empty();
+        }
+        scr_id.set(0x15);
+        lv_act.set(1);
+
+        // 6. Zoomed peaking (including DISP==2): zoom_draw_hook sets pace=1 & wakes every frame; peaking OFF stops wakes
+        mw.w8(s.nv_display_mode, 2);
+        mw.w8(s.zoom_active, 1);
+        mw.wr(yv, &y_plane);
+        mw.call(b.sym("iq_set_peaking"), &[2])?;
+        mw.call(zdraw, &[])?;
+        posts.borrow_mut().clear();
+        regs_ok &= step_ycap(&mut mw)?;
+        mw.call(commit_hook, &[])?;
+        let zoom_on_ok = mw.u8(pace_va) == 1 && posts.borrow().as_slice() == [(4, 2)];
+        mw.call(b.sym("iq_set_peaking"), &[0])?;
+        mw.call(zdraw, &[])?;
+        posts.borrow_mut().clear();
+        regs_ok &= step_ycap(&mut mw)?;
+        let zoom_off_ok = mw.u8(pace_va) == 0 && posts.borrow().is_empty();
+        mw.w8(s.zoom_active, 0);
+        mw.w8(s.nv_display_mode, 0);
+
+        r.check(
+            regs_ok
+                && idle_ok
+                && peak_30hz_ok
+                && coal_ok
+                && heal_ok
+                && pace2_ok
+                && pace4_ok
+                && leave_ok
+                && guard_ok
+                && zoom_on_ok
+                && zoom_off_ok,
+            format!(
+                "lv_ycap_hook frame-locked LV wakes: regs={regs_ok} idle={idle_ok} peak={peak_30hz_ok} coal={coal_ok} heal={heal_ok} pace2={pace2_ok} pace4={pace4_ok} leave={leave_ok} guard={guard_ok} zoom_on={zoom_on_ok} zoom_off={zoom_off_ok}"
+            ),
         );
     }
     Ok(())

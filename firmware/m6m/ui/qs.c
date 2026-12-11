@@ -579,6 +579,7 @@ void ael_leave_lv(void) {
     ael_st.toast_expire = 0u;
     dial_st.drawn = 0u;
     dial_st.pill_expire = 0u;
+    lv_hud_stop();
 }
 
 // SW28 key-scan task only: never draw OSD0 or touch LINE_BUF here; post (4,2) for UI task
@@ -651,6 +652,7 @@ void ael_lv_commit_hook(void) {
     }
     dial_draw_pill();
     stock_osd_commit();
+    lv_hud_commit_done();
 }
 HOOK_CALL(M_LV_COMMIT1_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
 HOOK_CALL(M_LV_COMMIT2_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);

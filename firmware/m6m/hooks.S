@@ -237,7 +237,7 @@ fn \name
     pb_cm pb_cm_jpg, M_PB_CM_JPG_SITE, r7, r4, 0x48, 0x75E09812
     pb_cm pb_cm_x3f, M_PB_CM_X3F_SITE, r6, r5, 0xE4, 0x75E89839
 
-// LV YCC capture after push {r4-r7,lr}: replaces ldr r5,=lit; movs r7,r0
+// LV YCC capture after push {r4-r7,lr} (SP%8==4): save planes/fcnt, wake UI if dynamic HUD active
 fn lv_ycap_hook
     movs r7, r0
     ldr  r3, =lv_planes
@@ -251,7 +251,15 @@ fn lv_ycap_hook
     adds r2, #1
     str  r2, [r3, #12]
     ldr  r5, =M_LV_YCAP_LIT
-    bx   lr
+    ldr  r3, =lv_hud_pace
+    ldrb r3, [r3]
+    cmp  r3, #0
+    beq  1f
+    push {r1, r4, lr}
+    movs r0, r2
+    bl   lv_hud_frame_notify
+    pop  {r1, r4, pc}
+1:  bx   lr
     .ltorg
     hook HOOK_BL, M_LV_YCAP_SITE, lv_ycap_hook, 0x4D730007
 

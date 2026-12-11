@@ -571,8 +571,12 @@ void ael_idle_poll(void);
 void ael_leave_lv(void);
 
 /* hud.c */
+extern volatile uint8_t lv_hud_pace;
 void hud_qs_preview(void);
 void hud_qs_clear(void);
+void lv_hud_commit_done(void);
+void lv_hud_stop(void);
+void lv_hud_frame_notify(uint32_t fcnt);
 
 /* submenu.c */
 void sub_nav_exit(uint32_t ev);

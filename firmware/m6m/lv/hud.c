@@ -105,6 +105,44 @@ struct tilt { uint32_t portrait; int32_t slope; }; /* slope q6, |slope| <= 38; |
 
 #define TILT_POLL_MS 60u
 
+// frame-locked (4,2) wake state shared w/ lv_ycap_hook & ael_lv_commit_hook
+volatile uint8_t lv_hud_pace;
+static volatile uint8_t lv_hud_pending;
+static volatile uint32_t lv_hud_req_fcnt;
+
+static inline void lv_hud_set_pace(uint32_t pace) {
+    if (lv_hud_pace != (uint8_t)pace) lv_hud_pace = (uint8_t)pace;
+}
+
+__attribute__((minsize))
+void lv_hud_commit_done(void) {
+    if (lv_hud_pending) lv_hud_pending = 0u;
+}
+
+__attribute__((minsize))
+void lv_hud_stop(void) {
+    lv_hud_set_pace(0u);
+    if (lv_hud_pending) lv_hud_pending = 0u;
+}
+
+__attribute__((minsize))
+void lv_hud_frame_notify(uint32_t fcnt) {
+    uint32_t pace = lv_hud_pace;
+    if (!pace || (fcnt & (pace - 1u)) != 0u) return;
+    if (lv_hud_pending && (uint32_t)(fcnt - lv_hud_req_fcnt) < 4u) return;
+    uint32_t disp = stock_lv_disp_get();
+    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u ||
+        disp == 3u || (disp == 2u && !REG8(LV_ZOOM_ACTIVE))) {
+        lv_hud_pace = 0u;
+        lv_hud_pending = 0u;
+        return;
+    }
+    // arm before post so a higher-priority UI task committing inline clears pending cleanly
+    lv_hud_req_fcnt = fcnt;
+    lv_hud_pending = 1u;
+    stock_screen_post(4u, 2u);
+}
+
 static struct {
     uint32_t prev_sig; /* 0 = uninitialized; bit 31 set once drawn */
     uint32_t tilt_ms;  /* app_get_ms() of last I2C accel sample */
@@ -162,23 +200,33 @@ static HUD_CTRL struct tilt read_tilt(void) {
 __attribute__((minsize))
 uint32_t grid_widget_get(void) {
     struct hud_cfg c = read_hud_cfg();
-    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u)
+    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u) {
+        lv_hud_set_pace(0u);
         return c.grid;
-    if (!hud_is_custom(&c))
+    }
+    if (!hud_is_custom(&c)) {
+        lv_hud_set_pace(0u);
         return c.cm ? ((uint32_t)c.cm << 24) | c.grid : c.grid;
+    }
     uint32_t sig = hud_cfg_sig(&c);
     uint32_t pk_act = c.peak && !peak_suppressed();
     uint32_t dyn = 0u;
+    uint32_t pace = 0u;
     if (pk_act) {
         dyn = (lv_planes.fcnt & 0x7FFFu) | 0x8000u;
+        pace = 1u;
     } else if (c.meter == METER_FALSE_COLOR) {
         dyn = ((lv_planes.fcnt >> 1) & 0x7FFFu) | 0x8000u;
+        pace = 2u;
     } else if (c.meter == METER_ZEBRA || c.meter == METER_HIST || c.meter == METER_WAVEFORM) {
         dyn = ((lv_planes.fcnt >> 2) & 0x7FFFu) | 0x8000u;
+        pace = 4u;
     } else if (c.level) {
         struct tilt t = read_tilt();
         dyn = (t.portrait << 8) | (uint32_t)((t.slope + 64) & 0xFF);
+        pace = 2u;
     }
+    lv_hud_set_pace(pace);
     return ((sig ^ (sig >> 16)) << 16) ^ dyn;
 }
 HOOK_WORD(M_GRID_WIDGET_SITE, grid_widget_get, M_GET_GRID_OLD);
@@ -809,8 +857,12 @@ void zoom_draw_hook(void) {
     hud.was_custom = 1u;
     hud.ov_y0 = 0u;
     hud.ov_y1 = LV_H;
-    if (!iq_peaking_on() || peak_suppressed()) return;
-    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u) return;
+    uint32_t active = iq_peaking_on() && !peak_suppressed() &&
+                      stock_ui_screen_id() == SCREEN_LV &&
+                      stock_lv_active() == 1u &&
+                      stock_lv_disp_get() != 3u;
+    lv_hud_set_pace(active);
+    if (!active) return;
     uint32_t y = lv_planes.y;
     if (!plane_ok(y)) return;
     hw_dcache_sync();

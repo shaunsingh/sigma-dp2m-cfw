@@ -208,8 +208,8 @@ struct FunctionStack {
 
 const MAX_STACK_STATES_PER_BLOCK: usize = 16;
 
-// stock DP1M (0xA0168A3E/0xA0168A52) and DP2M (0xA0168826/0xA016883A) execute 4 B push {lr} before HOOK_CALL
-const SP_MOD4_ENTRY_HOOKS: &[&str] = &["af_near_limit_hook", "af_far_limit_hook"];
+// hooks entered w/ SP%8==4: stock 4 B push {lr} before af_*_limit_hook, 20 B push {r4-r7,lr} before lv_ycap_hook
+const SP_MOD4_ENTRY_HOOKS: &[&str] = &["af_near_limit_hook", "af_far_limit_hook", "lv_ycap_hook"];
 
 // mid-function HOOK_BL/switch8 hooks in hooks.S that enter after a stock caller's push and pop that frame on early return
 const CALLER_EPILOGUE_HOOKS: &[(&str, i32)] = &[

@@ -25,9 +25,7 @@ scs_ok:
 .section str_blend_cmcm
     ldi:32  #SCRATCH_STRENGTH, r0
     ld      @r0, r0
-    cmp     #0, r0 ; beq sbc_noop
-    cmp     #10, r0 ; bls sbc_go
-sbc_noop:
+    cmp     #0, r0 ; bne sbc_go
     ret
 sbc_go:
     mov     r8, r4
@@ -176,9 +174,7 @@ sbc_ret:
 .section str_blend_mono
     ldi:32  #SCRATCH_STRENGTH, r0
     ld      @r0, r0
-    cmp     #0, r0 ; beq sbm_noop
-    cmp     #10, r0 ; bls sbm_go
-sbm_noop:
+    cmp     #0, r0 ; bne sbm_go
     ret
 sbm_go:
     st      r6, @-r15
@@ -235,35 +231,27 @@ sbm_lp:
     st      r10, @-r15
     st      r11, @-r15
 
-    // expand 256 x u16 counts into 4096 B monotone LUT at SCRATCH_LUT1D_BUF (hard 4096 B cap)
+    // expand 256 x u16 counts (sum == 4096 guaranteed by pack_lut1d_512) into SCRATCH_LUT1D_BUF
     ldi:32  #SCRATCH_LUT1D_BUF, r8
     mov     r4, r6
     mov     r8, r7
-    ldi:20  #4096, r10
     ldi:8   #0, r1
     ldi:20  #256, r9
 sbl_val:
     lduh    @r6, r0 ; add #2, r6
-    cmp     r10, r0 ; bls sbl_cnt_ok
-    mov     r10, r0
-sbl_cnt_ok:
     cmp     #0, r0 ; beq sbl_vnext
-    sub     r0, r10
 sbl_fill:
     stb     r1, @r7 ; add #1, r7
     add2    #-1, r0 ; bne sbl_fill
-    cmp     #0, r10 ; beq sbl_vdone
 sbl_vnext:
     add     #1, r1
     add2    #-1, r9 ; bne sbl_val
-sbl_vdone:
 
     mov     r8, r4                      // r4 = SCRATCH_LUT1D_BUF (source & return ptr)
 
     ldi:32  #SCRATCH_STRENGTH, r0
     ld      @r0, r0
     cmp     #0, r0 ; beq sbl_done
-    cmp     #10, r0 ; bhi sbl_done
     ldi:8   #19, r1 ; cmp r1, r5 ; blt sbl_done
     ldi:8   #190, r1 ; cmp r1, r5 ; ble sbl_ok
     ldi:8   #PACKED_FP0, r1 ; cmp r1, r5 ; blt sbl_done
@@ -334,15 +322,14 @@ sbl_done:
 .section str_blend_mcas
     ldi:32  #SCRATCH_STRENGTH, r0
     ld      @r0, r0
-    cmp     #0, r0 ; beq sbmcas_early
-    cmp     #10, r0 ; bls sbmcas_go
-sbmcas_early:
+    cmp     #0, r0 ; bne sbmcas_go
     ret
 sbmcas_go:
     st      r6, @-r15
     st      r7, @-r15
     st      r8, @-r15
     st      r9, @-r15
+    st      RP, @-r15
 
     lsl     #1, r0
     ldi:32  #VA_STR_ALPHA_Q8, r1
@@ -355,63 +342,36 @@ sbmcas_go:
     ldi:8   #12, r5                     // 12 sectors
 
 sbmcas_sec:
-    // row 0: off @ +2, +4 -> diag @ +0
-    ldi:8   #2, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
-    cmp     r7, r0 ; ble m0a_hi ; mov r7, r0
-m0a_hi:
-    cmp     r8, r0 ; bge m0a_lo ; mov r8, r0
-m0a_lo:
-    sth     r0, @(r13, r4) ; mov r0, r2
-
-    ldi:8   #4, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
-    cmp     r7, r0 ; ble m0b_hi ; mov r7, r0
-m0b_hi:
-    cmp     r8, r0 ; bge m0b_lo ; mov r8, r0
-m0b_lo:
-    sth     r0, @(r13, r4)
+    ldi:8   #2, r13 ; call sbmcas_off ; mov r0, r2
+    ldi:8   #4, r13 ; call sbmcas_off
     mov     r7, r1 ; sub r2, r1 ; sub r0, r1 ; sth r1, @r4
 
-    // row 1: off @ +6, +10 -> diag @ +8
-    ldi:8   #6, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
-    cmp     r7, r0 ; ble m1a_hi ; mov r7, r0
-m1a_hi:
-    cmp     r8, r0 ; bge m1a_lo ; mov r8, r0
-m1a_lo:
-    sth     r0, @(r13, r4) ; mov r0, r2
-
-    ldi:8   #10, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
-    cmp     r7, r0 ; ble m1b_hi ; mov r7, r0
-m1b_hi:
-    cmp     r8, r0 ; bge m1b_lo ; mov r8, r0
-m1b_lo:
-    sth     r0, @(r13, r4)
+    ldi:8   #6, r13 ; call sbmcas_off ; mov r0, r2
+    ldi:8   #10, r13 ; call sbmcas_off
     mov     r7, r1 ; sub r2, r1 ; sub r0, r1 ; ldi:8 #8, r13 ; sth r1, @(r13, r4)
 
-    // row 2: off @ +12, +14 -> diag @ +16
-    ldi:8   #12, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
-    cmp     r7, r0 ; ble m2a_hi ; mov r7, r0
-m2a_hi:
-    cmp     r8, r0 ; bge m2a_lo ; mov r8, r0
-m2a_lo:
-    sth     r0, @(r13, r4) ; mov r0, r2
-
-    ldi:8   #14, r13 ; lduh @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
-    cmp     r7, r0 ; ble m2b_hi ; mov r7, r0
-m2b_hi:
-    cmp     r8, r0 ; bge m2b_lo ; mov r8, r0
-m2b_lo:
-    sth     r0, @(r13, r4)
+    ldi:8   #12, r13 ; call sbmcas_off ; mov r0, r2
+    ldi:8   #14, r13 ; call sbmcas_off
     mov     r7, r1 ; sub r2, r1 ; sub r0, r1 ; ldi:8 #16, r13 ; sth r1, @(r13, r4)
 
     ldi:8   #0x1E, r0 ; add r0, r4
     add2    #-1, r5 ; cmp #0, r5 ; bgt sbmcas_sec
 
+    ld      @r15+, RP
     ld      @r15+, r9
     ld      @r15+, r8
     ld      @r15+, r7
     ld      @r15+, r6
-sbmcas_ret:
     ret
+
+sbmcas_off:
+    lduh    @(r13, r4), r0 ; extsh r0 ; mul r6, r0 ; mov MDL, r0 ; add r9, r0 ; asr #8, r0
+    cmp     r7, r0 ; ble sbo_hi ; mov r7, r0
+sbo_hi:
+    cmp     r8, r0 ; bge sbo_lo ; mov r8, r0
+sbo_lo:
+    ret:d
+    sth     r0, @(r13, r4)
 
 // expand 17x9x9 3D LUT into SCRATCH_SAK_VERTS (scaling deltas around 128 when strength != 0)
 // in: r4 = lut3d_va -> updates SCRATCH_SAK_CACHE, SCRATCH_SAK_VERTS, SCRATCH_SAK_MAGIC, SCRATCH_SAK_STR
@@ -426,9 +386,6 @@ sbmcas_ret:
 
     ldi:32  #SCRATCH_STRENGTH, r0
     ld      @r0, r7
-    cmp     #10, r7 ; bls sse_str_ok
-    ldi:8   #0, r7
-sse_str_ok:
     ldi:32  #SCRATCH_SAK_MAGIC, r8
     ldi:32  #0x53414B32, r1
     ld      @r8, r2 ; cmp r1, r2 ; bne sse_clear
@@ -510,7 +467,6 @@ sse_done:
     ldi:32  #SCRATCH_STRENGTH, r1
     ld      @r1, r1
     cmp     #0, r1 ; beq sbt_copy
-    cmp     #10, r1 ; bhi sbt_copy
 
     st      r6, @-r15
     st      r7, @-r15
@@ -551,18 +507,16 @@ sbt_cp_lp:
 .section str_sepia_scale
     ldi:32  #SCRATCH_STRENGTH, r0
     ld      @r0, r0
-    cmp     #0, r0 ; beq sss_early
-    cmp     #10, r0 ; bls sss_go
-sss_early:
+    cmp     #0, r0 ; bne sss_go
     ret
 sss_go:
-
     st      r6, @-r15
     st      r7, @-r15
     st      r8, @-r15
     st      r9, @-r15
     st      r10, @-r15
     st      r11, @-r15
+    st      RP, @-r15
 
     lsl     #1, r0
     ldi:32  #VA_STR_ALPHA_Q8, r1 ; mov r0, r13 ; lduh @(r13, r1), r6
@@ -580,20 +534,13 @@ sss_lut:
     mov     r12, r13 ; stb r0, @(r13, r7)
     cmp     #0, r12 ; bgt sss_lut
 
-    // r8 = Cb row, r9 = Cr row, r10 = c_str, r11 = H, r6 = W/2
+    // r8 = Cb row, r9 = Cr row, r10 = c_str, r11 = H, r6 = W/8 (4B-aligned 32-bit word path)
     ldi:8   #4, r13  ; ld @(r13, r4), r8
     ldi:8   #8, r13  ; ld @(r13, r4), r9
-    ldi:8   #12, r13 ; ld @(r13, r4), r6 ; lsr #1, r6
-    cmp     #0, r6 ; ble sss_done
+    ldi:8   #12, r13 ; ld @(r13, r4), r6 ; lsr #3, r6
     ldi:8   #16, r13 ; ld @(r13, r4), r11
-    cmp     #0, r11 ; ble sss_done
     ldi:8   #24, r13 ; ld @(r13, r4), r10
 
-    // 32-bit word path when (W/2 | Cb | Cr | c_str) & 3 == 0: 1.0 SDRAM/pair
-    mov     r6, r0 ; or r8, r0 ; or r9, r0 ; or r10, r0
-    ldi:8   #3, r1 ; and r1, r0 ; bne sss_srow
-    st      RP, @-r15
-    lsr     #2, r6
 sss_wrow:
     mov     r8, r2 ; mov r9, r3 ; mov r6, r5
 sss_wcol:
@@ -602,8 +549,15 @@ sss_wcol:
     add2    #-1, r5 ; cmp #0, r5 ; bgt sss_wcol
     add     r10, r8 ; add r10, r9
     add2    #-1, r11 ; cmp #0, r11 ; bgt sss_wrow
+
     ld      @r15+, RP
-    bra     sss_done
+    ld      @r15+, r11
+    ld      @r15+, r10
+    ld      @r15+, r9
+    ld      @r15+, r8
+    ld      @r15+, r7
+    ld      @r15+, r6
+    ret
 
 sss_map4:
     mov     r0, r13 ; lsr2 #24, r13 ; ldub @(r13, r7), r1 ; lsl #8, r1
@@ -613,32 +567,9 @@ sss_map4:
     ret:d
     or      r12, r1
 
-sss_srow:
-    mov     r8, r2
-    mov     r9, r3
-    mov     r6, r5
-sss_col:
-    ldub    @r2, r13 ; ldub @(r13, r7), r0 ; stb r0, @r2 ; add #1, r2
-    ldub    @r3, r13 ; ldub @(r13, r7), r0 ; stb r0, @r3 ; add #1, r3
-    add2    #-1, r5 ; cmp #0, r5 ; bgt sss_col
-    add     r10, r8 ; add r10, r9
-    add2    #-1, r11 ; cmp #0, r11 ; bgt sss_srow
-
-sss_done:
-    ld      @r15+, r11
-    ld      @r15+, r10
-    ld      @r15+, r9
-    ld      @r15+, r8
-    ld      @r15+, r7
-    ld      @r15+, r6
-sss_ret:
-    ret
-
 // configure JobCtx lut (+36) for FP/BF color modes 220..=223 (duotone 225..=232 uses hw rgb 1d luts)
 // in: r4 = packed_cm (220..=232), r5 = &JobCtx, r6 = fx, r7 = cs -> preserves r5..r11, r14, r15, RP
 .section str_fp_spatial
-    st      r5, @-r15
-    st      RP, @-r15
     ldi:8   #223, r0 ; cmp r0, r4 ; bgt sfps_ret
     ldi:8   #1, r0 ; and r6, r0 ; beq sfps_ret
     mov     r4, r0 ; ldi:8 #PACKED_FP0, r1 ; sub r1, r0
@@ -651,6 +582,4 @@ sfps_l3:
     add     r1, r0
     ldi:8   #36, r13 ; st r0, @(r13, r5)
 sfps_ret:
-    ld      @r15+, RP
-    ld      @r15+, r5
     ret

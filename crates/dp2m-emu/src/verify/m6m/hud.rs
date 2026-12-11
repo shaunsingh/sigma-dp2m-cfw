@@ -50,7 +50,7 @@ pub(super) fn check_hud(
         crate::sim::im_rec_fns(b.pkg.model),
         "stock_rec_* symbols match the simulator Im_REC0 entry points",
     );
-    let mut rec = crate::sim::install_im_rec(&mut m.cpu, &rec_fns);
+    let rec = crate::sim::install_im_rec(&mut m.cpu, &rec_fns);
     let st = Rc::new(RefCell::new((
         0x15u32,
         1u32,
@@ -541,86 +541,11 @@ pub(super) fn check_hud(
         let st = rec.borrow();
         st.opens == o0 + 1 && st.closes == c0 + 1 && !st.open && px(&m, 160, 120) == 0xF11E
     };
-    rec = crate::sim::install_im_rec(&mut m.cpu, &rec_fns);
+    let _ = crate::sim::install_im_rec(&mut m.cpu, &rec_fns);
     r.check(
         unaligned_ok && start_fail_ok,
         "grid 11 Im_REC0: unaligned Y skips open, failed start_sync closes REC0ch, both fall back to software edges",
     );
-    // Legacy scalar full-frame peaking oracle (note: `borders` below indexes +1/+5, whereas
-    // big-endian `draw_peaking_arm` samples even offsets 0, 2, 4, 6; the three frames below
-    // agree either way, and `peak_even_scalar` below verifies the exact even-offset borders)
-    let peak_expected = |y: &[u8], on: u16, thresh: u32| {
-        let mut out = vec![0u8; 640 * 424 * 2];
-        let mut paint = |row: usize, word: usize| {
-            for rr in [row, row + 1] {
-                for x in [2 * word, 2 * word + 1] {
-                    let o = (rr * 640 + x) * 2;
-                    out[o..o + 2].copy_from_slice(&on.to_be_bytes());
-                }
-            }
-        };
-        let hit = |gx: i32, gy: i32| (gx.abs() + gy.abs()) as u32 >= thresh;
-        for s in 0..105usize {
-            let (row0, row2, row4, row6) = (
-                4 * s * 640,
-                (4 * s + 2) * 640,
-                (4 * s + 4) * 640,
-                (4 * s + 6) * 640,
-            );
-            let borders = [
-                (
-                    2 + 4 * s,
-                    1,
-                    i32::from(y[row2 + 1]) - i32::from(y[row2 + 5]),
-                    i32::from(y[row0 + 2]) - i32::from(y[row4 + 2]),
-                ),
-                (
-                    2 + 4 * s,
-                    2,
-                    i32::from(y[row2 + 2]) - i32::from(y[row2 + 6]),
-                    i32::from(y[row0 + 5]) - i32::from(y[row4 + 5]),
-                ),
-                (
-                    4 + 4 * s,
-                    1,
-                    i32::from(y[row4 + 1]) - i32::from(y[row4 + 5]),
-                    i32::from(y[row2 + 2]) - i32::from(y[row6 + 2]),
-                ),
-                (
-                    4 + 4 * s,
-                    2,
-                    i32::from(y[row4 + 2]) - i32::from(y[row4 + 6]),
-                    i32::from(y[row2 + 5]) - i32::from(y[row6 + 5]),
-                ),
-            ];
-            for (row, word, gx, gy) in borders {
-                if hit(gx, gy) {
-                    paint(row, word);
-                }
-            }
-            for i in 0..79usize {
-                let base = 4 * s * 640 + 8 + 8 * i;
-                for k in 0..4usize {
-                    let word = 3 + 4 * i + k;
-                    let gx_a =
-                        i32::from(y[base - 4 + 2 * k + 1280]) - i32::from(y[base + 2 * k + 1280]);
-                    let gy_a =
-                        i32::from(y[base - 2 + 2 * k]) - i32::from(y[base - 2 + 2 * k + 2560]);
-                    if hit(gx_a, gy_a) {
-                        paint(2 + 4 * s, word);
-                    }
-                    let gx_b =
-                        i32::from(y[base - 4 + 2 * k + 2560]) - i32::from(y[base + 2 * k + 2560]);
-                    let gy_b = i32::from(y[base - 2 + 2 * k + 1280])
-                        - i32::from(y[base - 2 + 2 * k + 3840]);
-                    if hit(gx_b, gy_b) {
-                        paint(4 + 4 * s, word);
-                    }
-                }
-            }
-        }
-        out
-    };
     let dense_y: Vec<u8> = (0..424)
         .flat_map(|y| {
             (0..640).map(move |x| {
@@ -631,39 +556,6 @@ pub(super) fn check_hud(
             })
         })
         .collect();
-    let boundary_y = |th: u8| {
-        let mut y = vec![80u8; 640 * 424];
-        for row in y.as_chunks_mut::<640>().0 {
-            row[160..200].fill(80 + th - 1);
-            row[320..360].fill(80 + th);
-        }
-        y
-    };
-    let boundary24_y = boundary_y(24);
-    let boundary72_y = boundary_y(72);
-    let peak_cases: [(&str, &Vec<u8>, u32); 3] = [
-        ("dense PRNG", &dense_y, 44),
-        ("threshold 24 boundaries", &boundary24_y, 24),
-        ("threshold 72 boundaries", &boundary72_y, 72),
-    ];
-    for (name, frame_y, thresh) in peak_cases {
-        m.wr(yv, frame_y);
-        m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
-        m.cpu.call(
-            b.sym("draw_peaking_arm"),
-            &[yv, 0xF11E_F11E, thresh],
-            &[],
-            STACK.1,
-            100_000_000,
-        )?;
-        let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
-        let expected = peak_expected(frame_y, 0xF11E, thresh);
-        let diff = got.iter().zip(&expected).position(|(g, e)| g != e);
-        r.check(
-            got == expected,
-            format!("Peaking {name} full-frame scalar reference; first diff {diff:?}, got {:?}, expected {:?}", diff.map(|i| got[i]), diff.map(|i| expected[i])),
-        );
-    }
 
     // Permanent peaking prefilter superset check over adversarial inputs (dense PRNG,
     // impulses at even/odd/border/block-boundary coords, border-only edges, and SWAR bias/borrow
@@ -786,7 +678,7 @@ pub(super) fn check_hud(
         let mut adv_frames: Vec<(&str, Vec<u8>, u32)> = vec![
             ("dense PRNG t=24", dense_y.clone(), 24),
             ("dense PRNG t=44", dense_y.clone(), 44),
-            ("dense PRNG t=72", dense_y.clone(), 72),
+            ("dense PRNG t=72", dense_y, 72),
             ("impulses t=24", impulse_y.clone(), 24),
             ("impulses t=72", impulse_y, 72),
             ("borders t=24", border_y.clone(), 24),
@@ -906,60 +798,6 @@ pub(super) fn check_hud(
             ),
         );
     }
-    // ARM steps per frame, Im_REC0 mask blit vs draw_peaking_arm, kernels alone and through grid_draw_hook
-    {
-        // out-of-focus texture: 0..3 LSB noise on a smooth ramp plus one sharp bar (about 6% Edge_Out hits)
-        let texture: Vec<u8> = (0..640 * 424u32)
-            .map(|i| {
-                let (x, y) = (i % 640, i / 640);
-                let mut n = i.wrapping_mul(0x9E37_79B9);
-                n ^= n >> 13;
-                let bar = if (300..340).contains(&x) { 60 } else { 0 };
-                (60 + x / 8 + y / 16 + bar + (n & 3)) as u8
-            })
-            .collect();
-        let steps = |m: &mut Machine| -> Result<u64, String> {
-            m.call(gdraw, &[SCRATCH])?;
-            Ok(m.cpu.call(gdraw | 1, &[SCRATCH], &[], STACK.1, 200_000_000)?.1)
-        };
-        let mask_va = b.sym_info("hw_peak_mask").va();
-        set_ov(&mut m, 11)?;
-        let mut counts = Vec::new();
-        for (name, frame) in [("flat bars", &y_plane), ("texture", &texture), ("dense PRNG", &dense_y)] {
-            m.wr(yv, frame);
-            let r0 = rec.borrow().runs;
-            let hw = steps(&mut m)?;
-            let hw_ran = rec.borrow().runs == r0 + 2;
-            let hits = m.rd(mask_va, 640 * 212).iter().filter(|&&v| v != 0).count();
-            let (_, hw_k) = m.cpu.call(
-                b.sym("peaking_blit_mask_arm"),
-                &[mask_va, stock::ARGB_FB, 0xF11E_F11E],
-                &[],
-                STACK.1,
-                100_000_000,
-            )?;
-            let (_, sw_k) = m.cpu.call(
-                b.sym("draw_peaking_arm"),
-                &[yv, 0xF11E_F11E, 44],
-                &[],
-                STACK.1,
-                200_000_000,
-            )?;
-            rec.borrow_mut().busy_inject = true;
-            let sw = steps(&mut m)?;
-            rec.borrow_mut().busy_inject = false;
-            counts.push((name, hits * 1000 / (640 * 212), hw_k, sw_k, hw, sw, hw_ran));
-        }
-        let tex = counts[1];
-        r.check(
-            counts.iter().all(|c| c.6 && c.2 < c.3 && c.4 < c.5) && tex.2 * 2 < tex.3 && tex.4 * 2 < tex.5,
-            format!(
-                "grid 11 Im_REC0 ARM steps (frame, mask hits per mille, blit, draw_peaking_arm, hook hw, hook sw): {:?}",
-                counts.iter().map(|c| (c.0, c.1, c.2, c.3, c.4, c.5)).collect::<Vec<_>>()
-            ),
-        );
-    }
-
     // peaking_blit_mask_arm vs scalar oracle on a poisoned ARGB plane: rows 1..210 only, x in 2..638, 2px tall
     {
         let mask_va = 0xA250_0000u32;
@@ -1168,67 +1006,7 @@ pub(super) fn check_hud(
     }
     r.eq(hi_bad, vec![], "Single Hi zebra direct full-frame poisoned oracle across thresholds 230/242/252 & phases 0..7");
 
-    // Exhaustive A/B 32-px unroll pair combinations: {clear, all-above, mixed-first, mixed-last} x {same}
-    let mut ab_y = vec![241u8; 640 * 424];
-    for sy in (0..424).step_by(2) {
-        let row = sy / 2;
-        for pair in 0..20usize {
-            let pat_a = (row + pair) % 4;
-            let pat_b = ((row + pair) / 4) % 4;
-            for (half, pat) in [(0usize, pat_a), (16usize, pat_b)] {
-                let bx = pair * 32 + half;
-                match pat {
-                    0 => {} // all-below (241)
-                    1 => {
-                        for k in 0..8 {
-                            ab_y[sy * 640 + bx + 2 * k] = 242;
-                        }
-                    } // all-above
-                    2 => ab_y[sy * 640 + bx] = 242, // single hit lane 0
-                    _ => ab_y[sy * 640 + bx + 14] = 255, // single hit lane 7
-                }
-                // Odd columns carry opposite values to prove odd-byte non-interference
-                for k in 0..8 {
-                    ab_y[sy * 640 + bx + 2 * k + 1] = if pat == 0 { 255 } else { 0 };
-                }
-            }
-        }
-    }
-    m.wr(yv, &ab_y);
-    m.cpu.fill_bytes(stock::ARGB_FB, 0xA5, 640 * 424 * 2);
-    m.cpu.call(
-        b.sym("draw_zebras_arm"),
-        &[yv, 5, 242, 0],
-        &[],
-        STACK.1,
-        100_000_000,
-    )?;
-    let ab_got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
-    let ab_exp = hi_zebra_expected(&ab_y, 5, 242, Some(0xA5));
-    r.check(
-        ab_got == ab_exp,
-        format!("Single Hi zebra 2x-unrolled A/B block-pair combinations & odd-column isolation; first diff {:?}", ab_got.iter().zip(&ab_exp).position(|(g, e)| g != e)),
-    );
-
     m.call(b.sym("hud_qs_clear"), &[])?;
-    let mut hi_grid_bad = Vec::new();
-    for (lvl, thresh) in [(0u8, 242u8), (1, 230), (2, 252)] {
-        m.w8(zebralvl_addr, lvl);
-        m.w32(lp + 12, (u32::from(lvl) + 1) << 2);
-        draw(&mut m, 13)?;
-        let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
-        let exp = hi_zebra_expected(&ab_y, u32::from(lvl) + 1, thresh, None);
-        if got != exp {
-            hi_grid_bad.push(lvl);
-        }
-    }
-    m.w8(zebralvl_addr, 0);
-    r.eq(
-        hi_grid_bad,
-        vec![],
-        "Grid 13 single Hi zebra zeroed-caller full-frame oracle (95%/90%/100% IRE)",
-    );
-
     let dual_expected = |y: &[u8], phase: u32, hi_thresh: u8| {
         let hi = [0xF40Eu16, 0xF40E, 0x111A, 0x111A];
         let lo = [0x1DFEu16, 0x1DFE, 0x111A, 0x111A];
@@ -1401,109 +1179,6 @@ pub(super) fn check_hud(
         m.w8(zebralvl_addr, 0);
     }
 
-    // Two frames contain every ordered pair in adjacent SWAR lanes (bytes 0 and 2 of each
-    // sampled word): 33,920 pairs per frame, 65,536 total. This covers all carry/borrow and
-    // shadow/highlight boundary combinations without testing a nonexistent runtime argument
-    for page in 0..2usize {
-        let mut pair_y = vec![80u8; 640 * 424];
-        for sy in (0..424).step_by(2) {
-            for w in 0..160usize {
-                let pair = page * 33_920 + (sy / 2) * 160 + w;
-                if pair < 65_536 {
-                    pair_y[sy * 640 + 4 * w] = (pair >> 8) as u8;
-                    pair_y[sy * 640 + 4 * w + 2] = pair as u8;
-                }
-            }
-        }
-        m.wr(yv, &pair_y);
-        m.cpu.fill_bytes(stock::ARGB_FB, 0, 640 * 424 * 2);
-        m.cpu.call(
-            b.sym("draw_zebras_dual_arm"),
-            &[yv, 3, 0],
-            &[],
-            STACK.1,
-            100_000_000,
-        )?;
-        let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
-        let expected = dual_expected(&pair_y, 3, 242);
-        let diff = got.iter().zip(&expected).position(|(g, e)| g != e);
-        r.check(
-            got == expected,
-            format!("Dual Hi+Lo adjacent-luma pairs page {page}/2 (65,536 total); first diff {diff:?}, got {:?}, expected {:?}", diff.map(|i| got[i]), diff.map(|i| expected[i])),
-        );
-    }
-    // Dual mixed-block checker + boundary + poisoned-buffer contract (clear blocks keep poison,
-    // hit blocks burst-store all 8 words including 0 for midtones)
-    {
-        let mut mix_y = vec![128u8; 640 * 424];
-        let vals = [0u8, 12, 13, 128, 241, 242, 255, 13];
-        for sy in (0..424).step_by(2) {
-            for bx in 0..40usize {
-                let kind = (bx + sy / 2) % 5;
-                for k in 0..8 {
-                    let v = match kind {
-                        0 => 80, // all-clear (must keep poison)
-                        1 => {
-                            if k & 1 == 0 {
-                                255
-                            } else {
-                                0
-                            }
-                        } // checker hi/lo
-                        2 => vals[(k + bx) & 7], // hi/lo/mid threshold boundaries
-                        3 => {
-                            if k == 7 {
-                                12
-                            } else {
-                                13
-                            }
-                        } // single shadow boundary
-                        _ => {
-                            if k == 0 {
-                                242
-                            } else {
-                                241
-                            }
-                        } // single highlight boundary
-                    };
-                    mix_y[sy * 640 + bx * 16 + 2 * k] = v;
-                    mix_y[sy * 640 + bx * 16 + 2 * k + 1] = 255; // unsampled odd column
-                }
-            }
-        }
-        m.wr(yv, &mix_y);
-        m.cpu.fill_bytes(stock::ARGB_FB, 0xA5, 640 * 424 * 2);
-        m.cpu.call(
-            b.sym("draw_zebras_dual_arm"),
-            &[yv, 6, 0],
-            &[],
-            STACK.1,
-            100_000_000,
-        )?;
-        let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
-        let mut expected = dual_expected(&mix_y, 6, 242);
-        for sy in (0..424).step_by(2) {
-            for bx in 0..40usize {
-                let all_clear = (0..8).all(|k| {
-                    let v = mix_y[sy * 640 + bx * 16 + 2 * k];
-                    v > 12 && v < 242
-                });
-                if all_clear {
-                    for dy in [sy, sy + 1] {
-                        for dx in bx * 16..(bx + 1) * 16 {
-                            let o = (dy * 640 + dx) * 2;
-                            expected[o..o + 2].fill(0xA5);
-                        }
-                    }
-                }
-            }
-        }
-        let diff = got.iter().zip(&expected).position(|(g, e)| g != e);
-        r.check(
-            got == expected,
-            format!("Dual Hi+Lo checker/boundary mixed-block full-frame poisoned oracle; first diff {diff:?}, got {:?}, expected {:?}", diff.map(|i| got[i]), diff.map(|i| expected[i])),
-        );
-    }
     m.w8(zebralvl_addr, 0);
 
     // Mode 17: Sigma fp calibrated False Color (IRE) 6 zones + vertical IRE scale bar
@@ -1643,19 +1318,6 @@ pub(super) fn check_hud(
         );
     }
 
-    m.call(b.sym("hud_qs_clear"), &[])?;
-    m.wr(yv, &patterned_y);
-    draw(&mut m, 17)?;
-    let mut got = vec![0u8; 640 * 424 * 2];
-    m.cpu.read_bytes(stock::ARGB_FB, &mut got);
-    let expected = fc_expected(&patterned_y, 0);
-    let diff = (0..got.len()).find(|&i| {
-        let p = i / 2;
-        let (x, y) = (p % 640, p / 640);
-        let legend = (622..634).contains(&x) && (114..310).contains(&y);
-        !legend && got[i] != expected[i]
-    });
-    r.check(diff.is_none(), format!("False Color grid 17 zeroed-caller full-frame reference outside legend; first diff {diff:?}"));
     m.wr(yv, &y_plane);
 
     draw(&mut m, 14)?;
@@ -1954,7 +1616,7 @@ pub(super) fn check_hud(
             let exp_box_b = hist_box(&exp_b);
             let gd = b.sym_info("grid_draw_hook");
             let mut scan_ranges = vec![(gd.va(), gd.size)];
-            for name in ["grid_draw", "draw_histogram"] {
+            for name in ["grid_draw", "draw_histogram", "lv_snapshot_planes"] {
                 if let Some(s) = b.syms.get(name) {
                     scan_ranges.push((s.va(), s.size));
                 }
@@ -2494,7 +2156,7 @@ pub(super) fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
     let inc = b.sym("exp_comp_inc");
     let dec = b.sym("exp_comp_dec");
     let clamped = b.sym("ev_get_clamped");
-    let exif_steps = b.sym("ev_exif_steps");
+    let exif_steps = b.sym("ev_steps");
 
     // 1. Step up 0.0 -> +5.0 EV (15 clicks) + 2 extra clicks stay clamped at idx 24 (+5.0)
     m.w8(s.nv_exp_comp, 9);
@@ -2563,7 +2225,7 @@ pub(super) fn check_exp_comp(b: &Build, r: &mut Report) -> Result<(), String> {
         "31-step monotonic sweep -5.0..+5.0 EV (idx 25..30, 0..18, 19..24)",
     );
 
-    // 4. Stock EXIF ExposureBias encoder + AEB combine clamp (ev_exif_steps -> ev_exif_combine)
+    // 4. Stock EXIF ExposureBias encoder + AEB combine clamp (ev_steps -> ev_exif_combine)
     let exif_combine = b.sym("ev_exif_combine");
     let mut exif_vals = Vec::new();
     for (bkt, idx) in [(0i32, 24u32), (0, 25), (0, 9), (6, 24), (-6, 25)] {

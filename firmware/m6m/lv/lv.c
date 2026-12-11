@@ -18,15 +18,6 @@ static const int16_t stock_cmcm_q10[5][9] = {
     { 1591,  366, -933,  376, 1529, -881,  126,  181,  717 },
 };
 
-static __attribute__((noinline)) const struct film_info *lv_film(uint32_t cm) {
-    return film_of(cm);
-}
-
-static __attribute__((noinline)) uint32_t lv_effect_str(void) {
-    uint32_t s = REG8(NV_CM_EFFECT);
-    return s <= 10u ? s : 0u;
-}
-
 static struct {
     const void *lut;  /* stock gamma for current LV mode (NULL until first lv_gamma_hook) */
     uint32_t sz;
@@ -198,7 +189,6 @@ static void gamma_apply(uint32_t packed, uint32_t no_mcas, uint32_t str, uint32_
 // 0xA0039890: stock programs gamma only on LV mode change (ch 0; GMACTL bit 0 stays clear)
 __attribute__((minsize))
 void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
-    boot_mark(2u);
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     gamma.lut = lut;
@@ -211,22 +201,21 @@ void lv_gamma_hook(uint32_t ch, const void *lut, uint32_t sz) {
         return;
     }
     uint32_t cm = stock_get_cm();
-    gamma_apply(packed_cm(cm), neg_no_paper(cm), lv_effect_str(), 1u);
+    gamma_apply(packed_cm(cm), neg_no_paper(cm), REG8(NV_CM_EFFECT), 1u);
 }
 HOOK_CALL(M_LV_GAMMA_SITE, lv_gamma_hook, M_B2Y_GAMMA_OLD);
 
 // 0xA003A1E6: runs on LV mode change or color-dirty (mode/paper/effect setters), so tone curve/MCAS/tint follow live
 __attribute__((minsize))
 void lv_mono_hook(uint32_t lv_mode, uint32_t cm) {
-    boot_mark(3u);
     cmcm_cache.mat_key = 0u;
     cmcm_cache.bcm_key = 0u;
     uint32_t orig_cm = cm;
-    const struct film_info *f = lv_film(cm);
+    const struct film_info *f = film_of(cm);
     if (f) cm = f->mono ? 2u : 3u;
     stock_lv_mono(lv_mode, cm);
     if (lv_boot_state != 2u) return;
-    uint32_t packed = packed_cm(orig_cm), no_mcas = neg_no_paper(orig_cm), str = lv_effect_str();
+    uint32_t packed = packed_cm(orig_cm), no_mcas = neg_no_paper(orig_cm), str = REG8(NV_CM_EFFECT);
     const struct lv_look *l = look_of(packed);
     int32_t cb = 0, cr = 0, do_tint = 0;
     if (orig_cm == 1u && str) {
@@ -312,18 +301,17 @@ static void blend_cmcm_q10(const int16_t *src, int16_t *dst, uint32_t str, uint3
 // 0xA003A20A (every refresh): q10 film CMCM x live q7 CCMatrix, BT.601 Y row; mono films write q7 weights directly
 __attribute__((minsize))
 void lv_cmcm_hook(uint32_t lv_mode, uint32_t cm) {
-    boot_mark(4u);
     if (lv_boot_state != 2u) {
-        const struct film_info *f = lv_film(cm);
+        const struct film_info *f = film_of(cm);
         if (f) cm = f->mono ? 2u : 3u;
         cmcm_cache.mat_key = 0u;
         stock_lv_cmcm(lv_mode, cm);
         return;
     }
-    uint32_t str = lv_effect_str();
+    uint32_t str = REG8(NV_CM_EFFECT);
     uint32_t packed = packed_cm(cm);
     const struct lv_look *l = look_of(packed);
-    const struct film_info *fm = lv_film(cm);
+    const struct film_info *fm = film_of(cm);
     const int16_t *cmcm_src = 0;
     uint32_t is_mono_cmcm = 0u;
     uint32_t is_stock = 0u;

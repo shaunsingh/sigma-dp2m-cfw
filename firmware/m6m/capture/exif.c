@@ -40,32 +40,24 @@ static EXIF_NOINL uint8_t nv_paper_raw(uint32_t cm) {
     };
     const struct film_info *f = film_of(cm);
     if (!f || f->paper_cls - 1u >= 4u) return 0u;
-    uint32_t maxv = f->paper_cls <= 2u ? 10u : 8u;
-    uint32_t v = REG8(M_NV_BLOCK + off[f->paper_cls - 1u]);
-    return (uint8_t)(v <= maxv ? v : 0u);
+    return REG8(M_NV_BLOCK + off[f->paper_cls - 1u]);
 }
 
-// snapshot active develop settings keyed by capture RTC timestamp (meta-0x22) and cm
+// snapshot active develop settings keyed by capture RTC timestamp (meta-0x22) & cm
 EXIF_NOINL void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx) {
     uint32_t h = dev_ring_head;
     struct dev_snap *s = &dev_ring[h & 7u];
     memcpy(s->ts, meta - 0x22, 8u);
-    uint32_t eff = REG8(NV_CM_EFFECT);
     s->cm        = (uint8_t)cm;
     s->paper     = nv_paper_raw(cm);
     s->engine    = (uint8_t)(packed_fx & 0xFu);
-    s->cm_effect = (uint8_t)(eff <= 10u ? eff : 0u);
+    s->cm_effect = REG8(NV_CM_EFFECT);
     s->grain     = (uint8_t)((packed_fx >> 4) & 0xFu);
     s->halation  = (uint8_t)((packed_fx >> 8) & 0xFu);
     s->fill      = (uint8_t)((packed_fx >> 12) & 0xFu);
     s->extra_fx  = (uint8_t)((packed_fx >> 16) & 0xFFu);
     __asm__ volatile("" ::: "memory");
     dev_ring_head = h + 1u;
-}
-
-static EXIF_NOINL uint8_t clamp_nv(uint32_t off, uint32_t maxv) {
-    uint32_t v = REG8(M_NV_BLOCK + off);
-    return (uint8_t)(v <= maxv ? v : 0u);
 }
 
 static EXIF_NOINL void snap_lookup(const uint8_t *job, struct dev_snap *out) {
@@ -84,12 +76,12 @@ static EXIF_NOINL void snap_lookup(const uint8_t *job, struct dev_snap *out) {
     }
     out->cm        = (uint8_t)cm;
     out->paper     = nv_paper_raw(cm);
-    out->engine    = clamp_nv(NV_ENGINE - M_NV_BLOCK, 1u);
-    out->cm_effect = clamp_nv(NV_CM_EFFECT - M_NV_BLOCK, 10u);
-    out->grain     = clamp_nv(NV_GRAIN - M_NV_BLOCK, 4u);
-    out->halation  = clamp_nv(NV_HALATION - M_NV_BLOCK, 4u);
-    out->fill      = clamp_nv(NV_FILL - M_NV_BLOCK, 3u);
-    out->extra_fx  = (uint8_t)extra_fx_byte();
+    out->engine    = REG8(NV_ENGINE);
+    out->cm_effect = REG8(NV_CM_EFFECT);
+    out->grain     = REG8(NV_GRAIN);
+    out->halation  = REG8(NV_HALATION);
+    out->fill      = REG8(NV_FILL);
+    out->extra_fx  = REG8(NV_EXTRA_FX);
 }
 
 // derive aspect crop enum (0 none, 1=21:9, 2=16:9, 3=1:1, 4=7:6, 5=4:3, 6=A Size) from synced SOF0 dimensions
@@ -158,11 +150,7 @@ static EXIF_NOINL void copy_desc_inline(uint8_t *dst, const uint8_t *src, uint32
 // returns 0 = stock bypass, 1 = tail-of-APP1 active, 2 = inline fallback dirty
 EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     g_exif_tail_active = 0u;
-    if (!job) return 0u;
-    {
-        uint32_t em = REG8(NV_EXIF_META);
-        if (em <= NV_EXIF_META_MAX && (em & 1u)) return 0u;
-    }
+    if (REG8(NV_EXIF_META) & 1u) return 0u;
 
     struct dev_snap snap;
     snap_lookup(job, &snap);
@@ -172,8 +160,6 @@ EXIF_NOINL uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail) {
     uint32_t no_paper = is_neg && (snap.paper == 9u || snap.paper == 10u);
     uint32_t raw_neg  = is_neg && (snap.paper == 10u);
     uint32_t efx_raw  = snap.extra_fx;
-    if ((efx_raw & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((efx_raw >> 2) & 7u) > 4u)
-        efx_raw = 0u;
     uint32_t hdf      = efx_raw & 3u;
     uint32_t qdate    = (efx_raw >> 2) & 7u;
     if (raw_neg) qdate = 0u;

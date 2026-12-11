@@ -47,7 +47,7 @@ HOOK_CALL(M_FPGA_VTT_OFF_SITE, cached_dfs_invalidate, M_FPGA_VTT_OFF_OLD);
 __attribute__((minsize))
 void dark_cache_commit_hook(struct dark_cache_slot *key, uint32_t slot) {
     stock_dark_cache_commit(key, slot);
-    if (nv_get_long_exp_nr() == 2u && key &&
+    if (nv_get_long_exp_nr() == 2u &&
         key->exp_us >= 2500000u && key->exp_us <= 600000000u) {
         cached_dfs.exp_us = key->exp_us;
         cached_dfs.iso = stock_iso_get();
@@ -61,7 +61,7 @@ HOOK_CALL(M_DARK_CACHE_COMMIT_SITE, dark_cache_commit_hook, M_DARK_CACHE_COMMIT_
 
 __attribute__((section(".code_text"), minsize))
 int32_t dark_cache_lookup_hook(struct dark_cache_slot *key, int32_t cur_temp, uint32_t *slot_out) {
-    if (nv_get_long_exp_nr() != 2u || !key || !slot_out ||
+    if (nv_get_long_exp_nr() != 2u ||
         key->exp_us < 2500000u || key->exp_us > 600000000u) {
         cached_dfs_invalidate();
         return stock_dark_cache_lookup(key, cur_temp, slot_out);
@@ -113,10 +113,6 @@ void lexp_save_exif_rat(uint8_t *out) {
     lexp.exif_rat = out;
 }
 
-uint32_t long_exp_f32_for(uint32_t idx) {
-    return (idx >= 1u && idx <= 9u) ? long_exp_f32[idx - 1u] : 0u;
-}
-
 uint16_t long_exp_secs_for(uint32_t idx) {
     return (idx >= 1u && idx <= 9u) ? long_exp_secs[idx - 1u] : 0u;
 }
@@ -131,7 +127,7 @@ static uint32_t long_exp_mode_ok(void) {
 // active in M or S when shutter dial is stepped past 30" (tv_idx == 0)
 uint32_t long_exp_active_idx(void) {
     uint32_t idx = iq_get_long_exp();
-    if (idx == 0u || idx > 9u) return 0u;
+    if (idx == 0u) return 0u;
     if (!long_exp_mode_ok()) return 0u;
     return stock_nv_get_tv() == 0u ? idx : 0u;
 }

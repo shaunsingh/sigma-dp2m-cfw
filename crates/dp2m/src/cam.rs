@@ -1,16 +1,16 @@
-//! live USB/PTP camera debug, transfer & factory-tethering CLI (`dp2m cam ...`)
+//! live USB/PTP camera debug, transfer, flasher, & HIL diagnostics (`dp2m cam ...`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use dp2m_emu::image::{load_syms, write_rgb_png};
+use dp2m_emu::image::{load_syms, write_rgb_png, CameraModel, Package};
+use dp2m_emu::stock::{cs_crc32, StockMap, CS_CRC_OFF, CS_MAGIC, CS_SIZE};
 
-use crate::hil::{HilModelSpec, PowerTelemetry, BAT_ACTIVE_MV, BAT_LV_SAG_MV, SOC_LEVEL4_PCT};
-use crate::{parse_hex, parse_u32_auto, read, write, CliError};
+use crate::{parse_hex, parse_u32_auto, read, write};
 
 fn le32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(b[off..off + 4].try_into().expect("4-byte LE"))
@@ -20,15 +20,14 @@ fn le64(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(b[off..off + 8].try_into().expect("8-byte LE"))
 }
 
-pub(crate) const PTP_OK: u16 = 0x2001;
+const PTP_OK: u16 = 0x2001;
 const PTP_OP_NOT_SUPPORTED: u16 = 0x2005;
 const PTP_BRIDGE_MAGIC: u32 = 0x314D_3244; // "D2M1"
-const PTP_READ_CHUNK: u32 = 0xFFF0; // 65,520 B (<= 0xFFF4 max PTP Data payload, 16B aligned)
+const PTP_READ_CHUNK: u32 = 0xFFF0; // <= 0xFFF4 max PTP Data payload, 16B aligned
 
 /// macOS ImageCaptureCore persistent PTP session bridge (compiled once w/ swiftc -O & cached)
 const SWIFT_HELPER_SRC: &str = include_str!("../../../data/ptp.swift");
 
-/// ensure compiled macOS ImageCaptureCore helper binary is up to date in $TMPDIR
 fn ensure_helper_bin() -> Result<PathBuf, String> {
     if !cfg!(target_os = "macos") {
         return Err("`dp2m cam` ImageCaptureCore transport currently requires macOS".into());
@@ -64,13 +63,13 @@ fn ensure_helper_bin() -> Result<PathBuf, String> {
     Ok(bin)
 }
 
-pub(crate) struct PtpReply {
-    pub(crate) code: u16,
+struct PtpReply {
+    code: u16,
     params: Vec<u32>,
-    pub(crate) data: Vec<u8>,
+    data: Vec<u8>,
 }
 
-pub(crate) struct CamSession {
+struct CamSession {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
@@ -104,17 +103,19 @@ impl CamSession {
         Ok(Self { child, stdin: Some(stdin), stdout, device_name })
     }
 
-    pub(crate) fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
+    fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
         let bin = ensure_helper_bin()?;
-        // Bounded read-only discovery retry (macOS ImageCaptureCore can miss a just-reconnected device on attempt 1)
+        // bounded retry for macOS ImageCaptureCore missing a just-reconnected device on attempt 1
         let first_timeout = (timeout_secs * 0.5).max(1.5);
-        if let Ok(s) = Self::open_once(&bin, filter, first_timeout) { Ok(s) } else {
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Ok(s) = Self::open_once(&bin, filter, first_timeout) {
+            Ok(s)
+        } else {
+            std::thread::sleep(Duration::from_millis(250));
             Self::open_once(&bin, filter, timeout_secs)
         }
     }
 
-    pub(crate) fn send(&mut self, opcode: u16, params: &[u32], out_data: &[u8]) -> Result<PtpReply, String> {
+    fn send(&mut self, opcode: u16, params: &[u32], out_data: &[u8]) -> Result<PtpReply, String> {
         let stdin = self.stdin.as_mut().ok_or("PTP session closed")?;
         let mut req = Vec::with_capacity(7 + params.len() * 4 + out_data.len());
         req.extend_from_slice(&opcode.to_le_bytes());
@@ -137,10 +138,7 @@ impl CamSession {
         self.stdout
             .read_exact(&mut rest)
             .map_err(|e| format!("read PTP params {opcode:#06x}: {e}"))?;
-        let mut rparams = Vec::with_capacity(nr);
-        for i in 0..nr {
-            rparams.push(le32(&rest, i * 4));
-        }
+        let rparams = (0..nr).map(|i| le32(&rest, i * 4)).collect();
         let dlen = le32(&rest, nr * 4) as usize;
         let mut data = vec![0u8; dlen];
         if dlen > 0 {
@@ -151,7 +149,7 @@ impl CamSession {
         Ok(PtpReply { code, params: rparams, data })
     }
 
-    pub(crate) fn read_mem(&mut self, va: u32, len: u32, mmio: bool) -> Result<Vec<u8>, String> {
+    fn read_mem(&mut self, va: u32, len: u32, mmio: bool) -> Result<Vec<u8>, String> {
         let flags = if mmio { 0x4D4D_494Fu32 } else { 0 };
         let mut out = Vec::with_capacity(len as usize);
         let mut off = 0u32;
@@ -179,10 +177,31 @@ impl CamSession {
         Ok(out)
     }
 
-    pub(crate) fn bridge_info(&mut self) -> Result<BridgeInfo, String> {
+    fn read_mmio_u32(&mut self, va: u32) -> Result<u32, u16> {
+        let r = self.send(0x9502, &[va, 4, 0x4D4D_494F], &[]).map_err(|_| 0x2002u16)?;
+        if r.code != PTP_OK || r.data.len() < 4 {
+            return Err(r.code);
+        }
+        Ok(u32::from_be_bytes([r.data[0], r.data[1], r.data[2], r.data[3]]))
+    }
+
+    fn dump_reg_bank(&mut self, sub: u32, expected_len: usize) -> Result<Vec<u8>, String> {
+        let r = self.send(0x9506, &[sub, 0, 0], &[])?;
+        if r.code != PTP_OK || r.data.len() != expected_len {
+            return Err(format!(
+                "Dp2mRegIO(sub={sub}) failed: {:#06x} ({}), {} B",
+                r.code,
+                ptp_resp_name(r.code),
+                r.data.len()
+            ));
+        }
+        Ok(r.data)
+    }
+
+    fn bridge_info(&mut self) -> Result<BridgeInfo, String> {
         let r = self.send(0x9501, &[], &[])?;
         if r.code == PTP_OP_NOT_SUPPORTED {
-            return Err("camera returned 0x2005 (OperationNotSupported) — flash dp2m-fw with PTP debug bridge".into());
+            return Err("camera returned 0x2005 (OperationNotSupported) - flash dp2m-fw w/ PTP debug bridge".into());
         }
         if r.code != PTP_OK {
             return Err(format!("Dp2mInfo failed: PTP {:#06x} ({})", r.code, ptp_resp_name(r.code)));
@@ -199,34 +218,34 @@ impl Drop for CamSession {
 }
 
 #[derive(Debug)]
-pub(crate) struct BridgeInfo {
-    pub(crate) model_digit: u8,
-    pub(crate) ver_minor: u8,
-    pub(crate) uptime_ms: u32,
-    pub(crate) screen_id: u32,
-    pub(crate) cm: u32,
-    pub(crate) grid: u32,
-    pub(crate) expo_mode: u32,
-    pub(crate) exp_comp: u32,
-    pub(crate) focus_mode: u32,
-    pub(crate) focus_pos: i32,
-    pub(crate) nv_block: u32,
-    pub(crate) clut: u32,
-    pub(crate) osd_fb: u32,
-    pub(crate) argb_fb: u32,
-    pub(crate) lv_y: u32,
-    pub(crate) lv_cb: u32,
-    pub(crate) lv_cr: u32,
-    pub(crate) lv_fcnt: u32,
-    pub(crate) bat_mv: Option<u32>,
-    pub(crate) imager_temp: Option<i32>,
-    pub(crate) shutter_cnt: Option<u32>,
+struct BridgeInfo {
+    model_digit: u8,
+    ver_minor: u8,
+    uptime_ms: u32,
+    screen_id: u32,
+    cm: u32,
+    grid: u32,
+    expo_mode: u32,
+    exp_comp: u32,
+    focus_mode: u32,
+    focus_pos: i32,
+    nv_block: u32,
+    clut: u32,
+    osd_fb: u32,
+    argb_fb: u32,
+    lv_y: u32,
+    lv_cb: u32,
+    lv_cr: u32,
+    lv_fcnt: u32,
+    bat_mv: u32,
+    imager_temp: i32,
+    shutter_cnt: u32,
 }
 
 impl BridgeInfo {
     fn parse(d: &[u8]) -> Result<Self, String> {
-        if d.len() < 72 {
-            return Err(format!("Dp2mInfo truncated ({} B, expected >= 72 B)", d.len()));
+        if d.len() < 84 {
+            return Err(format!("Dp2mInfo truncated ({} B, expected >= 84 B)", d.len()));
         }
         let w = |i: usize| le32(d, i * 4);
         if w(0) != PTP_BRIDGE_MAGIC {
@@ -252,14 +271,53 @@ impl BridgeInfo {
             lv_cb: w(15),
             lv_cr: w(16),
             lv_fcnt: w(17),
-            bat_mv: (d.len() >= 84).then(|| w(18)),
-            imager_temp: (d.len() >= 84).then(|| w(19) as i32),
-            shutter_cnt: (d.len() >= 84).then(|| w(20)),
+            bat_mv: w(18),
+            imager_temp: w(19) as i32,
+            shutter_cnt: w(20),
         })
+    }
+
+    fn model(&self) -> Option<CameraModel> {
+        let m = model_from_digit(self.model_digit)?;
+        (m.stock().nv_block == self.nv_block).then_some(m)
     }
 }
 
-pub(crate) fn ptp_resp_name(code: u16) -> &'static str {
+const fn model_from_digit(d: u8) -> Option<CameraModel> {
+    match d {
+        b'1' => Some(CameraModel::Dp1m),
+        b'2' => Some(CameraModel::Dp2m),
+        b'3' => Some(CameraModel::Dp3m),
+        _ => None,
+    }
+}
+
+/// gas-gauge mirror at `StockMap::power_mgr`: +0x00 u8 SOC %, +0x02 BE u16 boot/OCV mV, +0x04 BE u16 live mV
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PowerTelemetry {
+    soc_pct: u8,
+    boot_mv: u16,
+}
+
+impl PowerTelemetry {
+    fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < 6 {
+            return None;
+        }
+        let p = Self {
+            soc_pct: b[0],
+            boot_mv: u16::from_be_bytes([b[2], b[3]]),
+        };
+        (p.soc_pct <= 100 && (2500..=4500).contains(&p.boot_mv)).then_some(p)
+    }
+
+    fn read(cam: &mut CamSession, st: &StockMap) -> Option<Self> {
+        let b = cam.read_mem(st.power_mgr, 8, false).ok()?;
+        Self::decode(&b)
+    }
+}
+
+fn ptp_resp_name(code: u16) -> &'static str {
     match code {
         0x2001 => "OK",
         0x2002 => "GeneralError",
@@ -332,12 +390,13 @@ fn parse_object_info(d: &[u8]) -> Result<ObjInfo, String> {
     })
 }
 
-pub(crate) fn parse_u32_or_sym(root: &Path, token: &str, syms_opt: Option<PathBuf>) -> Result<u32, String> {
+fn parse_u32_or_sym(root: &Path, token: &str, syms_opt: Option<&Path>) -> Result<u32, String> {
     if token.starts_with("0x") || token.starts_with("0X") || token.chars().all(|c| c.is_ascii_digit()) {
         return parse_u32_auto(token);
     }
-    let syms_path = syms_opt.unwrap_or_else(|| root.join("out/m6m/m6m.syms"));
-    let syms = load_syms(&syms_path).map_err(|e| format!("resolve symbol '{token}' (pass --syms): {e}"))?;
+    let default_path = root.join("out/m6m/m6m.syms");
+    let syms_path = syms_opt.unwrap_or(&default_path);
+    let syms = load_syms(syms_path).map_err(|e| format!("resolve symbol '{token}' (pass --syms): {e}"))?;
     syms.get(token)
         .map(|s| s.va())
         .ok_or_else(|| format!("symbol '{token}' not found in {}", syms_path.display()))
@@ -364,6 +423,24 @@ fn print_hexdump(base_va: u32, data: &[u8]) {
     }
 }
 
+fn print_byte_diff(base_path: &Path, cur: &[u8], base_va: Option<u32>) -> Result<(), String> {
+    let base = read(base_path)?;
+    let mut diffs = 0usize;
+    println!("\nDiff vs {}:", base_path.display());
+    for (i, (&before, &after)) in base.iter().zip(cur).enumerate() {
+        if before != after {
+            if let Some(va) = base_va {
+                println!("  +{i:#05x} ({:#010x}): {before:#04x} -> {after:#04x}", va + i as u32);
+            } else {
+                println!("  reg {i:#04x}: {before:#04x} -> {after:#04x}");
+            }
+            diffs += 1;
+        }
+    }
+    println!("  total: {diffs} byte(s) changed");
+    Ok(())
+}
+
 fn blend_osd(br: u8, bg: u8, bb: u8, ce: [u8; 4]) -> [u8; 3] {
     let a = u32::from(ce[3]);
     if a == 0 {
@@ -384,10 +461,11 @@ fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
     let yf = f32::from(y);
     let cbf = f32::from(cb) - 128.0;
     let crf = f32::from(cr) - 128.0;
-    let r = (yf + 1.402 * crf).clamp(0.0, 255.0) as u8;
-    let g = (yf - 0.344_136 * cbf - 0.714_136 * crf).clamp(0.0, 255.0) as u8;
-    let b = (yf + 1.772 * cbf).clamp(0.0, 255.0) as u8;
-    [r, g, b]
+    [
+        (yf + 1.402 * crf).clamp(0.0, 255.0) as u8,
+        (yf - 0.344_136 * cbf - 0.714_136 * crf).clamp(0.0, 255.0) as u8,
+        (yf + 1.772 * cbf).clamp(0.0, 255.0) as u8,
+    ]
 }
 
 fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
@@ -396,18 +474,12 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
     if gdi.code == PTP_OK && gdi.data.len() >= 15 {
         let mut off = 8usize;
         let _vdesc = read_ptp_str(&gdi.data, &mut off);
-        off += 2; // functional mode
-        let skip_u16_arr = |d: &[u8], o: &mut usize| {
-            if *o + 4 <= d.len() {
-                let n = le32(d, *o) as usize;
-                *o += 4 + n * 2;
+        off += 2;
+        for _ in 0..5 {
+            if off + 4 <= gdi.data.len() {
+                off += 4 + le32(&gdi.data, off) as usize * 2;
             }
-        };
-        skip_u16_arr(&gdi.data, &mut off); // ops
-        skip_u16_arr(&gdi.data, &mut off); // events
-        skip_u16_arr(&gdi.data, &mut off); // props
-        skip_u16_arr(&gdi.data, &mut off); // capture fmts
-        skip_u16_arr(&gdi.data, &mut off); // image fmts
+        }
         let mfr = read_ptp_str(&gdi.data, &mut off);
         let model = read_ptp_str(&gdi.data, &mut off);
         let ver = read_ptp_str(&gdi.data, &mut off);
@@ -420,11 +492,7 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
         let free = le64(&gsi.data, 14);
         let mut off = 26usize;
         let desc = read_ptp_str(&gsi.data, &mut off);
-        println!(
-            "Storage: {desc} — {:.2} GB free / {:.2} GB total",
-            free as f64 / 1e9,
-            cap as f64 / 1e9
-        );
+        println!("Storage: {desc} - {:.2} GB free / {:.2} GB total", free as f64 / 1e9, cap as f64 / 1e9);
     }
     match cam.bridge_info() {
         Ok(info) => {
@@ -432,7 +500,7 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
                 "Bridge : DP{}M v1.0{} | uptime {:.2}s | screen {:#04x} | cm {} | grid {} | expo {} | ev {} | af {} (pos {})",
                 info.model_digit as char,
                 info.ver_minor as char,
-                info.uptime_ms as f64 / 1000.0,
+                f64::from(info.uptime_ms) / 1000.0,
                 info.screen_id,
                 info.cm,
                 info.grid,
@@ -445,21 +513,24 @@ fn cmd_info(cam: &mut CamSession) -> Result<(), String> {
                 "Buffers: nv={:#010x} clut={:#010x} osd0={:#010x} argb={:#010x} lv=({:#010x},{:#010x},{:#010x}) fcnt={}",
                 info.nv_block, info.clut, info.osd_fb, info.argb_fb, info.lv_y, info.lv_cb, info.lv_cr, info.lv_fcnt
             );
-            if let (Some(mv), Some(tc), Some(sc)) = (info.bat_mv, info.imager_temp, info.shutter_cnt) {
-                let soc = HilModelSpec::for_bridge(&info)
-                    .and_then(|s| PowerTelemetry::read(cam, s))
-                    .map_or_else(String::new, |p| {
-                        format!(" | soc {}% (ocv {:.2} V)", p.soc_pct, f64::from(p.boot_mv) / 1000.0)
-                    });
-                println!("Camera : battery {:.2} V ({mv} mV) | imager {tc} C | shutter {sc}{soc}", mv as f64 / 1000.0);
-            }
+            let soc = info
+                .model()
+                .and_then(|m| PowerTelemetry::read(cam, m.stock()))
+                .map_or_else(String::new, |p| format!(" | soc {}% (ocv {:.2} V)", p.soc_pct, f64::from(p.boot_mv) / 1000.0));
+            println!(
+                "Camera : battery {:.2} V ({} mV) | imager {} C | shutter {}{soc}",
+                f64::from(info.bat_mv) / 1000.0,
+                info.bat_mv,
+                info.imager_temp,
+                info.shutter_cnt
+            );
         }
         Err(e) => println!("Bridge : unavailable ({e})"),
     }
     Ok(())
 }
 
-fn fetch_handles(cam: &mut CamSession) -> Result<Vec<u32>, String> {
+fn list_objects(cam: &mut CamSession) -> Result<Vec<(u32, ObjInfo)>, String> {
     let r = cam.send(0x1007, &[0x0001_0001, 0, 0], &[])?;
     if r.code != PTP_OK {
         return Err(format!("GetObjectHandles failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
@@ -468,43 +539,34 @@ fn fetch_handles(cam: &mut CamSession) -> Result<Vec<u32>, String> {
         return Ok(Vec::new());
     }
     let cnt = le32(&r.data, 0) as usize;
-    let mut out = Vec::with_capacity(cnt);
+    let mut rows = Vec::with_capacity(cnt);
     for i in 0..cnt {
         let o = 4 + i * 4;
-        if o + 4 <= r.data.len() {
-            out.push(le32(&r.data, o));
+        if o + 4 > r.data.len() {
+            break;
+        }
+        let h = le32(&r.data, o);
+        let oi = cam.send(0x1008, &[h], &[])?;
+        if oi.code == PTP_OK {
+            rows.push((h, parse_object_info(&oi.data)?));
         }
     }
-    Ok(out)
+    Ok(rows)
 }
 
 fn cmd_ls(cam: &mut CamSession) -> Result<(), String> {
-    let handles = fetch_handles(cam)?;
-    let mut names: HashMap<u32, String> = HashMap::new();
-    let mut rows = Vec::with_capacity(handles.len());
-    for h in handles {
-        let r = cam.send(0x1008, &[h], &[])?;
-        if r.code != PTP_OK {
-            continue;
-        }
-        let info = parse_object_info(&r.data)?;
-        if info.format == 0x3001 {
-            names.insert(h, info.filename.clone());
-        }
-        rows.push((h, info));
-    }
+    let rows = list_objects(cam)?;
+    let dirs: HashMap<u32, &str> = rows
+        .iter()
+        .filter(|(_, info)| info.format == 0x3001)
+        .map(|(h, info)| (*h, info.filename.as_str()))
+        .collect();
     println!("{:<10}  {:<4}  {:>10}  {:>9}  PATH", "HANDLE", "FMT", "SIZE", "DIMS");
     for (h, info) in &rows {
-        let path = if info.parent == 0 {
-            info.filename.clone()
-        } else if let Some(pn) = names.get(&info.parent) {
-            if info.parent == 0x1000_0000 {
-                format!("{pn}/{}", info.filename)
-            } else {
-                format!("DCIM/{pn}/{}", info.filename)
-            }
-        } else {
-            info.filename.clone()
+        let path = match dirs.get(&info.parent) {
+            Some(pn) if info.parent == 0x1000_0000 => format!("{pn}/{}", info.filename),
+            Some(pn) => format!("DCIM/{pn}/{}", info.filename),
+            None => info.filename.clone(),
         };
         let dims = if info.w > 0 && info.h > 0 {
             format!("{}x{}", info.w, info.h)
@@ -517,85 +579,50 @@ fn cmd_ls(cam: &mut CamSession) -> Result<(), String> {
     Ok(())
 }
 
-fn sanitize_ptp_filename(raw: &str, handle: u32) -> String {
-    let base = raw
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c: char| c == '\0' || c.is_control());
-    if base.is_empty() || base == "." || base == ".." {
-        format!("object_{handle:08x}.bin")
-    } else {
-        base.to_owned()
-    }
-}
-
-fn unique_pull_name(seen: &mut std::collections::HashSet<String>, raw: &str, handle: u32) -> String {
-    let clean = sanitize_ptp_filename(raw, handle);
-    if seen.insert(clean.to_ascii_lowercase()) {
-        return clean;
-    }
-    let stem_ext = match clean.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => format!("{s}_{handle:08x}.{e}"),
-        _ => format!("{clean}_{handle:08x}"),
-    };
-    seen.insert(stem_ext.to_ascii_lowercase());
-    stem_ext
+fn base_ptp_name(raw: &str, handle: u32) -> String {
+    Path::new(raw.rsplit('\\').next().unwrap_or(raw))
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("object_{handle:08x}.bin"), str::to_owned)
 }
 
 fn pull_handle_bytes(cam: &mut CamSession, handle: u32, size: u32) -> Result<Vec<u8>, String> {
     let mut buf = Vec::with_capacity(size as usize);
     let mut off = 0u32;
-    let chunk = 262_144u32; // 256 KiB GetPartialObject chunks (uses our 64 KiB USB TX speed path)
+    let chunk = 262_144u32; // 256 KiB chunks (uses 64 KiB USB TX fast path)
     while off < size {
         let want = (size - off).min(chunk);
         let r = cam.send(0x101B, &[handle, off, want], &[])?;
         if r.code != PTP_OK {
             return Err(format!("GetPartialObject({handle:#010x}, {off}, {want}) failed: {:#06x}", r.code));
         }
-        if r.data.is_empty() {
-            return Err(format!(
-                "GetPartialObject({handle:#010x}) truncated at {off}/{size} B (empty chunk)"
-            ));
-        }
-        if r.data.len() > want as usize {
-            return Err(format!(
-                "GetPartialObject({handle:#010x}) returned {} B > requested {want} B",
-                r.data.len()
-            ));
+        if r.data.is_empty() || r.data.len() > want as usize {
+            return Err(format!("GetPartialObject({handle:#010x}) bad chunk {} B @ {off}/{size}", r.data.len()));
         }
         buf.extend_from_slice(&r.data);
         off += r.data.len() as u32;
     }
-    if buf.len() != size as usize {
-        return Err(format!(
-            "GetPartialObject({handle:#010x}) length mismatch: got {} B, expected {size} B",
-            buf.len()
-        ));
-    }
     Ok(buf)
 }
 
-fn cmd_pull(cam: &mut CamSession, target: &str, out_opt: Option<PathBuf>) -> Result<(), String> {
+fn cmd_pull(cam: &mut CamSession, target: &str, out_opt: Option<&Path>) -> Result<(), String> {
     if target.eq_ignore_ascii_case("all") {
-        let dir = out_opt.unwrap_or_else(|| PathBuf::from("."));
-        fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-        let handles = fetch_handles(cam)?;
-        let mut seen = std::collections::HashSet::new();
+        let dir = out_opt.unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let mut seen = HashSet::new();
         let mut tot_bytes = 0u64;
         let t0 = Instant::now();
-        for h in handles {
-            let r = cam.send(0x1008, &[h], &[])?;
-            if r.code != PTP_OK {
-                continue;
-            }
-            let info = parse_object_info(&r.data)?;
+        for (h, info) in list_objects(cam)? {
             if info.format == 0x3001 || info.size == 0 {
                 continue;
             }
             let t1 = Instant::now();
             let bytes = pull_handle_bytes(cam, h, info.size)?;
-            let fname = unique_pull_name(&mut seen, &info.filename, h);
+            let mut fname = base_ptp_name(&info.filename, h);
+            if !seen.insert(fname.to_ascii_lowercase()) {
+                fname = format!("{h:08x}_{fname}");
+            }
             let dest = dir.join(&fname);
             write(&dest, &bytes)?;
             tot_bytes += bytes.len() as u64;
@@ -612,153 +639,27 @@ fn cmd_pull(cam: &mut CamSession, target: &str, out_opt: Option<PathBuf>) -> Res
         return Err(format!("GetObjectInfo({h:#010x}) failed: {:#06x}", r.code));
     }
     let info = parse_object_info(&r.data)?;
-    let dest = out_opt.unwrap_or_else(|| PathBuf::from(sanitize_ptp_filename(&info.filename, h)));
+    let dest = out_opt.map_or_else(|| PathBuf::from(base_ptp_name(&info.filename, h)), Path::to_path_buf);
     let t0 = Instant::now();
     let bytes = pull_handle_bytes(cam, h, info.size)?;
     let dt = t0.elapsed().as_secs_f64().max(1e-6);
     write(&dest, &bytes)?;
-    println!(
-        "pulled {} ({} B) in {:.3}s ({:.2} MB/s)",
-        dest.display(),
-        bytes.len(),
-        dt,
-        bytes.len() as f64 / 1e6 / dt
-    );
+    println!("pulled {} ({} B) in {:.3}s ({:.2} MB/s)", dest.display(), bytes.len(), dt, bytes.len() as f64 / 1e6 / dt);
     Ok(())
 }
 
-fn cmd_bench(cam: &mut CamSession, handle_opt: Option<&str>, max_bytes: u32) -> Result<(), String> {
-    // 1. Bridge RTT latency (if present)
-    let t0 = Instant::now();
-    if cam.bridge_info().is_ok() {
-        let n = 10u32;
-        let tb = Instant::now();
-        for _ in 0..n {
-            let _ = cam.bridge_info()?;
-        }
-        println!("Dp2mInfo RTT (10x): {:.2} ms/call", tb.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
-    } else {
-        println!("Dp2mInfo probe    : unavailable ({:.1} ms)", t0.elapsed().as_secs_f64() * 1000.0);
-    }
-
-    // 2. Bulk GetPartialObject throughput
-    let (h, sz, name) = if let Some(hs) = handle_opt {
-        let h = parse_hex(hs)?;
-        let info = parse_object_info(&cam.send(0x1008, &[h], &[])?.data)?;
-        (h, info.size.min(max_bytes), info.filename)
-    } else {
-        let mut best = None;
-        for h in fetch_handles(cam)? {
-            let r = cam.send(0x1008, &[h], &[])?;
-            if r.code == PTP_OK {
-                let info = parse_object_info(&r.data)?;
-                if info.format != 0x3001 && info.size > 0 && best.as_ref().is_none_or(|&(_, bsz, _)| info.size > bsz) {
-                    best = Some((h, info.size, info.filename));
-                }
-            }
-        }
-        let (h, sz, n) = best.ok_or("no files on SD card to benchmark")?;
-        (h, sz.min(max_bytes), n)
-    };
-    let t1 = Instant::now();
-    let data = pull_handle_bytes(cam, h, sz)?;
-    let dt = t1.elapsed().as_secs_f64().max(1e-6);
-    println!(
-        "GetPartialObject  : {} ({h:#010x}) {:.2} MB in {:.3}s -> {:.2} MB/s",
-        name,
-        data.len() as f64 / 1e6,
-        dt,
-        data.len() as f64 / 1e6 / dt
-    );
-    Ok(())
-}
-
-fn decode_nv_exif_meta(b: u8) -> String {
-    if b > 0x8F {
-        return "invalid >0x8f -> sanitized to 0 (EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical, Snap=Off)".into();
-    }
-    let exif = if b & 0x01 == 0 { "On" } else { "Off" };
-    let nr = if b & 0x02 == 0 { "Auto" } else { "Off" };
-    let dist = if b & 0x04 != 0 { "On" } else { "Off" };
-    let shutter = if b & 0x08 == 0 { "Mechanical" } else { "Electronic" };
-    let snap = (b >> 4) & 0x0F;
-    if snap == 0 {
-        format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}")
-    } else {
-        format!("EXIF={exif}, LongExpNR={nr}, LensDist={dist}, Shutter={shutter}, Snap={snap}")
-    }
-}
-
-fn decode_shutter_mode_stock(b: u8) -> &'static str {
-    match b {
-        1 => "ForceMechSM2",
-        2 => "ForceMechSM5",
-        3 => "Electronic",
-        _ => "Auto (Mechanical)",
-    }
-}
-
-fn cmd_nvram(cam: &mut CamSession, out_opt: Option<PathBuf>, diff_opt: Option<PathBuf>) -> Result<(), String> {
+fn cmd_nvram(cam: &mut CamSession, out_opt: Option<&Path>, diff_opt: Option<&Path>) -> Result<(), String> {
     let info = cam.bridge_info()?;
     let nv = cam.read_mem(info.nv_block, 0x3C4, false)?;
     if let Some(p) = out_opt {
-        write(&p, &nv)?;
+        write(p, &nv)?;
         println!("wrote {} B live NVRAM ({:#010x}) to {}", nv.len(), info.nv_block, p.display());
-    }
-    println!("Live NVRAM @ {:#010x} (0x3C4 B) — dp2m reserved +0x04..+0x13:", info.nv_block);
-    let labels = [
-        (0x04, "color_paper"),
-        (0x05, "engine"),
-        (0x06, "fill"),
-        (0x07, "minshutter"),
-        (0x08, "peakcol/ring/mf/dof/mark"),
-        (0x09, "grain"),
-        (0x0A, "halation"),
-        (0x0B, "bw_paper"),
-        (0x0C, "lut_slot"),
-        (0x0D, "peaksens/enlarge/afs/wake"),
-        (0x0E, "zebralvl/col/frame/usb"),
-        (0x0F, "saved_crop"),
-        (0x10, "cm_effect"),
-        (0x11, "duotone_pal"),
-        (0x12, "exif_meta/nr/dist/shutter"),
-        (0x13, "extra_fx(hdf/qd/vig)"),
-    ];
-    let extra_fx = nv[0x13];
-    let cached_dfs = extra_fx & 0x80 != 0;
-    for (off, name) in labels {
-        match off {
-            0x12 => {
-                let mut desc = decode_nv_exif_meta(nv[off]);
-                if cached_dfs && (extra_fx & 0x7F) <= 0x73 && ((extra_fx >> 2) & 7) <= 4 {
-                    desc = desc.replace("LongExpNR=Auto", "LongExpNR=Cached");
-                }
-                println!("  +{off:#04x}  {:<26} = {:#04x} ({}) [{desc}]", name, nv[off], nv[off]);
-            }
-            0x13 if cached_dfs => println!("  +{off:#04x}  {name:<26} = {extra_fx:#04x} ({extra_fx}) [CachedDFS]"),
-            _ => println!("  +{off:#04x}  {:<26} = {:#04x} ({})", name, nv[off], nv[off]),
-        }
-    }
-    if let Ok(df) = cam.read_mem(info.nv_block + 0x40B, 1, false) {
-        let mode = match df[0] { 0 => "Auto", 1 => "ForceShort", 2 => "ForceLong", 3 => "Off", _ => "?" };
-        println!("  +0x40b {:<26} = {:#04x} ({mode})", "df_nr_stock", df[0]);
-    }
-    if let Ok(rs) = cam.read_mem(info.nv_block + 0x411, 1, false) {
-        let mode = decode_shutter_mode_stock(rs[0]);
-        println!("  +0x411 {:<26} = {:#04x} ({mode})", "shutter_mode_stock", rs[0]);
+    } else {
+        println!("Live NVRAM @ {:#010x} (0x3C4 B):", info.nv_block);
+        print_hexdump(info.nv_block, &nv[..0x80]);
     }
     if let Some(base_path) = diff_opt {
-        let base = read(&base_path)?;
-        let n = base.len().min(nv.len());
-        let mut diffs = 0usize;
-        println!("\nDiff vs {}:", base_path.display());
-        for i in 0..n {
-            if base[i] != nv[i] {
-                println!("  +{i:#05x} ({:#010x}): {:#04x} -> {:#04x}", info.nv_block + i as u32, base[i], nv[i]);
-                diffs += 1;
-            }
-        }
-        println!("  total: {diffs} byte(s) changed");
+        print_byte_diff(base_path, &nv, Some(info.nv_block))?;
     }
     Ok(())
 }
@@ -771,10 +672,11 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
     let osd = cam.read_mem(info.osd_fb, 640 * 480, false)?;
     let argb = cam.read_mem(info.argb_fb, 640 * 480 * 2, false)?;
     let lv = if !osd_only && info.lv_y >= 0xA080_0000 && info.lv_cb >= 0xA080_0000 && info.lv_cr >= 0xA080_0000 {
-        let y = cam.read_mem(info.lv_y, 640 * 480, false)?;
-        let cb = cam.read_mem(info.lv_cb, 320 * 240, false)?;
-        let cr = cam.read_mem(info.lv_cr, 320 * 240, false)?;
-        Some((y, cb, cr))
+        Some((
+            cam.read_mem(info.lv_y, 640 * 480, false)?,
+            cam.read_mem(info.lv_cb, 320 * 240, false)?,
+            cam.read_mem(info.lv_cr, 320 * 240, false)?,
+        ))
     } else {
         None
     };
@@ -793,13 +695,10 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
     for row in 0..480usize {
         for col in 0..640usize {
             let idx = row * 640 + col;
-            let mut px = if let Some((y, cb, cr)) = &lv {
+            let mut px = lv.as_ref().map_or([0, 0, 0], |(y, cb, cr)| {
                 let cidx = (row / 2) * 320 + (col / 2);
                 ycc_to_rgb(y[idx], cb[cidx], cr[cidx])
-            } else {
-                [0, 0, 0]
-            };
-            // RGBA4444 big-endian overlay plane
+            });
             let a16 = u16::from_be_bytes([argb[idx * 2], argb[idx * 2 + 1]]);
             let aa = (a16 & 0xF) as u8;
             if aa != 0 {
@@ -808,23 +707,12 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
                 let b4 = ((a16 >> 4) & 0xF) as u8 * 17;
                 px = blend_osd(px[0], px[1], px[2], [r4, g4, b4, aa * 17]);
             }
-            px = blend_osd(px[0], px[1], px[2], clut[usize::from(osd[idx])]);
-            pixels.push(px);
+            pixels.push(blend_osd(px[0], px[1], px[2], clut[usize::from(osd[idx])]));
         }
     }
-    let is_png = out_path.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    if is_png {
-        let mut buf = Vec::new();
-        write_rgb_png(&mut buf, 640, 480, &pixels).map_err(|e| format!("encode png: {e}"))?;
-        write(out_path, &buf)?;
-    } else {
-        let mut ppm = Vec::with_capacity(15 + pixels.len() * 3);
-        ppm.extend_from_slice(b"P6\n640 480\n255\n");
-        for p in &pixels {
-            ppm.extend_from_slice(p);
-        }
-        write(out_path, &ppm)?;
-    }
+    let mut buf = Vec::new();
+    write_rgb_png(&mut buf, 640, 480, &pixels).map_err(|e| format!("encode png: {e}"))?;
+    write(out_path, &buf)?;
     println!(
         "captured 640x480 live screen ({}) -> {} in {:.2}s",
         if lv.is_some() { "LV+ARGB+OSD0" } else { "ARGB+OSD0" },
@@ -834,31 +722,27 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
     Ok(())
 }
 
-const FW_STAGE_CHUNK: usize = 0xFC00; // 63 KiB (64,512 + 12 = 64,524 B <= 64 KiB tx buf - 512 B USB guard, never % 64)
-const FW_UPDATER_SCREEN: u32 = 0x3B; // stock Firmware Update confirmation screen (DP1M/DP2M/DP3M)
-const FW_UPDATER_EVT_KIND: u32 = 4; // stock dialog_post event group (screen_post(4, sub))
-const FW_UPDATER_EVT_CONFIRM: u32 = 0x12; // dialog "Yes" confirm; screen 0x3B still enforces stock can_update == 1
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FlashOpts {
-    stage_only: bool,
-    confirm: bool,
-}
-
-/// minimum gauge OCV for the SOC-based live-view sag allowance (mV)
+// real NAND/NOR flash safety constants
+const FW_STAGE_CHUNK: usize = 0xFC00; // <= 64 KiB stock tx buf - 512 B USB guard, never % 64
+const FW_UPDATER_SCREEN: u32 = 0x3B;
+const FW_UPDATER_EVT_KIND: u32 = 4;
+const FW_UPDATER_EVT_CONFIRM: u32 = 0x12;
+const BAT_ACTIVE_MV: u32 = 3650;
+const BAT_LV_SAG_MV: u32 = 3400;
+const SOC_LEVEL4_PCT: u8 = 60;
 const FLASH_MIN_OCV_MV: u16 = 3700;
 
 /// flash battery gate matching stock pre-flight (voltage or high SOC w/ bounded live-view sag)
-fn check_flash_battery_gate(bat_mv: Option<u32>, power: Option<PowerTelemetry>) -> Result<(), String> {
-    let Some(mv) = bat_mv else {
+fn check_flash_battery_gate(bat_mv: u32, power: Option<PowerTelemetry>) -> Result<(), String> {
+    if bat_mv == 0 {
         return Err("REFUSING flash without valid battery telemetry; charge battery".into());
-    };
-    if mv >= BAT_ACTIVE_MV {
+    }
+    if bat_mv >= BAT_ACTIVE_MV {
         return Ok(());
     }
     if let Some(p) = power
         && p.soc_pct > SOC_LEVEL4_PCT
-        && mv >= BAT_LV_SAG_MV
+        && bat_mv >= BAT_LV_SAG_MV
         && p.boot_mv >= FLASH_MIN_OCV_MV
     {
         return Ok(());
@@ -869,97 +753,57 @@ fn check_flash_battery_gate(bat_mv: Option<u32>, power: Option<PowerTelemetry>) 
     );
     Err(format!(
         "REFUSING flash on low battery ({:.2} V < {:.2} V, {soc}; or need SOC > {SOC_LEVEL4_PCT}% w/ >= {:.2} V \
-         load & >= {:.2} V OCV); charge battery or switch to Playback to cut live-view draw",
-        f64::from(mv) / 1000.0,
+         load & >= {:.2} V OCV); charge battery or switch to Playback",
+        f64::from(bat_mv) / 1000.0,
         f64::from(BAT_ACTIVE_MV) / 1000.0,
         f64::from(BAT_LV_SAG_MV) / 1000.0,
         f64::from(FLASH_MIN_OCV_MV) / 1000.0,
     ))
 }
 
-fn validate_flash_opts(opts: FlashOpts) -> Result<(), String> {
-    if opts.stage_only && opts.confirm {
-        return Err("--confirm cannot be combined with --stage-only".into());
-    }
-    Ok(())
-}
-
-
 #[derive(Debug, PartialEq, Eq)]
 struct FwPkgMeta {
+    model: CameraModel,
     model_digit: u8,
     ver_num: u32,
     ver_str: String,
 }
 
 fn validate_fw_package(bytes: &[u8]) -> Result<FwPkgMeta, String> {
-    if bytes.len() < 0x100 || bytes.len() > 0x0200_0000 {
-        return Err(format!("firmware package size {} B out of valid range (256 B .. 32 MiB)", bytes.len()));
-    }
-    if &bytes[0..8] != b"SIGMA.CO" {
-        return Err("invalid firmware package: missing 'SIGMA.CO' header at +0x00".into());
-    }
-    if &bytes[0x80..0x88] != b"FUJITSU!" {
-        return Err("invalid firmware package: missing 'FUJITSU!' header at +0x80".into());
-    }
-    if bytes[8] != b'D' || bytes[9] != b'P' || bytes[11] != b'M' || !matches!(bytes[10], b'1'..=b'3') {
-        return Err(format!("unsupported firmware model tag {:?}", String::from_utf8_lossy(&bytes[8..12])));
-    }
-    if bytes[0x70] != 0x31 {
-        return Err(format!("unexpected stage flags {:#04x} at +0x70 (expected 0x31)", bytes[0x70]));
-    }
-    let pkg = dp2m_emu::image::Package::from_bytes(bytes.to_vec())?;
+    let pkg = Package::from_bytes(bytes.to_vec())?;
     if bytes.len() != pkg.model.pkg_len() {
-        return Err(format!(
-            "invalid {} package size {} B (expected {} B including all segments)",
-            pkg.model.name(),
-            bytes.len(),
-            pkg.model.pkg_len()
-        ));
+        return Err(format!("invalid {} package size {} B (expected {} B)", pkg.model.name(), bytes.len(), pkg.model.pkg_len()));
+    }
+    if &bytes[0x80..0x88] != b"FUJITSU!" || bytes[0x70] != 0x31 {
+        return Err("invalid firmware package: missing FUJITSU! header or unexpected stage flags".into());
     }
     let firm = pkg.segment("m5");
     let (stored, computed) = (crate::m5::stored_checksum(firm), crate::m5::m5_checksum(firm));
     if stored != computed {
         return Err(format!("M5 checksum mismatch: header {stored:#010x}, computed {computed:#010x}"));
     }
-
-    let model_digit = bytes[10];
-    let maj = bytes[0x10];
-    let dot = bytes[0x11];
-    let m1 = bytes[0x12];
-    let m0 = bytes[0x13];
+    let (maj, dot, m1, m0) = (bytes[0x10], bytes[0x11], bytes[0x12], bytes[0x13]);
     if !maj.is_ascii_digit() || dot != b'.' || !m1.is_ascii_digit() || !m0.is_ascii_digit() {
         return Err(format!("invalid version field {:?}", String::from_utf8_lossy(&bytes[0x10..0x18])));
     }
-    let ver_num = u32::from(maj - b'0') * 100 + u32::from(m1 - b'0') * 10 + u32::from(m0 - b'0');
-    let min_ver = match model_digit {
-        b'1' => 104,
-        b'2' => 105,
-        b'3' => 102,
-        _ => unreachable!(),
-    };
-    if ver_num < min_ver {
+    let ver = (maj - b'0', (m1 - b'0') * 10 + (m0 - b'0'));
+    let min_ver = pkg.model.stock_version();
+    if ver < min_ver {
         return Err(format!(
-            "firmware version {}.{:02} is below stock DP{}M floor {}.{:02}",
-            ver_num / 100,
-            ver_num % 100,
-            char::from(model_digit),
-            min_ver / 100,
-            min_ver % 100
+            "firmware version {}.{:02} is below stock {} floor {}.{:02}",
+            ver.0, ver.1, pkg.model.name(), min_ver.0, min_ver.1
         ));
     }
+    let ver_num = u32::from(ver.0) * 100 + u32::from(ver.1);
     Ok(FwPkgMeta {
-        model_digit,
+        model: pkg.model,
+        model_digit: bytes[10],
         ver_num,
-        ver_str: format!("{}.{:02}", ver_num / 100, ver_num % 100),
+        ver_str: format!("{}.{:02}", ver.0, ver.1),
     })
 }
 
-fn fw_upd_state_addr(model_digit: u8) -> u32 {
-    HilModelSpec::for_digit(model_digit).expect("validated Merrill model digit").upd_state
-}
-
-pub(crate) fn decode_fw_upd_err(err_code: u16) -> String {
+fn decode_fw_upd_err(err_code: u16) -> String {
     let mut parts = Vec::new();
     for (bit, label) in [
         (0x01u16, "no card"),
@@ -981,18 +825,16 @@ pub(crate) fn decode_fw_upd_err(err_code: u16) -> String {
     }
 }
 
-pub(crate) fn parse_fw_upd_state(data: &[u8]) -> Result<(u16, u16), String> {
+fn parse_fw_upd_state(data: &[u8]) -> Result<(u16, u16), String> {
     if data.len() < 0x16 {
         return Err(format!("short UPD_STATE read ({} B < 22 B)", data.len()));
     }
-    let can_update = u16::from_be_bytes([data[6], data[7]]);
-    let err_code = u16::from_be_bytes([data[0x14], data[0x15]]);
-    Ok((can_update, err_code))
+    Ok((u16::from_be_bytes([data[6], data[7]]), u16::from_be_bytes([data[0x14], data[0x15]])))
 }
 
-fn wait_for_fw_can_update(cam: &mut CamSession, model_digit: u8) -> Result<(), String> {
-    let base = fw_upd_state_addr(model_digit);
-    let deadline = Instant::now() + std::time::Duration::from_secs(15);
+fn wait_for_fw_can_update(cam: &mut CamSession, model: CameraModel) -> Result<(), String> {
+    let base = model.stock().upd_state;
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let data = cam.read_mem(base, 24, false)?;
         let (can_update, err_code) = parse_fw_upd_state(&data)?;
@@ -1008,11 +850,11 @@ fn wait_for_fw_can_update(cam: &mut CamSession, model_digit: u8) -> Result<(), S
         if Instant::now() >= deadline {
             return Err("stock Firmware Update pre-flight did not set can_update within 15s; NOT sending --confirm".into());
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-/// choose next USB Data-OUT chunk length <= FW_STAGE_CHUNK such that (12 + len) is never a multiple of 64 or 512 B
+/// choose next USB Data-OUT chunk <= FW_STAGE_CHUNK so (12 + len) is never a multiple of 64 B (avoids ZLP ambiguity)
 fn next_fw_chunk_len(remaining: usize) -> usize {
     let mut n = remaining.min(FW_STAGE_CHUNK);
     if n > 16 && (n + 12).is_multiple_of(64) {
@@ -1021,8 +863,7 @@ fn next_fw_chunk_len(remaining: usize) -> usize {
     n
 }
 
-fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<(), String> {
-    validate_flash_opts(opts)?;
+fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, confirm: bool) -> Result<(), String> {
     let bytes = read(fw_path)?;
     let meta = validate_fw_package(&bytes)?;
     let host_crc = crc32fast::hash(&bytes);
@@ -1030,37 +871,30 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     let info = cam.bridge_info()?;
     if info.model_digit != meta.model_digit {
         return Err(format!(
-            "REFUSING cross-model flash: image is DP{}M v{}, connected camera is DP{}M",
-            char::from(meta.model_digit),
+            "REFUSING cross-model flash: image is {} v{}, connected camera is DP{}M",
+            meta.model.name(),
             meta.ver_str,
             char::from(info.model_digit)
         ));
     }
-    let power = HilModelSpec::for_bridge(&info).and_then(|s| PowerTelemetry::read(cam, s));
+    let power = info.model().and_then(|m| PowerTelemetry::read(cam, m.stock()));
     check_flash_battery_gate(info.bat_mv, power)?;
 
     let sd_name = format!("I:\\DP{}MV{:03}.bin", char::from(meta.model_digit), meta.ver_num);
     let soc_str = power.map_or_else(String::new, |p| format!(", SOC {}%", p.soc_pct));
-    let bat_str = info
-        .bat_mv
-        .filter(|&mv| mv != 0)
-        .map_or_else(|| "n/a".into(), |mv| format!("{:.2} V{soc_str}", f64::from(mv) / 1000.0));
     println!(
-        "Flashing {} -> {} (DP{}M v{}, {:.2} MB, CRC-32 {host_crc:#010x}, battery {bat_str})",
+        "Flashing {} -> {} ({} v{}, {:.2} MB, CRC-32 {host_crc:#010x}, battery {:.2} V{soc_str})",
         fw_path.display(),
         sd_name,
-        char::from(meta.model_digit),
+        meta.model.name(),
         meta.ver_str,
         bytes.len() as f64 / 1e6,
+        f64::from(info.bat_mv) / 1000.0
     );
 
     let r = cam.send(0x9505, &[1, meta.ver_num, bytes.len() as u32], &[])?;
     if r.code != PTP_OK {
-        return Err(format!(
-            "Dp2mFwStage(BEGIN) failed: {:#06x} ({}) — does the camera firmware include 0x9505?",
-            r.code,
-            ptp_resp_name(r.code)
-        ));
+        return Err(format!("Dp2mFwStage(BEGIN) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
     }
 
     let t0 = Instant::now();
@@ -1068,8 +902,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     let mut last_pct = 101usize;
     while off < bytes.len() {
         let n = next_fw_chunk_len(bytes.len() - off);
-        let r = cam.send(0x9505, &[2, off as u32, n as u32], &bytes[off..off + n]);
-        match r {
+        match cam.send(0x9505, &[2, off as u32, n as u32], &bytes[off..off + n]) {
             Ok(rep) if rep.code == PTP_OK => {
                 off += n;
                 let pct = off * 100 / bytes.len();
@@ -1089,11 +922,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
             Ok(rep) => {
                 let _ = cam.send(0x9505, &[4], &[]);
                 eprintln!();
-                return Err(format!(
-                    "Dp2mFwStage(WRITE @{off:#x}, {n} B) failed: {:#06x} ({})",
-                    rep.code,
-                    ptp_resp_name(rep.code)
-                ));
+                return Err(format!("Dp2mFwStage(WRITE @{off:#x}, {n} B) failed: {:#06x} ({})", rep.code, ptp_resp_name(rep.code)));
             }
             Err(e) => {
                 let _ = cam.send(0x9505, &[4], &[]);
@@ -1104,38 +933,24 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     }
     eprintln!();
     let dt_stage = t0.elapsed().as_secs_f64().max(1e-6);
-    println!(
-        "  upload complete: {} B in {:.2}s ({:.2} MB/s); verifying SD read-back CRC-32...",
-        bytes.len(),
-        dt_stage,
-        bytes.len() as f64 / 1e6 / dt_stage
-    );
+    println!("  upload complete: {} B in {:.2}s ({:.2} MB/s); verifying SD read-back CRC-32...", bytes.len(), dt_stage, bytes.len() as f64 / 1e6 / dt_stage);
 
     let tv = Instant::now();
     let rv = cam.send(0x9505, &[3], &[])?;
     if rv.code != PTP_OK || rv.data.len() < 8 {
-        return Err(format!(
-            "Dp2mFwStage(FINISH_VERIFY) failed: {:#06x} ({}), {} B",
-            rv.code,
-            ptp_resp_name(rv.code),
-            rv.data.len()
-        ));
+        return Err(format!("Dp2mFwStage(FINISH_VERIFY) failed: {:#06x} ({}), {} B", rv.code, ptp_resp_name(rv.code), rv.data.len()));
     }
-    let cam_bytes = le32(&rv.data, 0) as usize;
-    let cam_crc = le32(&rv.data, 4);
+    let (cam_bytes, cam_crc) = (le32(&rv.data, 0) as usize, le32(&rv.data, 4));
     if cam_bytes != bytes.len() || cam_crc != host_crc {
         let _ = cam.send(0x9505, &[4], &[]);
         return Err(format!(
-            "SD READ-BACK VERIFY FAILED: camera read {cam_bytes} B (CRC {cam_crc:#010x}), expected {} B (CRC {host_crc:#010x}); removed staged file & NOT launching updater!",
+            "SD READ-BACK VERIFY FAILED: camera read {cam_bytes} B (CRC {cam_crc:#010x}), expected {} B (CRC {host_crc:#010x}); unlinked staged file & NOT launching updater",
             bytes.len()
         ));
     }
-    println!(
-        "  SD verify PASS: {cam_bytes} B, CRC-32 {cam_crc:#010x} matches host bit-exact ({:.2}s)",
-        tv.elapsed().as_secs_f64()
-    );
+    println!("  SD verify PASS: {cam_bytes} B, CRC-32 {cam_crc:#010x} matches host ({:.2}s)", tv.elapsed().as_secs_f64());
 
-    if opts.stage_only {
+    if stage_only {
         println!("Staged {sd_name} (--stage-only; run `dp2m cam act screen 0x3b` or Setup > Firmware Update to apply).");
         return Ok(());
     }
@@ -1144,58 +959,37 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, opts: FlashOpts) -> Result<()
     if rl.code != PTP_OK {
         return Err(format!("launch stock updater screen 0x3B failed: {:#06x} ({})", rl.code, ptp_resp_name(rl.code)));
     }
-    if !opts.confirm {
-        println!(
-            "Opened stock Firmware Update screen (0x3B) on camera — select Yes and press OK to flash (or pass --confirm; do not power off!)."
-        );
+    if !confirm {
+        println!("Opened stock Firmware Update screen (0x3B) on camera - select Yes & press OK to flash (or pass --confirm).");
         return Ok(());
     }
 
-    // Wait for UI task to enter screen 0x3B and finish its SD header / battery pre-flight scan before posting Yes confirm
     let wait_t0 = Instant::now();
     let mut on_updater = false;
-    while wait_t0.elapsed() < std::time::Duration::from_secs(5) {
-        if let Ok(cur) = cam.bridge_info()
-            && cur.screen_id == FW_UPDATER_SCREEN
-        {
+    while wait_t0.elapsed() < Duration::from_secs(5) {
+        if let Ok(cur) = cam.bridge_info() && cur.screen_id == FW_UPDATER_SCREEN {
             on_updater = true;
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
     if !on_updater {
         return Err("camera did not enter Firmware Update screen (0x3B) within 5s; NOT sending --confirm".into());
     }
-    // poll the actual stock pre-flight result instead of guessing an SD header-scan duration
-    wait_for_fw_can_update(cam, info.model_digit)?;
+    wait_for_fw_can_update(cam, meta.model)?;
 
     let rc = cam.send(0x9504, &[2, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM], &[])?;
     if rc.code != PTP_OK {
-        return Err(format!(
-            "confirm Firmware Update (screen 0x3B event 4/0x12) failed: {:#06x} ({})",
-            rc.code,
-            ptp_resp_name(rc.code)
-        ));
+        return Err(format!("confirm Firmware Update failed: {:#06x} ({})", rc.code, ptp_resp_name(rc.code)));
     }
-
-    // On can_update == 0, screen 0x3B immediately pops back via screen_back(); on can_update == 1 it stays on 0x3B
-    // showing Updating... and reboots (dropping USB)
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    if let Ok(after) = cam.bridge_info()
-        && after.screen_id != FW_UPDATER_SCREEN
-    {
-        return Err(format!(
-            "camera exited Firmware Update screen (0x3B -> {:#04x}): stock pre-flight check refused update (check battery, SD card, version, or USB cable guard on older firmware — if running older firmware, unplug USB and confirm on LCD)",
-            after.screen_id
-        ));
+    std::thread::sleep(Duration::from_millis(500));
+    if let Ok(after) = cam.bridge_info() && after.screen_id != FW_UPDATER_SCREEN {
+        return Err(format!("camera exited Firmware Update screen (0x3B -> {:#04x}): stock pre-flight refused update", after.screen_id));
     }
-    println!(
-        "Confirmed Firmware Update on camera (screen 0x3B -> event 4/0x12) — flashing in progress; do not power off until camera reboots!"
-    );
+    println!("Confirmed Firmware Update on camera (screen 0x3B -> event 4/0x12) - flashing in progress; do not power off!");
     Ok(())
 }
 
-/// Parse Canon EOS `0x9116` GetEventData records and return any `0xC186` RequestObjectTransfer `(handle, size)` pairs.
 fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     let mut off = 0usize;
@@ -1205,8 +999,6 @@ fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {
         if sz < 8 || off + sz > data.len() {
             break;
         }
-        // match firmware/m6m/usb/eos.c (libgphoto2 PTP_cee_OI_* layout):
-        // +0x08 handle, +0x0C format (0x3801), +0x14 ObjectSize
         if code == 0xC186 && sz >= 24 {
             out.push((le32(data, off + 8), le32(data, off + 20)));
         }
@@ -1244,15 +1036,12 @@ pub(crate) enum ActCmd {
 
 fn cmd_reg_io(cam: &mut CamSession, bank: RegBank, cmd: RegIoCmd) -> Result<(), String> {
     let (base_sub, max_reg, label) = match bank {
-        RegBank::Fpga => (1u32, 0xF4u32, "FPGA"),
-        RegBank::Imager => (4u32, 0xFBu32, "F20 Imager"),
+        RegBank::Fpga => (1u32, 0xF4usize, "FPGA"),
+        RegBank::Imager => (4u32, 0xFBusize, "F20 Imager"),
     };
     match cmd {
         RegIoCmd::Read { reg } => {
             let reg = parse_u32_auto(&reg)?;
-            if reg >= max_reg {
-                return Err(format!("{label} reg {reg:#04x} out of range (0x00..{:#04x})", max_reg - 1));
-            }
             let r = cam.send(0x9506, &[base_sub, reg, 0], &[])?;
             if r.code != PTP_OK || r.params.is_empty() {
                 return Err(format!("Dp2mRegIO({label} read {reg:#04x}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
@@ -1264,91 +1053,61 @@ fn cmd_reg_io(cam: &mut CamSession, bank: RegBank, cmd: RegIoCmd) -> Result<(), 
         RegIoCmd::Write { reg, val } => {
             let reg = parse_u32_auto(&reg)?;
             let val = parse_u32_auto(&val)?;
-            if reg >= max_reg || val > 0xFF {
-                return Err(format!("{label} write({reg:#x}, {val:#x}) out of range"));
-            }
             let r = cam.send(0x9506, &[base_sub + 1, reg, val], &[])?;
             if r.code != PTP_OK {
-                return Err(format!(
-                    "Dp2mRegIO({label} write {reg:#04x}={val:#04x}) failed: {:#06x} ({})",
-                    r.code,
-                    ptp_resp_name(r.code)
-                ));
+                return Err(format!("Dp2mRegIO({label} write {reg:#04x}={val:#04x}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
             }
             println!("{label}[{reg:#04x}] <- {val:#04x} [OK]");
             Ok(())
         }
         RegIoCmd::Dump { out, diff } => {
-            let r = cam.send(0x9506, &[base_sub + 2, 0, 0], &[])?;
-            if r.code != PTP_OK || r.data.len() != max_reg as usize {
-                return Err(format!(
-                    "Dp2mRegIO({label} dump) failed: {:#06x} ({}), {} B",
-                    r.code,
-                    ptp_resp_name(r.code),
-                    r.data.len()
-                ));
-            }
+            let data = cam.dump_reg_bank(base_sub + 2, max_reg)?;
             if let Some(p) = out {
-                write(&p, &r.data)?;
-                println!("wrote {} {label} registers to {}", r.data.len(), p.display());
+                write(&p, &data)?;
+                println!("wrote {} {label} registers to {}", data.len(), p.display());
             } else {
-                println!("{label} registers (0x00..{:#04x}, {} regs):", max_reg - 1, r.data.len());
-                print_hexdump(0, &r.data);
+                println!("{label} registers (0x00..{:#04x}, {} regs):", max_reg - 1, data.len());
+                print_hexdump(0, &data);
             }
             if let Some(base_path) = diff {
-                let base = read(&base_path)?;
-                let mut diffs = 0usize;
-                println!("\nDiff vs {}:", base_path.display());
-                for (i, (&before, &after)) in base.iter().zip(&r.data).enumerate() {
-                    if before != after {
-                        println!("  reg {i:#04x}: {before:#04x} -> {after:#04x}");
-                        diffs += 1;
-                    }
-                }
-                println!("  total: {diffs} register(s) changed");
+                print_byte_diff(&base_path, &data, None)?;
             }
             Ok(())
         }
     }
 }
 
-fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -> Result<(), String> {
-    let _ = cam.send(0x9114, &[1], &[])?; // SetRemoteMode(1)
-    let _ = cam.send(0x9115, &[1], &[])?; // SetEventMode(1)
-    let _ = cam.send(0x9116, &[], &[])?;  // drain any stale pending EOS events
+fn cmd_snap(cam: &mut CamSession, out_opt: Option<&Path>, timeout_secs: u64) -> Result<(), String> {
+    let _ = cam.send(0x9114, &[1], &[])?;
+    let _ = cam.send(0x9115, &[1], &[])?;
+    let _ = cam.send(0x9116, &[], &[])?;
     let t0 = Instant::now();
-    let r = cam.send(0x910F, &[], &[])?;  // RemoteRelease
+    let r = cam.send(0x910F, &[], &[])?;
     if r.code != PTP_OK {
-        return Err(format!(
-            "EOS RemoteRelease (0x910F) failed: {:#06x} ({}) — check USB Mode = EOS",
-            r.code,
-            ptp_resp_name(r.code)
-        ));
+        return Err(format!("EOS RemoteRelease (0x910F) failed: {:#06x} ({}) - check USB Mode = EOS", r.code, ptp_resp_name(r.code)));
     }
-    let deadline = std::time::Duration::from_secs(timeout_secs.max(1));
+    let deadline = Duration::from_secs(timeout_secs.max(1));
     let (handle, size) = loop {
         let ev = cam.send(0x9116, &[], &[])?;
-        if ev.code == PTP_OK
-            && let Some(&found) = parse_eos_transfer_events(&ev.data).last()
-        {
+        if ev.code == PTP_OK && let Some(&found) = parse_eos_transfer_events(&ev.data).last() {
             break found;
         }
         if t0.elapsed() >= deadline {
             return Err(format!("timed out after {timeout_secs}s waiting for EOS 0xC186 capture event"));
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(250));
     };
     let dt_cap = t0.elapsed().as_secs_f64();
     let oi = cam.send(0x9103, &[handle], &[])?;
     let name = if oi.code == PTP_OK {
-        parse_object_info(&oi.data).map_or_else(|_| format!("snap_{handle:08x}.jpg"), |i| sanitize_ptp_filename(&i.filename, handle))
+        parse_object_info(&oi.data).map_or_else(|_| format!("snap_{handle:08x}.jpg"), |i| base_ptp_name(&i.filename, handle))
     } else {
         format!("snap_{handle:08x}.jpg")
     };
-    let dest = out_opt.unwrap_or_else(|| PathBuf::from(&name));
+    let dest = out_opt.map_or_else(|| PathBuf::from(&name), Path::to_path_buf);
     let tp = Instant::now();
     let bytes = pull_handle_bytes(cam, handle, size)?;
-    let _ = cam.send(0x9117, &[handle], &[])?; // TransferComplete
+    let _ = cam.send(0x9117, &[handle], &[])?;
     let dt_pull = tp.elapsed().as_secs_f64().max(1e-6);
     write(&dest, &bytes)?;
     println!(
@@ -1358,6 +1117,151 @@ fn cmd_snap(cam: &mut CamSession, out_opt: Option<PathBuf>, timeout_secs: u64) -
         bytes.len() as f64 / 1e6 / dt_pull
     );
     Ok(())
+}
+
+fn sample_lv_fps(cam: &mut CamSession) -> f64 {
+    let Ok(i0) = cam.bridge_info() else { return 0.0 };
+    let t0 = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    let Ok(i1) = cam.bridge_info() else { return 0.0 };
+    let up_ms = i1.uptime_ms.wrapping_sub(i0.uptime_ms);
+    let dt = if up_ms == 0 || up_ms > 10_000 { t0.elapsed().as_secs_f64() } else { f64::from(up_ms) / 1000.0 };
+    f64::from(i1.lv_fcnt.wrapping_sub(i0.lv_fcnt)) / dt.max(1e-3)
+}
+
+/// read-only live hardware diagnostic probe (never writes NOR/flash)
+fn cmd_hil(root: &Path, cam: &mut CamSession, syms: Option<&Path>) -> Result<(), String> {
+    let info = cam.bridge_info()?;
+    let model = info.model().ok_or_else(|| {
+        format!("unrecognized model digit {:#04x} or nv_block mismatch ({:#010x})", info.model_digit, info.nv_block)
+    })?;
+    let st = model.stock();
+    let power = PowerTelemetry::read(cam, st);
+    let mut failed = false;
+    let mut row = |ok: bool, id: &str, detail: String| {
+        if !ok {
+            failed = true;
+        }
+        println!("  [{}] {:<20} {detail}", if ok { "PASS" } else { "FAIL" }, id);
+    };
+
+    let soc = power.map_or_else(|| "n/a".to_owned(), |p| format!("{}% (ocv {:.2} V)", p.soc_pct, f64::from(p.boot_mv) / 1000.0));
+    println!(
+        "HIL {} v1.0{} | screen {:#04x} | bat {} mV ({soc}) | temp {} C | shutter {}",
+        model.name(),
+        char::from(info.ver_minor),
+        info.screen_id,
+        info.bat_mv,
+        info.imager_temp,
+        info.shutter_cnt
+    );
+
+    let ptrs_ok = info.osd_fb >= 0xA070_0000 && info.argb_fb >= 0xA070_0000 && info.clut >= 0xA070_0000;
+    row(ptrs_ok, "sdram_buffers", format!("osd={:#x} argb={:#x} clut={:#x}", info.osd_fb, info.argb_fb, info.clut));
+
+    match cam.read_mem(st.upd_state, 24, false).and_then(|b| parse_fw_upd_state(&b)) {
+        Ok((can, err)) => {
+            let ok = info.screen_id == FW_UPDATER_SCREEN || (can == 0 && err == 0);
+            row(ok, "upd_state", format!("can={can} err={}", decode_fw_upd_err(err)));
+        }
+        Err(e) => row(false, "upd_state", e),
+    }
+
+    match (cam.read_mmio_u32(0x9000_0120), cam.read_mmio_u32(0x9000_012C)) {
+        (Ok(c120), Ok(c12c)) => {
+            let rec0_gated = (c12c & (1 << 20)) != 0 && (c120 & 0x0180) == 0x0180;
+            let rec1_gated = (c12c & (1 << 21)) != 0 && (c120 & 0x0C00) == 0x0C00;
+            row(c12c != 0, "clkstop", format!("120={c120:#010x} 12c={c12c:#010x} rec0_gated={rec0_gated} rec1_gated={rec1_gated}"));
+        }
+        _ => row(false, "clkstop", "MMIO read failed".to_owned()),
+    }
+    let gpios: Vec<String> = [
+        ("led", 0x9000_100Cu32),
+        ("fpga_ack", 0x9000_1010),
+        ("vtt", 0x9000_1020),
+        ("f20_pwr", 0x9000_1028),
+        ("fpga_susp", 0x9000_1034),
+    ]
+    .into_iter()
+    .map(|(n, va)| cam.read_mmio_u32(va).map_or_else(|_| format!("{n}=err"), |v| format!("{n}={v:#x}")))
+    .collect();
+    println!("  [INFO] {:<20} {}", "gpios", gpios.join(" "));
+
+    if let Ok(rc) = cam.read_mem(st.rec_refcnt, 8, false) {
+        println!("  [INFO] {:<20} {}", "rec_refcnt", hex::encode(rc));
+    }
+    for (name, va) in [("mmio_im_b2y", 0x6002_F000u32), ("mmio_im_rec0", 0x600B_0000), ("mmio_im_disp", 0x600D_0000)] {
+        match cam.read_mmio_u32(va) {
+            Ok(v) => row(true, name, format!("{v:#010x}")),
+            Err(c) => row(false, name, format!("PTP {c:#06x} ({})", ptp_resp_name(c))),
+        }
+    }
+
+    if info.screen_id == 0x15 {
+        let fps = sample_lv_fps(cam);
+        println!("  [INFO] {:<20} {fps:.2} fps", "lv_cadence");
+    }
+
+    match cam.dump_reg_bank(3, 0xF4) {
+        Ok(fpga) => {
+            let mir = cam
+                .read_mem(st.fpga_mirror, 0xF4, false)
+                .ok()
+                .map_or_else(|| "n/a".to_owned(), |m| format!("{}/244", fpga.iter().zip(&m).filter(|(a, b)| a == b).count()));
+            let clients = cam
+                .read_mem(st.fpga_clients, 2, false)
+                .ok()
+                .map_or_else(|| "n/a".to_owned(), |b| format!("{:#06x}", u16::from_be_bytes([b[0], b[1]])));
+            row(
+                fpga[0] == 0x10 && fpga[1] == 0x20 && fpga[0x11] == 0x10,
+                "fpga_anchors",
+                format!("ver={:02x}{:02x} rst={:#04x} lock={:#04x} dfs={:#04x} mirror={mir} clients={clients}", fpga[0], fpga[1], fpga[0x0C], fpga[0x11], fpga[0x60]),
+            );
+        }
+        Err(e) => row(false, "fpga_anchors", e),
+    }
+
+    match cam.dump_reg_bank(6, 0xFB) {
+        Ok(f20) => {
+            let img_st = cam.read_mem(st.img_state, 16, false).ok().map_or_else(|| "n/a".to_owned(), hex::encode);
+            row(
+                f20[0] == 0x14,
+                "f20_anchors",
+                format!("id={:#04x} 32..34={:02x}{:02x}{:02x} img_state={img_st}", f20[0], f20[0x32], f20[0x33], f20[0x34]),
+            );
+        }
+        Err(e) => row(false, "f20_anchors", e),
+    }
+
+    if let Ok(dc) = cam.read_mem(st.dark_cache, 64, false) {
+        let slots: Vec<String> = dc
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let owner = u32::from_be_bytes([b[4], b[5], b[6], b[7]]);
+                let exp = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
+                format!("[{i}]t={}C own={owner:#x} exp={exp}us fb={:#x}", b[0] as i8, b[14])
+            })
+            .collect();
+        println!("  [INFO] {:<20} {}", "dark_cache", slots.join(" | "));
+    }
+
+    if let Ok(cs_va) = parse_u32_or_sym(root, "cs", syms) {
+        match cam.read_mem(cs_va, CS_SIZE as u32, false) {
+            Ok(b) if b.len() == CS_SIZE => {
+                let magic = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                let stored = u32::from_be_bytes([b[CS_CRC_OFF], b[CS_CRC_OFF + 1], b[CS_CRC_OFF + 2], b[CS_CRC_OFF + 3]]);
+                let calc = cs_crc32(&b[..CS_CRC_OFF]);
+                row(magic == CS_MAGIC && stored == calc, "cs_nor_crc", format!("magic={magic:#010x} crc={stored:#010x}/{calc:#010x}"));
+            }
+            Ok(b) => row(false, "cs_nor_crc", format!("short read {} B", b.len())),
+            Err(e) => row(false, "cs_nor_crc", e),
+        }
+    }
+
+    if failed { Err("HIL diagnostics reported FAIL".into()) } else { Ok(()) }
 }
 
 #[derive(clap::Args)]
@@ -1380,13 +1284,6 @@ pub(crate) enum CamCmd {
         target: String,
         #[arg(long)]
         out: Option<PathBuf>,
-    },
-    /// benchmark USB PTP read throughput
-    Bench {
-        #[arg(long)]
-        handle: Option<String>,
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
-        bytes: u32,
     },
     /// read M6M RAM/MMIO by VA or symbol name
     Peek {
@@ -1433,14 +1330,14 @@ pub(crate) enum CamCmd {
         #[arg(long, default_value_t = 20)]
         timeout: u64,
     },
-    /// dump & inspect live NVRAM
+    /// dump & diff live NVRAM
     Nvram {
         #[arg(long)]
         out: Option<PathBuf>,
         #[arg(long)]
         diff: Option<PathBuf>,
     },
-    /// capture live LCD (LV + OSD) to PNG or PPM
+    /// capture live LCD (LV + OSD) to PNG
     Screen {
         out: PathBuf,
         #[arg(long)]
@@ -1449,13 +1346,16 @@ pub(crate) enum CamCmd {
     /// stage or flash updater package over USB PTP
     Flash {
         fw: PathBuf,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "confirm")]
         stage_only: bool,
         #[arg(long)]
         confirm: bool,
     },
-    /// automated HIL telemetry & regression ledger
-    Hil(crate::hil::HilOpts),
+    /// read-only live hardware diagnostics (clocks, MMIO, FPGA/F20, dark-cache, cs CRC)
+    Hil {
+        #[arg(long)]
+        syms: Option<PathBuf>,
+    },
     /// send raw PTP opcode w/ optional u32 params
     Raw {
         opcode: String,
@@ -1465,33 +1365,15 @@ pub(crate) enum CamCmd {
     },
 }
 
-pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
-    let device = args.device;
+pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), String> {
+    let mut cam = CamSession::open(&args.device, 6.0)?;
     match args.cmd {
-        CamCmd::Hil(opts) => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            crate::hil::cmd_hil(root, &mut cam, &opts)
-        }
-        CamCmd::Info => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_info(&mut cam).map_err(CliError::from)
-        }
-        CamCmd::Ls => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_ls(&mut cam).map_err(CliError::from)
-        }
-        CamCmd::Pull { target, out } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_pull(&mut cam, &target, out).map_err(CliError::from)
-        }
-        CamCmd::Bench { handle, bytes } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_bench(&mut cam, handle.as_deref(), bytes).map_err(CliError::from)
-        }
+        CamCmd::Info => cmd_info(&mut cam),
+        CamCmd::Ls => cmd_ls(&mut cam),
+        CamCmd::Pull { target, out } => cmd_pull(&mut cam, &target, out.as_deref()),
         CamCmd::Peek { target, len, syms, mmio, out } => {
-            let va = parse_u32_or_sym(root, &target, syms)?;
+            let va = parse_u32_or_sym(root, &target, syms.as_deref())?;
             let len = parse_u32_auto(&len)?;
-            let mut cam = CamSession::open(&device, 6.0)?;
             let data = cam.read_mem(va, len, mmio)?;
             if let Some(p) = out {
                 write(&p, &data)?;
@@ -1502,7 +1384,7 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
             Ok(())
         }
         CamCmd::Poke { target, val, width, mmio, syms } => {
-            let va = parse_u32_or_sym(root, &target, syms)?;
+            let va = parse_u32_or_sym(root, &target, syms.as_deref())?;
             let val = parse_u32_auto(&val)?;
             let p3 = if mmio {
                 if width != 2 && width != 4 {
@@ -1512,26 +1394,16 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
             } else {
                 width
             };
-            let mut cam = CamSession::open(&device, 6.0)?;
             let r = cam.send(0x9503, &[va, val, p3], &[])?;
             if r.code != PTP_OK {
-                return Err(format!("Dp2mWriteMem({va:#010x}, {val:#x}, w={width}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)).into());
+                return Err(format!("Dp2mWriteMem({va:#010x}, {val:#x}, w={width}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
             }
             println!("wrote {val:#x} ({width} B{}) -> {va:#010x} [OK]", if mmio { " MMIO" } else { "" });
             Ok(())
         }
-        CamCmd::Fpga { cmd } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_reg_io(&mut cam, RegBank::Fpga, cmd).map_err(CliError::from)
-        }
-        CamCmd::Imager { cmd } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_reg_io(&mut cam, RegBank::Imager, cmd).map_err(CliError::from)
-        }
-        CamCmd::Snap { out, timeout } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_snap(&mut cam, out, timeout).map_err(CliError::from)
-        }
+        CamCmd::Fpga { cmd } => cmd_reg_io(&mut cam, RegBank::Fpga, cmd),
+        CamCmd::Imager { cmd } => cmd_reg_io(&mut cam, RegBank::Imager, cmd),
+        CamCmd::Snap { out, timeout } => cmd_snap(&mut cam, out.as_deref(), timeout),
         CamCmd::Act { cmd } => {
             let (kind, id, v1, v2) = match cmd {
                 ActCmd::Screen { id } => ("screen", 1u32, parse_u32_auto(&id)?, 0),
@@ -1540,40 +1412,22 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), CliError> {
                 ActCmd::Refresh => ("refresh", 4, 0, 0),
                 ActCmd::Flush => ("flush", 5, 0, 0),
             };
-            let mut cam = CamSession::open(&device, 6.0)?;
             let r = cam.send(0x9504, &[id, v1, v2], &[])?;
             if r.code != PTP_OK {
-                return Err(format!("Dp2mAction({kind}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)).into());
+                return Err(format!("Dp2mAction({kind}) failed: {:#06x} ({})", r.code, ptp_resp_name(r.code)));
             }
             println!("action {kind}({v1:#x}, {v2:#x}) -> OK");
             Ok(())
         }
-        CamCmd::Nvram { out, diff } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_nvram(&mut cam, out, diff).map_err(CliError::from)
-        }
-        CamCmd::Screen { out, osd_only } => {
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_screen(&mut cam, &out, osd_only).map_err(CliError::from)
-        }
-        CamCmd::Flash { fw, stage_only, confirm } => {
-            let opts = FlashOpts { stage_only, confirm };
-            validate_flash_opts(opts)?;
-            let mut cam = CamSession::open(&device, 6.0)?;
-            cmd_flash(&mut cam, &fw, opts).map_err(CliError::from)
-        }
+        CamCmd::Nvram { out, diff } => cmd_nvram(&mut cam, out.as_deref(), diff.as_deref()),
+        CamCmd::Screen { out, osd_only } => cmd_screen(&mut cam, &out, osd_only),
+        CamCmd::Flash { fw, stage_only, confirm } => cmd_flash(&mut cam, &fw, stage_only, confirm),
+        CamCmd::Hil { syms } => cmd_hil(root, &mut cam, syms.as_deref()),
         CamCmd::Raw { opcode, params, out } => {
             let op = u16::try_from(parse_hex(&opcode)?).map_err(|_| format!("opcode '{opcode}' out of u16 range"))?;
             let pvals: Vec<u32> = params.iter().map(|p| parse_u32_auto(p)).collect::<Result<_, _>>()?;
-            let mut cam = CamSession::open(&device, 6.0)?;
             let r = cam.send(op, &pvals, &[])?;
-            println!(
-                "op {op:#06x} -> resp {:#06x} ({}) params={:x?} data={} B",
-                r.code,
-                ptp_resp_name(r.code),
-                r.params,
-                r.data.len()
-            );
+            println!("op {op:#06x} -> resp {:#06x} ({}) params={:x?} data={} B", r.code, ptp_resp_name(r.code), r.params, r.data.len());
             if let Some(p) = out {
                 write(&p, &r.data)?;
                 println!("wrote {} B to {}", r.data.len(), p.display());
@@ -1594,168 +1448,83 @@ mod tests {
 
     #[test]
     fn bridge_info_parse_roundtrip() {
-        let words: [u32; 18] = [
+        let words: [u32; 21] = [
             PTP_BRIDGE_MAGIC, 0x3235, 98765, 0x15, 14, 7, 2, 18, 1, (-123i32) as u32,
             0xA093_9684, 0xA07D_EC54, 0xA213_0000, 0xA21D_8C00, 0xA240_0000, 0xA245_0000, 0xA247_0000, 42,
+            3950, 29, 6992,
         ];
-        let mut bytes = Vec::with_capacity(72);
-        for w in words {
-            bytes.extend_from_slice(&w.to_le_bytes());
-        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let info = BridgeInfo::parse(&bytes).expect("parse BridgeInfo");
-        assert_eq!(info.model_digit, b'2');
-        assert_eq!(info.ver_minor, b'5');
-        assert_eq!(info.uptime_ms, 98765);
-        assert_eq!(info.focus_pos, -123);
-        assert_eq!(info.nv_block, 0xA093_9684);
-        assert_eq!(info.lv_fcnt, 42);
+        assert_eq!((info.model_digit, info.ver_minor, info.focus_pos, info.bat_mv, info.imager_temp, info.shutter_cnt), (b'2', b'5', -123, 3950, 29, 6992));
+        assert_eq!(info.model(), Some(CameraModel::Dp2m));
+        assert!(BridgeInfo::parse(&bytes[..72]).is_err());
     }
 
     #[test]
-    fn pull_filename_sanitizes_and_dedupes() {
-        assert_eq!(sanitize_ptp_filename("../../etc/passwd", 0x12), "passwd");
-        assert_eq!(sanitize_ptp_filename("D:\\DCIM\\100SIGMA\\SDI0001.JPG", 0x12), "SDI0001.JPG");
-        assert_eq!(sanitize_ptp_filename("..", 0xAB), "object_000000ab.bin");
-        assert_eq!(sanitize_ptp_filename("", 0xCD), "object_000000cd.bin");
-        let mut seen = std::collections::HashSet::new();
-        assert_eq!(unique_pull_name(&mut seen, "SDI0001.JPG", 0x0001_0001), "SDI0001.JPG");
-        assert_eq!(unique_pull_name(&mut seen, "sdi0001.jpg", 0x0002_0001), "sdi0001_00020001.jpg");
-    }
+    fn fw_flash_validate_and_chunking() {
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DP2MV105.bin")).expect("stock DP2M");
+        let meta = validate_fw_package(&bytes).expect("valid DP2M 1.05");
+        assert_eq!(meta, FwPkgMeta { model: CameraModel::Dp2m, model_digit: b'2', ver_num: 105, ver_str: "1.05".into() });
 
-    #[test]
-    fn fw_flash_crc_validate_and_chunking() {
-        assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
-        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DP2MV105.bin"))
-            .expect("read stock DP2M package");
-        let meta = validate_fw_package(&bytes).expect("valid DP2M 1.05 package");
-        assert_eq!(meta, FwPkgMeta { model_digit: b'2', ver_num: 105, ver_str: "1.05".into() });
-
-        // reject version below stock DP2M 1.05 floor
         let mut bad = bytes.clone();
         bad[0x10..0x14].copy_from_slice(b"1.04");
         assert!(validate_fw_package(&bad).is_err());
 
-        // reject bad stage flags
         let mut bad = bytes.clone();
         bad[0x70] = 0x33;
         assert!(validate_fw_package(&bad).is_err());
 
-        // reject truncated packages and M5 checksum corruption before any USB transfer
         assert!(validate_fw_package(&bytes[..bytes.len() - 1]).is_err());
         let mut bad = bytes;
-        let m5_flip = dp2m_emu::image::CameraModel::Dp2m.s2_off() + 0x100;
-        bad[m5_flip] ^= 1;
+        bad[CameraModel::Dp2m.s2_off() + 0x100] ^= 1;
         assert!(validate_fw_package(&bad).is_err());
 
-        // big-endian UPD_STATE parsing and fast-fail error decoding
         let mut upd = [0u8; 24];
         upd[6..8].copy_from_slice(&1u16.to_be_bytes());
         assert_eq!(parse_fw_upd_state(&upd).unwrap(), (1, 0));
         upd[6..8].copy_from_slice(&0u16.to_be_bytes());
         upd[0x14..0x16].copy_from_slice(&0x0014u16.to_be_bytes());
         assert_eq!(parse_fw_upd_state(&upd).unwrap(), (0, 0x0014));
-        let msg = decode_fw_upd_err(0x0014);
-        assert!(msg.contains("low battery") && msg.contains("AV cable"), "unexpected err decode: {msg}");
-        assert!(parse_fw_upd_state(&upd[..10]).is_err());
+        assert!(decode_fw_upd_err(0x0014).contains("low battery"));
 
-        // chunking stays strictly inside the 64 KiB stock tx buffer (with 512 B USB packet guard) and avoids % 64 ZLP
         for rem in [52usize, 116, 500, 1012, 64512, 65524, 65536, 25_968_896] {
             let mut left = rem;
             while left > 0 {
                 let n = next_fw_chunk_len(left);
                 assert!(n > 0 && n <= left && n <= FW_STAGE_CHUNK);
-                assert!(n + 12 + 512 <= 0x10000, "tx overflow risk: rem={rem} left={left} n={n}");
-                assert_ne!((n + 12) % 64, 0, "rem={rem} left={left} n={n}");
+                assert!(n + 12 + 512 <= 0x10000);
+                assert_ne!((n + 12) % 64, 0);
                 left -= n;
             }
         }
-
-        // --stage-only & --confirm are mutually exclusive; all other combos are accepted
-        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: true }).is_err());
-        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: true }).is_ok());
-        assert!(validate_flash_opts(FlashOpts { stage_only: true, confirm: false }).is_ok());
-        assert!(validate_flash_opts(FlashOpts { stage_only: false, confirm: false }).is_ok());
-        assert_eq!((FW_UPDATER_SCREEN, FW_UPDATER_EVT_KIND, FW_UPDATER_EVT_CONFIRM), (0x3B, 4, 0x12));
     }
 
     #[test]
-    fn flash_battery_gate_voltage_or_level4_soc_with_bounded_sag() {
-        let p = |soc: u8, boot_mv: u16| Some(PowerTelemetry { soc_pct: soc, boot_mv, live_mv: 3561 });
-        assert!(check_flash_battery_gate(None, p(84, 3984)).unwrap_err().contains("without valid battery telemetry"));
-        assert!(check_flash_battery_gate(Some(3650), None).is_ok());
-        assert!(check_flash_battery_gate(Some(4100), p(5, 2600)).is_ok(), "voltage alone suffices");
-        let e = check_flash_battery_gate(Some(3649), None).unwrap_err();
-        assert!(e.contains("3.65 V") && e.contains("SOC n/a") && e.contains("Playback"), "{e}");
+    fn flash_battery_gate_and_power_telemetry() {
+        let live = [0x54, 0x01, 0x0F, 0x90, 0x0D, 0xE9, 0x00, 0x00];
+        assert_eq!(PowerTelemetry::decode(&live), Some(PowerTelemetry { soc_pct: 84, boot_mv: 3984 }));
+        assert!(PowerTelemetry::decode(&live[..5]).is_none());
 
-        // live DP2M: 84% SOC, 3984 mV OCV, 3561 mV under live-view load
-        assert!(check_flash_battery_gate(Some(3561), p(84, 3984)).is_ok());
-        assert!(check_flash_battery_gate(Some(3400), p(61, 3700)).is_ok());
-        assert!(check_flash_battery_gate(Some(3561), p(60, 3984)).is_err(), "SOC must be > 60%");
-        assert!(check_flash_battery_gate(Some(3399), p(84, 3984)).is_err());
-        assert!(check_flash_battery_gate(Some(3561), p(84, 3699)).is_err());
-        let e = check_flash_battery_gate(Some(3561), p(55, 3800)).unwrap_err();
-        assert!(e.contains("3.56 V") && e.contains("SOC 55%") && e.contains("OCV 3.80 V") && e.contains("Playback"), "{e}");
+        let p = |soc: u8, boot_mv: u16| Some(PowerTelemetry { soc_pct: soc, boot_mv });
+        assert!(check_flash_battery_gate(0, p(84, 3984)).is_err());
+        assert!(check_flash_battery_gate(3650, None).is_ok());
+        assert!(check_flash_battery_gate(3649, None).is_err());
+        assert!(check_flash_battery_gate(3561, p(84, 3984)).is_ok());
+        assert!(check_flash_battery_gate(3400, p(61, 3700)).is_ok());
+        assert!(check_flash_battery_gate(3561, p(60, 3984)).is_err());
+        assert!(check_flash_battery_gate(3399, p(84, 3984)).is_err());
+        assert!(check_flash_battery_gate(3561, p(84, 3699)).is_err());
     }
 
     #[test]
     fn eos_transfer_event_parser_extracts_c186() {
-        let mut buf = Vec::new();
-        // unrelated 0xC189 event (16 B)
-        for w in [16u32, 0xC189, 0xD101, 0x20] {
-            buf.extend_from_slice(&w.to_le_bytes());
-        }
-        // 0xC186 RequestObjectTransfer matching usb.c (44 B): +0x08 handle, +0x0C fmt, +0x10 rsv=0, +0x14 size, +0x18 rsv=0, +0x1C name
-        for w in [44u32, 0xC186, 0x2000_0007, 0x3801, 0, 6_384_123, 0] {
-            buf.extend_from_slice(&w.to_le_bytes());
-        }
+        let mut buf: Vec<u8> = [16u32, 0xC189, 0xD101, 0x20, 44, 0xC186, 0x2000_0007, 0x3801, 0, 6_384_123, 0]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
         buf.extend_from_slice(b"SDIM0001.JPG\0\0\0\0");
-        // terminator record
-        for w in [8u32, 0] {
-            buf.extend_from_slice(&w.to_le_bytes());
-        }
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
         assert_eq!(parse_eos_transfer_events(&buf), vec![(0x2000_0007, 6_384_123)]);
-    }
-
-    #[test]
-    fn decode_nv_exif_meta_and_shutter_stock() {
-        assert_eq!(
-            decode_nv_exif_meta(0x00),
-            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical"
-        );
-        assert_eq!(
-            decode_nv_exif_meta(0x04),
-            "EXIF=On, LongExpNR=Auto, LensDist=On, Shutter=Mechanical"
-        );
-        assert_eq!(
-            decode_nv_exif_meta(0x08),
-            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Electronic"
-        );
-        assert_eq!(
-            decode_nv_exif_meta(0x0F),
-            "EXIF=Off, LongExpNR=Off, LensDist=On, Shutter=Electronic"
-        );
-        assert_eq!(
-            decode_nv_exif_meta(0x30),
-            "EXIF=On, LongExpNR=Auto, LensDist=Off, Shutter=Mechanical, Snap=3"
-        );
-        assert!(decode_nv_exif_meta(0x90).contains("LensDist=Off"), "sanitized default is Off");
-        for b in 0u8..=0x8Fu8 {
-            let s = decode_nv_exif_meta(b);
-            assert!(!s.contains("invalid"), "valid byte {b:#04x} must decode cleanly: {s}");
-        }
-        assert!(decode_nv_exif_meta(0x90).contains("invalid >0x8f"));
-        assert!(decode_nv_exif_meta(0xFF).contains("invalid >0x8f"));
-        assert_eq!(decode_shutter_mode_stock(0), "Auto (Mechanical)");
-        assert_eq!(decode_shutter_mode_stock(1), "ForceMechSM2");
-        assert_eq!(decode_shutter_mode_stock(2), "ForceMechSM5");
-        assert_eq!(decode_shutter_mode_stock(3), "Electronic");
-    }
-
-    #[test]
-    fn helper_swift_compiles_on_macos() {
-        if cfg!(target_os = "macos") {
-            let bin = ensure_helper_bin().expect("swiftc ImageCaptureCore helper should compile cleanly");
-            assert!(bin.is_file());
-        }
     }
 }

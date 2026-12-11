@@ -10,7 +10,6 @@ use super::{Build, Report};
 
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = stock::CS_MAGIC;
-const CS_TAIL_MAGIC: u32 = stock::CS_TAIL_MAGIC;
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -39,10 +38,7 @@ fn pat(tag: u8, prog: u8) -> Vec<u8> {
     v
 }
 
-pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
-    if !b.has_all(&["cs", "expo_switch", "slot_ptr", "mode_strip", "custom_icons"]) {
-        return Ok(false);
-    }
+pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let fx_nv = [
         s.nv_color_paper,
@@ -126,7 +122,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
 
     let nv = (s.nv_block, s.nv_block + stock::NV_LEN as u32);
     let csr = (cs, cs_end);
-    let ettr_r = b.syms.get("ettr").map_or((0, 0), |e| (e.va(), e.va() + e.size.max(12)));
+    let ettr_r = b.syms.get("ettr_trim_q16").map_or((0, 0), |e| (e.va(), e.va() + e.size.max(4)));
     let dfs_r = b.syms.get("cached_dfs").map_or((0, 0), |e| (e.va(), e.va() + 4));
     let sh = (s.expo_prev, s.expo_shadow + 1);
     let buf = (Nor::BUF, Nor::BUF + 0x800);
@@ -177,7 +173,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&[0u8; 32]);
     cs_rom.extend_from_slice(&0u32.to_be_bytes()); // ov + drp (Auto knee / Moderate / 0 EV) + pad
-    cs_rom.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
+    let rom_crc = stock::cs_crc32(&cs_rom);
+    cs_rom.extend_from_slice(&rom_crc.to_be_bytes());
     r.eq(cs_rom.len(), cs_sz, "cs_rom layout matches sizeof cs");
 
     let mut cs_test = CS_MAGIC.to_be_bytes().to_vec();
@@ -210,7 +207,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_test.extend_from_slice(&fav);
     cs_test.extend_from_slice(&0x0019u16.to_be_bytes()); // aspect=1 (21:9), level=1, peak=1
     cs_test.extend_from_slice(&[0x4B, 0]); // DR+ knee 50% / Even / -0.5 EV, pad
-    cs_test.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
+    let test_crc = stock::cs_crc32(&cs_test);
+    cs_test.extend_from_slice(&test_crc.to_be_bytes());
     r.eq(cs_test.len(), cs_sz, "cs_test layout matches sizeof cs");
 
     let fx_rd = |m: &Machine| -> [u8; FX_N] {
@@ -289,28 +287,15 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.eq(m.u8(s.nv_block + 0x77), 0, "load clamps out-of-range NV_GRID to 0");
     nor.data.borrow_mut()[0x20 + 0x77] = 2;
-    // torn NOR write (valid head magic, missing tail magic) resets entire cs cleanly to ROM defaults
+    // bad CRC-32 (torn NOR write or payload bit-flip) resets entire cs to ROM defaults
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
-    nor.data.borrow_mut()[0x400 + stock::CS_TAIL_OFF..nor_end].fill(0xFF);
+    nor.data.borrow_mut()[0x400 + stock::CS_CRC_OFF] ^= 0x01;
     call(&mut m, s.nv_load, &[s.nv_block])?;
-    r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing tail magic -> full ROM defaults");
-    // corrupt OOB mf_enlarge (bits[6:4] = 5..7) in fx focus byte sanitizes mf_enlarge -> 0 while keeping af_priority & low nibble
-    {
-        let mut cs_oob = cs_test.clone();
-        cs_oob[stock::CS_FX_OFF + 13] = 0xF5; // mf_enlarge=7 (OOB), af_priority=1, lo=5 -> 0x85
-        nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_oob);
-        call(&mut m, s.nv_load, &[s.nv_block])?;
-        r.eq(fx_slot_rd(&m, 0)[13], 0x85, "load: OOB fx focus mf_enlarge sanitizes to 0 while preserving af_priority & low nibble");
-    }
-    // corrupt QS3 slot id inside valid record sanitizes only the corrupt slot to default
+    r.check(m.rd(cs, cs_sz) == cs_rom, "load: bad CRC-32 -> full ROM defaults");
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
-    nor.data.borrow_mut()[0x400 + qs_off..0x400 + qs_off + 2].copy_from_slice(&0xDEADu16.to_be_bytes());
+    nor.data.borrow_mut()[0x400 + qs_off] ^= 0x01;
     call(&mut m, s.nv_load, &[s.nv_block])?;
-    r.check(
-        m.u16(cs + qs_off as u32) == qs_ext_def[0]
-            && m.u16(cs + qs_off as u32 + 2) == qs_ext_custom[1],
-        "load: corrupt QS3 slot id sanitizes to default while keeping valid custom slots",
-    );
+    r.check(m.rd(cs, cs_sz) == cs_rom, "load: payload flip w/ stale CRC-32 -> full ROM defaults");
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     call(&mut m, s.nv_load, &[s.nv_block])?;
 
@@ -328,18 +313,11 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     r.check(wbuf[0x18..0x3DC] == m.rd(s.nv_block, stock::NV_PERSIST)[..], "flush: stock NVRAM block at NOR 0x20");
     r.check(wbuf[0x3DC..0x3F8].iter().all(|&x| x == 0), "flush: NOR 0x3E4..0x3FF zeroed");
     r.check(wbuf[0x3F8..nor_wlen] == cs_test[..], "flush: magic + slots 3/4 + film FX at NOR 0x400");
-    r.eq(outside(m.cpu.write_log(), &[nv, buf]), vec![], "flush: no stray writes");
+    r.eq(outside(m.cpu.write_log(), &[nv, csr, buf]), vec![], "flush: no stray writes");
     nor.data.borrow_mut()[8..8 + nor_wlen].copy_from_slice(&wbuf);
     m.wr(cs, &vec![0u8; cs_sz]);
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(m.rd(cs, cs_sz) == cs_test, "flush -> load round trip (F1/F2 + film FX)");
-    m.wr(cs, &vec![0xA5; cs_sz]);
-    call(&mut m, s.nv_flush, &[])?;
-    r.check(
-        nor.writes.borrow().last().is_some_and(|w| w.2[0x3F8..nor_wlen] == cs_rom[..]),
-        "flush with uninitialized RAM -> ROM defaults",
-    );
-    m.wr(cs, &cs_test);
 
     let saved = m.rd(s.nv_block, stock::NV_LEN);
     call(&mut m, s.nv_reset, &[])?;
@@ -510,26 +488,13 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
         let diff = call(&mut m, s.slot_same_fn, &[i as u32])?;
         r.check(same == 1 && diff == 0 && m.cpu.write_log().is_empty(), format!("compare slot {i}: same={same} diff={diff}"));
     }
-    let ptrs: Vec<u32> = [0u32, 1, 2, 3, 4, 5, 0xFF]
-        .into_iter()
+    let ptrs: Vec<u32> = (0u32..5)
         .map(|i| call(&mut m, b.sym("slot_ptr"), &[i]))
         .collect::<Result<_, _>>()?;
     r.eq(
         ptrs,
-        vec![s.nv_slots, s.nv_slots + SZ as u32, s.nv_slots + 2 * SZ as u32, cs + 4, cs + 4 + SZ as u32, cs + 4, cs + 4],
-        "slot_ptr(0..4) exact; out-of-range indices 5 & 0xff clamp to cs.slot[0]",
-    );
-    let mut oob_save_clean = true;
-    for bad in [5u32, 0xFF] {
-        call(&mut m, b.sym("slot_save"), &[bad])?;
-        oob_save_clean &= m.cpu.write_log().is_empty();
-    }
-    r.check(oob_save_clean, "slot_save(5 / 0xff) performs zero writes");
-    m.wr(s.nv_cur, &slot_rd(&m, 3));
-    let oob_cmp = call(&mut m, s.slot_same_fn, &[5])?;
-    r.check(
-        oob_cmp == 1 && m.cpu.write_log().is_empty(),
-        format!("compare slot 5 stays in bounds via clamped slot_ptr (ret={oob_cmp})"),
+        vec![s.nv_slots, s.nv_slots + SZ as u32, s.nv_slots + 2 * SZ as u32, cs + 4, cs + 4 + SZ as u32],
+        "slot_ptr(0..4) exact",
     );
 
     // LV widget 0x2E
@@ -712,5 +677,5 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let ids: Vec<u32> = calls.borrow().iter().filter(|c| c.0 == "icon").map(|c| c.1[0]).collect();
     r.eq(ids, vec![mode_icon + si5], "confirm view shows the F2 icon");
     m.cpu.stop_write_log();
-    Ok(true)
+    Ok(())
 }

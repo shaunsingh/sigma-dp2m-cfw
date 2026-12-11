@@ -4,6 +4,12 @@
 
 #define SUB_SLOTS 8u /* 0=focus, 1=overlays, 2=lens_shutter, 3=iq, 4=fbrk, 5=ael_custom, 6=lv_settings, 7=disp_power */
 
+struct sub_desc {
+    uint16_t menu_id;
+    uint16_t title_sid;
+    uint16_t n_rows;
+};
+
 struct sub_state {
     uint16_t full_redraw;
     uint16_t in_picker;
@@ -12,16 +18,24 @@ struct sub_state {
     uint16_t top;
     uint16_t picker_cnt;
     uint16_t picker_sel;
-    uint16_t menu_id;
-    uint16_t title_sid;
-    uint16_t n_rows;
     const struct menu_row *picker_tbl;
+};
+
+static const struct sub_desc sub_descs[SUB_SLOTS] = {
+    { MENU_FOCUSING,     SID_FOCUSING,     DP2M_FOCUS_ROWS },
+    { MENU_LV_OVERLAYS,  SID_LV_OVERLAYS,  DP2M_LV_ROWS },
+    { MENU_LENS_SHUTTER, SID_LENS_SHUTTER, DP2M_LS_ROWS },
+    { MENU_IQ_PIPE,      SID_IQ_PIPE,      DP2M_IQ_ROWS },
+    { MENU_FBRK,         SID_FBRK,         DP2M_FBRK_ROWS },
+    { MENU_AEL_CUSTOM,   SID_AEL_CUSTOM,   DP2M_AEL_ROWS },
+    { MENU_LV_SETTINGS,  SID_LV_SETTINGS,  DP2M_LV_SET_ROWS },
+    { MENU_DISP_POWER,   SID_DISP_POWER,   DP2M_DP_ROWS },
 };
 
 static struct sub_state sub_states[SUB_SLOTS];
 
-static void sub_draw_picker(struct sub_state *st) {
-    const struct menu_row *tbl = stock_get_menu_table(st->menu_id);
+static void sub_draw_picker(const struct sub_desc *d, struct sub_state *st) {
+    const struct menu_row *tbl = stock_get_menu_table(d->menu_id);
     uint32_t lang = stock_get_lang();
     uint32_t row = st->sel_row;
     uint32_t slot = row >= st->top ? (row - st->top) : 0u;
@@ -33,23 +47,21 @@ static void sub_draw_picker(struct sub_state *st) {
     stock_osd_commit();
 }
 
-static void sub_draw_list(struct sub_state *st) {
+static void sub_draw_list(const struct sub_desc *d, struct sub_state *st) {
     uint32_t lang = stock_get_lang();
     uint32_t top = st->top;
     if (st->sel_row < top) top = st->sel_row;
     else if (st->sel_row >= top + 6u) top = st->sel_row - 5u;
-    if (st->n_rows <= 6u) top = 0u;
-    else if (top > (uint32_t)st->n_rows - 6u) top = (uint32_t)st->n_rows - 6u;
+    if (d->n_rows <= 6u) top = 0u;
+    else if (top > (uint32_t)d->n_rows - 6u) top = (uint32_t)d->n_rows - 6u;
     uint32_t full = (st->full_redraw == 1u) || (top != st->top);
     st->top = (uint16_t)top;
     if (full) {
-        stock_osd_clear_bg(0x98u);
-        stock_draw_title_bar(stock_ui_string(st->title_sid, lang), 0x24u, 0x25u);
-        stock_qs_draw_bar_bg(6u, 0u);
+        li_frame(lang, d->title_sid, 6u);
         st->full_redraw = 0u;
     }
-    const struct menu_row *tbl = stock_get_menu_table(st->menu_id);
-    uint32_t vis = st->n_rows - top;
+    const struct menu_row *tbl = stock_get_menu_table(d->menu_id);
+    uint32_t vis = d->n_rows - top;
     if (vis > 6u) vis = 6u;
     for (uint32_t slot = 0u; slot < vis; slot++) {
         uint32_t i = top + slot;
@@ -78,8 +90,8 @@ __attribute__((noinline)) void sub_nav_exit(uint32_t ev) {
     }
 }
 
-static void sub_key(struct sub_state *st, uint32_t ev) {
-    if (st->sel_row >= st->n_rows) st->sel_row = 0u;
+static void sub_key(const struct sub_desc *d, struct sub_state *st, uint32_t ev) {
+    if (st->sel_row >= d->n_rows) st->sel_row = 0u;
     if (ev == 1u || ev == 5u) {
         if (st->in_picker == 1u) {
             const struct menu_row *e = &st->picker_tbl[st->picker_sel];
@@ -88,9 +100,9 @@ static void sub_key(struct sub_state *st, uint32_t ev) {
             if (e->extra) e->extra();
             st->full_redraw = 1u;
             st->in_picker = 0u;
-            if (!has_extra) sub_draw_list(st);
+            if (!has_extra) sub_draw_list(d, st);
         } else {
-            const struct menu_row *tbl = stock_get_menu_table(st->menu_id);
+            const struct menu_row *tbl = stock_get_menu_table(d->menu_id);
             if (tbl[st->sel_row].extra) {
                 tbl[st->sel_row].extra();
                 return;
@@ -104,79 +116,55 @@ static void sub_key(struct sub_state *st, uint32_t ev) {
             st->picker_cnt = (uint16_t)cnt;
             st->picker_sel = (uint16_t)cur;
             st->in_picker = 1u;
-            sub_draw_picker(st);
+            sub_draw_picker(d, st);
         }
-    } else if (ev == 2u) {
-        if (st->in_picker == 1u) {
-            st->picker_sel = st->picker_sel ? (uint16_t)(st->picker_sel - 1u)
-                                            : (uint16_t)(st->picker_cnt - 1u);
-            sub_draw_picker(st);
-        } else {
-            st->sel_row = st->sel_row ? (uint16_t)(st->sel_row - 1u)
-                                      : (uint16_t)(st->n_rows - 1u);
-            sub_draw_list(st);
-        }
-    } else if (ev == 3u) {
-        if (st->in_picker == 1u) {
-            st->picker_sel = (uint16_t)(st->picker_sel + 1u);
-            if (st->picker_sel >= st->picker_cnt) st->picker_sel = 0u;
-            sub_draw_picker(st);
-        } else {
-            st->sel_row = (uint16_t)(st->sel_row + 1u);
-            if (st->sel_row >= st->n_rows) st->sel_row = 0u;
-            sub_draw_list(st);
-        }
+    } else if (ev == 2u || ev == 3u) {
+        uint16_t *cur = st->in_picker == 1u ? &st->picker_sel : &st->sel_row;
+        uint32_t cnt = st->in_picker == 1u ? st->picker_cnt : d->n_rows;
+        *cur = (uint16_t)(ev == 2u ? (*cur ? *cur - 1u : cnt - 1u) : (*cur + 1u < cnt ? *cur + 1u : 0u));
+        if (st->in_picker == 1u) sub_draw_picker(d, st);
+        else sub_draw_list(d, st);
     } else if (ev == 4u || (ev == 6u && st->in_picker == 1u)) {
         if (st->in_picker == 1u) {
             st->full_redraw = 1u;
             st->in_picker = 0u;
-            sub_draw_list(st);
+            sub_draw_list(d, st);
         }
     } else {
         sub_nav_exit(ev);
     }
 }
 
-static uint32_t sub_screen(uint32_t slot, uint32_t msg, uint32_t arg, uint32_t menu_id, uint32_t title_sid, uint32_t n_rows) {
+static uint32_t sub_screen(uint32_t slot, uint32_t msg, uint32_t arg) {
+    const struct sub_desc *d = &sub_descs[slot];
     struct sub_state *st = &sub_states[slot];
-    st->menu_id = (uint16_t)menu_id;
-    st->title_sid = (uint16_t)title_sid;
-    st->n_rows = (uint16_t)n_rows;
     if (msg == 5u) {
-        sub_key(st, arg);
+        sub_key(d, st, arg);
     } else if (msg == 4u) {
         if (arg == 0u || arg == 1u) {
             st->full_redraw = 1u;
             st->in_picker = 0u;
             st->sel_row = 0u;
             st->top = 0u;
-            sub_draw_list(st);
+            sub_draw_list(d, st);
         } else if (arg == 2u || arg == 3u) {
             st->full_redraw = 1u;
-            if (st->in_picker == 1u && st->picker_tbl) sub_draw_picker(st);
-            else sub_draw_list(st);
+            if (st->in_picker == 1u && st->picker_tbl) sub_draw_picker(d, st);
+            else sub_draw_list(d, st);
         }
     }
     return 0u;
 }
 
-#define SUB_SCREEN_DEF(open_fn, scr_fn, scr_id, slot, menu_id, title_sid, n_rows) \
-    uint32_t scr_fn(uint32_t msg, uint32_t arg) {                                 \
-        return sub_screen(slot, msg, arg, menu_id, title_sid, n_rows);            \
-    }                                                                             \
-    uint32_t open_fn(void) {                                                      \
-        volatile uint32_t keep = (uint32_t)(uintptr_t)scr_fn;                     \
-        (void)keep;                                                               \
-        stock_screen_post(1u, scr_id);                                            \
-        return 0u;                                                                \
-    }
+#define SUB_SCREEN_DEF(open_fn, scr_fn, scr_id, slot) \
+    uint32_t scr_fn(uint32_t msg, uint32_t arg) { return sub_screen(slot, msg, arg); } \
+    uint32_t open_fn(void) { stock_screen_post(1u, scr_id); return 0u; }
 
-SUB_SCREEN_DEF(focus_screen_open,        focus_screen,        SCREEN_FOCUSING,     0u, MENU_FOCUSING,     SID_FOCUSING,     DP2M_FOCUS_ROWS)
-SUB_SCREEN_DEF(overlay_screen_open,      overlay_screen,      SCREEN_LV_OVERLAYS,  1u, MENU_LV_OVERLAYS,  SID_LV_OVERLAYS,  DP2M_LV_ROWS)
-SUB_SCREEN_DEF(lens_shutter_screen_open, lens_shutter_screen, SCREEN_LENS_SHUTTER, 2u, MENU_LENS_SHUTTER, SID_LENS_SHUTTER, DP2M_LS_ROWS)
-SUB_SCREEN_DEF(iq_screen_open,           iq_screen,           SCREEN_IQ_PIPE,      3u, MENU_IQ_PIPE,      SID_IQ_PIPE,      DP2M_IQ_ROWS)
-SUB_SCREEN_DEF(fbrk_screen_open,         fbrk_screen,         SCREEN_FBRK,         4u, MENU_FBRK,         SID_FBRK,         DP2M_FBRK_ROWS)
-SUB_SCREEN_DEF(ael_custom_screen_open,   ael_custom_screen,   SCREEN_AEL_CUSTOM,   5u, MENU_AEL_CUSTOM,   SID_AEL_CUSTOM,   DP2M_AEL_ROWS)
-SUB_SCREEN_DEF(lv_settings_screen_open,  lv_settings_screen,  SCREEN_LV_SETTINGS,  6u, MENU_LV_SETTINGS,  SID_LV_SETTINGS,  DP2M_LV_SET_ROWS)
-SUB_SCREEN_DEF(disp_power_screen_open,   disp_power_screen,   SCREEN_DISP_POWER,   7u, MENU_DISP_POWER,   SID_DISP_POWER,   DP2M_DP_ROWS)
-
+SUB_SCREEN_DEF(focus_screen_open,        focus_screen,        SCREEN_FOCUSING,     0u)
+SUB_SCREEN_DEF(overlay_screen_open,      overlay_screen,      SCREEN_LV_OVERLAYS,  1u)
+SUB_SCREEN_DEF(lens_shutter_screen_open, lens_shutter_screen, SCREEN_LENS_SHUTTER, 2u)
+SUB_SCREEN_DEF(iq_screen_open,           iq_screen,           SCREEN_IQ_PIPE,      3u)
+SUB_SCREEN_DEF(fbrk_screen_open,         fbrk_screen,         SCREEN_FBRK,         4u)
+SUB_SCREEN_DEF(ael_custom_screen_open,   ael_custom_screen,   SCREEN_AEL_CUSTOM,   5u)
+SUB_SCREEN_DEF(lv_settings_screen_open,  lv_settings_screen,  SCREEN_LV_SETTINGS,  6u)
+SUB_SCREEN_DEF(disp_power_screen_open,   disp_power_screen,   SCREEN_DISP_POWER,   7u)

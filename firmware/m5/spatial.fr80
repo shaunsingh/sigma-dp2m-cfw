@@ -70,7 +70,7 @@ fx_keep_3d:
     ldi:32  #SCRATCH_QUARTZ_DATE, r1 ; ld @r1, r0 ; st r0, @(r14, #-64) // packed quartz date (0=Off)
 
     ldi:8   #0, r0
-    st_ctx  36, r0 ; st_ctx 40, r0 ; st_ctx 60, r0 ; st_ctx 64, r0
+    st_ctx  36, r0 ; st_ctx 60, r0 ; st_ctx 64, r0
     st_ctx  68, r0 ; st_ctx 72, r0 ; st_ctx 76, r0 ; st_ctx 80, r0 ; st_ctx 84, r0
     st_ctx  88, r0 ; st_ctx 92, r0
 
@@ -111,7 +111,6 @@ l3_set:
     jmp.far meta_done
 
 chk_bw:
-    // bw toners (151..190) handled in hardware R/G/B 1D LUTs; leave ctx.toner=0
     ldi:8   #190, r0 ; cmp r0, r4 ; ble.far meta_done
 
 // 191..198 -> D:\LUT1.BIN..D:\LUT8.BIN; 199..219 paperless neg -> meta_done; 220..232 -> str_fp_spatial
@@ -365,7 +364,6 @@ pyr_bx:
     ldi:20  #SCRATCH_BLUR_LINE, r12
     mov     r0, r13 ; ldub @(r13, r12), r0
     stb     r0, @r8
-    ldi:20  #SCRATCH_HALO_CORE - SCRATCH_HALO_GRID, r13 ; stb r0, @(r13, r8)
 
     add     #1, r8
     add     r3, r5
@@ -401,7 +399,6 @@ pyr_hx:
     ldi:20  #SCRATCH_BLUR_LINE, r12
     mov     r0, r13 ; ldub @(r13, r12), r0
     stb     r0, @r8
-    ldi:20  #SCRATCH_HALO_CORE - SCRATCH_HALO_GRID, r13 ; stb r0, @(r13, r8)
     add     #1, r8
     add     r3, r5
     add     r2, r6
@@ -445,30 +442,9 @@ div_skip:
     ld      @(r14, #-32), r0 ; cmp #0, r0 ; beq chk_fill_blur
 
 do_halo_blur:
-    // isotropic two-scale halo psf: 2-pass [1,2,1]/4 binomial gaussian core + 3-pass tail, 50/50 SWAR blend
-    ldi:32  #SCRATCH_HALO_CORE, r4
-    ld      @(r14, #-40), r5 ; ld @(r14, #-44), r6 ; ldi:8 #2, r7 ; ldi:8 #0, r8
-    ldi:32  #VA_SCATTER_BLUR121, r12 ; call @r12
     ldi:32  #SCRATCH_HALO_GRID, r4
-    ld      @(r14, #-40), r5 ; ld @(r14, #-44), r6 ; ldi:8 #3, r7 ; ldi:8 #0, r8
-    ldi:32  #VA_SCATTER_BLUR5SYM, r12 ; call @r12
-    ld      @(r14, #-40), r0 ; ld @(r14, #-44), r1 ; mul r1, r0 ; mov MDL, r6
-    ldi:32  #SCRATCH_HALO_GRID, r8 ; ldi:32 #SCRATCH_HALO_CORE, r9
-    ldi:32  #0xFEFEFEFE, r3
-    ldi:8   #4, r4
-hblend_w:
-    cmp     r4, r6 ; blt hblend_t
-    ld      @r8, r0 ; ld @r9, r1
-    mov     r0, r2 ; and r1, r2 ; eor r1, r0 ; and r3, r0 ; lsr #1, r0 ; add r2, r0
-    st      r0, @r8
-    add     #4, r8 ; add #4, r9 ; add2 #-4, r6
-    bra     hblend_w
-hblend_t:
-    cmp     #0, r6 ; ble hblend_d
-    ldub    @r8, r0 ; ldub @r9, r1 ; add r1, r0 ; lsr #1, r0 ; stb r0, @r8
-    add     #1, r8 ; add #1, r9 ; add2 #-1, r6
-    bra     hblend_t
-hblend_d:
+    ld      @(r14, #-40), r5 ; ld @(r14, #-44), r6 ; ldi:8 #0, r8
+    ldi:32  #VA_SCATTER_BLUR_DUAL, r12 ; call @r12
     ldi:32  #SCRATCH_HALO_GRID, r0 ; st_ctx 76, r0
 
 chk_fill_blur:
@@ -493,7 +469,7 @@ sd_clcp:
     cmp     #0, r13 ; bgt sd_clcp
     // pre-scale SCRATCH_GRAIN_SCALE[0..255] once per frame when grain active
     ld_ctx  28, r0 ; ldi:8 #2, r1 ; and r1, r0 ; beq sd_call_ycc
-    ld_ctx  44, r3 ; cmp #0, r3 ; beq sd_call_ycc
+    ld_ctx  44, r3
     ld_ctx  48, r2
     ldi:20  #SCRATCH_GRAIN_SCALE, r5
     ldi:20  #256, r13

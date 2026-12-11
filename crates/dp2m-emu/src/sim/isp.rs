@@ -158,16 +158,56 @@ pub(crate) fn hue_sector_12(r: i32, g: i32, b: i32) -> usize {
     MCID[q * 5 + bin]
 }
 
-pub(crate) fn read_cstr(cpu: &Cpu, va: u32, max_len: usize) -> String {
-    let mut bytes = Vec::with_capacity(max_len);
-    for i in 0..max_len {
-        let b = cpu.r8(va + i as u32);
-        if b == 0 {
-            break;
-        }
-        bytes.push(b);
+/// shared linear-RGB -> Q7 matrix -> optional 12-sector Q10 MCAS -> 1D LUT -> Q8 contrast pixel stage
+#[inline(always)]
+#[expect(clippy::too_many_arguments, reason = "hot inner pixel pipeline helper")]
+pub(crate) fn develop_pixel(
+    srgb: [u8; 3],
+    inv: &[u16; 256],
+    gain_q8: i32,
+    noise: Option<[i32; 3]>,
+    max_v: i32,
+    mat: &[i32; 9],
+    mcas: Option<&[[i32; 9]; 12]>,
+    lut_r: &[u8],
+    lut_g: &[u8],
+    lut_b: &[u8],
+    contrast_q8: i32,
+) -> [i32; 3] {
+    let mut r_in = ((inv[srgb[0] as usize] as i32) * gain_q8 + 128) >> 8;
+    let mut g_in = ((inv[srgb[1] as usize] as i32) * gain_q8 + 128) >> 8;
+    let mut b_in = ((inv[srgb[2] as usize] as i32) * gain_q8 + 128) >> 8;
+    if let Some([nr, ng, nb]) = noise {
+        r_in += nr;
+        g_in += ng;
+        b_in += nb;
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    r_in = r_in.clamp(0, max_v);
+    g_in = g_in.clamp(0, max_v);
+    b_in = b_in.clamp(0, max_v);
+
+    let mut r_m = ((mat[0] * r_in + mat[1] * g_in + mat[2] * b_in + 64) >> 7).clamp(0, max_v);
+    let mut g_m = ((mat[3] * r_in + mat[4] * g_in + mat[5] * b_in + 64) >> 7).clamp(0, max_v);
+    let mut b_m = ((mat[6] * r_in + mat[7] * g_in + mat[8] * b_in + 64) >> 7).clamp(0, max_v);
+    if let Some(sectors) = mcas {
+        let m = &sectors[hue_sector_12(r_m, g_m, b_m)];
+        let rm = ((m[0] * r_m + m[1] * g_m + m[2] * b_m + 512) >> 10).clamp(0, max_v);
+        let gm = ((m[3] * r_m + m[4] * g_m + m[5] * b_m + 512) >> 10).clamp(0, max_v);
+        let bm = ((m[6] * r_m + m[7] * g_m + m[8] * b_m + 512) >> 10).clamp(0, max_v);
+        r_m = rm;
+        g_m = gm;
+        b_m = bm;
+    }
+
+    let mut r = lut_r[r_m as usize] as i32;
+    let mut g = lut_g[g_m as usize] as i32;
+    let mut b = lut_b[b_m as usize] as i32;
+    if contrast_q8 != 256 {
+        r = apply_contrast_u8(r, contrast_q8);
+        g = apply_contrast_u8(g, contrast_q8);
+        b = apply_contrast_u8(b, contrast_q8);
+    }
+    [r, g, b]
 }
 
 pub(crate) fn stock_cm_name(cm: u8) -> &'static str {

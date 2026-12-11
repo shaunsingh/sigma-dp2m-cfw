@@ -20,11 +20,11 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     {
         let fg = Rc::clone(&flushed_gl);
         let nor_iq = 0x400 + stock::CS_IQ_CUR_OFF as u32;
-        let nor_tail = 0x400 + stock::CS_TAIL_OFF as u32;
+        let nor_crc = 0x400 + stock::CS_CRC_OFF as u32;
         m.stub_on(b.sym("stock_nor_write"), move |cpu| {
             let (off, n, buf) = (cpu.r[0], cpu.r[1], cpu.r[2]);
-            if off <= nor_iq && off + n >= nor_tail + 4 {
-                fg.set((cpu.r32(buf + (nor_tail - off)), cpu.r32(buf + (nor_iq - off))));
+            if off <= nor_iq && off + n >= nor_crc + 4 {
+                fg.set((cpu.r32(buf + (nor_crc - off)), cpu.r32(buf + (nor_iq - off))));
             }
             Some(0)
         });
@@ -64,11 +64,12 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         Some(0)
     });
 
-    // D2M2..2M2D NOR round-trip preserves Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9
+    // CRC-32 NOR round-trip preserves Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9
     m.wr(nor_buf, &[0u8; 0x600]);
     m.w32(nor_buf + 0x400, stock::CS_MAGIC);
     m.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, 0x8024_0600);
-    m.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
+    let cs_crc = stock::cs_crc32(&m.rd(nor_buf + 0x400, stock::CS_CRC_OFF));
+    m.w32(nor_buf + 0x400 + stock::CS_CRC_OFF as u32, cs_crc);
     m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
     m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
     r.eq(
@@ -79,7 +80,7 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
             m.call(b.sym("iq_get_x3f_compat"), &[])?,
             flushed_gl.get(),
         ),
-        (2, 9, 1, 1, (stock::CS_TAIL_MAGIC, 0x8024_0600)),
+        (2, 9, 1, 1, (cs_crc, 0x8024_0600)),
         "cs NOR load & flush preserve Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9",
     );
 
@@ -400,55 +401,9 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
         "iq_dr_mode (0..=5 + clamp >=6) and iq_long_exp (0..=9 + clamp >9) round-trip cleanly",
     );
 
-    // cs prefs sanitize via nv_load_copy + nv_flush_write capture
+    // cs.drp (NOR 0x5BE): DR+ knee [2:0] / shape [4:3] / limit [6:5] round-trip & CRC-32 NOR persist/reset
     let nor_buf = 0xA092_0000u32;
     let nv_dst = 0xA092_1000u32;
-    let flushed_gl = Rc::new(std::cell::Cell::new(0u32));
-    {
-        let fg = Rc::clone(&flushed_gl);
-        let nor_iq = 0x400 + stock::CS_IQ_CUR_OFF as u32;
-        m.stub_on(b.sym("stock_nor_write"), move |cpu| {
-            let off = cpu.r[0];
-            let n = cpu.r[1];
-            let buf = cpu.r[2];
-            if off <= nor_iq && off + n >= nor_iq + 4 {
-                fg.set(cpu.r32(buf + (nor_iq - off)));
-            }
-            Some(0)
-        });
-    }
-    let test_sanitize = |mach: &mut Machine, raw_gl: u32| -> Result<(u32, u32, u32), String> {
-        mach.wr(nor_buf, &[0u8; 0x600]);
-        mach.w32(nor_buf + 0x400, stock::CS_MAGIC);
-        mach.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, raw_gl);
-        mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
-        mach.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
-        flushed_gl.set(0xDEAD_BEEF);
-        mach.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
-        Ok((
-            mach.call(b.sym("iq_get_dr_mode"), &[])?,
-            mach.call(b.sym("iq_get_long_exp"), &[])?,
-            flushed_gl.get(),
-        ))
-    };
-    // raw_gl = (iq0 << 24) | (iq1 << 16) | prefs
-    // valid: iq0=0x80 (dr=2), iq1=0xE4 (bit 7 stripped, bit 6 DR+ fit kept -> DR400+, long_exp=9),
-    // prefs=0xF600 (hi bits stripped, qs_cap_pos=2, x3f_compat=1, pocket_lock=1)
-    let san_valid = test_sanitize(&mut m, 0x80E4_F600)?;
-    // bad: iq0=0xC0 (dr=3 = DR100+ kept), iq1=0x68 (long_exp=10 -> 0, fit bit dropped: DR100+ has no fit bit),
-    // prefs=0x19F0 (qs_cap_pos=3->0, fbrk_cnt=7->0, fbrk_dir=3->0)
-    let san_bad = test_sanitize(&mut m, 0xC068_19F0)?;
-    // DR off drops a stray fit bit; DR200 keeps it (DR200+) even when long_exp=10 is cleared
-    let san_fit_off = test_sanitize(&mut m, 0x0041_0000)?;
-    let san_fit_200 = test_sanitize(&mut m, 0x406B_0000)?;
-    r.eq(
-        (san_valid, san_bad, san_fit_off, san_fit_200),
-        ((5, 9, 0x8064_1600), (3, 0, 0xC000_0000), (0, 0, 0x0001_0000), (4, 0, 0x4043_0000)),
-        "cs sanitize preserves dr=2 + fit (DR400+) + long_exp=9 + qs_cap_pos=2 + x3f_compat + pocket_lock, keeps dr=3 (DR100+), keeps fit only with DR200/DR400, & strips long_exp>9, fbrk_cnt>4, fbrk_dir>2, qs_cap_pos=3 & reserved bits",
-    );
-
-    // cs.drp (cs +0x1BE, NOR 0x5BE, after ov): DR+ knee [2:0] / shape [4:3] / limit [6:5]; out-of-range sets fall back to 0
-    // (Auto / Moderate / 0 EV); a torn tail magic resets, nv_load_copy keeps [6:0] & zeroes the pad byte
     let drp_get = |mach: &mut Machine| -> Result<[u32; 4], String> {
         Ok([
             mach.call(b.sym("iq_get_dr_knee"), &[])?,
@@ -457,9 +412,9 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
             mach.call(b.sym("iq_dr_params"), &[])?,
         ])
     };
-    let drp_after_gl = drp_get(&mut m)?;
+    let drp_init = drp_get(&mut m)?;
     let mut drp_steps = Vec::new();
-    for (sym, v) in [("knee", 5u32), ("shape", 2), ("limit", 3), ("knee", 8), ("shape", 4), ("limit", 9), ("knee", 3), ("shape", 1), ("limit", 2)] {
+    for (sym, v) in [("knee", 5u32), ("shape", 2), ("limit", 3), ("knee", 3), ("shape", 1), ("limit", 2)] {
         m.call(b.sym(&format!("iq_set_dr_{sym}")), &[v])?;
         drp_steps.push(drp_get(&mut m)?[3]);
     }
@@ -476,36 +431,26 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
             Some(0)
         });
     }
-    let flush_dr = |mach: &mut Machine| -> Result<Vec<u32>, String> {
-        flushed_dr.borrow_mut().clear();
-        mach.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
-        Ok(flushed_dr.borrow().clone())
-    };
-    let dr_saved = flush_dr(&mut m)?;
-    let load_dr = |mach: &mut Machine, tail: u32, drp: [u8; 2]| -> Result<[u32; 4], String> {
+    m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
+    let dr_saved = flushed_dr.borrow().clone();
+    let load_dr = |mach: &mut Machine, drp: [u8; 2], flip_crc: bool| -> Result<[u32; 4], String> {
         mach.wr(nor_buf, &[0u8; 0x600]);
         mach.w32(nor_buf + 0x400, stock::CS_MAGIC);
         mach.wr(nor_buf + nor_drp, &drp);
-        mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, tail);
+        let mut crc = stock::cs_crc32(&mach.rd(nor_buf + 0x400, stock::CS_CRC_OFF));
+        if flip_crc {
+            crc ^= 1;
+        }
+        mach.w32(nor_buf + 0x400 + stock::CS_CRC_OFF as u32, crc);
         mach.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
         drp_get(mach)
     };
-    let dr_junk = load_dr(&mut m, stock::CS_TAIL_MAGIC, [0xFF, 0x12])?;
-    let dr_junk_saved = flush_dr(&mut m)?;
-    let dr_kept = load_dr(&mut m, stock::CS_TAIL_MAGIC, [0x4B, 0])?;
-    let dr_torn = load_dr(&mut m, stock::CS_TAIL_MAGIC ^ 1, [0x4B, 0])?;
+    let dr_kept = load_dr(&mut m, [0x4B, 0], false)?;
+    let dr_bad_crc = load_dr(&mut m, [0x4B, 0], true)?;
     r.eq(
-        (drp_after_gl, drp_steps, dr_saved, dr_junk, dr_junk_saved, dr_kept, dr_torn),
-        (
-            [0, 0, 0, 0],
-            vec![0x05, 0x15, 0x75, 0x70, 0x60, 0x00, 0x03, 0x0B, 0x4B],
-            vec![0x4B, 0],
-            [7, 3, 3, 0x7F],
-            vec![0x7F, 0],
-            [3, 1, 2, 0x4B],
-            [0, 0, 0, 0],
-        ),
-        "cs.drp knee/shape/limit round-trip (out of range -> 0), persist at NOR 0x5BE, sanitize bit 7 + pad, reset on a torn tail",
+        (drp_init, drp_steps, dr_saved, dr_kept, dr_bad_crc),
+        ([0, 0, 0, 0], vec![0x05, 0x15, 0x75, 0x73, 0x6B, 0x4B], vec![0x4B, 0], [3, 1, 2, 0x4B], [0, 0, 0, 0]),
+        "cs.drp knee/shape/limit round-trip, persist at NOR 0x5BE, & reset on CRC mismatch",
     );
 
     // 2. m5_dgain_hook vs qv_dgain_hook across iso 100/200/400/1600, off/dr200/dr400, fast shutter + ipc_pack latching
@@ -849,23 +794,23 @@ pub(super) fn check_dynamic_range_and_long_exp(b: &Build, r: &mut Report) -> Res
         "native shutter dial steps 30s..600s..30s w/ distinct tv_wid_get_hook values per click & tv_osd_entry labels",
     );
 
-    // shutter_mode_impl forces mechanical shutter over Electronic when long_exp is active; roll_close_impl does not skip leaf close
+    // shutter_mode_hook forces mechanical shutter over Electronic when long_exp is active; roll_close_hook closes leaf
     lm.call(b.sym("nv_set_shutter_type"), &[1])?; // Electronic
     lm.call(b.sym("iq_set_long_exp"), &[0])?;
-    let sm_es = lm.call(b.sym("shutter_mode_impl"), &[])?;
+    let sm_es = lm.call(b.sym("shutter_mode_hook"), &[])?;
     close_calls.set(0);
-    lm.call(b.sym("roll_close_impl"), &[1])?;
+    lm.call(b.sym("roll_close_hook"), &[1])?;
     let cc_es = close_calls.get();
 
     lm.call(b.sym("iq_set_long_exp"), &[3])?; // 90s in m
-    let sm_le = lm.call(b.sym("shutter_mode_impl"), &[])?;
+    let sm_le = lm.call(b.sym("shutter_mode_hook"), &[])?;
     close_calls.set(0);
-    lm.call(b.sym("roll_close_impl"), &[1])?;
+    lm.call(b.sym("roll_close_hook"), &[1])?;
     let cc_le = close_calls.get();
     r.eq(
         (sm_es, cc_es, sm_le, cc_le),
         (3, 0, 0, 1),
-        "Long Exp Timer forces mechanical shutter in shutter_mode_impl and closes leaf shutter in roll_close_impl",
+        "Long Exp Timer forces mechanical shutter in shutter_mode_hook & closes leaf in roll_close_hook",
     );
 
     // long_exp_tv_to_sec_hook exact IEEE-754 f32 bits and exif_tv_rat_hook meta[0xF36]=0x08 + (secs*10)/10

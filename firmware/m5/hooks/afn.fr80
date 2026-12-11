@@ -42,28 +42,14 @@
     extsh   r4
     ldi:32  #SYM_GET_JOB_1D, r12
     call    @r12
-    // extract afn_key = (p1d >> 24) & ~2: [0]=dist_en, [7:2]=signed roll_q (-31..+31)
+    // extract afn_key = (p1d >> 24) & ~2: [0]=dist_en, [7:2]=signed roll_q
     mov     r4, r0
     lsr2    #24, r0
     ldi:8   #0xFD, r2
     and     r2, r0
-    mov     r0, r1
-    lsr     #2, r1
-    ldi:8   #0x20, r2
-    cmp     r2, r1                      // reject reserved roll_q == -32
-    bne     afn_rq_ok
-    ldi:8   #1, r2
-    and     r2, r0
-afn_rq_ok:
     cmp     #0, r0
     beq.far afn_out
     st      r0, @(r14, #-44)            // afn_key
-
-    ldi:32  #VA_AFN_PROFILE, r0
-    ld      @r0, r1
-    ldi:32  #0x41464E32, r2             // AFN2
-    cmp     r2, r1
-    bne.far afn_out
 
     stage_load 52, r0
     cmp     #1, r0
@@ -201,7 +187,7 @@ afn_size_sel:
     call.far afn_overlap
     cmp     #0, r4
     bne.far afn_out
-    bra.far afn_plan_pairwise
+    bra.far afn_clock_on
 
 afn_plan_single:
     // MED/LOW: set 1 is dead, and the complete three-plane output fits below set 2
@@ -248,44 +234,8 @@ afn_plan_single:
     cmp     #0, r4
     bne.far afn_out
 
-afn_plan_pairwise:
-    // Destination planes themselves must be disjoint
-    ld      @(r14, #-4), r6
-    ld      @(r14, #-28), r4
-    ldi:8   #20, r13
-    ld      @(r13, r6), r5
-    ld      @(r14, #-24), r6
-    ldi:8   #24, r13
-    ld      @(r14, #-4), r0
-    ld      @(r13, r0), r7
-    call.far afn_overlap
-    cmp     #0, r4
-    bne.far afn_out
-    ld      @(r14, #-4), r6
-    ld      @(r14, #-28), r4
-    ldi:8   #20, r13
-    ld      @(r13, r6), r5
-    ld      @(r14, #-20), r6
-    ldi:8   #28, r13
-    ld      @(r14, #-4), r0
-    ld      @(r13, r0), r7
-    call.far afn_overlap
-    cmp     #0, r4
-    bne.far afn_out
-afn_plan_cbcr_disjoint:
-    ld      @(r14, #-4), r6
-    ld      @(r14, #-24), r4
-    ldi:8   #24, r13
-    ld      @(r13, r6), r5
-    ld      @(r14, #-20), r6
-    ldi:8   #28, r13
-    ld      @(r14, #-4), r0
-    ld      @(r13, r0), r7
-    call.far afn_overlap
-    cmp     #0, r4
-    bne.far afn_out
-
-    // Atomic stock clock-gate bracket: bit 15 = 1 means stopped
+afn_clock_on:
+    // atomic stock clock-gate bracket: bit 15 = 1 means stopped
     ldi:32  #AFN_CLKSTOP, r0
     ldi:32  #0xFFFF7FFF, r1
     .hword  0x8510
@@ -496,7 +446,7 @@ afn_ds_out:
     ld      @r15+, RP
     ret
 
-// r4=size record, r5=size_mode, r6=afn_key. Rebuild only on a geometry/profile/key miss
+// r4=size record, r5=size_mode, r6=afn_key; rebuild only on size_mode/key miss
 afn_prepare:
     st      RP, @-r15
     st      r8, @-r15
@@ -506,25 +456,6 @@ afn_prepare:
     mov     r4, r8
     mov     r5, r9
     mov     r6, r11
-    ldi:32  #VA_AFN_PROFILE, r0
-    ldi:8   #4, r13
-    ld      @(r13, r0), r1
-    ldi:8   #8, r13
-    ld      @(r13, r0), r2
-    eor     r2, r1
-    ldi:8   #12, r13
-    ld      @(r13, r0), r2
-    eor     r2, r1
-    ldi:8   #16, r13
-    ld      @(r13, r0), r2
-    eor     r2, r1
-    ldi:8   #20, r13
-    ld      @(r13, r0), r2
-    eor     r2, r1
-    ldi:8   #24, r13
-    ld      @(r13, r0), r2
-    eor     r2, r1                      // 6-word profile fingerprint
-    mov     r1, r10
     ldi:32  #SCRATCH_AFN_CACHE, r0
     ld      @r0, r2
     ldi:32  #0x41464E33, r3             // AFN3
@@ -534,21 +465,6 @@ afn_prepare:
     ld      @(r13, r0), r2
     cmp     r9, r2
     bne     afn_build
-    ldi:8   #8, r13
-    ld      @(r13, r0), r2
-    ld      @r8, r3
-    cmp     r3, r2
-    bne     afn_build
-    ldi:8   #12, r13
-    ld      @(r13, r0), r2
-    ldi:8   #4, r13
-    ld      @(r13, r8), r3
-    cmp     r3, r2
-    bne     afn_build
-    ldi:8   #16, r13
-    ld      @(r13, r0), r2
-    cmp     r10, r2
-    bne     afn_build
     ldi:8   #32, r13
     ld      @(r13, r0), r2
     cmp     r11, r2
@@ -557,7 +473,7 @@ afn_prepare:
 afn_build:
     ldi:32  #SCRATCH_AFN_CACHE, r0
     ldi:8   #0, r2
-    st      r2, @r0                     // invalidate before the long build
+    st      r2, @r0                     // invalidate before long build
     ldi:8   #36, r13
     st      r11, @(r13, r0)             // pass afn_key to afn_map via cache header +36
     mov     r8, r4
@@ -568,15 +484,6 @@ afn_build:
     st      r2, @r0
     ldi:8   #4, r13
     st      r9, @(r13, r0)
-    ldi:8   #8, r13
-    ld      @r8, r2
-    st      r2, @(r13, r0)
-    ldi:8   #4, r13
-    ld      @(r13, r8), r2
-    ldi:8   #12, r13
-    st      r2, @(r13, r0)
-    ldi:8   #16, r13
-    st      r10, @(r13, r0)
     ldi:8   #32, r13
     st      r11, @(r13, r0)             // cached afn_key
     ldi:8   #32, r13

@@ -65,11 +65,6 @@ fn rot_imm(w: u32) -> u32 {
     (w & 0xFF).rotate_right(rot)
 }
 
-#[inline]
-fn in_any(va: u32, ranges: &[(u32, u32)]) -> bool {
-    ranges.iter().any(|&(lo, hi)| va >= lo && va < hi)
-}
-
 pub struct CodeMap {
     pub mode: Vec<u8>,
     pub entry: HashMap<u32, (bool, Origin)>, // va -> (is_thumb, origin)
@@ -611,7 +606,7 @@ impl Liveness {
     }
 }
 
-pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
+pub fn analyse(img: &Image) -> Liveness {
     let s3 = img.s3();
     let code_end = img.code_end();
     let fpga = img.fpga();
@@ -707,9 +702,6 @@ pub fn analyse(img: &Image, dead_data: &[(u32, u32)]) -> Liveness {
         .filter_map(|(&e, &(_, o))| (o == Origin::Root).then_some(e))
         .collect();
     for (src, val) in code_ptr_words(s3, fpga, code_end) {
-        if in_any(src, dead_data) {
-            continue;
-        }
         if src < code_end && cm.mode[(src - BASE) as usize] != MODE_NONE {
             continue;
         }
@@ -799,7 +791,7 @@ pub fn code_runs(img: &Image, lv: &Liveness, used: &[(u32, u32)]) -> Vec<(u32, u
     runs
 }
 
-pub fn data_runs(img: &Image, lv: &Liveness, dead_data: &[(u32, u32)]) -> Vec<(u32, u32)> {
+pub fn data_runs(img: &Image, lv: &Liveness) -> Vec<(u32, u32)> {
     let s3 = img.s3();
     let lo_d = img.fpga().1;
     let bss = img.bss();
@@ -834,12 +826,9 @@ pub fn data_runs(img: &Image, lv: &Liveness, dead_data: &[(u32, u32)]) -> Vec<(u
     let mut d = ((lo_d - BASE) as usize + 3) & !3;
     let bss_o = (bss - BASE) as usize;
     while d + 4 <= bss_o {
-        let va = BASE + d as u32;
-        if !in_any(va, dead_data) {
-            let w = u32::from_be_bytes([s3[d], s3[d + 1], s3[d + 2], s3[d + 3]]);
-            if (lo_d..bss).contains(&w) {
-                mark_ref(w, true);
-            }
+        let w = u32::from_be_bytes([s3[d], s3[d + 1], s3[d + 2], s3[d + 3]]);
+        if (lo_d..bss).contains(&w) {
+            mark_ref(w, true);
         }
         d += 4;
     }
@@ -950,12 +939,11 @@ pub fn candidates(
     lv: &Liveness,
     stock: Option<&Liveness>,
     min_size: u32,
-    dead_data: &[(u32, u32)],
     used: &[(u32, u32)],
 ) -> Vec<Candidate> {
     let s3 = img.s3();
     let mut out = Vec::new();
-    for (a, b) in subtract_ranges(code_runs(img, lv, used), used) {
+    for (a, b) in code_runs(img, lv, used) {
         if b - a < min_size {
             continue;
         }
@@ -972,7 +960,7 @@ pub fn candidates(
             hint,
         });
     }
-    for (a, b) in subtract_ranges(data_runs(img, lv, dead_data), used) {
+    for (a, b) in subtract_ranges(data_runs(img, lv), used) {
         if b - a >= min_size {
             out.push(Candidate { start: a, end: b, kind: "data:dead-refs-only", fns: 0, hint: String::new() });
         }

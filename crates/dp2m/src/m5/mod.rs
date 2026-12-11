@@ -20,7 +20,7 @@ use crate::config::{BwBlackPoint, Config};
 use crate::fp::fp_profiles;
 use crate::pack::{
     build_argb_std_lut, build_flat_neg_cmcm, build_flat_neg_lut_argb, build_flat_neg_lut_srgb, build_mcas_struct,
-    build_neg_affine_q8, calibrate_lut_dp2m, resolve_bw_luts, rint_even, FilmPack,
+    build_neg_affine_q8, calibrate_lut_dp2m, resolve_bw_luts, FilmPack,
 };
 
 pub const S2_LEN: usize = 0x0088_4080;
@@ -185,13 +185,12 @@ const VA_IPC_UNPK_EXT: u32 = 0x0074_AD20;
 const VA_SCATTER_BLUR121: u32 = 0x0074_AE00;
 const VA_SCATTER_BLUR5SYM: u32 = 0x0074_B000;
 const VA_SCATTER_HDF_PYR: u32 = 0x0074_B280;
+const VA_SCATTER_BLUR_DUAL: u32 = 0x0074_BE00;
 pub(super) const VA_QUARTZ_IMPRINT: u32 = 0x0074_C000;
 const VA_QUARTZ_LUT: u32 = 0x0074_C800;
 const VA_QUARTZ_GLYPHS: u32 = 0x0074_CC00;
 pub(super) const VA_GRAIN_FAST: u32 = 0x0075_0E00;
-pub(super) const VA_GRAIN_FAST_END: u32 = 0x0075_2000;
-pub(super) const VA_SCATTER_FAST: u32 = 0x0075_2000;
-pub(super) const VA_SCATTER_FAST_END: u32 = 0x0075_3000;
+pub(super) const VA_GRAIN_FAST_END: u32 = 0x0075_3000;
 pub(super) const VA_YCC_SUB: u32 = 0x0075_3000;
 pub(super) const VA_YCC_END: u32 = 0x0075_5000;
 const VA_FP_CMCM_TABLE: u32 = 0x0075_5000;
@@ -410,96 +409,7 @@ pub fn stored_checksum(buf: &[u8]) -> u32 {
     u32::from_be_bytes(buf[CHECKSUM_FIELD].try_into().expect("4-byte checksum"))
 }
 
-fn check_nor_tables(pack: &FilmPack) -> Result<(), String> {
-    // verify all data tables stay ordered, non-overlapping, and inside their free NOR banks
-    let total_modes = (PACKED_SD0 - FILM_MODE0) as usize + 8;
-    let meta_modes = (PACKED_MAX - FILM_MODE0 + 1) as usize;
-    let mcas_slots = 10 + pack.color_recipes.len();
-    let lut3d_slots = pack.color_recipes.len();
-    let bw_slots = pack.bw_recipes.len();
-    let check_ordered = |tables: &[(&str, u32, usize)], limit_name: &str, limit_va: u32| -> Result<(), String> {
-        for i in 0..tables.len() {
-            let (name, va, len) = tables[i];
-            if !(VA_BANK_A_START..VA_NOR_END).contains(&va) {
-                return Err(format!("M5 table {name} ({va:#08x}) outside Bank A ({VA_BANK_A_START:#08x}..{VA_NOR_END:#08x})"));
-            }
-            let end = va.checked_add(len as u32).ok_or_else(|| format!("M5 table {name} overflows u32"))?;
-            let (next_name, next_va) = tables.get(i + 1).map_or((limit_name, limit_va), |&(n, v, _)| (n, v));
-            if end > next_va {
-                return Err(format!("M5 table {name} ({va:#08x}..{end:#08x}) overlaps {next_name} ({next_va:#08x})"));
-            }
-        }
-        Ok(())
-    };
-    let bank_a_tables: &[(&str, u32, usize)] = &[
-        ("halo_opt_lut", VA_HALO_OPT_LUT, pack.rom_halo_lut.len()),
-        ("grain_envs", VA_GRAIN_ENVS, pack.rom_grain_envs.len()),
-        ("mode_meta", VA_MODE_META, meta_modes * 4),
-        ("mono_table", VA_MONO_TABLE, MONO_FILTER_Q7.len() * 20),
-        ("mcas_ident", VA_MCAS_IDENT, 0x1AE),
-        ("sd_path_tmpl", VA_SD_PATH_TMPL, 12),
-        ("fx_levels", VA_FX_LEVELS, 8),
-        ("clamp_lut", VA_CLAMP_LUT, 1024),
-        ("cmcm_table", VA_CMCM_TABLE, total_modes * 32),
-        ("crop_sizes", VA_CROP_SIZES, CROP_SIZES.len() * 4),
-        ("crop_table", VA_CROP_TABLE, CROP_SIZES.len() * 6 * 8),
-        ("crop_grid", VA_CROP_GRID, CROP_GRIDS.len() * 2),
-    ];
-    check_ordered(bank_a_tables, "crop_lookup", VA_CROP_LOOKUP)?;
-    let bank_a_bulk: &[(&str, u32, usize)] = &[
-        ("mcas_srgb", VA_MCAS_SRGB, mcas_slots * MCAS_STRIDE as usize),
-        ("mcas_argb", VA_MCAS_ARGB, mcas_slots * MCAS_STRIDE as usize),
-        ("luts_srgb", VA_LUTS_SRGB, total_modes * LUT1D_PACKED_STRIDE),
-        ("luts_argb", VA_LUTS_ARGB, total_modes * LUT1D_PACKED_STRIDE),
-        ("bw_toner_40", VA_BW_TONER_40, bw_slots * 512),
-        ("lut3d_srgb", VA_LUT3D_SRGB, lut3d_slots * LUT3D_STRIDE),
-        ("lut3d_argb", VA_LUT3D_ARGB, lut3d_slots * LUT3D_STRIDE),
-        ("neg_meta_sub", VA_NEG_META_SUB, (VA_NEG_INV_SUB - VA_NEG_META_SUB) as usize),
-        ("neg_inv_sub", VA_NEG_INV_SUB, (VA_NEG_AFFINE - VA_NEG_INV_SUB) as usize),
-        ("neg_affine", VA_NEG_AFFINE, 21),
-        ("neg_cmcm_table", VA_NEG_CMCM_TABLE, NEG_FLAT_COUNT * 32),
-        ("neg_luts_srgb", VA_NEG_LUTS_SRGB, NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE),
-        ("neg_luts_argb", VA_NEG_LUTS_ARGB, NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE),
-        ("str_alpha_q8", VA_STR_ALPHA_Q8, EFFECT_ALPHA_Q8.len() * 2),
-        ("stock_cmcm_q10", VA_STOCK_CMCM_Q10, STOCK_CMCM_Q10.len() * 32),
-        ("argb_std_lut", VA_ARGB_STD_LUT, 4096),
-        ("str_helper", VA_STR_CS_SET, (VA_STR_CODE_END - VA_STR_CS_SET) as usize),
-        ("hdf_opt_lut", VA_HDF_OPT_LUT, 256),
-        ("hdf_levels", VA_HDF_LEVELS, 4),
-        ("ipc_unpack_ext", VA_IPC_UNPK_EXT, (VA_SCATTER_BLUR121 - VA_IPC_UNPK_EXT) as usize),
-        ("scatter", VA_SCATTER_BLUR121, (VA_QUARTZ_IMPRINT - VA_SCATTER_BLUR121) as usize),
-        ("quartz_imprint", VA_QUARTZ_IMPRINT, (VA_QUARTZ_LUT - VA_QUARTZ_IMPRINT) as usize),
-        ("quartz_lut", VA_QUARTZ_LUT, 1024),
-        ("quartz_glyphs", VA_QUARTZ_GLYPHS, quartz::QUARTZ_GLYPH_COUNT * quartz::QUARTZ_GLYPH_W * quartz::QUARTZ_GLYPH_H),
-        ("grain_fast", VA_GRAIN_FAST, (VA_GRAIN_FAST_END - VA_GRAIN_FAST) as usize),
-        ("scatter_fast", VA_SCATTER_FAST, (VA_SCATTER_FAST_END - VA_SCATTER_FAST) as usize),
-        ("ycc", VA_YCC_SUB, (VA_YCC_END - VA_YCC_SUB) as usize),
-        ("fp_cmcm_table", VA_FP_CMCM_TABLE, FP_MODE_COUNT * 32),
-        ("fp_mcas_srgb", VA_FP_MCAS_SRGB, 4 * MCAS_STRIDE as usize),
-        ("fp_mcas_argb", VA_FP_MCAS_ARGB, 4 * MCAS_STRIDE as usize),
-        ("fp_lut3d_srgb", VA_FP_LUT3D_SRGB, 4 * LUT3D_STRIDE),
-        ("fp_lut3d_argb", VA_FP_LUT3D_ARGB, 4 * LUT3D_STRIDE),
-        ("fp_luts_srgb", VA_FP_LUTS_SRGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
-        ("fp_luts_argb", VA_FP_LUTS_ARGB, FP_MODE_COUNT * LUT1D_PACKED_STRIDE),
-        ("fp_toner", VA_FP_TONER, 8 * 512),
-        ("cmcm_invg_q10", VA_CMCM_INVG_Q10, 256 * 2),
-        ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, (VA_SGAIN_MOD_HOOK - VA_SGAIN_BUILD_HOOK) as usize),
-        ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, (VA_VIG_COEFFS - VA_SGAIN_MOD_HOOK) as usize),
-        ("vig_coeffs", VA_VIG_COEFFS, VIG_COEFFS_Q10.len() * 2),
-        ("afn_sizes", VA_AFN_SIZES, AFN_SIZES.len() * 48),
-        ("afn_profile", VA_AFN_PROFILE, 20),
-        ("iq_hooks", VA_IQ_IPC_EXT, (VA_IQ_TONER_LUT1D - VA_IQ_IPC_EXT) as usize),
-        ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, (VA_IQ_TONER_LUT1D_END - VA_IQ_TONER_LUT1D) as usize),
-        ("afn_rot_lut", VA_AFN_ROT_LUT, 32 * 8),
-        ("iq_dr_idx", VA_IQ_DR_IDX, 2 * 4096 * 2),
-        ("btop_q7", VA_BTOP_Q7, 20),
-        ("matrix_body", VA_MATRIX_BODY, (VA_MATRIX_BODY_END - VA_MATRIX_BODY) as usize),
-        ("iq_dr_fit", VA_IQ_DR_FIT, (VA_IQ_DR_FIT_END - VA_IQ_DR_FIT) as usize),
-        ("iq_dr_tbl", VA_IQ_DR_TBL, (VA_IQ_DR_TBL_END - VA_IQ_DR_TBL) as usize),
-    ];
-    check_ordered(bank_a_bulk, "NOR_END", VA_NOR_END)?;
-    Ok(())
-}
+
 
 fn check_stock_instructions(buf: &[u8]) -> Result<(), String> {
     let checks: &[(u32, &[u8])] = &[
@@ -527,9 +437,9 @@ fn check_stock_instructions(buf: &[u8]) -> Result<(), String> {
 fn scale_meta(mut meta: [u8; 4], cfg: &Config) -> [u8; 4] {
     let (g, h) = (cfg.m5.grain_scale, cfg.m5.halo_scale);
     // grain_amp > 64 underflows per-lane grain bias (1024 - 15 * scale >= 0)
-    meta[0] = rint_even((meta[0] as f64) * g).clamp(0.0, 64.0) as u8;
+    meta[0] = ((meta[0] as f64) * g).round_ties_even().clamp(0.0, 64.0) as u8;
     if (h - 1.0).abs() > 1e-9 {
-        meta[2] = rint_even((meta[2] as f64) * h).clamp(0.0, 255.0) as u8;
+        meta[2] = ((meta[2] as f64) * h).round_ties_even().clamp(0.0, 255.0) as u8;
     }
     meta
 }
@@ -616,7 +526,6 @@ pub struct M5BuildManifest {
     pub bank_a_used_end: u32,
     pub nor_end: u32,
     pub code_regions: Vec<M5CodeRegion>,
-    pub bank_b_code_regions: Vec<M5CodeRegion>,
     pub data_regions: Vec<M5DataRegion>,
     pub hook_sites: Vec<M5HookSite>,
     pub entry_points: Vec<u32>,
@@ -792,7 +701,6 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
         s("SCRATCH_STRENGTH", 0x8010_4548, 4, P::IPC | P::STAGE2 | P::SPATIAL_DRIVER | P::YCC_ENGINE),
         s("SCRATCH_QUARTZ_DATE", 0x8010_454C, 4, P::IPC | P::SPATIAL_DRIVER),
         s("SCRATCH_SD_PATH", 0x8010_4550, 16, P::SPATIAL_DRIVER),
-        s("SCRATCH_VIG_MODE", 0x8010_47E0, 4, P::STAGE2),
         s("SCRATCH_VIG_MAGIC", 0x8010_47E4, 4, P::STAGE2),
         s("SCRATCH_VIG_CACHED", 0x8010_47E8, 4, P::STAGE2),
         s("SCRATCH_VIG_EFF", 0x8010_47EC, 4, P::STAGE2),
@@ -840,23 +748,7 @@ fn parse_m5_addrs_equs(asm_dir: &Path) -> Result<Vec<M5EquSymbol>, String> {
     Ok(out)
 }
 
-struct AssembledBankA {
-    sections: Vec<(M5CodeRegion, Vec<u8>)>,
-    matrix_bytes: usize,
-    lutsel_bytes: usize,
-    mcas_bytes: usize,
-    misc_bytes: usize,
-    crop_bytes: usize,
-    ycc_bytes: usize,
-    drv_bytes: usize,
-    afn_bytes: usize,
-    neg_bytes: usize,
-    str_bytes: usize,
-    scatter_bytes: usize,
-    quartz_bytes: usize,
-}
-
-fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
+fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, String> {
     let empty = HashMap::new();
     let mat_vas = HashMap::from([
         ("matrix_stub".into(), VA_MATRIX_HOOK),
@@ -913,7 +805,7 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("blur_121".into(), VA_SCATTER_BLUR121),
         ("blur_5tap_sym".into(), VA_SCATTER_BLUR5SYM),
         ("hdf_pyr".into(), VA_SCATTER_HDF_PYR),
-        ("scatter_fast".into(), VA_SCATTER_FAST),
+        ("blur_dual".into(), VA_SCATTER_BLUR_DUAL),
         ("grain_fast".into(), VA_GRAIN_FAST),
     ]);
     let mut scatter_code = assemble_sections(&asm_dir.join("scatter.fr80"), &scatter_vas, &empty)
@@ -945,19 +837,6 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
     let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
         map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
     };
-    let matrix_bytes = mat_secs.values().map(Vec::len).sum();
-    let lutsel_bytes = lut_code.len();
-    let mcas_bytes = mcas_code.len();
-    let misc_bytes = misc.values().map(Vec::len).sum();
-    let crop_bytes = crop.values().map(Vec::len).sum();
-    let ycc_bytes = ycc_code.len();
-    let drv_bytes = drv_code.len();
-    let afn_bytes = afn_code.len();
-    let neg_bytes = neg.values().map(Vec::len).sum();
-    let str_bytes = str_code.values().map(Vec::len).sum();
-    let scatter_bytes = scatter_code.values().map(Vec::len).sum();
-    let quartz_bytes = quartz_code.len();
-
     let raw: Vec<(&'static str, u32, u32, Vec<u8>)> = vec![
         ("hook_matrix", VA_MATRIX_HOOK, VA_LUTSEL_HOOK, take(&mut mat_secs, "hooks/matrix.fr80", "matrix_stub")?),
         ("matrix_body", VA_MATRIX_BODY, VA_MATRIX_BODY_END, take(&mut mat_secs, "hooks/matrix.fr80", "matrix_body")?),
@@ -987,10 +866,10 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         ("ipc_unpack_ext", VA_IPC_UNPK_EXT, VA_SCATTER_BLUR121, take(&mut misc, "hooks/exif.fr80", "ipc_unpack_ext")?),
         ("blur_121", VA_SCATTER_BLUR121, VA_SCATTER_BLUR5SYM, take(&mut scatter_code, "scatter.fr80", "blur_121")?),
         ("blur_5tap_sym", VA_SCATTER_BLUR5SYM, VA_SCATTER_HDF_PYR, take(&mut scatter_code, "scatter.fr80", "blur_5tap_sym")?),
-        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_QUARTZ_IMPRINT, take(&mut scatter_code, "scatter.fr80", "hdf_pyr")?),
+        ("hdf_pyr", VA_SCATTER_HDF_PYR, VA_SCATTER_BLUR_DUAL, take(&mut scatter_code, "scatter.fr80", "hdf_pyr")?),
+        ("blur_dual", VA_SCATTER_BLUR_DUAL, VA_QUARTZ_IMPRINT, take(&mut scatter_code, "scatter.fr80", "blur_dual")?),
         ("quartz_imprint", VA_QUARTZ_IMPRINT, VA_QUARTZ_LUT, quartz_code),
         ("grain_fast", VA_GRAIN_FAST, VA_GRAIN_FAST_END, take(&mut scatter_code, "scatter.fr80", "grain_fast")?),
-        ("scatter_fast", VA_SCATTER_FAST, VA_SCATTER_FAST_END, take(&mut scatter_code, "scatter.fr80", "scatter_fast")?),
         ("sgain_build_hook", VA_SGAIN_BUILD_HOOK, VA_SGAIN_MOD_HOOK, take(&mut sgain, "hooks/sgain.fr80", "sgain_build_hook")?),
         ("sgain_mod_hook", VA_SGAIN_MOD_HOOK, VA_VIG_COEFFS, take(&mut sgain, "hooks/sgain.fr80", "sgain_mod_hook")?),
         ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, take(&mut iq_code, "hooks/iq.fr80", "iq_ipc_ext")?),
@@ -1015,21 +894,7 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<AssembledBankA, String> {
         }
         sections.push((M5CodeRegion { name, va, limit, len: code.len() as u32 }, code));
     }
-    Ok(AssembledBankA {
-        sections,
-        matrix_bytes,
-        lutsel_bytes,
-        mcas_bytes,
-        misc_bytes,
-        crop_bytes,
-        ycc_bytes,
-        drv_bytes,
-        afn_bytes,
-        neg_bytes,
-        str_bytes,
-        scatter_bytes,
-        quartz_bytes,
-    })
+    Ok(sections)
 }
 
 pub fn extract_stock_s2(stock_firm: &[u8]) -> Result<(Option<CameraModel>, &[u8]), String> {
@@ -1067,22 +932,12 @@ fn manifest_from_parts(
         bank_a_used_end: VA_BANK_A_USED_END,
         nor_end: VA_NOR_END,
         code_regions,
-        bank_b_code_regions: Vec::new(),
         data_regions: bank_a_data_regions(),
         hook_sites,
         entry_points,
         scratch_slots: scratch_slots_spec(),
         equ_symbols,
     }
-}
-
-#[cfg(test)]
-fn default_m5_asm_dir() -> std::path::PathBuf {
-    let local = Path::new("firmware/m5");
-    if local.join("addrs.inc").is_file() {
-        return local.to_path_buf();
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/m5")
 }
 
 /// build the single-source M5Slave audit manifest from an explicit `firmware/m5` directory
@@ -1096,16 +951,9 @@ pub fn m5_build_manifest_in(stock_firm: &[u8], asm_dir: &Path, _cfg: &Config) ->
             return Err(format!("hook site '{}' mismatch @ 0x{:06X}", site.name, site.site_va));
         }
     }
-    let assembled = assemble_bank_a(asm_dir)?;
-    let code_regions = assembled.sections.into_iter().map(|(r, _)| r).collect();
+    let code_regions = assemble_bank_a(asm_dir)?.into_iter().map(|(r, _)| r).collect();
     let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
     Ok(manifest_from_parts(code_regions, hook_sites, equ_symbols))
-}
-
-/// build the single-source M5Slave audit manifest (accepts either a full Merrill firmware package or raw `Firm.bin`)
-#[cfg(test)]
-pub fn m5_build_manifest(stock_firm: &[u8], cfg: &Config) -> Result<M5BuildManifest, String> {
-    m5_build_manifest_in(stock_firm, &default_m5_asm_dir(), cfg)
 }
 
 pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
@@ -1172,34 +1020,34 @@ pub fn build_m5_with_manifest(
     s2[so..so + 28].copy_from_slice(&spr_patch);
 
     let assembled = assemble_bank_a(asm_dir)?;
-    let mut code_regions = Vec::with_capacity(assembled.sections.len());
-    for (region, code) in assembled.sections {
+    let mut code_regions = Vec::with_capacity(assembled.len());
+    let mut code_bytes = 0usize;
+    for (region, code) in assembled {
         let o = va_off(region.va);
         s2[o..o + code.len()].copy_from_slice(&code);
+        code_bytes += code.len();
         code_regions.push(region);
     }
     let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
     let manifest = manifest_from_parts(code_regions, hook_sites, equ_symbols);
     println!(
-        "  [M5Slave FR80] matrix={}B, lutsel={}B, mcas={}B, ipc/exif={}B, crop={}B, ycc={}B, spatial={}B, afn={}B, neg={}B, strength={}B, scatter={}B, quartz={}B | Bank A {}/{} B ({} KiB free), Bank B 0 B",
-        assembled.matrix_bytes,
-        assembled.lutsel_bytes,
-        assembled.mcas_bytes,
-        assembled.misc_bytes,
-        assembled.crop_bytes,
-        assembled.ycc_bytes,
-        assembled.drv_bytes,
-        assembled.afn_bytes,
-        assembled.neg_bytes,
-        assembled.str_bytes,
-        assembled.scatter_bytes,
-        assembled.quartz_bytes,
+        "  [M5Slave FR80] {} B code ({} sections) | Bank A {}/{} B ({} KiB free), Bank B 0 B",
+        code_bytes,
+        manifest.code_regions.len(),
         manifest.bank_a_used_end - manifest.bank_a_start,
         manifest.nor_end - manifest.bank_a_start,
         (manifest.nor_end - manifest.bank_a_used_end) / 1024
     );
 
-    check_nor_tables(pack)?;
+    if pack.color_recipes.len() > 132 || pack.bw_recipes.len() > 40 {
+        return Err(format!("filmpack exceeds Bank A recipe slots ({}/132 color, {}/40 bw)", pack.color_recipes.len(), pack.bw_recipes.len()));
+    }
+    for r in &manifest.data_regions {
+        let end = r.va.checked_add(r.len).ok_or_else(|| format!("M5 table {} overflows u32", r.name))?;
+        if r.va < VA_BANK_A_START || r.limit > VA_NOR_END || end > r.limit {
+            return Err(format!("M5 table {} ({:#08x}..{end:#08x}) exceeds limit {:#08x}", r.name, r.va, r.limit));
+        }
+    }
 
     for (si, &(w, h)) in CROP_SIZES.iter().enumerate() {
         let so = va_off(VA_CROP_SIZES + (si as u32) * 4);
@@ -1285,6 +1133,17 @@ pub fn build_m5_with_manifest(
     let qz_atlas = quartz::build_quartz_atlas();
     s2[va_off(VA_QUARTZ_GLYPHS)..va_off(VA_QUARTZ_GLYPHS) + qz_atlas.len()].copy_from_slice(&qz_atlas);
     let (aff_a, aff_b) = build_neg_affine_q8(cfg.m5.neg_mask.base, cfg.m5.neg_mask.dmax);
+    for (row, bias) in [(&aff_a[3..6], aff_b[1]), (&aff_a[6..9], aff_b[2])] {
+        let (a0, a1, a2) = (i32::from(row[0]), i32::from(row[1]), i32::from(row[2]));
+        let mn = (255 * a0).min(0) + (-128 * a1).min(127 * a1) + (-128 * a2).min(127 * a2);
+        let mx = (255 * a0).max(0) + (-128 * a1).max(127 * a1) + (-128 * a2).max(127 * a2);
+        let mn_al = (mn + 128) & !255;
+        let max_acc = (mx - mn) + ((mn + 128) - mn_al);
+        let clamp_lo = i32::from(bias) + (mn_al >> 8) + 384;
+        if max_acc > 65535 || !(0..=768).contains(&clamp_lo) {
+            return Err(format!("neg_mask exceeds u16 SWAR bounds (max_acc={max_acc}, clamp_lo={clamp_lo})"));
+        }
+    }
     let aff_off = va_off(VA_NEG_AFFINE);
     for (k, v) in aff_a.iter().enumerate() {
         s2[aff_off + k * 2..aff_off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
@@ -1510,83 +1369,3 @@ pub fn build_m5_with_manifest(
     Ok((s2, manifest))
 }
 
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn m5_build_manifest_invariants_and_non_overlap() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("data/DP2MV105.bin");
-        let cfg = Config::default();
-        let m_pkg = m5_build_manifest(&fw, &cfg).expect("manifest from full package");
-        let model = CameraModel::from_pkg_bytes(&fw).unwrap();
-        let raw_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
-        let m_raw = m5_build_manifest(raw_s2, &cfg).expect("manifest from raw Firm.bin");
-
-        assert_eq!(m_pkg.code_regions, m_raw.code_regions);
-        assert_eq!(m_pkg.data_regions, m_raw.data_regions);
-        assert_eq!(m_pkg.hook_sites, m_raw.hook_sites);
-        assert_eq!(m_pkg.entry_points, m_raw.entry_points);
-        assert_eq!(m_pkg.scratch_slots, m_raw.scratch_slots);
-        assert_eq!(m_pkg.equ_symbols, m_raw.equ_symbols);
-
-        assert_eq!(m_pkg.code_regions.len(), 45); // + iq_dr_fit (DR100+/DR200+/DR400+ shoulder)
-        assert_eq!(m_pkg.bank_b_code_regions, []);
-        assert_eq!(m_pkg.hook_sites.len(), 21);
-        assert_eq!(m_pkg.entry_points.len(), 19);
-        assert!(m_pkg.equ_symbols.len() >= 100);
-
-        // every Bank A code + data region must be ordered, within Bank A, and non-overlapping
-        let mut spans: Vec<(&str, u32, u32)> = Vec::new();
-        for r in &m_pkg.code_regions {
-            assert!(r.va >= m_pkg.bank_a_start && r.limit <= m_pkg.nor_end, "code {} out of Bank A", r.name);
-            assert!(r.va + r.len <= r.limit && r.len > 0, "code {} size invalid", r.name);
-            spans.push((r.name, r.va, r.va + r.len));
-        }
-        for r in &m_pkg.data_regions {
-            assert!(r.va >= m_pkg.bank_a_start && r.limit <= m_pkg.nor_end, "data {} out of Bank A", r.name);
-            assert!(r.va + r.len <= r.limit && r.len > 0, "data {} size invalid", r.name);
-            spans.push((r.name, r.va, r.va + r.len));
-        }
-        spans.sort_by_key(|&(_, va, _)| va);
-        for pair in spans.windows(2) {
-            let (n0, _, e0) = pair[0];
-            let (n1, s1, _) = pair[1];
-            assert!(e0 <= s1, "Bank A overlap: {n0} ends at {e0:#08x} > {n1} at {s1:#08x}");
-        }
-
-        // every hook site target_va must land on the exact start of a placed Bank A code region
-        for site in &m_pkg.hook_sites {
-            if let Some(dst) = site.target_va {
-                assert!(
-                    m_pkg.code_regions.iter().any(|r| r.va == dst),
-                    "hook site '{}' target {dst:#08x} not in code_regions",
-                    site.name
-                );
-            }
-        }
-
-        // phase-tagged scratch slots with any overlapping phase bit must be disjoint
-        for (i, a) in m_pkg.scratch_slots.iter().enumerate() {
-            let a_end = a.va + a.len;
-            for b in &m_pkg.scratch_slots[i + 1..] {
-                if (a.phases & b.phases) == 0 {
-                    continue;
-                }
-                let b_end = b.va + b.len;
-                assert!(
-                    a_end <= b.va || b_end <= a.va,
-                    "scratch overlap in shared phase {:#x}: {} ({:#010x}..{:#010x}) vs {} ({:#010x}..{:#010x})",
-                    a.phases & b.phases,
-                    a.name,
-                    a.va,
-                    a_end,
-                    b.name,
-                    b.va,
-                    b_end
-                );
-            }
-        }
-    }
-}

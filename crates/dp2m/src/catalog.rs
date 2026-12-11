@@ -231,39 +231,21 @@ mod tests {
 
     #[test]
     fn packed_layout_is_dense() {
-        assert!(!FILMS.is_empty());
-        // Sigma digital/Quattro/fp/BF modes sit together before True Mono & analog film stocks
-        let order = [
-            "teal-and-orange", "powder-blue", "warm-gold", "rich", "calm", "709-look",
-            "duotone", "true-mono", "mono-yellow-8",
-        ];
-        for w in order.windows(2) {
-            assert_eq!(film(w[0]).unwrap().0 + 1, film(w[1]).unwrap().0, "{} -> {}", w[0], w[1]);
+        let mut seen = vec![false; usize::from(PACKED_MAX) + 1];
+        for (idx, f) in FILMS.iter().enumerate() {
+            let n = f.kind.papers().map_or(1, <[Paper]>::len) as u8;
+            for p in 0..n {
+                let m = packed_mode(idx, p) as usize;
+                assert!(!seen[m], "duplicate packed mode {m} for {}", f.slug);
+                seen[m] = true;
+            }
+            if let Some(m) = packed_flat_mode(idx) {
+                assert!(!seen[m as usize], "duplicate flat mode {m} for {}", f.slug);
+                seen[m as usize] = true;
+            }
         }
-        assert_eq!(film("sd-custom-lut").unwrap().0, FILMS.len() - 1);
-        assert_eq!(packed_mode(film("true-mono").unwrap().0, 0), PACKED_TRUE_MONO);
-        assert_eq!(packed_mode(film("mono-yellow-8").unwrap().0, 0), PACKED_MONO0);
-        assert_eq!(packed_mode(film("velvia-100").unwrap().0, 0), PACKED_REV0);
-        assert_eq!(packed_mode(film("portra-160").unwrap().0, 0), PACKED_NEG0);
-        assert_eq!(packed_mode(film("fujicolor-c200").unwrap().0, 7), PACKED_BW0 - 1);
-        assert_eq!(packed_mode(film("kodak-trix-400").unwrap().0, 0), PACKED_BW0);
-        assert_eq!(packed_mode(film("rollei-retro-80s").unwrap().0, 7), PACKED_SD0 - 1);
-        assert_eq!(packed_mode(film("sd-custom-lut").unwrap().0, 7), PACKED_NEG_FLAT0 - 1);
-        assert_eq!(packed_flat_mode(film("portra-160").unwrap().0), Some(PACKED_NEG_FLAT0));
-        assert_eq!(packed_flat_mode(film("fujicolor-c200").unwrap().0), Some(PACKED_BW_FLAT0 - 1));
-        assert_eq!(packed_flat_mode(film("kodak-trix-400").unwrap().0), Some(PACKED_BW_FLAT0));
-        assert_eq!(packed_flat_mode(film("rollei-retro-80s").unwrap().0), Some(PACKED_FP0 - 1));
-        assert_eq!(packed_flat_mode(film("velvia-100").unwrap().0), None);
-        assert_eq!(packed_mode(film("powder-blue").unwrap().0, 0), PACKED_FP0);
-        assert_eq!(packed_mode(film("warm-gold").unwrap().0, 0), PACKED_FP0 + 1);
-        assert_eq!(packed_mode(film("rich").unwrap().0, 0), PACKED_FP0 + 2);
-        assert_eq!(packed_mode(film("calm").unwrap().0, 0), PACKED_FP0 + 3);
-        assert_eq!(packed_mode(film("709-look").unwrap().0, 0), PACKED_FP0 + 4);
-        assert_eq!(packed_mode(film("duotone").unwrap().0, 0), PACKED_DUOTONE0);
-        assert_eq!(packed_mode(film("duotone").unwrap().0, 7), PACKED_DUOTONE_END);
-        assert_eq!(packed_flat_mode(film("duotone").unwrap().0), None);
+        assert!((PACKED_QUATTRO0..=PACKED_MAX).all(|m| (m == 18) != seen[m as usize]));
         assert_eq!(PACKED_TRUE_MONO, PACKED_MAX);
-        assert_eq!(packed_flat_mode(film("true-mono").unwrap().0), None);
-        assert!(film("mono-ortho").is_none());
+        assert_eq!(film("sd-custom-lut").unwrap().0, FILMS.len() - 1);
     }
 }

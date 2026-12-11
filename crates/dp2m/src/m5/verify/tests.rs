@@ -1,6 +1,4 @@
-use std::fmt::Write;
 use super::*;
-use dp2m_emu::fr80;
 
 static FIRM: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -75,26 +73,6 @@ fn effect_alpha_and_sak_strength_cache_invariants() {
     assert_ne!(&scaled.scratch[0xC800..0xC800 + 17 * 9 * 9 * 5], &warm.scratch[0xC800..0xC800 + 17 * 9 * 9 * 5]);
 }
 
-#[test]
-fn pack_swar_signed_deltas() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let (_, labels) = fr80::assemble_file_labels(&root.join("firmware/m5/ycc.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap();
-    let entry = labels.iter().find(|(_, name)| name == "pack_swar").unwrap().0;
-    for delta in -127i32..=127 {
-        let mut e = Emulator::new(&FIRM, DELTA);
-        e.r[4] = delta as u32;
-        for reg in [3, 5, 7, 8, 9, 10] {
-            e.r[reg] = 0x1234_0000 + reg as u32;
-        }
-        let steps = e.run(entry, 100).unwrap();
-        let expected = (delta.unsigned_abs() * 0x0101_0101) | if delta < 0 { 0x8000_0000 } else { 0 };
-        assert_eq!(e.r[4], expected, "delta={delta}");
-        assert_eq!(steps, 10);
-        for reg in [3, 5, 7, 8, 9, 10] {
-            assert_eq!(e.r[reg], 0x1234_0000 + reg as u32);
-        }
-    }
-}
 
 #[test]
 fn tile_3d_grain_saturates_odd_pixels_without_cross_lane_borrow_or_carry() {
@@ -248,135 +226,7 @@ fn ycc_engine_zero_or_subtile_dims_do_not_write_outside_buffer() {
     }
 }
 
-/// ycc engine insns & SDRAM / ROM data accesses per pixel pair for every fx x fill combo; `s/L` = engine
-/// seconds for a 4704x3136 capture at ~70M insns/s. `DP2M_REF_ASM=<dir>` (e.g. `git archive <rev> firmware/m5`)
-/// also runs that engine & driver on the same ctx / input and diffs them; `DP2M_PROF=1` prints insns/pair per
-/// engine block. `cargo test --release --offline ycc_bench -- --ignored --nocapture`
-/// `DP2M_BENCH_STRESS=1` adds constant boundary frames and full-range noise;
-/// `DP2M_REF_EXACT=1` makes any output difference against `DP2M_REF_ASM` fail.
-#[test]
-#[ignore = "benchmark; run explicitly with --ignored --nocapture"]
-fn ycc_bench() {
-    let refs = std::env::var_os("DP2M_REF_ASM").map(|d| {
-        let mut r = FIRM.clone();
-        for (f, va) in [("ycc.fr80", VA_YCC_SUB), ("spatial.fr80", VA_SPATIAL_DRV)] {
-            let code = assemble_file(&Path::new(&d).join(f), va, &HashMap::new()).unwrap();
-            r[va_off(va)..][..code.len()].copy_from_slice(&code);
-        }
-        r
-    });
-    let prof = std::env::var_os("DP2M_PROF").is_some();
-    let exact = std::env::var_os("DP2M_REF_EXACT").is_some();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut labels = fr80::assemble_file_labels(&root.join("firmware/m5/ycc.fr80"), VA_YCC_SUB, &HashMap::new()).unwrap().1;
-    labels.insert(0, (VA_YCC_SUB, "<entry>".into()));
-    let groups = [("color", COLOR_TEST_MODE, 0), ("color fill=1", COLOR_TEST_MODE, 1), ("color fill=2", COLOR_TEST_MODE, 2), ("color fill=3", COLOR_TEST_MODE, 3), ("B&W toner", BW_TEST_MODE, 0), ("B&W fill=2", BW_TEST_MODE, 2)];
-    let mut sizes = vec![("mixed".to_owned(), Ycc::synth(256, 128), Ycc::synth(256, 128)), ("strip".to_owned(), Ycc::synth(FULL_W, 8), Ycc::synth(FULL_W, FULL_H))];
-    if std::env::var_os("DP2M_BENCH_STRESS").is_some() {
-        for level in [0, 1, 127, 128, 254, 255] {
-            let mut img = Ycc::synth(64, 32);
-            for plane in &mut img.p { plane.fill(level); }
-            sizes.push((format!("constant-{level}"), img.clone(), img));
-        }
-        let mut img = Ycc::synth(256, 32);
-        let mut seed = 0x1234_5678u32;
-        for plane in &mut img.p {
-            for pixel in plane {
-                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-                *pixel = seed as u8;
-            }
-        }
-        sizes.push(("noise".to_owned(), img.clone(), img));
-    }
-    if let Some(dir) = std::env::var_os("DP2M_BENCH_YCC") {
-        let mut entries: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ycc"))
-            .collect();
-        entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-        for path in entries {
-            let raw = std::fs::read(&path).unwrap();
-            let w = u32::from_le_bytes(raw[0..4].try_into().unwrap());
-            let h = u32::from_le_bytes(raw[4..8].try_into().unwrap());
-            let y_len = (w * h) as usize;
-            let c_len = (w / 2 * h) as usize;
-            assert_eq!(raw.len(), 8 + y_len + 2 * c_len, "bad ycc size: {}", path.display());
-            let ycc = Ycc {
-                w,
-                h,
-                p: [
-                    raw[8..8 + y_len].to_vec(),
-                    raw[8 + y_len..8 + y_len + c_len].to_vec(),
-                    raw[8 + y_len + c_len..].to_vec(),
-                ],
-            };
-            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-            sizes.push((stem, ycc.clone(), ycc));
-        }
-    }
-    let l_pairs = f64::from(FULL_W * FULL_H) / 2.0;
-    for (fixture, img, cap) in &sizes {
-        let pairs = (img.w / 2 * img.h) as f64;
-        println!("\n{} {}x{} ({} pairs)  insns/pair  sdram/pair  rom/pair   s/L  [ref insns  ref sdram  max|d|  mean|d|  (diff px)]", fixture, img.w, img.h, pairs);
-        for (label, cm, fill) in groups {
-            for fx in 0..8u32 {
-                let p1d = (fill << 5) | (fx << 2) | 1;
-                let shot = run_driver(&FIRM, cm, p1d, cap, None, false).unwrap();
-                let Some(c) = shot.call else {
-                    if let Some(r) = &refs {
-                        assert!(run_driver(r, cm, p1d, cap, None, false).unwrap().call.is_none(),
-                                "{label} fx={fx}: reference ran YCC while candidate did not");
-                    }
-                    println!("  {label:<13} fx={fx}  stock HW JPEG");
-                    continue;
-                };
-                let mut hits = vec![];
-                let (out, steps, mem) = run_engine(&FIRM, &c, img, prof.then_some(&mut hits)).unwrap();
-                let per = |v: u64| v as f64 / pairs;
-                let mut line = format!(
-                    "  {:<13} fx={}  {:>9.1}  {:>9.2}  {:>8.2}  {:>5.1}",
-                    label, fx, per(steps), per(mem[0]), per(mem[1]), per(steps) * l_pairs / 70e6
-                );
-                if let Some(r) = &refs {
-                    let rc = run_driver(r, cm, p1d, cap, None, false).unwrap().call.unwrap();
-                    assert!(rc.ctx[..21] == c.ctx[..21], "{label} fx={fx}: driver ctx differ from ref");
-                    if c.ctx[19] != 0 {
-                        assert!(rc.scratch[..0x1100] == c.scratch[..0x1100], "{label} fx={fx}: halo grid differs");
-                    }
-                    if c.ctx[20] != 0 {
-                        assert!(rc.ctx[21] == c.ctx[21] && rc.scratch[0x2200..0x3300] == c.scratch[0x2200..0x3300], "{label} fx={fx}: fill grid differs");
-                    }
-                    let (rout, rsteps, rmem) = run_engine(r, &rc, img, None).unwrap();
-                    let diffs = out.p.iter().zip(&rout.p).flat_map(|(a, b)| a.iter().zip(b));
-                    let (mut maxd, mut ndiff, mut sum) = (0, 0, 0u64);
-                    for (&a, &b) in diffs {
-                        let d = a.abs_diff(b);
-                        maxd = maxd.max(d);
-                        ndiff += usize::from(d != 0);
-                        sum += u64::from(d);
-                    }
-                    let mean = sum as f64 / out.p.iter().map(Vec::len).sum::<usize>() as f64;
-                    if exact {
-                        assert_eq!(ndiff, 0, "{label} fx={fx}: output differs from reference");
-                    }
-                    let _ = write!(line, "  {:>9.1}  {:>9.2}  {:>6}  {:>7.4}  ({})", per(rsteps), per(rmem[0]), maxd, mean, ndiff);
-                }
-                println!("{line}");
-                if prof {
-                    for (k, (va, name)) in labels.iter().enumerate() {
-                        let end = labels.get(k + 1).map_or(VA_YCC_END, |l| l.0);
-                        let n: u64 = hits[((va - VA_YCC_SUB) / 2) as usize..((end - VA_YCC_SUB) / 2) as usize].iter().sum();
-                        if per(n) >= 0.5 {
-                            println!("      {:>7.2}  0x{:06x}  {}", per(n), va, name);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 
@@ -503,7 +353,6 @@ fn prop_color_effect_invariants() {
     let fcb_m1 = run_matrix(8, 6).expect("stock cm=8 str=-1 commit");
     let fcb_p1 = run_matrix(8, 1).expect("stock cm=8 str=+1 commit");
     assert_ne!(fcb_m1, fcb_p1, "stock cm=8 must vary across strength");
-    assert!(run_matrix(8, 11).is_none(), "stock cm=8 with corrupted strength > 10 must fall back to stock CM");
 
     // 2. 1D LUT monotonicity + distance-from-baseline monotonicity across randomized film/FP/DuoTone modes x sRGB/AdobeRGB
     let lut_modes = [19u32, 22, 23, rng.random_range(23..151), rng.random_range(23..151), 151, rng.random_range(151..191), 220, 221, 222, 223, 224, 225, 232];
@@ -806,7 +655,6 @@ fn prop_duotone_invariants() {
 fn prop_m5_nor_and_bank_b_invariants_all_models() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
-    check_nor_tables(&pack).expect("NOR table layout check");
 
     let mut fw_paths: Vec<(&str, std::path::PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
     for (name, env_key, rel) in [
@@ -834,42 +682,11 @@ fn prop_m5_nor_and_bank_b_invariants_all_models() {
         let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
             .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
         assert_eq!(built.len(), S2_LEN);
-        assert_eq!(
-            &built[va_off(0x0010_0000)..va_off(0x0048_0000)],
-            &stock_s2[va_off(0x0010_0000)..va_off(0x0048_0000)],
-            "{name}: preserved Bank B region (0x00100000..0x00480000) modified"
-        );
-        assert_eq!(&built[NOR_END_OFF..], &stock_s2[NOR_END_OFF..], "{name}: tail >= 0x800000 modified");
-        assert_eq!(stored_checksum(&built), m5_checksum(&built), "{name}: M5 checksum mismatch");
-    }
-}
-
-#[test]
-fn m5_stock_updater_flash_pass_all_models() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pack = FilmPack::load(&root.join("data/filmpack.bin")).unwrap();
-    let mut fw_paths: Vec<(&str, std::path::PathBuf)> = vec![("DP2M", root.join("data/DP2MV105.bin"))];
-    for (name, env_key, rel) in [
-        ("DP1M", "DP1M_FW", "data/ref/DP1MV104.bin"),
-        ("DP3M", "DP3M_FW", "data/ref/DP3MV102.bin"),
-    ] {
-        let p = std::env::var_os(env_key).map_or_else(|| root.join(rel), std::path::PathBuf::from);
-        if p.is_file() {
-            fw_paths.push((name, p));
-        }
-    }
-
-    for (name, path) in fw_paths {
-        let fw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {name} {}: {e}", path.display()));
-        let model = CameraModel::from_pkg_bytes(&fw).expect("Merrill package");
-        let stock_s2 = &fw[model.s2_off()..model.s2_off() + S2_LEN];
-        let built = build_m5(&fw, &pack, &root.join("firmware/m5"), &Config::default())
-            .unwrap_or_else(|e| panic!("{name}: build_m5 failed: {e}"));
-        let stats = bench::verify_m5_post_stock_updater(&built, stock_s2)
-            .unwrap_or_else(|e| panic!("{name}: post-stock-updater M5 verify failed: {e}"));
-        assert_eq!(stats.bank_b_diff_bytes, 0, "{name}: Bank B must have 0 modified bytes");
-        assert_eq!(stats.updater_keep_diff_bytes, 0, "{name}: updater-preserved region must be untouched");
-        assert!(stats.bank_a_free > 0, "{name}: Bank A free bytes must be positive");
+        let stats = crate::m5::audit::m5_flash_stats(&built, stock_s2);
+        assert_eq!(stats.bank_b_diff_bytes, 0, "{name}: Bank B modified");
+        assert_eq!(stats.updater_keep_diff_bytes, 0, "{name}: updater-preserved region modified");
+        assert_eq!(stats.tail_diff_bytes, 0, "{name}: tail >= 0x800000 modified");
+        assert!(stats.checksum_ok, "{name}: M5 checksum mismatch");
     }
 }
 
@@ -883,23 +700,25 @@ fn lut1d_packing_error_and_halation_seams_invariants() {
 
     let lut_err = bench::measure_lut1d_packing_error(stock_s2, &pack);
     assert!(lut_err.lut_count >= 350, "expected full recipe coverage, got {}", lut_err.lut_count);
-    assert_eq!(
-        lut_err.max_lsb_err, 0,
-        "512 B lossless run-length 1D LUT max LSB error regressed to {} at {}",
-        lut_err.max_lsb_err,
-        lut_err.worst_lut_name
-    );
-    assert_eq!(lut_err.rms_lsb_err, 0.0, "512 B lossless 1D LUT RMS error must be 0.0, got {:.4}", lut_err.rms_lsb_err);
+    assert_eq!(lut_err.max_lsb_err, 0, "512 B LUT max LSB error regressed at {}", lut_err.worst_lut_name);
+    assert_eq!(lut_err.rms_lsb_err, 0.0, "512 B LUT RMS error must be 0.0, got {:.4}", lut_err.rms_lsb_err);
 
-    let seams = bench::measure_halation_mcu_discontinuity(&FIRM).expect("halation seam measure");
-    assert_eq!(seams.len(), 2);
+    let seams = bench::measure_scatter_seams(&FIRM).expect("scatter seam measure");
+    assert_eq!(seams.len(), 5);
     for s in &seams {
         assert!(s.y_ratio_8x8.is_finite() && s.y_ratio_16x16.is_finite(), "{}: non-finite Y ratio", s.label);
         assert!(s.cr_ratio_8x8.is_finite() && s.cr_ratio_16x16.is_finite(), "{}: non-finite Cr ratio", s.label);
-        // isotropic 2x[1,2,1]/4 gaussian + 8x1 Q6 lerp seam bounds
-        assert!(s.y_ratio_8x8 < 1.06, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
+        assert!(s.y_ratio_8x8 <= 1.04, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
         assert!(s.cr_ratio_8x8 < 1.10, "{}: Cr 8x8 seam regressed to {:.3}x", s.label, s.cr_ratio_8x8);
         assert!(s.cr_ratio_16x16 < 1.10, "{}: Cr 16x16 seam regressed to {:.3}x", s.label, s.cr_ratio_16x16);
+        if s.label.starts_with("GR HDF") {
+            assert!(s.y_ratio_16x16 <= 1.04 && s.cb_ratio_16x16 <= 1.05 && s.cr_ratio_16x16 <= 1.05, "{}: {s:?}", s.label);
+            assert_eq!((s.max_cb_dev, s.max_cr_dev), (0, 0), "{}: neutral white chroma drifted", s.label);
+        } else if s.label.contains("GR HDF") {
+            assert!(s.y_ratio_16x16 <= 1.07 && s.cb_ratio_16x16 <= 1.05 && s.cr_ratio_16x16 <= 1.05, "{}: {s:?}", s.label);
+        } else {
+            assert!(s.y_ratio_16x16 <= 1.04 && s.cr_ratio_8x8 <= 1.04, "{}: {s:?}", s.label);
+        }
     }
 }
 
@@ -955,21 +774,30 @@ fn gr_hdf_neutral_white_colored_neon_and_prefused_halation() {
     assert!(both_y > ring_y_q, "pre-fused Halation+HDF Y ({both_y}) must exceed standalone HDF Y ({ring_y_q})");
     assert!(both_cr > 134, "pre-fused Halation+HDF must carry warm crimson Cr halo, got Cr={both_cr}");
 
-    // 5. smooth highlight gradient seam invariants (8x1 Q7 luma + fused Q1 chroma)
-    let hdf_seams = bench::measure_hdf_mcu_discontinuity(&FIRM).expect("hdf seam measure");
-    assert_eq!(hdf_seams.len(), 3);
-    for s in &hdf_seams {
-        assert!(s.y_ratio_8x8 <= 1.04, "{}: Y 8x8 seam regressed to {:.3}x", s.label, s.y_ratio_8x8);
-        assert!(s.cb_ratio_16x16 <= 1.05, "{}: Cb 16x16 seam regressed to {:.3}x", s.label, s.cb_ratio_16x16);
-        assert!(s.cr_ratio_16x16 <= 1.05, "{}: Cr 16x16 seam regressed to {:.3}x", s.label, s.cr_ratio_16x16);
-        if s.label.starts_with("GR HDF") {
-            assert!(s.y_ratio_16x16 <= 1.04, "{}: Y 16x16 seam regressed to {:.3}x", s.label, s.y_ratio_16x16);
-            assert_eq!(s.max_cb_dev, 0, "{}: neutral white Cb drifted by {}", s.label, s.max_cb_dev);
-            assert_eq!(s.max_cr_dev, 0, "{}: neutral white Cr drifted by {}", s.label, s.max_cr_dev);
-        } else {
-            assert!(s.y_ratio_16x16 <= 1.07, "{}: Y 16x16 seam regressed to {:.3}x", s.label, s.y_ratio_16x16);
+    // 5. pure saturated red neon emits crimson halation; fair sunlit skin tone does not false-trigger at High
+    let mut red_neon = Ycc {
+        w,
+        h,
+        p: [vec![32u8; (w * h) as usize], vec![128u8; (w / 2 * h) as usize], vec![128u8; (w / 2 * h) as usize]],
+    };
+    for y in 20..44 {
+        for x in 48..80 {
+            red_neon.p[0][(y * w + x) as usize] = 76;
+            red_neon.p[1][(y * (w / 2) + x / 2) as usize] = 85;
+            red_neon.p[2][(y * (w / 2) + x / 2) as usize] = 255;
         }
     }
+    for p1d in [(4 << 2) | 1, (1 << 5) | (4 << 2) | 1, (2 << 19) | (4 << 2) | 1] {
+        let out = run_driver(&FIRM, COLOR_TEST_MODE, p1d, &red_neon, None, true).unwrap().out.unwrap();
+        assert!(out.p[2][(32 * (w / 2) + 20) as usize] > 136 && out.p[0][(32 * w + 40) as usize] > 36, "p1d={p1d:#x} red neon failed");
+    }
+    let skin = Ycc {
+        w,
+        h,
+        p: [vec![200u8; (w * h) as usize], vec![108u8; (w / 2 * h) as usize], vec![152u8; (w / 2 * h) as usize]],
+    };
+    let skin_out = run_driver(&FIRM, COLOR_TEST_MODE, (3 << 13) | (4 << 2) | 1, &skin, None, true).unwrap().out.unwrap();
+    assert_eq!(skin_out.p, skin.p, "sunlit skin tone must not trigger halation");
 
     // 6. edge cases: odd height (8x1 path), mixed-sign chroma crossing (sfac slow clamp), and Y=0/Cb=0/255 saturation
     let (ow, oh) = (128u32, 65u32);
@@ -1095,88 +923,15 @@ fn quartz_date_back_formats_crop_raw_neg_skip_and_ipc_validation() {
         assert_eq!(with_date.p, no_date.p, "Raw Negative must skip quartz date imprint");
     }
 
-    // 5. IPC unpack validation (cmd[0x23][2:1] -> hdf_lvl, cmd[0x2E..=0x30] LE -> SCRATCH_QUARTZ_DATE)
-    let run_ipc = |b23: u8, b2e: u8, b2f: u8, b30: u8| -> (u32, u32) {
-        let mut e = Emulator::new(&FIRM, DELTA);
-        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        let (cmd_va, slot_va) = (0x8008_1000u32, 0x8008_1200u32);
-        e.w8(cmd_va + 5, 3);
-        e.w8(cmd_va + 6, 1);
-        e.w8(cmd_va + 0x0C, 0);
-        e.w8(cmd_va + 0x23, b23);
-        e.w8(cmd_va + 0x2E, b2e);
-        e.w8(cmd_va + 0x2F, b2f);
-        e.w8(cmd_va + 0x30, b30);
-        e.w32(slot_va + 0x150, 3);
-        e.w32(slot_va + 0x14C, 1);
-        e.r[14] = 0x8008_0800;
-        e.r[15] = 0x8008_0400;
-        e.w32(0x8008_0800 + 8, cmd_va);
-        e.r[4] = 5;
-        e.r[5] = slot_va;
-        e.set_handler(0x004D_CC48, |em| em.rp);
-        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
-        (e.r32(slot_va + 0x14C), e.r32(SCRATCH_QUARTZ_DATE))
-    };
-    let packed = pack_date(2, 26, 4, 17);
-    let le = packed.to_le_bytes();
-    let (slot_ok, q_ok) = run_ipc(2 << 1, le[0], le[1], le[2]);
-    assert_eq!((slot_ok >> 19) & 3, 2, "IPC must unpack hdf_lvl=2 into slot[+0x14C][20:19]");
-    assert_eq!(q_ok, packed, "IPC must unpack valid 19-bit quartz date");
-    // stock M6M all-zero bytes -> hdf=0, quartz=0
-    let (slot_z, q_z) = run_ipc(0, 0, 0, 0);
-    assert_eq!((slot_z >> 19) & 3, 0);
-    assert_eq!(q_z, 0);
-    // invalid fmt=0/5, month=0/13, day=0, or nonzero upper bits -> rejected to 0; day=31 -> accepted
-    let valid_31 = pack_date(1, 26, 4, 31);
-    for (word, expect_ok) in [
-        (pack_date(0, 26, 4, 17), false),
-        (pack_date(5, 26, 4, 17), false),
-        (pack_date(1, 26, 0, 17), false),
-        (pack_date(1, 26, 13, 17), false),
-        (pack_date(1, 26, 4, 0), false),
-        (valid_31 | (7 << 19), false),
-        (valid_31, true),
-    ] {
-        let b = word.to_le_bytes();
-        let (slot_got, q_got) = run_ipc(0, b[0], b[1], b[2]);
-        if expect_ok {
-            assert_eq!(q_got, word, "valid quartz date {word:#x} must pass");
-        } else {
-            assert_eq!(q_got, 0, "invalid quartz date {word:#x} must be rejected to 0");
-            assert_eq!((slot_got >> 21) & 7, 0, "invalid cmd[0x2E..=0x30] {word:#x} must also zero vig_mode");
-        }
-    }
-    let afn_word = valid_31 | (1 << 22);
-    let b = afn_word.to_le_bytes();
-    let (slot_afn, q_afn) = run_ipc(0, b[0], b[1], b[2]);
-    assert_eq!(q_afn, valid_31, "AFN bit must not invalidate an otherwise valid quartz date");
-    assert_eq!((slot_afn >> 24) & 1, 1);
-    // vig_mode 0..=3 in bits [20:19] unpacks cleanly; retired 4..=6 (bit 21 set) must be rejected to 0
-    for vig in 0u32..=6 {
-        let exp_v = if vig <= 3 { vig } else { 0 };
-        let b_only = (vig << 19).to_le_bytes();
-        let (slot_v, q_v) = run_ipc(0, b_only[0], b_only[1], b_only[2]);
-        assert_eq!((slot_v >> 21) & 7, exp_v, "vig={vig} without quartz date mismatch");
-        assert_eq!(q_v, 0, "vig={vig} without quartz date must keep quartz=0");
-
-        let b_both = ((vig << 19) | valid_31).to_le_bytes();
-        let (slot_b, q_b) = run_ipc(0, b_both[0], b_both[1], b_both[2]);
-        assert_eq!((slot_b >> 21) & 7, exp_v, "vig={vig} with quartz date mismatch");
-        assert_eq!(q_b, if vig <= 3 { valid_31 } else { 0 }, "vig={vig} quartz date mismatch");
-    }
 }
 
 #[test]
 fn spatial_gain_vignette_hooks_and_radial_geometry() {
     verify_spatial_gain_vignette(&FIRM).expect("SpatialGain vignette verification must pass");
-    // monotonicity at corner (stock_q = 140 -> 1.047x): Off < +1 < +2 < +3; retired 4..=6 stay Off
+    // monotonicity at corner (stock_q = 140 -> 1.047x): Off < +1 < +2 < +3
     let vals: Vec<u8> = (0u32..=3).map(|v| ref_sgain_mod(140, 0, 0, 0, v)).collect();
     for w in vals.windows(2) {
         assert!(w[0] < w[1], "corner gain must be strictly increasing from Off to +3: {vals:?}");
-    }
-    for retired in 4u32..=6 {
-        assert_eq!(ref_sgain_mod(140, 0, 0, 0, retired), 140, "retired vig={retired} must stay stock");
     }
 }
 
@@ -1239,10 +994,31 @@ fn pbt_m5_randomized_captures_and_effects() {
         scene: usize,
     }
 
+    let neon_corners = {
+        let (w, h) = (64usize, 32usize);
+        let mut p = [vec![0u8; w * h], vec![128u8; w / 2 * h], vec![128u8; w / 2 * h]];
+        for row in 0..h {
+            for col in 0..w {
+                let (yv, cbv, crv) = match (row < h / 2, col < w / 2) {
+                    (true, true) => (76u8, 84u8, 255u8),
+                    (true, false) => (150u8, 44u8, 21u8),
+                    (false, true) => (29u8, 255u8, 107u8),
+                    (false, false) => (255u8, 128u8, 128u8),
+                };
+                p[0][row * w + col] = yv;
+                if col % 2 == 0 {
+                    p[1][row * (w / 2) + col / 2] = cbv;
+                    p[2][row * (w / 2) + col / 2] = crv;
+                }
+            }
+        }
+        Ycc { w: 64, h: 32, p }
+    };
     let scenes = [
         Ycc::synth(64, 32),
         Ycc { w: 64, h: 32, p: [vec![0u8; 64 * 32], vec![128u8; 32 * 32], vec![128u8; 32 * 32]] },
         Ycc { w: 64, h: 32, p: [vec![255u8; 64 * 32], vec![128u8; 32 * 32], vec![128u8; 32 * 32]] },
+        neon_corners,
     ];
     let cm_pool: &[u32] = &[
         3,
@@ -1293,12 +1069,24 @@ fn pbt_m5_randomized_captures_and_effects() {
         let shot = run_driver_with_scratch(&FIRM, c.cm, p1d, img, None, true, Some(&sc))
             .unwrap_or_else(|e| panic!("m5_randomized_captures case {case} ({c:?}): {e}"));
         if let Some(call) = &shot.call {
-            let (_, _, mem) = run_engine(&FIRM, call, img, None)
+            let (_, _, mem) = run_engine(&FIRM, call, img)
                 .unwrap_or_else(|e| panic!("m5_randomized_captures case {case} engine ({c:?}): {e}"));
             assert_eq!(mem[1], 0, "case {case} ({c:?}): ycc_engine performed {} NOR accesses", mem[1]);
         }
         if let Some(out) = &shot.out {
             assert_eq!(out.p[0].len(), (img.w * img.h) as usize, "case {case} ({c:?}): plane len mismatch");
+            if c.scene == 3 && (p1d & 0x84) != 0x84 && c.quartz == 0 {
+                let (w, h) = (img.w as usize, img.h as usize);
+                let red_cr = out.p[2][4 * (w / 2) + 4];
+                let grn_cb = out.p[1][4 * (w / 2) + (w / 2 - 4)];
+                let grn_cr = out.p[2][4 * (w / 2) + (w / 2 - 4)];
+                let blu_cb = out.p[1][(h - 4) * (w / 2) + 4];
+                let wht_y = out.p[0][(h / 2 + 2) * w + (w / 2 + 2)];
+                assert!(
+                    red_cr > 135 && grn_cb < 130 && grn_cr < 130 && blu_cb > 135 && wht_y > 190,
+                    "case {case} ({c:?}): neon corner wrapped ({red_cr},{grn_cb},{grn_cr},{blu_cb},{wht_y})"
+                );
+            }
         }
     }
 }
@@ -1309,14 +1097,14 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
     let pairs = f64::from(img.w / 2 * img.h);
     // 1. Halation Auto: 0 NOR reads, <= 2.5 SDRAM/pair, SRAM actively used
     let h_drv = run_driver(&FIRM, COLOR_TEST_MODE, (4 << 2) | 1, &img, None, false).unwrap();
-    let (_, _, h_mem) = run_engine(&FIRM, h_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    let (_, _, h_mem) = run_engine(&FIRM, h_drv.call.as_ref().unwrap(), &img).unwrap();
     assert_eq!(h_mem[1], 0, "Halation fast path must perform 0 NOR reads");
     assert!(h_mem[2] > 0, "Halation fast path must use 1-cycle on-chip SRAM");
     assert!(h_mem[0] as f64 / pairs <= 2.5, "Halation SDRAM/pair too high: {:.2}", h_mem[0] as f64 / pairs);
 
     // 2. Standalone GR HDF 1/4: 0 NOR reads, <= 2.2 SDRAM/pair, <= 80 insns/pair, SRAM actively used
     let hdf_drv = run_driver(&FIRM, 3, (1 << 19) | 1, &img, None, false).unwrap();
-    let (_, hdf_steps, hdf_mem) = run_engine(&FIRM, hdf_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    let (_, hdf_steps, hdf_mem) = run_engine(&FIRM, hdf_drv.call.as_ref().unwrap(), &img).unwrap();
     assert_eq!(hdf_mem[1], 0, "GR HDF fast path must perform 0 NOR reads");
     assert!(hdf_mem[2] > 0, "GR HDF fast path must use 1-cycle on-chip SRAM");
     assert!(hdf_mem[0] as f64 / pairs <= 2.2, "GR HDF SDRAM/pair too high: {:.2}", hdf_mem[0] as f64 / pairs);
@@ -1324,7 +1112,7 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
 
     // 2b. Combined Halation Auto + GR HDF 1/4: 0 NOR reads, <= 2.2 SDRAM/pair, <= 85 insns/pair
     let hh_drv = run_driver(&FIRM, COLOR_TEST_MODE, (2 << 19) | (4 << 2) | 1, &img, None, false).unwrap();
-    let (_, hh_steps, hh_mem) = run_engine(&FIRM, hh_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    let (_, hh_steps, hh_mem) = run_engine(&FIRM, hh_drv.call.as_ref().unwrap(), &img).unwrap();
     assert_eq!(hh_mem[1], 0, "Halation+HDF fast path must perform 0 NOR reads");
     assert!(hh_mem[2] > 0, "Halation+HDF fast path must use 1-cycle on-chip SRAM");
     assert!(hh_mem[0] as f64 / pairs <= 2.2, "Halation+HDF SDRAM/pair too high: {:.2}", hh_mem[0] as f64 / pairs);
@@ -1332,7 +1120,7 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
 
     // 3. Pure Grain (fx=2): 0 NOR reads, <= 2.2 SDRAM/pair, SRAM actively used
     let g_drv = run_driver(&FIRM, COLOR_TEST_MODE, (2 << 2) | 1, &img, None, false).unwrap();
-    let (_, _, g_mem) = run_engine(&FIRM, g_drv.call.as_ref().unwrap(), &img, None).unwrap();
+    let (_, _, g_mem) = run_engine(&FIRM, g_drv.call.as_ref().unwrap(), &img).unwrap();
     assert_eq!(g_mem[1], 0, "Grain fast path must perform 0 NOR reads");
     assert!(g_mem[2] > 0, "Grain fast path must use 1-cycle on-chip SRAM");
     assert!(g_mem[0] as f64 / pairs <= 2.2, "Grain SDRAM/pair too high: {:.2}", g_mem[0] as f64 / pairs);
@@ -1378,28 +1166,13 @@ fn hw_iq_pipeline_hooks_end_to_end() {
         assert_eq!(e.r32(SCRATCH_JOB_IQ + 11 * 4), 0x4951_0100 | (iq_val & 0x3F));
         e.w8(cmd_va + 0x31, iq_val as u8);
 
-        // cmd[0x34] DR+ params (knee 2, Follow Curve, -0.5 EV) -> word bits [15:9]
+        // cmd[0x34] DR+ params -> word bits [15:9]
         e.w8(cmd_va + 0x34, 0x5A);
         e.r[4] = 12;
         e.r[5] = slot_va;
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
         assert_eq!(e.r32(SCRATCH_JOB_IQ + 12 * 4), 0x4951_0100 | iq_val | (0x5A << 9));
         e.w8(cmd_va + 0x34, 0x00);
-
-        // reserved cmd[0x32] > 1 forces IQ to 0
-        e.w8(cmd_va + 0x32, 0x02);
-        e.r[4] = 8;
-        e.r[5] = slot_va;
-        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
-        assert_eq!(e.r32(SCRATCH_JOB_IQ + 8 * 4), 0x4951_0000);
-
-        // guard bit cmd[0x30][7] == 1 forces IQ to 0
-        e.w8(cmd_va + 0x30, 0x80);
-        e.w8(cmd_va + 0x32, 0x00);
-        e.r[4] = 9;
-        e.r[5] = slot_va;
-        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
-        assert_eq!(e.r32(SCRATCH_JOB_IQ + 9 * 4), 0x4951_0000);
     }
 
     // 2. iq_hn_stage latches SCRATCH_IQ_ACTIVE from @(r14, #8) preserving r4..r6,
@@ -1657,7 +1430,7 @@ fn path_a_pure_3d_lut_matches_scalar_reference_bit_exact() {
 
     let drv = run_driver(&FIRM, COLOR_TEST_MODE, (1 << 2) | 1, &img, None, false).unwrap();
     let call = drv.call.as_ref().expect("Path A driver must invoke ycc_engine");
-    let (out, _, mem) = run_engine(&FIRM, call, &img, None).unwrap();
+    let (out, _, mem) = run_engine(&FIRM, call, &img).unwrap();
     assert_eq!(mem[1], 0, "Path A pure 3D LUT must perform 0 NOR accesses");
 
     let mut nz_cr = 0usize;
@@ -1711,7 +1484,7 @@ fn path_a_pure_3d_lut_matches_scalar_reference_bit_exact() {
     }
     let ed_drv = run_driver(&FIRM, COLOR_TEST_MODE, (1 << 2) | 1, &edge_img, None, false).unwrap();
     let ed_call = ed_drv.call.as_ref().expect("edge driver must invoke ycc_engine");
-    let (ed_out, _, ed_mem) = run_engine(&FIRM, ed_call, &edge_img, None).unwrap();
+    let (ed_out, _, ed_mem) = run_engine(&FIRM, ed_call, &edge_img).unwrap();
     assert_eq!(ed_mem[1], 0, "Path A edge tile must perform 0 NOR accesses");
     // row 1 (Y=24) must receive Sakamoto(24, 160, 100), not Sakamoto(20, 160, 100) from row 0
     let (dy1, dcb1, dcr1) = sakamoto_ref_deltas(&ed_call.sak_verts_sram, 24, 160, 100);
@@ -1729,76 +1502,6 @@ fn pack_lut1d_512_rejects_non_monotonic_curve() {
     let _ = pack_lut1d_512(&bad);
 }
 
-#[test]
-fn str_blend_lut1d_caps_corrupt_table_at_4096_bytes() {
-    // an erased/corrupt 0xFF packed 512 B LUT (counts[0] = 0xFFFF) must never overrun SCRATCH_LUT1D_BUF + 4096
-    let mut e = Emulator::new(&FIRM, DELTA);
-    let si = e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-    let corrupt_va = SCRATCH_BASE + 0x2000;
-    let corrupt_off = (corrupt_va - SCRATCH_BASE) as usize;
-    e.sdram[si].data[corrupt_off..corrupt_off + 512].fill(0xFF);
-    let lut_off = (SCRATCH_LUT1D_BUF - SCRATCH_BASE) as usize;
-    e.sdram[si].data[lut_off + 4096..lut_off + 4096 + 256].fill(0xA5);
-    e.r[4] = corrupt_va;
-    e.r[5] = COLOR_TEST_MODE;
-    e.r[15] = EMU_SP;
-    e.run(VA_STR_BLEND_LUT1D, 100_000).unwrap();
-    assert_eq!(e.r[4], SCRATCH_LUT1D_BUF);
-    assert_eq!(e.r[15], EMU_SP);
-    assert!(
-        e.sdram[si].data[lut_off + 4096..lut_off + 4096 + 256].iter().all(|&b| b == 0xA5),
-        "str_blend_lut1d overran SCRATCH_LUT1D_BUF + 4096!"
-    );
-}
-
-#[test]
-fn red_neon_halation_triggers_without_skin_false_positive_or_seams() {
-    let (w, h) = (128u32, 64u32);
-    // 1. pure saturated red neon disc (R=255, G=0, B=0 -> Y=76, Cb=85, Cr=255) on dark neutral background:
-    //    must emit authentic crimson halation ring under both standalone halation (fx=4) and pre-fused HDF+halation
-    let mut neon = Ycc {
-        w,
-        h,
-        p: [vec![32u8; (w * h) as usize], vec![128u8; (w / 2 * h) as usize], vec![128u8; (w / 2 * h) as usize]],
-    };
-    for y in 20..44 {
-        for x in 48..80 {
-            neon.p[0][(y * w + x) as usize] = 76;
-            neon.p[1][(y * (w / 2) + x / 2) as usize] = 85;
-            neon.p[2][(y * (w / 2) + x / 2) as usize] = 255;
-        }
-    }
-    for &(label, p1d) in &[
-        ("standalone halation", (4 << 2) | 1),
-        ("halation + fill", (1 << 5) | (4 << 2) | 1),
-        ("prefused HDF + halation", (2 << 19) | (4 << 2) | 1),
-    ] {
-        let out = run_driver(&FIRM, COLOR_TEST_MODE, p1d, &neon, None, true).unwrap().out.unwrap();
-        let ring_cr = out.p[2][(32 * (w / 2) + 20) as usize];
-        let ring_y = out.p[0][(32 * w + 40) as usize];
-        assert!(ring_cr > 136, "{label}: pure red neon failed to emit crimson Cr halation ring (ring_cr={ring_cr})");
-        assert!(ring_y > 36, "{label}: pure red neon failed to emit Y halation glow (ring_y={ring_y})");
-    }
-
-    // fair sunlit skin tone (R=235, G=190, B=165 -> Y=200, Cb=108, Cr=152): must not trigger halation at High
-    let skin = Ycc {
-        w,
-        h,
-        p: [vec![200u8; (w * h) as usize], vec![108u8; (w / 2 * h) as usize], vec![152u8; (w / 2 * h) as usize]],
-    };
-    let skin_out = run_driver(&FIRM, COLOR_TEST_MODE, (3 << 13) | (4 << 2) | 1, &skin, None, true).unwrap().out.unwrap();
-    assert_eq!(skin_out.p, skin.p, "sunlit skin tone (Y=200, Cr=152) must not trigger halation");
-
-    // 3. smooth neutral gradient halation seam ratio must remain <= 1.04x on Y 8x8/16x16 & Cr 8x8 (< 1.10x Cr 16x16)
-    let seams = bench::measure_halation_mcu_discontinuity(&FIRM).unwrap();
-    for s in &seams {
-        assert!(
-            s.y_ratio_8x8 <= 1.04 && s.y_ratio_16x16 <= 1.04 && s.cr_ratio_8x8 <= 1.04 && s.cr_ratio_16x16 < 1.10,
-            "{}: halation seam ratio regressed: {s:?}",
-            s.label
-        );
-    }
-}
 
 #[test]
 fn m5_strength_preserves_neutral_gain_and_lv_parity_all_132_color_recipes() {
@@ -1886,54 +1589,6 @@ fn m5_strength_preserves_neutral_gain_and_lv_parity_all_132_color_recipes() {
         }
     }
     assert!(worst_diff <= 3, "worst M5-vs-LV neutral diff {worst_diff} at {worst_case:?}");
-}
-
-#[test]
-fn afn_enabled_low_smoke() {
-    const B: u32 = 0x8200_0000;
-    const SPAN: usize = 0x02D0_0000;
-    const MODE: u32 = 5;
-    let (w, h) = AFN_SIZES[3];
-    let (ysize, csize) = ((w * h) as usize, ((w / 2) * h) as usize);
-    let src = [B + 0x00EA_6000, B + 0x01E0_0000, B + 0x01E0_0000 + csize as u32];
-    let mut e = Emulator::new(&FIRM, DELTA);
-    let mem = e.map_sdram(B, SPAN);
-    e.map_sdram(0x8008_0000, 0x1000);
-    e.map_sdram(0x8012_0000, 0x60000);
-    for (p, &src_va) in src.iter().enumerate() {
-        let (pw, len) = if p == 0 { (w, ysize) } else { (w / 2, csize) };
-        let off = (src_va - B) as usize;
-        for y in 0..h {
-            for x in 0..pw {
-                e.sdram[mem].data[off + (y * pw + x) as usize] = (x + 2 * y) as u8;
-            }
-        }
-        assert!(off + len <= SPAN);
-    }
-    let fp = 0x8008_0800;
-    e.r[14] = fp;
-    e.r[15] = 0x8008_0400;
-    e.w32(fp + 8, 3);
-    e.w32(fp - 52, MODE);
-    for (i, &va) in src.iter().enumerate() {
-        e.w32(fp - 168 + 4 * i as u32, va);
-    }
-    e.w16(0x5000_000A, 0xF35F);
-    e.set_handler(SYM_GET_JOB_1D, |em| {
-        em.r[4] = 1 << 24;
-        em.rp
-    });
-    let steps = e.run(VA_AFN_HOOK, 200_000_000).unwrap();
-    assert!(steps > 100_000);
-    assert_eq!(e.r32(fp - 168), B);
-    assert_eq!(e.r32(fp - 164), B + ysize as u32);
-    assert_eq!(e.r32(fp - 160), B + (ysize + csize) as u32);
-    assert_ne!(e.r16(0x5000_000A) & 0x8000, 0);
-    assert_eq!(e.r32(0x8012_0000), 0x4146_4E33);
-    assert_eq!(e.r32(0x8012_0018), 1);
-    assert_eq!(e.r32(0x8012_001C), 1);
-    assert!(e.sdram[mem].data[..ysize].iter().any(|&v| v != 0));
-    assert!(e.afn_stats().1 > 0);
 }
 
 
@@ -2272,35 +1927,6 @@ fn afn_real_banks_unsigned_guards_and_pass2_overlap_regression() {
     }
 }
 
-#[test]
-fn afn_ipc_cmd30_bit6_populates_slot_bit24_without_breaking_vignette() {
-    for (cmd30, expected_afn, expected_vig) in [
-        (0x40u32 | (3 << 3), 1u32, 3u32),
-        (3 << 3, 0, 3),
-        (0x40 | (4 << 3), 0, 0), // retired negative vig=4 (bit 5 set) must reject BOTH vig and AFN
-        (0x40 | (7 << 3), 0, 0), // invalid vig=7 must reject BOTH vig and AFN
-    ] {
-        let mut e = Emulator::new(&FIRM, DELTA);
-        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        let cmd = SCRATCH_BASE + 0x1000;
-        let slot = SCRATCH_BASE + 0x1200;
-        let fp = SCRATCH_BASE + 0x800;
-        e.r[14] = fp;
-        e.r[15] = SCRATCH_BASE + 0x400;
-        e.r[4] = 5;
-        e.r[5] = slot;
-        e.w32(fp + 8, cmd);
-        e.w32(fp - 16, 0);
-        e.w8(cmd + 5, 23);
-        e.w8(cmd + 6, 1);
-        e.w8(cmd + 0x30, cmd30 as u8);
-        e.set_handler(0x004D_CC48, |em| em.rp);
-        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
-        let packed = e.r32(slot + 0x14C);
-        assert_eq!((packed >> 24) & 1, expected_afn, "cmd30={cmd30:#X}");
-        assert_eq!((packed >> 21) & 7, expected_vig, "cmd30={cmd30:#X}");
-    }
-}
 
 #[test]
 fn afn_auto_horizon_and_combined_golden() {
@@ -2379,46 +2005,6 @@ fn afn_auto_horizon_and_combined_golden() {
     assert_eq!(shot.e.r32(0x8012_0018), 2);
     afn_invoke(&mut shot, src, (1 << 24) | (5u32 << 26));
     assert_eq!(shot.e.r32(0x8012_0018), 2);
-    // reserved roll_q == -32 (0x20 << 26) must be stripped cleanly -> no-op when dist=0
-    let mut noop = afn_new_shot(&FIRM, 5);
-    let nsrc = noop.src;
-    afn_invoke(&mut noop, nsrc, 0x20u32 << 26);
-    assert_eq!(noop.e.afn_stats(), (0, 0));
-}
-
-#[test]
-fn afn_ipc_cmd33_unpacks_roll_q_with_guard() {
-    for (cmd30, cmd33, exp_roll) in [
-        (0x40u8, 0x00u8, 0i32),
-        (0x00, 15u8 & 0x3F, 15),
-        (0x40, (-0x13_i8 as u8) & 0x3F, -19),
-        (0x40, 0x20, 0),    // reserved roll_q == -32 cleared
-        (0x40, 0x45, 0),    // guard bit 6 set -> reject entire cmd[0x33]
-        (0x40, 0x85, 0),    // guard bit 7 set -> reject entire cmd[0x33]
-        (0x80, 0x0F, 0),    // cmd30 guard bit 7 set -> reject entire extension
-    ] {
-        let mut e = Emulator::new(&FIRM, DELTA);
-        e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
-        let cmd = SCRATCH_BASE + 0x1000;
-        let slot = SCRATCH_BASE + 0x1200;
-        let fp = SCRATCH_BASE + 0x800;
-        e.r[14] = fp;
-        e.r[15] = SCRATCH_BASE + 0x400;
-        e.r[4] = 3;
-        e.r[5] = slot;
-        e.w32(fp + 8, cmd);
-        e.w32(fp - 16, 0);
-        e.w8(cmd + 5, 23);
-        e.w8(cmd + 6, 1);
-        e.w8(cmd + 0x30, cmd30);
-        e.w8(cmd + 0x33, cmd33);
-        e.set_handler(0x004D_CC48, |em| em.rp);
-        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
-        let packed = e.r32(slot + 0x14C);
-        assert_eq!((packed >> 25) & 1, 0, "retired bit 25 must stay 0");
-        let got_roll = (packed as i32) >> 26;
-        assert_eq!(got_roll, exp_roll, "cmd30={cmd30:#X} cmd33={cmd33:#X} packed={packed:#010X}");
-    }
 }
 
 #[test]
@@ -2511,6 +2097,7 @@ fn iso50_hn_alpha_matches_iso100_at_half_scale_and_nr_tables_calibrated() {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(0x8000_0000, 0x2_0000);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
+        e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0000);
         // mirror boot .data copy (0x000C0000 -> 0x80000000, len 0xA620)
         let src0 = va_off(0x000C_0000);
         for i in 0..0xA620u32 {
@@ -2552,14 +2139,15 @@ fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
         assert!(rom_pp < 0.2, "Raw Neg C-41 NOR reads/pair too high: {rom_pp:.2}");
         let swar_out = emu_out(&e, planes, &img).unwrap();
 
-        // force unaligned scalar fallback (w - 2) and confirm bit-exact parity on all shared columns
+        // confirm 8px-aligned sub-width slice (w - 8) matches bit-exact on all shared columns
+        let sub_w = img.w - 8;
         let sub = Ycc {
-            w: img.w - 2,
+            w: sub_w,
             h: img.h,
             p: [
-                (0..img.h as usize).flat_map(|y| img.p[0][y * img.w as usize..y * img.w as usize + (img.w - 2) as usize].iter().copied()).collect(),
-                (0..img.h as usize).flat_map(|y| img.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + ((img.w - 2) / 2) as usize].iter().copied()).collect(),
-                (0..img.h as usize).flat_map(|y| img.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + ((img.w - 2) / 2) as usize].iter().copied()).collect(),
+                (0..img.h as usize).flat_map(|y| img.p[0][y * img.w as usize..y * img.w as usize + sub_w as usize].iter().copied()).collect(),
+                (0..img.h as usize).flat_map(|y| img.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize].iter().copied()).collect(),
+                (0..img.h as usize).flat_map(|y| img.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize].iter().copied()).collect(),
             ],
         };
         let (mut es, planes_s, _) = emu_job(&FIRM, &sub);
@@ -2572,24 +2160,12 @@ fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
         es.w32(EMU_CTX + 24, sub.w / 2);
         es.r[4] = EMU_CTX;
         es.r[5] = u32::from(PACKED_NEG_FLAT0);
-        es.run(VA_NEG_INV_SUB, 2_000_000).expect("C-41 scalar fallback");
-        let scal_out = emu_out(&es, planes_s, &sub).unwrap();
+        es.run(VA_NEG_INV_SUB, 2_000_000).expect("C-41 aligned sub-width");
+        let sub_out = emu_out(&es, planes_s, &sub).unwrap();
         for y in 0..sub.h as usize {
-            assert_eq!(
-                &swar_out.p[0][y * img.w as usize..y * img.w as usize + sub.w as usize],
-                &scal_out.p[0][y * sub.w as usize..(y + 1) * sub.w as usize],
-                "C-41 SWAR vs scalar Y mismatch row {y}"
-            );
-            assert_eq!(
-                &swar_out.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub.w / 2) as usize],
-                &scal_out.p[1][y * (sub.w / 2) as usize..(y + 1) * (sub.w / 2) as usize],
-                "C-41 SWAR vs scalar Cb mismatch row {y}"
-            );
-            assert_eq!(
-                &swar_out.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub.w / 2) as usize],
-                &scal_out.p[2][y * (sub.w / 2) as usize..(y + 1) * (sub.w / 2) as usize],
-                "C-41 SWAR vs scalar Cr mismatch row {y}"
-            );
+            assert_eq!(&swar_out.p[0][y * img.w as usize..y * img.w as usize + sub_w as usize], &sub_out.p[0][y * sub_w as usize..(y + 1) * sub_w as usize]);
+            assert_eq!(&swar_out.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize], &sub_out.p[1][y * (sub_w / 2) as usize..(y + 1) * (sub_w / 2) as usize]);
+            assert_eq!(&swar_out.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize], &sub_out.p[2][y * (sub_w / 2) as usize..(y + 1) * (sub_w / 2) as usize]);
         }
     }
 

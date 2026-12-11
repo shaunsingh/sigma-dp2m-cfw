@@ -76,12 +76,10 @@ impl CubeLut {
             }
             if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
                 let s = rest.trim().parse::<usize>().map_err(|_| "bad LUT_3D_SIZE")?;
-                let cap = (2..=MAX_CUBE_SIZE)
-                    .contains(&s)
-                    .then(|| s.checked_mul(s)?.checked_mul(s))
-                    .flatten()
-                    .ok_or_else(|| format!("invalid LUT_3D_SIZE {s} (expected 2..={MAX_CUBE_SIZE})"))?;
-                rows.reserve(cap);
+                if !(2..=MAX_CUBE_SIZE).contains(&s) {
+                    return Err(format!("invalid LUT_3D_SIZE {s} (expected 2..={MAX_CUBE_SIZE})"));
+                }
+                rows.reserve(s * s * s);
                 size = Some(s);
                 continue;
             }
@@ -116,8 +114,7 @@ impl CubeLut {
         let sm1 = (s - 1) as f64;
         let mut p = [0.0; 3];
         for c in 0..3 {
-            let span = (self.domain_max[c] - self.domain_min[c]).max(1e-9);
-            let norm = ((rgb[c] - self.domain_min[c]) / span).clamp(0.0, 1.0);
+            let norm = ((rgb[c] - self.domain_min[c]) / (self.domain_max[c] - self.domain_min[c])).clamp(0.0, 1.0);
             p[c] = norm * sm1;
         }
         let i0 = p.map(|v| (v.floor() as usize).min(s - 2));
@@ -135,7 +132,7 @@ impl CubeLut {
 }
 
 /// sakamoto 6-simplex tetrahedral weights matching m5slave `ycc.fr80`
-fn tetra_weights(ycc: [f64; 3]) -> ([usize; 4], [f64; 4]) {
+pub(crate) fn tetra_weights(ycc: [f64; 3]) -> ([usize; 4], [f64; 4]) {
     let y = ycc[0].clamp(0.0, 255.0);
     let cb = ycc[1].clamp(0.0, 255.0);
     let cr = ycc[2].clamp(0.0, 255.0);
@@ -180,11 +177,7 @@ struct System {
 }
 
 impl System {
-    fn new(samples: &[([f64; 3], f64)]) -> Self {
-        Self::new_with_lambda(samples, LAMBDA_MEMBRANE)
-    }
-
-    fn new_with_lambda(samples: &[([f64; 3], f64)], lambda_membrane: f64) -> Self {
+    fn new(samples: &[([f64; 3], f64)], lambda_membrane: f64) -> Self {
         let rows: Vec<_> = samples
             .iter()
             .map(|&(ycc, sw)| {
@@ -285,14 +278,16 @@ pub struct FitStats {
     pub gray_mae: f64,
 }
 
-/// fit 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) on forward (HW(rgb), REF(rgb)) pairs
-pub(crate) fn fit_ycc_residual_3dlut_q1(
-    eval_hw: impl Fn([f64; 3]) -> ([f64; 3], bool),
+const N_GRID: usize = 17;
+const N_GRAY: usize = 65;
+
+type Lut3dSolve = (System, Vec<([f64; 3], f64)>, Vec<[f64; 3]>, [u8; N_VERT * 3]);
+
+fn solve_ycc_3dlut_q1(
+    eval_in: impl Fn([f64; 3]) -> ([f64; 3], bool),
     eval_ref: impl Fn([f64; 3]) -> [f64; 3],
-) -> [u8; N_VERT * 3] {
-    const N_GRID: usize = 17;
-    const N_GRAY: usize = 65;
-    const LAMBDA_RESIDUAL: f64 = 0.04;
+    lambda_membrane: f64,
+) -> Lut3dSolve {
     let mut ycc_in = Vec::with_capacity(N_GRID * N_GRID * N_GRID + N_GRAY);
     let mut ycc_out = Vec::with_capacity(N_GRID * N_GRID * N_GRID + N_GRAY);
     for ir in 0..N_GRID {
@@ -303,20 +298,19 @@ pub(crate) fn fit_ycc_residual_3dlut_q1(
                     ig as f64 / (N_GRID - 1) as f64,
                     ib as f64 / (N_GRID - 1) as f64,
                 ];
-                let (hw, clipped) = eval_hw(rgb);
-                ycc_in.push((rgb_to_ycbcr(hw), if clipped { 0.15 } else { 1.0 }));
+                let (src, clipped) = eval_in(rgb);
+                ycc_in.push((rgb_to_ycbcr(src), if clipped { 0.15 } else { 1.0 }));
                 ycc_out.push(rgb_to_ycbcr(eval_ref(rgb)));
             }
         }
     }
     for k in 0..N_GRAY {
         let g = k as f64 / (N_GRAY - 1) as f64;
-        let rgb = [g, g, g];
-        let (hw, _) = eval_hw(rgb);
-        ycc_in.push((rgb_to_ycbcr(hw), 2.5));
-        ycc_out.push(rgb_to_ycbcr(eval_ref(rgb)));
+        let (src, _) = eval_in([g; 3]);
+        ycc_in.push((rgb_to_ycbcr(src), 2.5));
+        ycc_out.push(rgb_to_ycbcr(eval_ref([g; 3])));
     }
-    let sys = System::new_with_lambda(&ycc_in, LAMBDA_RESIDUAL);
+    let sys = System::new(&ycc_in, lambda_membrane);
     let mut out = [0u8; N_VERT * 3];
     for ch in 0..3 {
         let mut rhs = vec![0.0f64; N_VERT];
@@ -326,12 +320,19 @@ pub(crate) fn fit_ycc_residual_3dlut_q1(
                 rhs[idx[k]] += w[k] * d;
             }
         }
-        let sol = sys.solve_pcg(&rhs);
-        for (u, &v) in sol.iter().enumerate() {
+        for (u, &v) in sys.solve_pcg(&rhs).iter().enumerate() {
             out[u * 3 + ch] = ((v * 2.0).round_ties_even().clamp(-126.0, 126.0) as i8) as u8;
         }
     }
-    out
+    (sys, ycc_in, ycc_out, out)
+}
+
+/// fit 17x9x9x3 Q1 YCbCr residual 3D LUT (`[u8; 4131]`, signed i8 bytes) on forward (HW(rgb), REF(rgb)) pairs
+pub(crate) fn fit_ycc_residual_3dlut_q1(
+    eval_hw: impl Fn([f64; 3]) -> ([f64; 3], bool),
+    eval_ref: impl Fn([f64; 3]) -> [f64; 3],
+) -> [u8; N_VERT * 3] {
+    solve_ycc_3dlut_q1(eval_hw, eval_ref, 0.04).3
 }
 
 pub fn compile_cube_to_d2ml(
@@ -342,49 +343,14 @@ pub fn compile_cube_to_d2ml(
     halo_tint: u8,
     tag: &str,
 ) -> (Vec<u8>, FitStats) {
-    // 17^3 RGB lattice matching the 17-slice Y grid + 65 weighted neutral-gray anchors
-    const N_GRID: usize = 17;
-    const N_GRAY: usize = 65;
     let n_cube = N_GRID * N_GRID * N_GRID;
-    let mut ycc_in = Vec::with_capacity(n_cube + N_GRAY);
-    let mut ycc_out = Vec::with_capacity(n_cube + N_GRAY);
-    for ir in 0..N_GRID {
-        for ig in 0..N_GRID {
-            for ib in 0..N_GRID {
-                let rgb = [ir as f64 / (N_GRID - 1) as f64, ig as f64 / (N_GRID - 1) as f64, ib as f64 / (N_GRID - 1) as f64];
-                ycc_in.push((rgb_to_ycbcr(rgb), 1.0));
-                ycc_out.push(rgb_to_ycbcr(cube.eval(rgb)));
-            }
-        }
-    }
-    for k in 0..N_GRAY {
-        let g = k as f64 / (N_GRAY - 1) as f64;
-        let rgb = [g, g, g];
-        ycc_in.push((rgb_to_ycbcr(rgb), 2.5));
-        ycc_out.push(rgb_to_ycbcr(cube.eval(rgb)));
-    }
-
-    let sys = System::new(&ycc_in);
-    let mut lut_i8 = vec![0i8; N_VERT * 3];
-    for ch in 0..3 {
-        let mut rhs = vec![0.0f64; N_VERT];
-        for (row_i, &(idx, w, sw)) in sys.rows.iter().enumerate() {
-            let d = sw * (ycc_out[row_i][ch] - ycc_in[row_i].0[ch]);
-            for k in 0..4 {
-                rhs[idx[k]] += w[k] * d;
-            }
-        }
-        let sol = sys.solve_pcg(&rhs);
-        for (u, &v) in sol.iter().enumerate() {
-            lut_i8[u * 3 + ch] = (v * 2.0).round_ties_even().clamp(-126.0, 126.0) as i8;
-        }
-    }
+    let (sys, ycc_in, ycc_out, lut) = solve_ycc_3dlut_q1(|rgb| (rgb, false), |rgb| cube.eval(rgb), LAMBDA_MEMBRANE);
 
     let mut errs = Vec::with_capacity(n_cube * 3);
     let mut gray_sum = 0.0;
     for (row_i, &(idx, w, _)) in sys.rows.iter().enumerate() {
         for ch in 0..3 {
-            let delta = (0..4).map(|k| w[k] * (lut_i8[idx[k] * 3 + ch] as f64) * 0.5).sum::<f64>();
+            let delta = (0..4).map(|k| w[k] * (lut[idx[k] * 3 + ch] as i8 as f64) * 0.5).sum::<f64>();
             let pred = (ycc_in[row_i].0[ch] + delta).clamp(0.0, 255.0);
             let e = (pred - ycc_out[row_i][ch]).abs();
             if row_i < n_cube {
@@ -410,9 +376,7 @@ pub fn compile_cube_to_d2ml(
     for (i, b) in tag.bytes().filter(|b| b.is_ascii_graphic() || *b == b' ').take(7).enumerate() {
         blob[9 + i] = b;
     }
-    for (i, &v) in lut_i8.iter().enumerate() {
-        blob[0x10 + i] = v as u8;
-    }
+    blob[0x10..0x10 + N_VERT * 3].copy_from_slice(&lut);
     (blob, FitStats { mae, p95, max_err, gray_mae })
 }
 

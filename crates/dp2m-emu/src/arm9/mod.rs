@@ -68,13 +68,8 @@ pub struct Cpu {
     stubs: Vec<RangeStub>,
 }
 
-impl Default for Cpu {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Cpu {
+    #[expect(clippy::new_without_default, reason = "explicit 128 MiB SDRAM allocation")]
     pub fn new() -> Self {
         Self {
             r: [0; 16],
@@ -153,36 +148,39 @@ impl Cpu {
         &self.itcm[..]
     }
 
-    #[inline(always)]
-    pub fn itcm_mut(&mut self) -> &mut [u8] {
-        &mut self.itcm[..]
+    pub fn read_cstr(&self, va: u32, max_len: usize) -> String {
+        let mut buf = vec![0u8; max_len];
+        self.read_bytes(va, &mut buf);
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..end]).into_owned()
+    }
+
+    fn mem_range(&self, va: u32, len: usize, write: bool) -> Option<(bool, usize, usize)> {
+        if let Some(off) = va.checked_sub(SDRAM_BASE) {
+            let start = off as usize;
+            let end = start.checked_add(len)?;
+            return (end <= SDRAM_SIZE).then_some((false, start, end));
+        }
+        if write && self.itcm_ro {
+            return None;
+        }
+        let start = va as usize;
+        let end = start.checked_add(len)?;
+        (end <= ITCM_SIZE).then_some((true, start, end))
     }
 
     pub fn fill_bytes(&mut self, dst: u32, val: u8, len: usize) {
         if len == 0 {
             return;
         }
-        if (dst as usize) < ITCM_SIZE {
-            if !self.itcm_ro {
-                let d = dst as usize;
-                if let Some(end) = d.checked_add(len)
-                    && end <= ITCM_SIZE
-                {
-                    self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-                    self.itcm[d..end].fill(val);
-                }
-            }
+        let Some((is_itcm, start, end)) = self.mem_range(dst, len, true) else {
             return;
-        }
-        if dst < SDRAM_BASE {
-            return;
-        }
-        let d = (dst - SDRAM_BASE) as usize;
-        if let Some(end) = d.checked_add(len)
-            && end <= self.sdram.len()
-        {
-            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-            self.sdram[d..end].fill(val);
+        };
+        self.check_watch(dst, len as u32);
+        if is_itcm {
+            self.itcm[start..end].fill(val);
+        } else {
+            self.sdram[start..end].fill(val);
         }
     }
 
@@ -190,33 +188,17 @@ impl Cpu {
         if len == 0 {
             return;
         }
-        if dst >= SDRAM_BASE && src >= SDRAM_BASE {
-            let d = (dst - SDRAM_BASE) as usize;
-            let s = (src - SDRAM_BASE) as usize;
-            if let (Some(d_end), Some(s_end)) = (d.checked_add(len), s.checked_add(len))
-                && d_end <= self.sdram.len()
-                && s_end <= self.sdram.len()
-            {
-                self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-                self.sdram.copy_within(s..s_end, d);
-            }
+        let (Some((d_itcm, ds, de)), Some((s_itcm, ss, se))) =
+            (self.mem_range(dst, len, true), self.mem_range(src, len, false))
+        else {
             return;
-        }
-        let dst_itcm = (dst as usize).checked_add(len).is_some_and(|e| e <= ITCM_SIZE);
-        let src_itcm = (src as usize).checked_add(len).is_some_and(|e| e <= ITCM_SIZE);
-        let dst_sdram = dst >= SDRAM_BASE && ((dst - SDRAM_BASE) as usize).checked_add(len).is_some_and(|e| e <= self.sdram.len());
-        let src_sdram = src >= SDRAM_BASE && ((src - SDRAM_BASE) as usize).checked_add(len).is_some_and(|e| e <= self.sdram.len());
-        if dst_itcm && src_itcm && !self.itcm_ro {
-            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-            self.itcm.copy_within(src as usize..src as usize + len, dst as usize);
-        } else if dst_itcm && src_sdram && !self.itcm_ro {
-            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-            let s = (src - SDRAM_BASE) as usize;
-            self.itcm[dst as usize..dst as usize + len].copy_from_slice(&self.sdram[s..s + len]);
-        } else if dst_sdram && src_itcm {
-            self.check_watch(dst, len.min(u32::MAX as usize) as u32);
-            let d = (dst - SDRAM_BASE) as usize;
-            self.sdram[d..d + len].copy_from_slice(&self.itcm[src as usize..src as usize + len]);
+        };
+        self.check_watch(dst, len as u32);
+        match (d_itcm, s_itcm) {
+            (false, false) => self.sdram.copy_within(ss..se, ds),
+            (true, true) => self.itcm.copy_within(ss..se, ds),
+            (true, false) => self.itcm[ds..de].copy_from_slice(&self.sdram[ss..se]),
+            (false, true) => self.sdram[ds..de].copy_from_slice(&self.itcm[ss..se]),
         }
     }
 
@@ -586,6 +568,12 @@ impl Cpu {
         Err(())
     }
 
+    #[cold]
+    fn finish_fault(&mut self, step: u64) -> Result<u64, String> {
+        self.total_steps = self.total_steps.wrapping_add(step);
+        Err(self.last_error.clone().unwrap_or_default())
+    }
+
     #[inline(never)]
     fn run_inner<const WATCH: bool>(&mut self, until: u32, max_steps: u64) -> Result<u64, String> {
         let until = until & !1;
@@ -612,8 +600,7 @@ impl Cpu {
                             self.step_arm_op::<WATCH>(pc, insn)
                         };
                         if res.is_err() {
-                            self.total_steps = self.total_steps.wrapping_add(step);
-                            return Err(self.last_error.clone().unwrap_or_default());
+                            return self.finish_fault(step);
                         }
                         step += 1;
                         continue;
@@ -622,8 +609,7 @@ impl Cpu {
                         loop {
                             let op = u16::from_be_bytes(self.itcm.as_chunks::<2>().0[(pc as usize) >> 1]) as u32;
                             let Ok(still_thumb) = self.step_thumb_op::<WATCH>(pc, op) else {
-                                self.total_steps = self.total_steps.wrapping_add(step);
-                                return Err(self.last_error.clone().unwrap_or_default());
+                                return self.finish_fault(step);
                             };
                             step += 1;
                             pc = self.r[15];
@@ -635,8 +621,7 @@ impl Cpu {
                         loop {
                             let insn = u32::from_be_bytes(self.itcm.as_chunks::<4>().0[(pc as usize) >> 2]);
                             if self.step_arm_op::<WATCH>(pc, insn).is_err() {
-                                self.total_steps = self.total_steps.wrapping_add(step);
-                                return Err(self.last_error.clone().unwrap_or_default());
+                                return self.finish_fault(step);
                             }
                             step += 1;
                             pc = self.r[15];
@@ -650,7 +635,7 @@ impl Cpu {
                 self.total_steps = self.total_steps.wrapping_add(step);
                 return Err(self.wild_pc(pc));
             }
-            // pick widest hook-free and exit-free span so inner loop skips per-step hook/exit checks
+            // pick widest hook-free & exit-free span so inner loop skips per-step hook/exit checks
             let fast_mask = if off < CODE_BITMAP_SPAN {
                 let pg = off >> 12;
                 if (self.page_hooks[pg >> 6] >> (pg & 63)) & 1 == 0 && (pc & !0xFFF) != (until & !0xFFF) {
@@ -678,8 +663,7 @@ impl Cpu {
                         let i = (pc as usize & (SDRAM_SIZE - 1)) >> 1;
                         let op = u16::from_be_bytes(self.sdram.as_chunks::<2>().0[i]) as u32;
                         let Ok(still_thumb) = self.step_thumb_op::<WATCH>(pc, op) else {
-                            self.total_steps = self.total_steps.wrapping_add(step);
-                            return Err(self.last_error.clone().unwrap_or_default());
+                            return self.finish_fault(step);
                         };
                         step += 1;
                         pc = self.r[15];
@@ -692,8 +676,7 @@ impl Cpu {
                         let i = (pc as usize & (SDRAM_SIZE - 1)) >> 2;
                         let insn = u32::from_be_bytes(self.sdram.as_chunks::<4>().0[i]);
                         if self.step_arm_op::<WATCH>(pc, insn).is_err() {
-                            self.total_steps = self.total_steps.wrapping_add(step);
-                            return Err(self.last_error.clone().unwrap_or_default());
+                            return self.finish_fault(step);
                         }
                         step += 1;
                         pc = self.r[15];
@@ -721,8 +704,7 @@ impl Cpu {
                 self.step_arm_op::<WATCH>(pc, insn)
             };
             if res.is_err() {
-                self.total_steps = self.total_steps.wrapping_add(step);
-                return Err(self.last_error.clone().unwrap_or_default());
+                return self.finish_fault(step);
             }
             step += 1;
         }

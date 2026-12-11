@@ -126,7 +126,7 @@ HOOK_CALL(M_AFIF_MOVE_MF_HOOK, focus_move_mf_hook, M_AFIF_MOVE_MF_OLD);
 
 // live numeric mf distance & dof hud (widget 0x07)
 static const uint16_t dof_rect[4] = { 100u, 352u, 440u, 28u };
-static const uint8_t f_x10_tbl[16] = { 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90, 100, 110, 130, 140, 160 };
+const uint8_t dp2m_av_f10[16] = { 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90, 100, 110, 130, 140, 160 };
 
 static __attribute__((noinline)) char *dof_put_u(char *p, uint32_t v) {
     if (v >= 100u) {
@@ -202,7 +202,7 @@ void focus_wid07_draw_hook(void) {
     if (nv_get_mf_dof() != 0u) return;
     uint32_t av = stock_get_lv_av() & 15u;
     uint32_t ft = stock_mf_unit_get() == 1u;
-    uint32_t h_mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)f_x10_tbl[av] * 19u);
+    uint32_t h_mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)dp2m_av_f10[av] * 19u);
     int32_t d = focus_dist_mm();
     char buf[32], *p = buf;
     if (d <= 0 || d >= 99900) {
@@ -243,7 +243,7 @@ static __attribute__((noinline)) int32_t snap_target_pulse(uint32_t mode) {
     uint32_t mm;
     if (mode == 7u) {
         uint32_t av = stock_get_lv_av() & 15u;
-        mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)f_x10_tbl[av] * 19u);
+        mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)dp2m_av_f10[av] * 19u);
         if (mm < 300u) mm = 300u;
         if (mm > 99000u) mm = 99000u;
     } else {

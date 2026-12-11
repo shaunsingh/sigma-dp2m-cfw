@@ -38,7 +38,6 @@ static const uint8_t qs_slot_to_k[4] = { 3u, 1u, 2u, 0u }; /* Up, Left, Right, D
 static const uint8_t qs_accent[4]    = { 0x27u, 0x33u, 0x34u, 0x2Bu }; /* Blue, Orange, Green, Red */
 
 static uint32_t qs_slot_get_raw(uint32_t bank, uint32_t slot) {
-    if (bank > 3u || slot > 3u) return 0u;
     uint32_t k = bank * 4u + qs_slot_to_k[slot];
     return k < 8u ? ((uint32_t (*)(void))dp2m_qs_slot_gs[k][0])() : qs_ext_get(k - 8u);
 }
@@ -58,7 +57,6 @@ static uint32_t qs_is_preview_item(uint32_t id) {
 }
 
 static const struct icon *qs_slot_icon(uint32_t bank, uint32_t slot) {
-    if (bank > 3u || slot > 3u) return 0;
     const struct menu_row *r = qs_slot_table(bank * 4u + qs_slot_to_k[slot]);
     if (!r) return 0;
     int32_t idx = stock_menu_cur_idx(r);
@@ -272,12 +270,24 @@ static const char *qs_cur_str(const struct menu_row *t, uint32_t lang) {
     return str && *str ? str : 0;
 }
 
-static char *ael_append(char *p, char *end, const char *s);
+static char *ael_append(char *p, char *end, const char *s) {
+    if (!s) return p;
+    while (*s && p < end) *p++ = *s++;
+    return p;
+}
 
-// Simplified Chinese caption of the focused QS slot (other languages keep stock QS pixel-exact). QS Caption
-// position: 0 one "<item>: <value>" line under the cross, between the down-slot value (y <= 355) & the bank tabs;
-// 1 / 2 lower-left / upper-left corner, item over value, left of the slot values. boxes measured on emulator
-// renders of the stock QS screen; on a DP1M all 3 checked by eye only
+static __attribute__((noinline)) uint32_t qs_fmt_pair(char *buf, uint32_t cap, const char *name, const char *val) {
+    char *end = buf + cap - 1u;
+    char *p = ael_append(buf, end, name);
+    if (val && *val) {
+        if (p != buf) p = ael_append(p, end, ": ");
+        p = ael_append(p, end, val);
+    }
+    *p = 0;
+    return (uint32_t)(p - buf);
+}
+
+// Simplified Chinese caption of focused QS slot (0 below cross, 1 lower-left, 2 upper-left)
 static const uint16_t qs_cap_geo[3][4] = {
     { 150u, 358u, 340u, 32u },
     { 6u, 318u, 224u, 64u },
@@ -286,32 +296,27 @@ static const uint16_t qs_cap_geo[3][4] = {
 
 static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
     uint32_t lang = stock_get_lang();
-    if (lang != QS_CAP_LANG || bank > 3u || slot > 3u) return;
+    if (lang != QS_CAP_LANG) return;
     const char *name = qs_cur_str(qs_slot_table(bank * 4u + qs_slot_to_k[slot]), lang);
     const char *val = qs_cur_str(stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu), lang);
     if (!name && !val) return;
     uint32_t pos = iq_get_qs_cap_pos();
     const uint16_t *g = qs_cap_geo[pos];
-    uint16_t inn[4] = { (uint16_t)(g[0] + 2u), (uint16_t)(g[1] + 2u), (uint16_t)(g[2] - 4u), (uint16_t)(g[3] - 4u) };
-    uint32_t acc = qs_accent[bank];
+    uint32_t acc = qs_accent[bank & 3u];
     stock_osd_rect(g, acc, acc, 0u);
-    stock_osd_rect(inn, 0x98u, 0x98u, 0u);
+    uint16_t r[4] = { (uint16_t)(g[0] + 2u), (uint16_t)(g[1] + 2u), (uint16_t)(g[2] - 4u), (uint16_t)(g[3] - 4u) };
+    stock_osd_rect(r, 0x98u, 0x98u, 0u);
     if (pos == 0u) {
         static char buf[64];
-        char *p = ael_append(buf, buf + sizeof buf - 1u, name);
-        if (val) {
-            if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
-            p = ael_append(p, buf + sizeof buf - 1u, val);
-        }
-        *p = 0;
-        uint16_t tr[4] = { 158u, 360u, 324u, 28u };
-        stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, tr, 0x22u, 0u);
+        qs_fmt_pair(buf, sizeof buf, name, val);
+        r[0] = 158u; r[1] = 360u; r[2] = 324u; r[3] = 28u;
+        stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, r, 0x22u, 0u);
         return;
     }
-    uint16_t tr[4] = { (uint16_t)(g[0] + 10u), (uint16_t)(g[1] + 4u), (uint16_t)(g[2] - 20u), 28u };
-    if (name) stock_text(lang, name, -1, 24u, 5u, 0u, 1u, tr, 0x21u, 0u);
-    tr[1] = (uint16_t)(tr[1] + 28u);
-    if (val) stock_text(lang, val, -1, 24u, 5u, 0u, 1u, tr, 0x21u, 0u);
+    r[0] = (uint16_t)(g[0] + 10u); r[1] = (uint16_t)(g[1] + 4u); r[2] = (uint16_t)(g[2] - 20u); r[3] = 28u;
+    if (name) stock_text(lang, name, -1, 24u, 5u, 0u, 1u, r, 0x21u, 0u);
+    r[1] = (uint16_t)(r[1] + 28u);
+    if (val) stock_text(lang, val, -1, 24u, 5u, 0u, 1u, r, 0x21u, 0u);
 }
 
 void qs_draw_open(void) {
@@ -404,14 +409,9 @@ HOOK_CALL(M_CQS_ICON_HOOK, cqs_bank_icon_hook, M_ICON_OLD);
 void cqs_key_hook(uint32_t key) {
     if (REG8(M_CQS_STATE) == 0u && REG16(M_CQS_STATE + 4u) == 0u) {
         uint32_t bank = REG8(M_CQS_STATE + 1u) & 3u;
-        if (key == 4u || key == 0x20u) {
-            REG8(M_CQS_STATE + 1u) = (uint8_t)((bank + 3u) & 3u);
-            REG16(M_CQS_STATE + 2u) = 1u;
-            stock_cqs_draw();
-            return;
-        }
-        if (key == 5u || key == 0x40u) {
-            REG8(M_CQS_STATE + 1u) = (uint8_t)((bank + 1u) & 3u);
+        if (key == 4u || key == 0x20u || key == 5u || key == 0x40u) {
+            uint32_t step = (key == 4u || key == 0x20u) ? 3u : 1u;
+            REG8(M_CQS_STATE + 1u) = (uint8_t)((bank + step) & 3u);
             REG16(M_CQS_STATE + 2u) = 1u;
             stock_cqs_draw();
             return;
@@ -472,17 +472,10 @@ void pic_key_hook(uint32_t key) {
         stock_pic_draw();
         return;
     }
-    if (row == 3u && (key == 4u || key == 0x20u)) {
-        if (pic_eff.cur > 0u) {
-            pic_eff.cur--;
-            nv_set_cm_effect(pos_to_cm_effect(pic_eff.cur));
-            stock_pic_draw();
-        }
-        return;
-    }
-    if (row == 3u && (key == 5u || key == 0x40u)) {
-        if (pic_eff.cur < 10u) {
-            pic_eff.cur++;
+    if (row == 3u && (key == 4u || key == 0x20u || key == 5u || key == 0x40u)) {
+        uint32_t inc = (key == 5u || key == 0x40u);
+        if (inc ? pic_eff.cur < 10u : pic_eff.cur > 0u) {
+            pic_eff.cur = (uint8_t)(inc ? pic_eff.cur + 1u : pic_eff.cur - 1u);
             nv_set_cm_effect(pos_to_cm_effect(pic_eff.cur));
             stock_pic_draw();
         }
@@ -527,12 +520,6 @@ static const char *ael_item_name(uint32_t list_menu, uint32_t id, uint32_t lang)
     return 0;
 }
 
-static char *ael_append(char *p, char *end, const char *s) {
-    if (!s) return p;
-    while (*s && p < end) *p++ = *s++;
-    return p;
-}
-
 static void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir, uint32_t commit) {
     if (!menu_id) return;
     const struct menu_row *tbl = stock_get_menu_table(menu_id);
@@ -556,15 +543,7 @@ static void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir, uin
     const char *name = ael_item_name(list_menu, menu_id, lang);
     uint32_t vsid = tbl[next].sid >> 16;
     const char *val = vsid ? stock_ui_string(vsid, lang) : 0;
-    char *p = ael_st.toast_buf;
-    char *end = ael_st.toast_buf + sizeof ael_st.toast_buf - 1u;
-    p = ael_append(p, end, name);
-    if (val && *val) {
-        if (p != ael_st.toast_buf) p = ael_append(p, end, ": ");
-        p = ael_append(p, end, val);
-    }
-    *p = 0;
-    if (p != ael_st.toast_buf) {
+    if (qs_fmt_pair(ael_st.toast_buf, sizeof ael_st.toast_buf, name, val)) {
         ael_st.toast_lang = (uint8_t)lang;
         ael_st.toast_expire = 0u;
         ael_st.toast_on = 1u;

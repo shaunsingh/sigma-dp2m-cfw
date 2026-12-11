@@ -17,6 +17,7 @@ SECTIONS {
   } > APPLET
 
   .lv_text : {
+    KEEP(*/ui/cmfav.o(.text.cm_filter_screen))
     */ui/cmfav.o(.text .text.*)
     *(.lv_text .lv_text.*)
   } > LVCODE
@@ -26,8 +27,10 @@ SECTIONS {
     */arm/hud.o(.text .text.* .lv_mcas .lv_mcas.*)
     */lv/hud.o(.text .text.*)
     */ui/qs.o(.text .text.*)
+    KEEP(*/ui/submenu.o(.text.*_screen))
     */ui/submenu.o(.text .text.*)
     */lut/lutfit.o(.text .text.*)
+    KEEP(*/lut/lutimp.o(.text.lutimp_screen))
     */lut/lutimp.o(.text .text.*)
   } > MCAS
 

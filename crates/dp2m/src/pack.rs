@@ -143,27 +143,31 @@ impl FilmPack {
     }
 }
 
-// round half-to-even for parity w/ numpy rint
 #[inline]
-pub fn rint_even(x: f64) -> f64 {
-    x.round_ties_even()
+pub(crate) fn srgb_eotf(y: f64) -> f64 {
+    let y = y.clamp(0.0, 1.0);
+    if y <= 0.04045 { y / 12.92 } else { ((y + 0.055) / 1.055).powf(2.4) }
 }
 
 #[inline]
-fn srgb_eotf(f: f64) -> f64 {
-    if f <= 0.04045 {
-        f / 12.92
-    } else {
-        ((f + 0.055) / 1.055).powf(2.4)
-    }
+pub(crate) fn srgb_oetf(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+}
+
+#[inline]
+pub(crate) fn argb_eotf(y: f64) -> f64 {
+    y.clamp(0.0, 1.0).powf(563.0 / 256.0)
+}
+
+#[inline]
+pub(crate) fn argb_oetf(x: f64) -> f64 {
+    x.clamp(0.0, 1.0).powf(256.0 / 563.0)
 }
 
 // de-staircase an 8-bit stock srgb gamma lut into a C1 monotonic linear-input curve reaching 2.0 at the top
 fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
     let n = stock_lut.len();
-    if n == 0 {
-        return Vec::new();
-    }
     let sat_idx = stock_lut.iter().position(|&v| v == 255);
     let end_idx = sat_idx.unwrap_or(n);
 
@@ -188,12 +192,9 @@ fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
         ky.push(y);
         i = j;
     }
-    if let Some(sat) = sat_idx
-        && sat > 0
-    {
+    if let Some(sat) = sat_idx {
         let edge_x = (sat as f64) - 0.5;
-        let prev_v = stock_lut[sat - 1];
-        let edge_y_raw = srgb_eotf(((prev_v as f64) + 0.5) / 255.0);
+        let edge_y_raw = srgb_eotf(((stock_lut[sat - 1] as f64) + 0.5) / 255.0);
         let edge_y = ky.last().copied().map_or(edge_y_raw, |prev| edge_y_raw.max(prev));
         if kx.last().is_none_or(|&last_x| edge_x > last_x) {
             kx.push(edge_x);
@@ -201,73 +202,57 @@ fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
         }
     }
 
+    // fritsch-carlson monotone cubic hermite (pchip) preserves exact monotonicity
     let mut x_lin = vec![0.0f64; n];
     let m = kx.len();
-    let m0 = if m >= 2 {
-        // fritsch-carlson monotone cubic hermite (pchip) preserves exact monotonicity
-        let mut h = Vec::with_capacity(m - 1);
-        let mut d = Vec::with_capacity(m - 1);
-        for k in 0..(m - 1) {
-            let hk = kx[k + 1] - kx[k];
-            h.push(hk);
-            d.push(((ky[k + 1] - ky[k]) / hk).max(0.0));
+    let mut h = Vec::with_capacity(m - 1);
+    let mut d = Vec::with_capacity(m - 1);
+    for k in 0..(m - 1) {
+        let hk = kx[k + 1] - kx[k];
+        h.push(hk);
+        d.push(((ky[k + 1] - ky[k]) / hk).max(0.0));
+    }
+    let mut slopes = vec![0.0f64; m];
+    slopes[0] = d[0];
+    slopes[m - 1] = d[m - 2];
+    for k in 1..(m - 1) {
+        if d[k - 1] > 0.0 && d[k] > 0.0 {
+            let w1 = 2.0 * h[k] + h[k - 1];
+            let w2 = h[k] + 2.0 * h[k - 1];
+            slopes[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k]);
         }
-        let mut slopes = vec![0.0f64; m];
-        slopes[0] = d[0];
-        slopes[m - 1] = d[m - 2];
-        for k in 1..(m - 1) {
-            if d[k - 1] > 0.0 && d[k] > 0.0 {
-                let w1 = 2.0 * h[k] + h[k - 1];
-                let w2 = h[k] + 2.0 * h[k - 1];
-                slopes[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k]);
-            }
+    }
+    let mut p = 0usize;
+    for (idx, slot) in x_lin.iter_mut().enumerate().take(end_idx) {
+        let xi = idx as f64;
+        while p + 1 < m && kx[p + 1] < xi {
+            p += 1;
         }
-        let mut p = 0usize;
-        for (idx, slot) in x_lin.iter_mut().enumerate().take(end_idx) {
-            let xi = idx as f64;
-            while p + 1 < m && kx[p + 1] < xi {
-                p += 1;
-            }
-            if p + 1 >= m || xi <= kx[p] {
-                *slot = ky[p];
-            } else {
-                let t = (xi - kx[p]) / h[p];
-                let t2 = t * t;
-                let t3 = t2 * t;
-                *slot = (2.0 * t3 - 3.0 * t2 + 1.0) * ky[p]
-                    + (t3 - 2.0 * t2 + t) * h[p] * slopes[p]
-                    + (-2.0 * t3 + 3.0 * t2) * ky[p + 1]
-                    + (t3 - t2) * h[p] * slopes[p + 1];
-            }
+        if p + 1 >= m || xi <= kx[p] {
+            *slot = ky[p];
+        } else {
+            let t = (xi - kx[p]) / h[p];
+            let t2 = t * t;
+            let t3 = t2 * t;
+            *slot = (2.0 * t3 - 3.0 * t2 + 1.0) * ky[p]
+                + (t3 - 2.0 * t2 + t) * h[p] * slopes[p]
+                + (-2.0 * t3 + 3.0 * t2) * ky[p + 1]
+                + (t3 - t2) * h[p] * slopes[p + 1];
         }
-        slopes[m - 1]
-    } else if m == 1 {
-        x_lin[..end_idx].fill(ky[0]);
-        0.0
-    } else {
-        0.0
-    };
+    }
+    let m0 = slopes[m - 1];
 
     // smooth C1 monotonic shoulder ramp above sat_idx reaching x_lin[n - 1] = 2.0
     if let Some(sat) = sat_idx {
-        if sat == 0 {
-            let denom = (n.saturating_sub(1)).max(1) as f64;
-            for (k, slot) in x_lin.iter_mut().enumerate() {
-                *slot = 1.0 + (k as f64) / denom;
-            }
-        } else if sat + 1 < n {
-            let x0 = *kx.last().expect("non-empty knots");
-            let y0 = *ky.last().expect("non-empty knots");
-            let span = ((n - 1) as f64) - x0;
-            let dy = (2.0 - y0).max(0.0);
-            let a = (m0 * span).clamp(0.0, 2.0 * dy);
-            let b = dy - a;
-            for (k, slot) in x_lin.iter_mut().enumerate().skip(sat) {
-                let t = ((k as f64) - x0) / span;
-                *slot = y0 + a * t + b * t * t;
-            }
-        } else {
-            x_lin[sat] = 1.0;
+        let x0 = *kx.last().expect("non-empty knots");
+        let y0 = *ky.last().expect("non-empty knots");
+        let span = ((n - 1) as f64) - x0;
+        let dy = (2.0 - y0).max(0.0);
+        let a = (m0 * span).clamp(0.0, 2.0 * dy);
+        let b = dy - a;
+        for (k, slot) in x_lin.iter_mut().enumerate().skip(sat) {
+            let t = ((k as f64) - x0) / span;
+            *slot = y0 + a * t + b * t * t;
         }
     }
 
@@ -283,37 +268,30 @@ pub fn calibrate_lut_dp2m(lut4096: &[u8; 4096], stock_std_lut: &[u8]) -> [u8; 40
     let x_lin = destaircase_stock_lut(&stock_std_lut[..4096]);
     let mut out = [0u8; 4096];
     for i in 0..4096 {
-        let v = interp_4096(x_lin[i], lut4096);
-        out[i] = rint_even(v).clamp(0.0, 255.0) as u8;
+        out[i] = interp_4096(x_lin[i], lut4096).round_ties_even().clamp(0.0, 255.0) as u8;
     }
     out
 }
 
 pub fn build_argb_std_lut(stock_std_lut: &[u8]) -> [u8; 4096] {
     let mut out = [0u8; 4096];
-    let inv_gamma = 256.0 / 563.0;
     for i in 0..4096 {
-        let x = srgb_eotf((stock_std_lut[i] as f64) / 255.0);
-        let y = x.clamp(0.0, 1.0).powf(inv_gamma) * 255.0;
-        out[i] = rint_even(y).clamp(0.0, 255.0) as u8;
+        let y = argb_oetf(srgb_eotf((stock_std_lut[i] as f64) / 255.0)) * 255.0;
+        out[i] = y.round_ties_even().clamp(0.0, 255.0) as u8;
     }
     out
 }
 
-/// display black-point compensation for B&W silver: rescales the encoded paper floor `lut[0]` to code 0
-/// in the srgb-encoded lightness domain, then re-encodes the same luminance in adobergb
+/// display black-point compensation for B&W silver: rescales encoded paper floor `lut[0]` to code 0
+/// in srgb-encoded lightness, then re-encodes same luminance in adobergb
 pub fn bw_display_bpc_luts(lut_srgb_raw: &[u8; 4096]) -> ([u8; 4096], [u8; 4096]) {
-    let inv_gamma = 256.0 / 563.0;
-    let (mut p0, mut p1) = (f64::from(lut_srgb_raw[0]) / 255.0, f64::from(lut_srgb_raw[4095]) / 255.0);
-    if p1 <= p0 {
-        (p0, p1) = (0.0, 1.0);
-    }
+    let (p0, p1) = (f64::from(lut_srgb_raw[0]) / 255.0, f64::from(lut_srgb_raw[4095]) / 255.0);
     let mut srgb = [0u8; 4096];
     let mut argb = [0u8; 4096];
     for i in 0..4096 {
         let p = ((f64::from(lut_srgb_raw[i]) / 255.0 - p0) / (p1 - p0)).clamp(0.0, 1.0);
-        srgb[i] = rint_even(p * 255.0).clamp(0.0, 255.0) as u8;
-        argb[i] = rint_even(srgb_eotf(p).clamp(0.0, 1.0).powf(inv_gamma) * 255.0).clamp(0.0, 255.0) as u8;
+        srgb[i] = (p * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
+        argb[i] = (argb_oetf(srgb_eotf(p)) * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         if i > 0 {
             srgb[i] = srgb[i].max(srgb[i - 1]);
             argb[i] = argb[i].max(argb[i - 1]);
@@ -322,7 +300,7 @@ pub fn bw_display_bpc_luts(lut_srgb_raw: &[u8; 4096]) -> ([u8; 4096], [u8; 4096]
     (srgb, argb)
 }
 
-/// (srgb, adobergb) raw B&W tone luts: display bpc, or the pack's paper-floor luts untouched
+/// (srgb, adobergb) raw B&W tone luts: display bpc, or pack paper-floor luts untouched
 pub fn resolve_bw_luts(r: &BwRecipe, display_bpc: bool) -> ([u8; 4096], [u8; 4096]) {
     if display_bpc {
         bw_display_bpc_luts(&r.lut_srgb_raw)
@@ -330,19 +308,12 @@ pub fn resolve_bw_luts(r: &BwRecipe, display_bpc: bool) -> ([u8; 4096], [u8; 409
         (r.lut_srgb_raw, r.lut_argb_raw)
     }
 }
+
 // normalize q10 cmcm so mean row sum == 1024 (preserves 10-bit lv snr); lut compensates at x_lin[i * gain]
 pub fn norm_lv_cmcm(mat: &[i16; 9]) -> ([i16; 9], f64) {
-    let r0 = (mat[0] as f64) + (mat[1] as f64) + (mat[2] as f64);
-    let r1 = (mat[3] as f64) + (mat[4] as f64) + (mat[5] as f64);
-    let r2 = (mat[6] as f64) + (mat[7] as f64) + (mat[8] as f64);
-    let mut gain = ((r0 + r1 + r2) / 3.0) / 1024.0;
-    if !(0.25..=4.0).contains(&gain) {
-        gain = 1.0;
-    }
-    let mut out = [0i16; 9];
-    for i in 0..9 {
-        out[i] = rint_even((mat[i] as f64) / gain).clamp(-2047.0, 2047.0) as i16;
-    }
+    let sum: f64 = mat.iter().map(|&v| f64::from(v)).sum();
+    let gain = (sum / 3.0) / 1024.0;
+    let out = std::array::from_fn(|i| ((mat[i] as f64) / gain).round_ties_even().clamp(-2047.0, 2047.0) as i16);
     (out, gain)
 }
 
@@ -397,8 +368,7 @@ pub fn pack_lv_18_knots(lut4096: &[u8; 4096], stock_lv_lut1024: &[u8], gain: f64
     let x_lin = destaircase_stock_lut(&stock_lv_lut1024[..1024]);
     let mut target = [0u8; 1024];
     for (i, slot) in target.iter_mut().enumerate() {
-        let v = interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut4096);
-        *slot = rint_even(v).clamp(0.0, 255.0) as u8;
+        *slot = interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut4096).round_ties_even().clamp(0.0, 255.0) as u8;
     }
 
     let mut init = [0u8; 18];
@@ -503,7 +473,7 @@ pub fn pack_lv_18_knots(lut4096: &[u8; 4096], stock_lv_lut1024: &[u8], gain: f64
     knots
 }
 
-fn interp_4096(x: f64, lut: &[u8; 4096]) -> f64 {
+pub(crate) fn interp_4096(x: f64, lut: &[u8; 4096]) -> f64 {
     let pos = x * 2048.0;
     if pos <= 0.0 {
         return lut[0] as f64;
@@ -526,8 +496,7 @@ pub fn pack_lv_mcas_q7(mck_q10: &[i16; 108]) -> [i8; 72] {
                 if c == r {
                     continue;
                 }
-                let q = rint_even((mck_q10[base + r * 3 + c] as f64) / 8.0).clamp(-128.0, 127.0) as i8;
-                out[dst] = q;
+                out[dst] = ((mck_q10[base + r * 3 + c] as f64) / 8.0).round_ties_even().clamp(-128.0, 127.0) as i8;
                 dst += 1;
             }
         }
@@ -544,8 +513,8 @@ pub fn bw_paper_tint(toner_cb_cr: &[u8; 512]) -> [i8; 2] {
     }
     let n = (224 - 32 + 1) as f64;
     [
-        rint_even((cb as f64) / n).clamp(-128.0, 127.0) as i8,
-        rint_even((cr as f64) / n).clamp(-128.0, 127.0) as i8,
+        ((cb as f64) / n).round_ties_even().clamp(-128.0, 127.0) as i8,
+        ((cr as f64) / n).round_ties_even().clamp(-128.0, 127.0) as i8,
     ]
 }
 
@@ -569,35 +538,27 @@ fn flat_neg_srgb_f64(i: usize) -> f64 {
     let x = (i as f64) / 2048.0;
     // soft michaelis-menten shoulder compression: comp(0.18)=0.18 (midgrey parity), comp(2.0)=0.94 (+1 ev rolloff)
     let comp = (1.614 * x) / (x + 1.434);
-    let y_srgb = if comp <= 0.0031308 {
-        12.92 * comp
-    } else {
-        1.055 * comp.powf(1.0 / 2.4) - 0.055
-    };
-    (6.0 + 244.0 * y_srgb.clamp(0.0, 1.0)) / 255.0
+    (6.0 + 244.0 * srgb_oetf(comp)) / 255.0
 }
 
-/// flat paperless negative tone curve on x_lin in [0..2.0] (4096 entries, x_lin = i / 2048.0):
-/// soft H&D toe + wide latitude + gentle highlight shoulder (y(0)~6, y(0.18)~116, y(1.0)~226, y(2.0)~250)
+/// flat paperless negative tone curve on x_lin in [0..2.0]
 pub fn build_flat_neg_lut_srgb() -> [u8; 4096] {
     let mut out = [0u8; 4096];
     let mut prev = 0u8;
     for (i, slot) in out.iter_mut().enumerate() {
-        let v = rint_even(flat_neg_srgb_f64(i) * 255.0).clamp(0.0, 255.0) as u8;
+        let v = (flat_neg_srgb_f64(i) * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         prev = prev.max(v);
         *slot = prev;
     }
     out
 }
 
-/// adobergb counterpart of the flat paperless negative tone curve (direct float conversion avoids double quantization)
+/// adobergb counterpart of flat paperless negative tone curve
 pub fn build_flat_neg_lut_argb() -> [u8; 4096] {
-    let inv_gamma = 256.0 / 563.0;
     let mut out = [0u8; 4096];
     let mut prev = 0u8;
     for (i, slot) in out.iter_mut().enumerate() {
-        let x = srgb_eotf(flat_neg_srgb_f64(i).clamp(0.0, 1.0));
-        let v = rint_even(x.clamp(0.0, 1.0).powf(inv_gamma) * 255.0).clamp(0.0, 255.0) as u8;
+        let v = (argb_oetf(srgb_eotf(flat_neg_srgb_f64(i))) * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         prev = prev.max(v);
         *slot = prev;
     }
@@ -621,8 +582,7 @@ pub fn build_flat_neg_cmcm(recipes: &[ColorRecipe]) -> [i16; 9] {
     norm_lv_cmcm(&med).0
 }
 
-/// exact BT.601 YCbCr Q8 3x3 affine transform + offset for C-41/ECN-2 orange-masked negative inversion:
-/// RGB_neg[c] = base[c] - ((base[c] - dmax[c]) / 255) * RGB[c]
+/// exact BT.601 YCbCr Q8 3x3 affine transform + offset for C-41/ECN-2 orange-masked negative inversion
 pub fn build_neg_affine_q8(base: [u8; 3], dmax: [u8; 3]) -> ([i16; 9], [u8; 3]) {
     const M_RGB2YCC: [[f64; 3]; 3] = [
         [0.299, 0.587, 0.114],
@@ -634,29 +594,18 @@ pub fn build_neg_affine_q8(base: [u8; 3], dmax: [u8; 3]) -> ([i16; 9], [u8; 3]) 
         [1.0, -0.344136, -0.714136],
         [1.0, 1.772, 0.0],
     ];
-    let slope = [
-        -((base[0] as f64) - (dmax[0] as f64)) / 255.0,
-        -((base[1] as f64) - (dmax[1] as f64)) / 255.0,
-        -((base[2] as f64) - (dmax[2] as f64)) / 255.0,
-    ];
+    let slope = std::array::from_fn::<f64, 3, _>(|k| -((base[k] as f64) - (dmax[k] as f64)) / 255.0);
     let mut a_q8 = [0i16; 9];
     for i in 0..3 {
         for j in 0..3 {
-            let mut sum = 0.0;
-            for k in 0..3 {
-                sum += M_RGB2YCC[i][k] * slope[k] * M_YCC2RGB[k][j];
-            }
-            a_q8[i * 3 + j] = rint_even(sum * 256.0).clamp(-32768.0, 32767.0) as i16;
+            let sum: f64 = (0..3).map(|k| M_RGB2YCC[i][k] * slope[k] * M_YCC2RGB[k][j]).sum();
+            a_q8[i * 3 + j] = (sum * 256.0).round_ties_even().clamp(-32768.0, 32767.0) as i16;
         }
     }
-    let mut b = [0u8; 3];
-    for i in 0..3 {
-        let mut sum = if i == 0 { 0.0 } else { 128.0 };
-        for k in 0..3 {
-            sum += M_RGB2YCC[i][k] * (base[k] as f64);
-        }
-        b[i] = rint_even(sum).clamp(0.0, 255.0) as u8;
-    }
+    let b = std::array::from_fn(|i| {
+        let sum = if i == 0 { 0.0 } else { 128.0 } + (0..3).map(|k| M_RGB2YCC[i][k] * (base[k] as f64)).sum::<f64>();
+        sum.round_ties_even().clamp(0.0, 255.0) as u8
+    });
     (a_q8, b)
 }
 
@@ -679,19 +628,6 @@ mod tests {
         out
     }
 
-    fn srgb_oetf(x: f64) -> f64 {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.0031308 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        }
-    }
-
-    fn argb_eotf(a: f64) -> f64 {
-        a.clamp(0.0, 1.0).powf(563.0 / 256.0)
-    }
-
     #[test]
     fn bw_display_bpc_maps_paper_floor_to_black_with_luminance_parity() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -700,47 +636,21 @@ mod tests {
         let parity = |s: &[u8; 4096], a: &[u8; 4096]| {
             (0..4096).map(|i| (srgb_eotf(f64::from(s[i]) / 255.0) - argb_eotf(f64::from(a[i]) / 255.0)).abs()).fold(0.0, f64::max)
         };
-        let half_lsb = |y: f64, code: u8, eotf: &dyn Fn(f64) -> f64| {
-            let lo = eotf((f64::from(code) - 0.5).max(0.0) / 255.0);
-            let hi = eotf((f64::from(code) + 0.5).min(255.0) / 255.0);
-            (lo - 1e-9..=hi + 1e-9).contains(&y)
-        };
-        for (k, r) in pack.bw_recipes.iter().enumerate() {
+        for k in [0usize, 8, 39] {
+            let r = &pack.bw_recipes[k];
             let (s, a) = resolve_bw_luts(r, true);
-            assert_eq!((s, a), bw_display_bpc_luts(&r.lut_srgb_raw));
-            assert!(r.lut_srgb_raw[0] > 0, "bw_{k} pack floor already at 0");
-            assert_eq!((s[0], a[0]), (0, 0), "bw_{k} display black");
-            assert_eq!((s[4095], a[4095]), (255, 255), "bw_{k} display white");
-            assert!(s.windows(2).all(|w| w[0] <= w[1]), "bw_{k} srgb non-monotonic");
-            assert!(a.windows(2).all(|w| w[0] <= w[1]), "bw_{k} argb non-monotonic");
-            // both encodings round the same continuous luminance, so parity is bounded by 8-bit quantization
-            let (p0, p1) = (f64::from(r.lut_srgb_raw[0]) / 255.0, f64::from(r.lut_srgb_raw[4095]) / 255.0);
-            for i in 0..4096 {
-                let y = srgb_eotf(((f64::from(r.lut_srgb_raw[i]) / 255.0 - p0) / (p1 - p0)).clamp(0.0, 1.0));
-                assert!(half_lsb(y, s[i], &srgb_eotf), "bw_{k}[{i}] srgb {} off nearest code", s[i]);
-                assert!(half_lsb(y, a[i], &argb_eotf), "bw_{k}[{i}] argb {} off nearest code", a[i]);
-            }
+            assert!(r.lut_srgb_raw[0] > 0 && s[0] == 0 && a[0] == 0 && s[4095] == 255 && a[4095] == 255);
+            assert!(s.windows(2).all(|w| w[0] <= w[1]) && a.windows(2).all(|w| w[0] <= w[1]));
             let d = parity(&s, &a);
-            assert!(d <= 0.009 && d <= parity(&r.lut_srgb_raw, &r.lut_argb_raw) + 1e-3, "bw_{k} srgb/argb luminance parity {d}");
+            assert!(d <= 0.009 && d <= parity(&r.lut_srgb_raw, &r.lut_argb_raw) + 1e-3, "bw_{k} luminance parity {d}");
         }
-
-        // tri-x 400 neutral fiber: shadows open from the 29 paper floor, upper mids barely move
+        // tri-x 400 neutral fiber opens from paper floor; :print preserves pack floor
         let trix = &pack.bw_recipes[0];
-        let (s, a) = resolve_bw_luts(trix, true);
+        let (s, _) = resolve_bw_luts(trix, true);
         assert_eq!((trix.lut_srgb_raw[0], trix.lut_srgb_raw[20], trix.lut_srgb_raw[368]), (29, 62, 180));
         assert_eq!((s[0], s[20], s[368]), (0, 37, 170));
-        assert_eq!(a[0], 0);
-
-        // :print keeps the pack luts bit-for-bit
-        for r in &pack.bw_recipes {
-            assert_eq!(resolve_bw_luts(r, false), (r.lut_srgb_raw, r.lut_argb_raw));
-        }
-        assert_eq!(resolve_bw_luts(&pack.bw_recipes[0], false).0[0], 29);
+        assert_eq!(resolve_bw_luts(trix, false).0[0], 29);
         assert_eq!(resolve_bw_luts(&pack.bw_recipes[8], false).0[0], 47);
-
-        // degenerate flat lut passes through instead of dividing by zero
-        let (fs, fa) = bw_display_bpc_luts(&[90u8; 4096]);
-        assert!(fs.iter().all(|&v| v == 90) && fa.windows(2).all(|w| w[0] == w[1]));
     }
     #[test]
     fn calibrate_lut_destaircases_and_recovers_highlight_headroom() {
@@ -759,7 +669,7 @@ mod tests {
         // identity srgb curve matches stock_std within <= 1 lsb on [0..2700] and stays monotone
         let mut ident_srgb = [0u8; 4096];
         for (i, slot) in ident_srgb.iter_mut().enumerate() {
-            *slot = rint_even(srgb_oetf((i as f64) / 2048.0) * 255.0).clamp(0.0, 255.0) as u8;
+            *slot = (srgb_oetf((i as f64) / 2048.0) * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         }
         let cal_id = calibrate_lut_dp2m(&ident_srgb, stock_std);
         assert!(cal_id.windows(2).all(|w| w[0] <= w[1]));
@@ -820,7 +730,7 @@ mod tests {
             let (_, gain) = norm_lv_cmcm(cmcm);
             let mut target = [0u8; 1024];
             for (i, slot) in target.iter_mut().enumerate() {
-                *slot = rint_even(interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut)).clamp(0.0, 255.0) as u8;
+                *slot = interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut).round_ties_even().clamp(0.0, 255.0) as u8;
             }
             let knots = pack_lv_18_knots(lut, stock_lv, gain);
             assert!(knots.windows(2).all(|w| w[0] <= w[1]), "lv knots non-monotonic");

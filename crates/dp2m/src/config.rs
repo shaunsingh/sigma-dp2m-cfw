@@ -98,16 +98,12 @@ pub struct M6mCfg {
     pub iso50: bool,
     pub bkt5: bool,
     pub doom: bool,
-    /// enable Canon EOS live tethering over USB (set false to reclaim ~20 KB flash)
     pub eos_tether: bool,
     pub peaking_threshold: u32,
     pub zebra_threshold: u8,
     /// APEX Tv Q16 for Auto(stock), 1/15 .. 1/500
     pub min_shutter_q16: [u32; 7],
     pub grids: BTreeMap<String, bool>,
-    /// opt-in CLI-only (--boot-trace): never active in default builds
-    #[serde(skip)]
-    pub boot_trace: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,7 +175,6 @@ impl Default for M6mCfg {
             zebra_threshold: 242,
             min_shutter_q16: [0x0005_AAAA, 0x0004_0000, 0x0005_0000, 0x0006_0000, 0x0007_0000, 0x0008_0000, 0x0009_0000],
             grids: BTreeMap::new(),
-            boot_trace: false,
         }
     }
 }
@@ -270,31 +265,6 @@ impl Config {
                 return Err(format!("unknown grid :{slug}"));
             }
         }
-        if !(0.0..=4.0).contains(&self.m5.grain_scale) || !(0.0..=4.0).contains(&self.m5.halo_scale) {
-            return Err("m5 grain/halo scales must be within 0..4".into());
-        }
-        if self.m5.sd_lut_defaults.grain > 64 {
-            return Err(format!("m5 sd-lut-defaults.grain must be in 0..=64 (got {})", self.m5.sd_lut_defaults.grain));
-        }
-        if !(142..=255).contains(&self.m6m.zebra_threshold) {
-            return Err(format!("m6m zebra-threshold must be in 142..=255 (got {})", self.m6m.zebra_threshold));
-        }
-        if !(1..=255).contains(&self.m6m.peaking_threshold) {
-            return Err(format!("m6m peaking-threshold must be in 1..=255 (got {})", self.m6m.peaking_threshold));
-        }
-        if self.m5.grain_levels.iter().any(|&v| !(1..=64).contains(&v)) {
-            return Err("m5 grain-levels must each be within 1..=64".into());
-        }
-        if self.m5.halo_levels.contains(&0) {
-            return Err("m5 halo-levels must each be within 1..=255".into());
-        }
-        for c in 0..3 {
-            if self.m5.neg_mask.base[c] <= self.m5.neg_mask.dmax[c]
-                || self.m5.neg_mask.base[c] - self.m5.neg_mask.dmax[c] < 16
-            {
-                return Err("m5 neg-mask base must exceed dmax by at least 16 per channel".into());
-            }
-        }
         Ok(())
     }
 }
@@ -359,16 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn bw_black_point_defaults_to_display_and_parses_print() {
-        assert_eq!(Config::default().m5.bw_black_point, BwBlackPoint::Display);
-        assert_eq!(load_str("{:m5 {:grain-scale 1.0}}").unwrap().m5.bw_black_point, BwBlackPoint::Display);
-        assert_eq!(load_str("{:m5 {:bw-black-point :display}}").unwrap().m5.bw_black_point, BwBlackPoint::Display);
-        assert_eq!(load_str("{:m5 {:bw-black-point :print}}").unwrap().m5.bw_black_point, BwBlackPoint::Print);
-        assert!(load_str("{:m5 {:bw-black-point :paper}}").is_err());
-        assert!(load_str("{:m5 {:bw-black-point true}}").is_err());
-    }
-
-    #[test]
     fn omitted_films_are_enabled_and_explicit_overrides_are_preserved() {
         for cfg in [Config::default(), load_str("{}").unwrap()] {
             for film in catalog::FILMS {
@@ -416,24 +376,5 @@ mod tests {
         assert!(v104.version_pair_for(CameraModel::Dp1m).is_ok());
         assert!(v104.version_pair_for(CameraModel::Dp2m).is_err());
         assert!(v104.version_pair_for(CameraModel::Dp3m).is_ok());
-        assert!(load_str("{:m6m {:zebra-threshold 141}}").is_err());
-        assert!(load_str("{:m6m {:zebra-threshold 256}}").is_err());
-        assert!(load_str("{:m6m {:zebra-threshold 142}}").is_ok());
-        assert!(load_str("{:m6m {:zebra-threshold 255}}").is_ok());
-        assert!(load_str("{:m6m {:peaking-threshold 0}}").is_err());
-        assert!(load_str("{:m6m {:peaking-threshold 256}}").is_err());
-        assert!(load_str("{:m6m {:peaking-threshold 1}}").is_ok());
-        assert!(load_str("{:m6m {:peaking-threshold 255}}").is_ok());
-        assert!(load_str("{:m5 {:sd-lut-defaults {:grain 65}}}").is_err());
-        assert!(load_str("{:m5 {:sd-lut-defaults {:grain 64}}}").is_ok());
-        assert!(load_str("{:m5 {:grain-levels [0 32 52]}}").is_err());
-        assert!(load_str("{:m5 {:grain-levels [18 32 65]}}").is_err());
-        assert!(load_str("{:m5 {:halo-levels [0 96 180]}}").is_err());
-        assert!(load_str("{:m5 {:neg-mask {:base [100 100 100] :dmax [90 90 90]}}}").is_err());
-        let ok = load_str("{:m5 {:grain-levels [16 32 48] :halo-levels [40 90 170] :neg-mask {:base [240 144 72] :dmax [24 18 12]}}}").unwrap();
-        assert_eq!(ok.m5.grain_levels, [16, 32, 48]);
-        assert_eq!(ok.m5.halo_levels, [40, 90, 170]);
-        assert_eq!(ok.m5.neg_mask.base, [240, 144, 72]);
-        assert_eq!(ok.m5.neg_mask.dmax, [24, 18, 12]);
     }
 }

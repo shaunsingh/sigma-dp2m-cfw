@@ -36,15 +36,7 @@ impl CameraModel {
     pub const ALL: [Self; 3] = [Self::Dp1m, Self::Dp2m, Self::Dp3m];
 
     pub fn from_pkg_bytes(raw: &[u8]) -> Option<Self> {
-        if raw.starts_with(b"SIGMA.CODP1M") {
-            Some(Self::Dp1m)
-        } else if raw.starts_with(b"SIGMA.CODP2M") {
-            Some(Self::Dp2m)
-        } else if raw.starts_with(b"SIGMA.CODP3M") {
-            Some(Self::Dp3m)
-        } else {
-            None
-        }
+        Self::ALL.into_iter().find(|m| raw.starts_with(m.pkg_magic()))
     }
 
     pub fn from_s3_bytes(s3: &[u8]) -> Option<Self> {
@@ -217,8 +209,8 @@ impl Package {
         self.field(0x50, 8)
     }
 
-    pub fn c78_off(&self) -> usize {
-        u32::from_le_bytes(self.raw[0x64..0x68].try_into().expect("4-byte s3 offset")) as usize
+    pub const fn c78_off(&self) -> usize {
+        self.model.s3_off()
     }
 
     pub fn flags(&self) -> u8 {
@@ -398,6 +390,16 @@ pub fn elf_section<'a>(raw: &'a [u8], want: &[u8]) -> Result<&'a [u8], String> {
         .map_err(|e| format!("ELF section {:?}: {e}", String::from_utf8_lossy(want)))
 }
 
+/// decode a 32-bit Thumb `BL` pair (excludes `BLX`) into its target VA
+#[inline]
+pub fn decode_thumb_bl(va: u32, hi: u16, lo: u16) -> Option<u32> {
+    if (hi & 0xF800) != 0xF000 || (lo & 0xF800) != 0xF800 {
+        return None;
+    }
+    let off = ((((hi & 0x7FF) as u32) << 12) | (((lo & 0x7FF) as u32) << 1)) as i32;
+    Some(va.wrapping_add(4).wrapping_add(((off << 9) >> 9) as u32))
+}
+
 /// encode an RGB8 PNG
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_rgb_png(
@@ -406,9 +408,6 @@ pub fn write_rgb_png(
     height: u32,
     pixels: &[[u8; 3]],
 ) -> io::Result<()> {
-    if (width as usize).checked_mul(height as usize) != Some(pixels.len()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid RGB PNG dimensions"));
-    }
     let mut enc = png::Encoder::new(out, width, height);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
@@ -424,12 +423,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn elf_section_rejects_truncated_and_sym_preserves_odd_data_va() {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            assert!(elf_section(b"", b".text").is_err());
-            assert!(elf_section(b"\x7fELFshort", b".text").is_err());
-        }
+    fn sym_preserves_odd_data_va() {
         let data_even = Sym { addr: 0xA026_737E, size: 1, is_data: true };
         let data_odd = Sym { addr: 0xA026_737F, size: 1, is_data: true };
         let thumb_fn = Sym { addr: 0xA005_A59F, size: 32, is_data: false };

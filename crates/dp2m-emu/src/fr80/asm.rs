@@ -147,50 +147,9 @@ impl Preproc {
                 self.macros.insert(mname, MacroDef { params, body });
                 continue;
             }
-            if let Some(rest) = line.strip_prefix(".rept") {
-                let mut stream = Vec::with_capacity(raw_lines.len() - idx);
-                for (j, rl) in raw_lines[idx..].iter().enumerate() {
-                    stream.push((format!("{}:{}", name, idx + j + 1), strip_comment(rl).trim().to_owned()));
-                }
-                let consumed = self.expand_rept(&loc, rest.trim(), &stream)?;
-                idx += consumed;
-                continue;
-            }
             self.expand_line(&loc, line)?;
         }
         Ok(())
-    }
-
-    fn expand_rept(&mut self, loc: &str, count_expr: &str, rest: &[(String, String)]) -> Result<usize, AsmError> {
-        let count = eval_expr(count_expr, &self.consts).map_err(|m| err(loc, m))?;
-        let mut body = Vec::new();
-        let mut depth = 1usize;
-        let mut consumed = 0usize;
-        for (bloc, bline) in rest {
-            consumed += 1;
-            if bline.starts_with(".rept") {
-                depth += 1;
-            } else if bline == ".endr" {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            if !bline.is_empty() {
-                body.push((bloc.clone(), bline.clone()));
-            }
-        }
-        if depth != 0 {
-            return Err(err(loc, "unterminated .rept"));
-        }
-        for rep_i in 0..count {
-            let i_str = rep_i.to_string();
-            for (bloc, bline) in &body {
-                let expanded = bline.replace("\\i", &i_str);
-                self.expand_line(bloc, &expanded)?;
-            }
-        }
-        Ok(consumed)
     }
 
     fn expand_line(&mut self, loc: &str, line: &str) -> Result<(), AsmError> {
@@ -230,14 +189,7 @@ impl Preproc {
                     (format!("{loc} -> {bloc}"), s)
                 })
                 .collect();
-            let mut bi = 0;
-            while bi < subst.len() {
-                let (bloc, s) = &subst[bi];
-                bi += 1;
-                if let Some(rest) = s.strip_prefix(".rept") {
-                    bi += self.expand_rept(bloc, rest.trim(), &subst[bi..])?;
-                    continue;
-                }
+            for (bloc, s) in &subst {
                 self.expand_line(bloc, s)?;
             }
             return Ok(());
@@ -762,18 +714,6 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
         "ret" => vec![0x97, 0x20],
         "ret:d" => vec![0x9F, 0x20],
         "leave" => vec![0x9F, 0x90],
-        "andccr" | "orccr" | "stilm" => {
-            let imm = eval_expr(&ops[0], syms).map_err(e)?;
-            if !(0..=255).contains(&imm) {
-                return Err(e(format!("{mnem} immediate {imm} out of [0..255]")));
-            }
-            let op = match mnem.as_str() {
-                "andccr" => 0x83,
-                "orccr" => 0x93,
-                _ => 0x87,
-            };
-            vec![op, imm as u8]
-        }
         "enter" => {
             let sz = eval_expr(&ops[0], syms).map_err(e)?;
             if sz % 4 != 0 || !(4..=1020).contains(&sz) {

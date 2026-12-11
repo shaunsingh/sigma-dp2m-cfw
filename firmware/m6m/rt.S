@@ -1,5 +1,5 @@
 // ARM946E-S (ARMv5TE BE) freestanding runtime primitives:
-// 32-byte cache-line burst memset/memcpy, clz uidivmod, and word-spliced shift_plane_right
+// 32-byte cache-line burst memset/memcpy & clz uidivmod
     .syntax unified
     .arm
 
@@ -197,92 +197,3 @@ __aeabi_uidiv:
     bx      lr
     .size __aeabi_uidivmod, . - __aeabi_uidivmod
 
-// void shift_plane_right(uint8_t *base, uint32_t stride, uint32_t w, uint32_t h, uint32_t dx, uint8_t fill)
-// shifts h rows of w bytes right by dx (aligned ldmdb/stmdb bursts or BE word splice) and fills left bar
-arm_fn shift_plane_right, .lv_text.shift_plane_right
-    stmfd   sp!, {r4-r11, lr}
-    ldr     r10, [sp, #36]          // dx
-    ldr     r11, [sp, #40]          // fill
-    cmp     r3, #0
-    cmpne   r10, #0
-    ldmfdeq sp!, {r4-r11, pc}
-    and     r11, r11, #0xFF
-    orr     r11, r11, r11, lsl #8
-    orr     r11, r11, r11, lsl #16
-.Lspr_row:
-    add     r4, r0, r2              // s = row + w
-    add     r5, r4, r10             // d = row + w + dx
-    mov     r6, r2                  // n = w
-    cmp     r6, #8
-    blo     .Lspr_bytes
-    // align d down to 4 bytes
-    tst     r5, #1
-    ldrbne  r7, [r4, #-1]!
-    strbne  r7, [r5, #-1]!
-    subne   r6, r6, #1
-    tst     r5, #2
-    ldrbne  r7, [r4, #-1]!
-    strbne  r7, [r5, #-1]!
-    ldrbne  r7, [r4, #-1]!
-    strbne  r7, [r5, #-1]!
-    subne   r6, r6, #2
-    ands    r12, r4, #3
-    bne     .Lspr_unaligned
-    // aligned backwards 4-byte words
-.Lspr_a4:
-    subs    r6, r6, #4
-    blo     .Lspr_a4_done
-.Lspr_a4_loop:
-    ldr     r7, [r4, #-4]!
-    str     r7, [r5, #-4]!
-    subs    r6, r6, #4
-    bhs     .Lspr_a4_loop
-.Lspr_a4_done:
-    add     r6, r6, #4
-    b       .Lspr_bytes
-    // misaligned backwards BE word splice: works for dx = 6, 3, etc. (4:3, 1:1 chroma)
-.Lspr_unaligned:
-    bic     r4, r4, #3
-    mov     r8, r12, lsl #3         // lsh = (s & 3) * 8
-    rsb     r9, r8, #32             // rsh = 32 - lsh
-    ldr     r7, [r4]
-    subs    r6, r6, #4
-    blo     .Lspr_udone
-.Lspr_u4:
-    ldr     lr, [r4, #-4]!
-    mov     r7, r7, lsr r9
-    orr     r7, r7, lr, lsl r8
-    str     r7, [r5, #-4]!
-    mov     r7, lr
-    subs    r6, r6, #4
-    bhs     .Lspr_u4
-.Lspr_udone:
-    add     r6, r6, #4
-    add     r4, r4, r8, lsr #3      // restore exact next byte ptr
-.Lspr_bytes:
-    subs    r6, r6, #1
-    ldrbhs  r7, [r4, #-1]!
-    strbhs  r7, [r5, #-1]!
-    bhi     .Lspr_bytes
-    // fill left bar [row .. row + dx)
-    mov     r4, r0
-    mov     r6, r10
-    tst     r4, #3
-    bne     .Lspr_f1
-    subs    r6, r6, #4
-    blo     .Lspr_f4_done
-.Lspr_f4:
-    str     r11, [r4], #4
-    subs    r6, r6, #4
-    bhs     .Lspr_f4
-.Lspr_f4_done:
-    add     r6, r6, #4
-.Lspr_f1:
-    subs    r6, r6, #1
-    strbhs  r11, [r4], #1
-    bhi     .Lspr_f1
-    add     r0, r0, r1
-    subs    r3, r3, #1
-    bne     .Lspr_row
-    ldmfd   sp!, {r4-r11, pc}
-    .size shift_plane_right, . - shift_plane_right

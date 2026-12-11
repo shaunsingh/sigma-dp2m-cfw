@@ -23,15 +23,9 @@
     ldi:32  #SYM_GET_JOB_1D, r12
     call    @r12
     lsr2    #21, r4
-    ldi:8   #7, r0
+    ldi:8   #3, r0
     and     r0, r4
-    cmp     #3, r4
-    bls     sgb_vig_ok
-    ldi:8   #0, r4
-sgb_vig_ok:
     mov     r4, r8                      // r8 = vig_mode (0..3)
-    ldi:32  #SCRATCH_VIG_MODE, r12
-    st      r8, @r12
     ldi:32  #SCRATCH_VIG_MAGIC, r12
     ld      @r12, r0
     ldi:32  #0x56494731, r1             // "VIG1"
@@ -81,12 +75,6 @@ sgb_tbl_lp:
     mov     r5, r13
     lsl     #2, r13
     ld      @(r13, r4), r7
-    ldi:32  #0x00100000, r0
-    cmp     r0, r7
-    blo     sgb_store_eff               // unmapped/mocked pointers keep req_coeff
-    ldi:32  #0xA0000000, r0
-    cmp     r0, r7
-    bhs     sgb_store_eff
     ld      @r7, r0
     cmp     r11, r0
     bls     sgb_c0_ok
@@ -171,35 +159,14 @@ sgb_ret:
 // hook 2 @ 0x00546D06: apply circular multiplicative radial lift g' = g * (1 + k_eff * r^2)
 // identically across ch0 (241x161) and ch1/ch2 (78x52) to preserve factory per-layer color shading
 .section sgain_mod_hook
-    ldi:32  #SCRATCH_VIG_MODE, r12
+    ldi:32  #SCRATCH_VIG_EFF, r12
     ld      @r12, r0
     cmp     #0, r0
-    beq     sgm_orig
-    cmp     #3, r0
-    bls     sgm_active
-sgm_orig:
+    bne     sgm_active
     ldi:32  #SYM_F32_TO_U32, r12
     jmp     @r12
 
 sgm_active:
-    // load headroom-capped coeff if sgain_build_hook initialized VIG1, else VA_VIG_COEFFS[vig_mode]
-    ldi:32  #SCRATCH_VIG_MAGIC, r12
-    ld      @r12, r1
-    ldi:32  #0x56494731, r2
-    cmp     r2, r1
-    bne     sgm_tbl_coeff
-    ldi:32  #SCRATCH_VIG_EFF, r12
-    ld      @r12, r0
-    bra     sgm_chk_coeff
-sgm_tbl_coeff:
-    lsl     #1, r0
-    mov     r0, r13
-    ldi:32  #VA_VIG_COEFFS, r12
-    lduh    @(r13, r12), r0
-sgm_chk_coeff:
-    cmp     #0, r0
-    beq     sgm_orig
-
     st      r6, @-r15
     st      RP, @-r15
     mov     r0, r6                      // save k_eff_q10 across call

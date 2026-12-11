@@ -27,12 +27,11 @@ struct AfnDevice {
     touches: Cell<u64>,
     warps: u64,
     auto_complete: bool,
-    last_error: Option<String>,
 }
 
 impl AfnDevice {
     fn new() -> Self {
-        Self { regs: [0; AFN_LEN as usize], touches: Cell::new(0), warps: 0, auto_complete: true, last_error: None }
+        Self { regs: [0; AFN_LEN as usize], touches: Cell::new(0), warps: 0, auto_complete: true }
     }
 
     fn reg16(&self, off: usize) -> u16 {
@@ -405,10 +404,7 @@ pub struct Emulator<'a> {
     pub irq_enabled: bool,
     pub ilm: u8,
     pub dchcr: u8,
-    pub dcache_present: bool,
-    pub dcache_write_through: bool,
     pub virtual_ticks: u64,
-    wb_shadow: Option<(u32, u32)>,
     pub cpu_sram: Box<[u8; CPU_SRAM_LEN]>,
     pub work_sram: Box<[u8; WORK_SRAM_LEN]>,
     pub sdram: Vec<SdramRegion>,
@@ -417,8 +413,6 @@ pub struct Emulator<'a> {
     afn: AfnDevice,
     /// data accesses per instruction: [sdram (>= 0x8000_0000), nor/rom, on-chip sram]
     pub mem: [u64; 3],
-    /// optional per-halfword execution counts over `base..base + 2 * len`
-    pub prof: Option<(u32, Vec<u64>)>,
     handlers: Vec<(u32, Option<Handler>)>,
     handler_bloom: u64,
 }
@@ -436,10 +430,7 @@ impl<'a> Emulator<'a> {
             irq_enabled: true,
             ilm: 0x1F,
             dchcr: 0,
-            dcache_present: true,
-            dcache_write_through: true,
             virtual_ticks: 0,
-            wb_shadow: None,
             cpu_sram: vec![0u8; CPU_SRAM_LEN].into_boxed_slice().try_into().expect("CPU_SRAM_LEN"),
             work_sram: vec![0u8; WORK_SRAM_LEN].into_boxed_slice().try_into().expect("WORK_SRAM_LEN"),
             sdram: Vec::new(),
@@ -447,7 +438,6 @@ impl<'a> Emulator<'a> {
             sparse: SparseMem::new(),
             afn: AfnDevice::new(),
             mem: [0; 3],
-            prof: None,
             handlers: Vec::new(),
             handler_bloom: 0,
         }
@@ -477,12 +467,7 @@ impl<'a> Emulator<'a> {
         (self.afn.touches.get(), self.afn.warps)
     }
 
-    /// Error recorded by a direct MMIO write; instruction-driven writes return the error instead.
-    pub fn afn_last_error(&self) -> Option<&str> {
-        self.afn.last_error.as_deref()
-    }
-
-    /// Test hook for exercising the firmware's bounded polling timeout.
+    /// test hook for exercising the firmware's bounded polling timeout
     pub fn afn_set_auto_complete(&mut self, enabled: bool) {
         self.afn.auto_complete = enabled;
     }
@@ -522,10 +507,10 @@ impl<'a> Emulator<'a> {
         })
     }
 
-    // Keep the sparse/MMIO search out of the instruction decoder's hot paths
+    // keep sparse/MMIO search out of instruction decoder hot paths
     #[cold]
     #[inline(never)]
-    fn read_sparse<const N: usize>(&self, addr: u32) -> [u8; N] {
+    fn read_sparse<const N: usize>(&self, addr: u32, virtual_ticks: u64) -> [u8; N] {
         let mut bytes = [0; N];
         if let Some(bytes) = self.afn.read::<N>(addr) {
             return bytes;
@@ -535,7 +520,7 @@ impl<'a> Emulator<'a> {
             return bytes;
         }
         if N == 2 && addr == SFR_TMR0 {
-            let tmr = (TMR0_RELOAD - (self.virtual_ticks % (TMR0_RELOAD + 1))) as u16;
+            let tmr = (TMR0_RELOAD - (virtual_ticks % (TMR0_RELOAD + 1))) as u16;
             bytes.copy_from_slice(&tmr.to_be_bytes());
             return bytes;
         }
@@ -578,36 +563,42 @@ impl<'a> Emulator<'a> {
         } else if let Some(bytes) = self.rom_bytes(addr) {
             return *bytes;
         }
-        self.read_sparse(addr)
+        self.read_sparse(addr, self.virtual_ticks)
     }
 
     #[cold]
     #[inline(never)]
-    fn write_sparse<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+    fn write_sparse<const N: usize>(&mut self, addr: u32, bytes: [u8; N], emu_pc: Option<u32>) -> Result<(), String> {
         let clock_stopped = self.sparse.r16(0x5000_000A) & 0x8000 != 0;
-        match self.afn.write(addr, bytes, clock_stopped, &mut self.sdram) {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(err) => {
-                self.afn.last_error = Some(err);
-                return;
+        let afn_res = self.afn.write(addr, bytes, clock_stopped, &mut self.sdram);
+        if let Some(pc) = emu_pc {
+            if afn_res? {
+                return Ok(());
             }
-        }
-        if N == 1 && addr == SFR_DCHCR {
-            let v = bytes[0];
-            if self.dcache_present {
-                if v & 0x02 != 0
-                    && !self.dcache_write_through
-                    && let Some((wb_addr, old_val)) = self.wb_shadow.take()
-                {
-                    self.write_sdram_raw_u32(wb_addr, old_val);
+            if addr < NOR_FLASH_END && addr.saturating_add(N as u32) > NOR_FLASH_BASE {
+                return Err(format!(
+                    "FR80 illegal {N}B write to NOR Flash @ 0x{addr:08X} (pc=0x{pc:06X}): NOR ROM (0x{NOR_FLASH_BASE:08X}..0x{NOR_FLASH_END:08X}) is read-only"
+                ));
+            }
+            if let Some(v) = dchcr_overlap_byte(addr, bytes) {
+                if v != 0 {
+                    return Err(format!(
+                        "FR80 DCHCR (0x03E3) non-zero write 0x{v:02X} via {N}B store @ 0x{addr:08X} (pc=0x{pc:06X}): forbidden by FR80 §5.4.6 (aliases REALOS kernel RAM 0x0000_8000..0x0000_BFFF)"
+                    ));
                 }
-                // bit 1 (FLSH) is self-clearing; bit 0 (ENAB) latches
-                self.dchcr = v & 0x01;
-            } else {
                 self.dchcr = 0;
+                if N == 1 {
+                    return Ok(());
+                }
             }
-            return;
+        } else {
+            if matches!(afn_res, Ok(true) | Err(_)) {
+                return Ok(());
+            }
+            if N == 1 && addr == SFR_DCHCR {
+                self.dchcr = bytes[0] & 0x01;
+                return Ok(());
+            }
         }
         match N {
             1 => self.sparse.w8(addr, bytes[0]),
@@ -615,18 +606,7 @@ impl<'a> Emulator<'a> {
             4 => self.sparse.w32(addr, u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
             _ => unreachable!(),
         }
-    }
-
-    #[cold]
-    fn write_sdram_raw_u32(&mut self, addr: u32, val: u32) {
-        if let Some(i) = self.sdram_region_idx(addr) {
-            let reg = &mut self.sdram[i];
-            if let Some(off) = addr.checked_sub(reg.base)
-                && let Some(dst) = reg.data.get_mut(off as usize..).and_then(<[_]>::first_chunk_mut::<4>)
-            {
-                *dst = val.to_be_bytes();
-            }
-        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -637,10 +617,6 @@ impl<'a> Emulator<'a> {
                 if let Some(off) = addr.checked_sub(reg.base)
                     && let Some(dst) = reg.data.get_mut(off as usize..).and_then(<[_]>::first_chunk_mut::<N>)
                 {
-                    if N == 4 && !self.dcache_write_through && (self.dchcr & 1 != 0) && self.wb_shadow.is_none() {
-                        let old = u32::from_be_bytes([dst[0], dst[1], dst[2], dst[3]]);
-                        self.wb_shadow = Some((addr, old));
-                    }
                     *dst = bytes;
                     return;
                 }
@@ -658,7 +634,7 @@ impl<'a> Emulator<'a> {
                 return;
             }
         }
-        self.write_sparse(addr, bytes);
+        let _ = self.write_sparse(addr, bytes, None);
     }
 
     #[inline(always)]
@@ -697,33 +673,8 @@ impl<'a> Emulator<'a> {
         if pc >= 0x8000_0000 {
             self.read_bytes(pc)
         } else {
-            self.read_sparse(pc)
+            self.read_sparse(pc, self.virtual_ticks)
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn read_sparse_emu<const N: usize>(&self, addr: u32, virtual_ticks: u64) -> [u8; N] {
-        let mut bytes = [0; N];
-        if let Some(bytes) = self.afn.read::<N>(addr) {
-            return bytes;
-        }
-        if N == 1 && addr == SFR_DCHCR {
-            bytes[0] = self.dchcr;
-            return bytes;
-        }
-        if N == 2 && addr == SFR_TMR0 {
-            let tmr = (TMR0_RELOAD - (virtual_ticks % (TMR0_RELOAD + 1))) as u16;
-            bytes.copy_from_slice(&tmr.to_be_bytes());
-            return bytes;
-        }
-        match N {
-            1 => bytes[0] = self.sparse.r8(addr),
-            2 => bytes.copy_from_slice(&self.sparse.r16(addr).to_be_bytes()),
-            4 => bytes.copy_from_slice(&self.sparse.r32(addr).to_be_bytes()),
-            _ => unreachable!(),
-        }
-        bytes
     }
 
     #[cold]
@@ -737,39 +688,7 @@ impl<'a> Emulator<'a> {
                 return *bytes;
             }
         }
-        self.read_sparse_emu(addr, virtual_ticks)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn write_sparse_emu<const N: usize>(&mut self, addr: u32, bytes: [u8; N], pc: u32) -> Result<(), String> {
-        let clock_stopped = self.sparse.r16(0x5000_000A) & 0x8000 != 0;
-        if self.afn.write(addr, bytes, clock_stopped, &mut self.sdram)? {
-            return Ok(());
-        }
-        if addr < NOR_FLASH_END && addr.saturating_add(N as u32) > NOR_FLASH_BASE {
-            return Err(format!(
-                "FR80 illegal {N}B write to NOR Flash @ 0x{addr:08X} (pc=0x{pc:06X}): NOR ROM (0x{NOR_FLASH_BASE:08X}..0x{NOR_FLASH_END:08X}) is read-only"
-            ));
-        }
-        if let Some(v) = dchcr_overlap_byte(addr, bytes) {
-            if v != 0 {
-                return Err(format!(
-                    "FR80 DCHCR (0x03E3) non-zero write 0x{v:02X} via {N}B store @ 0x{addr:08X} (pc=0x{pc:06X}): forbidden by FR80 §5.4.6 (aliases REALOS kernel RAM 0x0000_8000..0x0000_BFFF)"
-                ));
-            }
-            self.dchcr = 0;
-            if N == 1 {
-                return Ok(());
-            }
-        }
-        match N {
-            1 => self.sparse.w8(addr, bytes[0]),
-            2 => self.sparse.w16(addr, u16::from_be_bytes([bytes[0], bytes[1]])),
-            4 => self.sparse.w32(addr, u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-            _ => unreachable!(),
-        }
-        Ok(())
+        self.read_sparse(addr, virtual_ticks)
     }
 
     #[cold]
@@ -784,7 +703,7 @@ impl<'a> Emulator<'a> {
                 return Ok(());
             }
         }
-        self.write_sparse_emu(addr, bytes, pc)
+        self.write_sparse(addr, bytes, Some(pc))
     }
 
     #[inline(always)]
@@ -803,13 +722,13 @@ impl<'a> Emulator<'a> {
                     {
                         return *bytes;
                     }
-                    return self.read_sparse_emu(addr, *virtual_ticks);
+                    return self.read_sparse(addr, *virtual_ticks);
                 }
                 if slot == TLB_NONE {
                     if let Some(bytes) = self.sparse.try_read_cached::<N>(addr) {
                         return bytes;
                     }
-                    return self.read_sparse_emu(addr, *virtual_ticks);
+                    return self.read_sparse(addr, *virtual_ticks);
                 }
             }
             return self.read_sdram_slow(addr, *virtual_ticks);
@@ -820,7 +739,7 @@ impl<'a> Emulator<'a> {
             if let Some(bytes) = self.cpu_sram.get(cpu_off..).and_then(<[_]>::first_chunk::<N>) {
                 return *bytes;
             }
-            return self.read_sparse_emu(addr, *virtual_ticks);
+            return self.read_sparse(addr, *virtual_ticks);
         }
         let work_off = addr.wrapping_sub(WORK_SRAM_BASE) as usize;
         if work_off < WORK_SRAM_LEN {
@@ -828,7 +747,7 @@ impl<'a> Emulator<'a> {
             if let Some(bytes) = self.work_sram.get(work_off..).and_then(<[_]>::first_chunk::<N>) {
                 return *bytes;
             }
-            return self.read_sparse_emu(addr, *virtual_ticks);
+            return self.read_sparse(addr, *virtual_ticks);
         }
         if let Some(bytes) = self.rom_bytes::<N>(addr) {
             mem[1] += 1;
@@ -837,7 +756,7 @@ impl<'a> Emulator<'a> {
         if addr >= self.rom_delta && (addr - self.rom_delta) < self.rom.len() as u32 {
             mem[1] += 1;
         }
-        self.read_sparse_emu(addr, *virtual_ticks)
+        self.read_sparse(addr, *virtual_ticks)
     }
 
     #[inline(always)]
@@ -865,13 +784,13 @@ impl<'a> Emulator<'a> {
                         *dst = bytes;
                         return Ok(());
                     }
-                    return self.write_sparse_emu(addr, bytes, pc);
+                    return self.write_sparse(addr, bytes, Some(pc));
                 }
                 if slot == TLB_NONE {
                     if self.sparse.try_write_cached(addr, bytes) {
                         return Ok(());
                     }
-                    return self.write_sparse_emu(addr, bytes, pc);
+                    return self.write_sparse(addr, bytes, Some(pc));
                 }
             }
             return self.write_sdram_slow(addr, bytes, pc);
@@ -883,7 +802,7 @@ impl<'a> Emulator<'a> {
                 *dst = bytes;
                 return Ok(());
             }
-            return self.write_sparse_emu(addr, bytes, pc);
+            return self.write_sparse(addr, bytes, Some(pc));
         }
         let work_off = addr.wrapping_sub(WORK_SRAM_BASE) as usize;
         if work_off < WORK_SRAM_LEN {
@@ -892,25 +811,24 @@ impl<'a> Emulator<'a> {
                 *dst = bytes;
                 return Ok(());
             }
-            return self.write_sparse_emu(addr, bytes, pc);
+            return self.write_sparse(addr, bytes, Some(pc));
         }
         if addr >= self.rom_delta && (addr - self.rom_delta) < self.rom.len() as u32 {
             mem[1] += 1;
         }
-        self.write_sparse_emu(addr, bytes, pc)
+        self.write_sparse(addr, bytes, Some(pc))
     }
 
     pub fn run(&mut self, start_va: u32, max_steps: u64) -> Result<u64, String> {
-        match (self.prof.is_some(), self.handler_bloom != 0) {
-            (false, false) => self.run_loop::<false, false>(start_va, max_steps),
-            (false, true) => self.run_loop::<false, true>(start_va, max_steps),
-            (true, false) => self.run_loop::<true, false>(start_va, max_steps),
-            (true, true) => self.run_loop::<true, true>(start_va, max_steps),
+        if self.handler_bloom != 0 {
+            self.run_loop::<true>(start_va, max_steps)
+        } else {
+            self.run_loop::<false>(start_va, max_steps)
         }
     }
 
     #[inline(never)]
-    fn run_loop<const PROF: bool, const HANDLERS: bool>(&mut self, start_va: u32, max_steps: u64) -> Result<u64, String> {
+    fn run_loop<const HANDLERS: bool>(&mut self, start_va: u32, max_steps: u64) -> Result<u64, String> {
         let rom = self.rom;
         let rom_delta = self.rom_delta;
         let valid_rom_len = rom.len().min(((1u64 << 32) - rom_delta as u64) as usize);
@@ -1047,12 +965,6 @@ impl<'a> Emulator<'a> {
                 virtual_ticks = self.virtual_ticks;
                 pc = next_pc;
                 continue;
-            }
-            if PROF
-                && let Some((base, counts)) = &mut self.prof
-                && let Some(c) = counts.get_mut((pc.wrapping_sub(*base) / 2) as usize)
-            {
-                *c += 1;
             }
             let op = u16::from_be_bytes(fetch_bytes!(pc, 2));
             pc = pc.wrapping_add(2);
@@ -1501,27 +1413,19 @@ mod tests {
             0x97, 0x20, // ret
             0x12, 0x34, 0x56, 0x78,
         ];
-        for profile in [false, true] {
-            for handler in [false, true] {
-                let mut emu = Emulator::new(&rom, ROM);
-                emu.r[2] = RAM;
-                emu.map_sdram(RAM, 4);
-                if profile {
-                    emu.prof = Some((ROM, vec![0; 10]));
-                }
-                if handler {
-                    emu.set_handler(ROM + 12, |e| {
-                        assert_eq!(e.mem, [2, 1, 0]);
-                        ROM + 14
-                    });
-                }
-                assert_eq!(emu.run(ROM, 8).unwrap(), if handler { 5 } else { 6 });
-                assert_eq!(emu.mem, [2, 1, 0]);
-                assert_eq!(emu.r[3], 0x1234_5678);
-                if let Some((_, hits)) = emu.prof {
-                    assert_eq!(hits, [1, 0, 0, 1, 1, 1, u64::from(!handler), 1, 0, 0]);
-                }
+        for handler in [false, true] {
+            let mut emu = Emulator::new(&rom, ROM);
+            emu.r[2] = RAM;
+            emu.map_sdram(RAM, 4);
+            if handler {
+                emu.set_handler(ROM + 12, |e| {
+                    assert_eq!(e.mem, [2, 1, 0]);
+                    ROM + 14
+                });
             }
+            assert_eq!(emu.run(ROM, 8).unwrap(), if handler { 5 } else { 6 });
+            assert_eq!(emu.mem, [2, 1, 0]);
+            assert_eq!(emu.r[3], 0x1234_5678);
         }
     }
 

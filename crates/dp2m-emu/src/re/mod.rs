@@ -23,13 +23,9 @@ impl ReCtx {
     pub fn load(image_path: &Path, syms_path: Option<&Path>) -> Result<Self, String> {
         let img = Image::load(image_path)?;
         let auto_syms = image_path.parent().map(|p| p.join("m6m/m6m.syms"));
-        let syms = match syms_path {
-            Some(p) if p.is_file() => load_syms(p)?,
-            None => match auto_syms.as_deref() {
-                Some(p) if p.is_file() => load_syms(p)?,
-                _ => BTreeMap::new(),
-            },
-            _ => BTreeMap::new(),
+        let syms = match syms_path.or(auto_syms.as_deref()).filter(|p| p.is_file()) {
+            Some(p) => load_syms(p)?,
+            None => BTreeMap::new(),
         };
         let mut names: HashMap<u32, String> = img.stock().names.iter().map(|&(va, n)| (va, n.to_owned())).collect();
         let mut sized = Vec::new();

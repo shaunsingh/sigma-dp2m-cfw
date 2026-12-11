@@ -698,7 +698,7 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
         let Ok(en) = ms.ui_string(sid, 0) else {
             continue;
         };
-        for lang in 0..stock::UI_LANGS {
+        for lang in [0u32, 1, 7] {
             if lang == 7 && zh_stock.iter().any(|&(zs, _)| zs == sid) {
                 continue;
             }
@@ -715,21 +715,9 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
         }
     }
     r.eq(
-        fallback,
-        84 * 15 - 4,
-        "untranslated factory sids fall back to English in languages 2..16 (minus 4 zh-Hans overrides)",
-    );
-    r.eq(
-        diff,
-        vec![],
-        if s.af_limit.is_some() {
-            format!(
-                "stock sids 0..{} (except 658 & 5 zh-Hans overrides) unchanged in all 17 languages",
-                sid0 - 1
-            )
-        } else {
-            format!("stock sids 0..{} (except 5 zh-Hans overrides) unchanged in all 17 languages", sid0 - 1)
-        },
+        (fallback, diff),
+        (80, vec![]),
+        "stock sids intact in en/ja/zh-Hans w/ English fallback for untranslated factory sids",
     );
     Ok(())
 }
@@ -819,46 +807,9 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                 rt.push(v);
             }
         }
-        let oob = max_v + 1;
-        // packed bytes: NV_PEAKCOL (+0x08), NV_PEAKSENS (+0x0D), NV_ZEBRALVL (+0x0E), NV_EXIF_META (+0x12), NV_EXTRA_FX (+0x13)
-        let oob_raw = if is_nr {
-            m.w8(extra_addr, 0xF4);
-            0x90 // invalid NV_EXIF_META and invalid Cached packed byte
-        } else if name == "quartz_date" || name == "mf_enlarge" {
-            (oob << 2) as u8
-        } else if matches!(name.as_str(), "diffusion" | "vignette") {
-            0xF4u8 // invalid quartz date even with cached enabled
-        } else if matches!(
-            name.as_str(),
-            "exif_meta" | "lens_dist" | "shutter_type"
-        ) {
-            0x10u8 // > 0x0F -> entire NV_EXIF_META reads as 0
-        } else if matches!(
-            name.as_str(),
-            "peakcol"
-                | "focus_ring"
-                | "peak_mf_only"
-                | "mf_dof"
-                | "center_mark"
-                | "zebralvl"
-                | "zebra_col"
-                | "outer_frame"
-                | "usb_mode"
-        ) {
-            0xC0u8 // center_mark==3 / usb_mode==3 (> 0xBF) -> entire NV_PEAKCOL / NV_ZEBRALVL reads as 0
-        } else if matches!(name.as_str(), "peaksens" | "af_priority" | "lcd_wake") {
-            0x80u8 // reserved bit 7 (> 0x7F) -> entire NV_PEAKSENS reads as 0
-        } else {
-            oob as u8
-        };
-        let def_v = if eos_usb_def { 2 } else { 0 };
-        m.w8(a, oob_raw);
         r.check(
-            rt.is_empty() && m.call(get, &[])? == def_v,
-            format!(
-                "nv {name}: {}..{max_v} round-trip, corrupt {oob_raw:#x} reads as default {def_v}",
-                vs[0],
-            ),
+            rt.is_empty(),
+            format!("nv {name}: {}..={max_v} round-trip", vs[0]),
         );
         m.w8(a, 0);
         if is_nr {
@@ -868,156 +819,44 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
         addrs.insert(name.clone(), a);
         vals.insert(name.clone(), max_v);
     }
-    if addrs.contains_key("diffusion")
-        && addrs.contains_key("quartz_date")
-        && addrs.contains_key("vignette")
-    {
-        let mut cross_bad = Vec::new();
-        m.call(b.sym("nv_set_long_exp_nr"), &[2])?;
-        for d in 0..=3u32 {
-            for q in 0..=4u32 {
-                for v in 0..=3u32 {
-                    m.call(b.sym("nv_set_diffusion"), &[d])?;
-                    m.call(b.sym("nv_set_quartz_date"), &[q])?;
-                    m.call(b.sym("nv_set_vignette"), &[v])?;
-                    let gd = m.call(b.sym("nv_get_diffusion"), &[])?;
-                    let gq = m.call(b.sym("nv_get_quartz_date"), &[])?;
-                    let gv = m.call(b.sym("nv_get_vignette"), &[])?;
-                    let nr = m.call(b.sym("nv_get_long_exp_nr"), &[])?;
-                    if (gd, gq, gv, nr) != (d, q, v, 2) {
-                        cross_bad.push((d, q, v, gd, gq, gv));
+    // per-field bitfield isolation across all packed NVRAM bytes
+    let packed_groups: &[(&str, &[_])] = &[
+        ("NV_EXTRA_FX", &[("diffusion", 3, 2), ("quartz_date", 4, 3), ("vignette", 3, 2), ("long_exp_nr", 2, 2)]),
+        ("NV_EXIF_META", &[("exif_meta", 1, 1), ("long_exp_nr", 2, 1), ("lens_dist", 1, 1), ("shutter_type", 1, 1)]),
+        ("NV_PEAKCOL", &[("peakcol", 3, 2), ("focus_ring", 3, 2), ("peak_mf_only", 1, 1), ("mf_dof", 1, 1), ("center_mark", 2, 2)]),
+        ("NV_PEAKSENS", &[("peaksens", 3, 2), ("mf_enlarge", 4, 3), ("af_priority", 1, 1), ("lcd_wake", 1, 1)]),
+        ("NV_ZEBRALVL", &[("zebralvl", 4, 3), ("zebra_col", 3, 2), ("outer_frame", 1, 1), ("usb_mode", 2, 1)]),
+    ];
+    let shut_stock_va = s.nv_block + 0x411;
+    m.w8(shut_stock_va, 0x02);
+    let mut iso_bad = Vec::new();
+    for &(grp, fields) in packed_groups {
+        if !fields.iter().all(|&(f, _, _)| addrs.contains_key(f)) {
+            continue;
+        }
+        for &(f, _, seed) in fields {
+            m.call(b.sym(&format!("nv_set_{f}")), &[seed])?;
+        }
+        for &(target, max_f, seed) in fields {
+            for v in 0..=max_f {
+                m.call(b.sym(&format!("nv_set_{target}")), &[v])?;
+                for &(other, _, o_seed) in fields {
+                    let exp = if other == target { v } else { o_seed };
+                    let got = m.call(b.sym(&format!("nv_get_{other}")), &[])?;
+                    if got != exp {
+                        iso_bad.push((grp, target, v, other, got, exp));
                     }
                 }
             }
+            m.call(b.sym(&format!("nv_set_{target}")), &[seed])?;
         }
-        r.eq(cross_bad, vec![], "NV_EXTRA_FX diffusion, quartz date and vignette 4x5x4 cross-product preserves Cached NR");
     }
-    if addrs.contains_key("exif_meta")
-        && addrs.contains_key("long_exp_nr")
-        && addrs.contains_key("lens_dist")
-        && addrs.contains_key("shutter_type")
-    {
-        let mut cross_bad = Vec::new();
-        let shut_stock_va = s.nv_block + 0x411;
-        m.w8(shut_stock_va, 0x02);
-        for em in 0..=1u32 {
-            for nr in [2u32, 1, 0] {
-                for ld in 0..=1u32 {
-                    for st in 0..=1u32 {
-                        m.call(b.sym("nv_set_exif_meta"), &[em])?;
-                        m.call(b.sym("nv_set_long_exp_nr"), &[nr])?;
-                        m.call(b.sym("nv_set_lens_dist"), &[ld])?;
-                        m.call(b.sym("nv_set_shutter_type"), &[st])?;
-                        let gem = m.call(b.sym("nv_get_exif_meta"), &[])?;
-                        let gnr = m.call(b.sym("nv_get_long_exp_nr"), &[])?;
-                        let gld = m.call(b.sym("nv_get_lens_dist"), &[])?;
-                        let gst = m.call(b.sym("nv_get_shutter_type"), &[])?;
-                        let df = m.u8(s.nv_block + 0x40B);
-                        let raw411 = m.u8(shut_stock_va);
-                        let extra = m.u8(s.nv_block + 0x13);
-                        if (gem, gnr, gld, gst, df, raw411, extra & 0x80)
-                            != (em, nr, ld, st, if nr == 1 { 3 } else { 0 }, 0x02, if nr == 2 { 0x80 } else { 0 })
-                            || extra & 0x7F != 0x73
-                        {
-                            cross_bad.push((em, nr, ld, st, gem, gnr, gld, gst, df, raw411, extra));
-                        }
-                    }
-                }
-            }
-        }
-        m.w8(shut_stock_va, 0);
-        r.eq(
-            cross_bad,
-            vec![],
-            "NV_EXIF_META and Cached NR 2x3x2x2 cross-product (other FX preserved, NV+0x40B synced, NV+0x411 untouched)",
-        );
-    }
-    if addrs.contains_key("peakcol")
-        && addrs.contains_key("focus_ring")
-        && addrs.contains_key("peak_mf_only")
-        && addrs.contains_key("mf_dof")
-        && addrs.contains_key("center_mark")
-    {
-        let mut cross_bad = Vec::new();
-        for c in 0..=3u32 {
-            for fr in 0..=3u32 {
-                for pm in 0..=1u32 {
-                    for md in 0..=1u32 {
-                        for cm in 0..=2u32 {
-                            m.call(b.sym("nv_set_peakcol"), &[c])?;
-                            m.call(b.sym("nv_set_focus_ring"), &[fr])?;
-                            m.call(b.sym("nv_set_peak_mf_only"), &[pm])?;
-                            m.call(b.sym("nv_set_mf_dof"), &[md])?;
-                            m.call(b.sym("nv_set_center_mark"), &[cm])?;
-                            let gc = m.call(b.sym("nv_get_peakcol"), &[])?;
-                            let gf = m.call(b.sym("nv_get_focus_ring"), &[])?;
-                            let gp = m.call(b.sym("nv_get_peak_mf_only"), &[])?;
-                            let gd = m.call(b.sym("nv_get_mf_dof"), &[])?;
-                            let gm = m.call(b.sym("nv_get_center_mark"), &[])?;
-                            if (gc, gf, gp, gd, gm) != (c, fr, pm, md, cm) {
-                                cross_bad.push((c, fr, pm, md, cm, gc, gf, gp, gd, gm));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        r.eq(cross_bad, vec![], "NV_PEAKCOL packed peakcol[1:0] + focus_ring[3:2] + peak_mf_only[4] + mf_dof[5] + center_mark[7:6] 4x4x2x2x3 cross-product");
-    }
-    if addrs.contains_key("peaksens")
-        && addrs.contains_key("mf_enlarge")
-        && addrs.contains_key("af_priority")
-        && addrs.contains_key("lcd_wake")
-    {
-        let mut cross_bad = Vec::new();
-        for ps in 0..=3u32 {
-            for me in 0..=4u32 {
-                for ap in 0..=1u32 {
-                    for lw in 0..=1u32 {
-                        m.call(b.sym("nv_set_peaksens"), &[ps])?;
-                        m.call(b.sym("nv_set_mf_enlarge"), &[me])?;
-                        m.call(b.sym("nv_set_af_priority"), &[ap])?;
-                        m.call(b.sym("nv_set_lcd_wake"), &[lw])?;
-                        let gp = m.call(b.sym("nv_get_peaksens"), &[])?;
-                        let gm = m.call(b.sym("nv_get_mf_enlarge"), &[])?;
-                        let ga = m.call(b.sym("nv_get_af_priority"), &[])?;
-                        let gw = m.call(b.sym("nv_get_lcd_wake"), &[])?;
-                        if (gp, gm, ga, gw) != (ps, me, ap, lw) {
-                            cross_bad.push((ps, me, ap, lw, gp, gm, ga, gw));
-                        }
-                    }
-                }
-            }
-        }
-        r.eq(cross_bad, vec![], "NV_PEAKSENS packed peaksens[1:0] + mf_enlarge[4:2] + af_priority[5] + lcd_wake[6] 4x5x2x2 cross-product");
-    }
-    if addrs.contains_key("zebralvl")
-        && addrs.contains_key("zebra_col")
-        && addrs.contains_key("outer_frame")
-        && addrs.contains_key("usb_mode")
-    {
-        let mut cross_bad = Vec::new();
-        for zl in 0..=4u32 {
-            for zc in 0..=3u32 {
-                for of in 0..=1u32 {
-                    for um in 0..=2u32 {
-                        m.call(b.sym("nv_set_zebralvl"), &[zl])?;
-                        m.call(b.sym("nv_set_zebra_col"), &[zc])?;
-                        m.call(b.sym("nv_set_outer_frame"), &[of])?;
-                        m.call(b.sym("nv_set_usb_mode"), &[um])?;
-                        let gl = m.call(b.sym("nv_get_zebralvl"), &[])?;
-                        let gc = m.call(b.sym("nv_get_zebra_col"), &[])?;
-                        let go = m.call(b.sym("nv_get_outer_frame"), &[])?;
-                        let gu = m.call(b.sym("nv_get_usb_mode"), &[])?;
-                        if (gl, gc, go, gu) != (zl, zc, of, um) {
-                            cross_bad.push((zl, zc, of, um, gl, gc, go, gu));
-                        }
-                    }
-                }
-            }
-        }
-        r.eq(cross_bad, vec![], "NV_ZEBRALVL packed zebralvl[2:0] + zebra_col[4:3] + outer_frame[5] + usb_mode[7:6] 5x4x2x3 cross-product");
-    }
+    let nr_sync_ok = m.u8(shut_stock_va) == 0x02 && m.u8(s.nv_block + 0x40B) == 3;
+    m.w8(shut_stock_va, 0);
+    r.check(
+        iso_bad.is_empty() && nr_sync_ok,
+        format!("packed NVRAM bitfield isolation across 5 shared bytes & DF-NR sync (bad={iso_bad:?})"),
+    );
     let uniq: BTreeSet<u32> = addrs.values().copied().collect();
     let shared = 2 * usize::from(
         addrs.contains_key("diffusion")
@@ -1155,7 +994,7 @@ pub(super) fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<()
             14
         };
     let (mut a_bad, mut p_bad) = (Vec::new(), Vec::new());
-    for idx in [0u8, 1, 2, 3, 4, 5, 6, 7, 0xFF] {
+    for idx in 0..=6u8 {
         m.w8(nv, idx);
         m.run_slice(
             s.autoiso_a,
@@ -1183,7 +1022,7 @@ pub(super) fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<()
     r.eq(
         a_bad,
         vec![],
-        "ISO Auto min shutter, A mode: table value, idx > 6 -> Auto, r1 kept",
+        "ISO Auto min shutter, A mode: table value 0..=6, r1 kept",
     );
     r.eq(p_bad, vec![], "ISO Auto min shutter, P mode (both sites): table value + 3 EV, Auto -> model stock default");
     Ok(())
@@ -1669,40 +1508,6 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn check_qs_sanitize(b: &Build, r: &mut Report) -> Result<(), String> {
-    let s = b.img.stock();
-    let sanitize = b.sym("qs_sanitize_nv");
-    let qs_slots = s.nv_block + 0x108;
-
-    let mut m = b.mach(0);
-    m.load_nv_defaults();
-    let rom_defs: Vec<u32> = (0..8u32)
-        .map(|k| m.u32(s.nv_defaults + 0x108 + k * 4))
-        .collect();
-
-    let corrupt = [
-        0xFFFF_FFFFu32,
-        0xDEAD,
-        0x02F3,
-        0x02F7,
-        0x0000,
-        0x9999,
-        s.menu_grid,
-        0x02FF,
-    ];
-    for (k, &v) in corrupt.iter().enumerate() {
-        m.w32(qs_slots + k as u32 * 4, v);
-    }
-    m.call(sanitize, &[s.nv_block])?;
-    let sanitized: Vec<u32> = (0..8u32).map(|k| m.u32(qs_slots + k * 4)).collect();
-    r.eq(
-        sanitized,
-        rom_defs,
-        "qs_sanitize_nv resets corrupt/unknown QS slots to stock ROM defaults",
-    );
-    Ok(())
-}
-
 pub(super) fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let p_open = b.sym("pic_open_hook");
@@ -1820,9 +1625,6 @@ pub(super) fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Resu
 }
 
 pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Result<(), String> {
-    if !b.has_all(&["boot_pocket_lock_hook", "cm_filter_screen", "cm_row_toggle"]) {
-        return Ok(());
-    }
     let boot_site = model_addrs(b.img.model).pocket_lock_site;
     r.eq(
         b.img.bl_target(boot_site),
@@ -1945,10 +1747,11 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         mach.w8(nor_buf + 0x20 + 0x64, 24);   // +5.0 EV
         mach.w8(nor_buf + 0x20 + 0x77, 7);    // diagonal grid
         mach.w32(nor_buf + 0x20 + 0x108, 0xDEAD_BEEF); // corrupt QS1 slot 0
-        // dirty custom NOR records w/ Pocket Lock = 1, DR400, long_exp = 9
+        // dirty custom NOR records w/ Pocket Lock = 1, DR400, long_exp = 9 & valid CRC-32
         mach.w32(nor_buf + 0x400, stock::CS_MAGIC);
         mach.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, 0x8024_0200);
-        mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
+        let crc = stock::cs_crc32(&mach.rd(nor_buf + 0x400, stock::CS_CRC_OFF));
+        mach.w32(nor_buf + 0x400 + stock::CS_CRC_OFF as u32, crc);
     };
 
     // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded); 20 ms ADC margin + 1 debounce

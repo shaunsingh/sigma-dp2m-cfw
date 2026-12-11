@@ -124,10 +124,7 @@ static void exp_comp_step(int32_t delta) {
 static void exp_comp_inc(void) { exp_comp_step(1); }
 static void exp_comp_dec(void) { exp_comp_step(-1); }
 
-/* EXIF ExposureBiasValue (0xA003B70A): 0xA0001FCA handles -19..+19 third-stops */
-static int32_t ev_exif_steps(uint32_t idx) {
-    return ev_steps(idx);
-}
+// EXIF ExposureBiasValue hooks ev_steps directly
 
 /* clamp bkt + exp sum to [-19, +19] so +-5 EV + AEB does not fall through 0xA0001FCA switch8 to 0.0 */
 static uint32_t ev_exif_combine(int32_t bkt, int32_t exp) {
@@ -167,7 +164,7 @@ HOOK_CALL(M_EV_DEC1_SITE, exp_comp_dec, M_EV_DEC_OLD);
 HOOK_CALL(M_EV_DEC2_SITE, exp_comp_dec, M_EV_DEC_OLD);
 HOOK_CALL(M_EV_DEC3_SITE, exp_comp_dec, M_EV_DEC_OLD);
 
-HOOK_CALL(M_EV_EXIF_STEPS_SITE, ev_exif_steps,   M_EV_EXIF_STEPS_OLD);
+HOOK_CALL(M_EV_EXIF_STEPS_SITE, ev_steps,        M_EV_EXIF_STEPS_OLD);
 HOOK_CALL(M_EV_EXIF_COMB1_SITE, ev_exif_combine, M_EV_EXIF_COMB_OLD);
 HOOK_CALL(M_EV_EXIF_COMB2_SITE, ev_exif_combine, M_EV_EXIF_COMB_OLD);
 HOOK_CALL(M_EV_CLAMP1_SITE,     ev_get_clamped,  M_EV_GET_OLD);

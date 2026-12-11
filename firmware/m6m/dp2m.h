@@ -12,7 +12,6 @@
 /* rt.S */
 void *memcpy(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
-void shift_plane_right(uint8_t *base, uint32_t stride, uint32_t w, uint32_t h, uint32_t dx, uint8_t fill);
 
 /* stock icon lookup result: 8bpp tile, rows of w */
 struct icon { const uint8_t *data; uint16_t w, h; };
@@ -320,13 +319,6 @@ static inline void hw_icache_inv_all(void) {
     __asm__ volatile("svc #15" ::: "lr", "memory");
 }
 
-/* ITCM SWI 11: invalidate 32-byte D-cache lines over r0..r0+r1 */
-static inline void hw_dcache_inv_range(const void *p, uint32_t n) {
-    register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
-    register uint32_t z __asm__("r1") = n + ((uintptr_t)p & 31u);
-    if (n) __asm__ volatile("svc #11" : "+r"(a), "+r"(z) :: "lr", "memory");
-}
-
 /* ITCM SWI 12: clean 32-byte D-cache lines over r0..r0+r1 and drain write buffer */
 static inline void hw_dcache_clean_range(const void *p, uint32_t n) {
     register uint32_t a __asm__("r0") = (uintptr_t)p & ~31u;
@@ -537,7 +529,6 @@ const struct menu_row *menu_lookup(uint32_t id);
 const struct menu_row *qs_slot_table(uint32_t k);
 
 /* nvram.c */
-uint32_t extra_fx_byte(void);
 void df_nr_sync(void);
 uint32_t qs_slot_valid(uint32_t v);
 void qs_sanitize_nv(uint8_t *nv_base);
@@ -597,36 +588,26 @@ uint32_t disp_power_screen_open(void);
 uint32_t disp_power_screen(uint32_t msg, uint32_t arg);
 
 /* lutimp.c & cmfav.c */
-void li_text(uint32_t lang, const char *s, uint32_t y);
 void li_frame(uint32_t lang, uint32_t title, uint32_t guide);
-void li_ok_guide(uint32_t lang);
 uint32_t lutimp_open(void);
 uint32_t lutimp_screen(uint32_t msg, uint32_t arg);
-void cm_cache_drop(void);
 const struct menu_row *cm_filtered_table(void);
-void cm_fav_sanitize(void);
-uint32_t cm_row_state(uint32_t idx);
-uint32_t cm_row_cycle(uint32_t idx);
 uint32_t cm_filter_screen_open(void);
 uint32_t cm_filter_screen(uint32_t msg, uint32_t arg);
 
-/* shutter.c & longexp.c */
+/* shutter.c, focus.c, & longexp.c */
+extern const uint8_t dp2m_av_f10[16];
 void shutter_boot_sync(void);
 uint32_t es_fast_active(void);
 uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso);
 int8_t cap_ring_get_roll(const uint8_t *meta);
-uint32_t tv_clamp_nv_for_mech(void);
 void tv_clamp_for_mech(void);
-uint32_t shutter_mode_impl(void);
-uint32_t roll_close_impl(uint32_t wait_flag);
-void dark_pre_close_impl(uint32_t busy);
 void cached_dfs_invalidate(void);
 uint32_t long_exp_active_idx(void);
 void long_exp_clear(void);
 void long_exp_dial_dec(void);
 uint32_t long_exp_dial_inc(void);
 const void *tv_osd_entry(uint32_t tv_idx, const void *stock_tbl);
-uint32_t long_exp_f32_for(uint32_t idx);
 uint16_t long_exp_secs_for(uint32_t idx);
 void lexp_save_exif_rat(uint8_t *out);
 
@@ -644,7 +625,6 @@ uint32_t fbrk_s2_intercept(void);
 
 /* custom.c */
 uint32_t qs_ext_get(uint32_t i);
-void qs_ext_set(uint32_t i, uint32_t v);
 extern uint32_t (*const qs_ext_get_fn[8])(void);
 extern void (*const qs_ext_set_fn[8])(uint32_t);
 uint32_t iq_pipe_word(void);
@@ -708,7 +688,7 @@ const uint8_t *cm_fav_list(void);
 uint8_t *cm_fav_buf(void);
 
 /* ptp.c & eos.c */
-void fw_upd_cable_flags_impl(uint32_t *out);
+uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t n);
 void eos_reset_session(uint32_t full);
 void eos_notify_captured(void);
 uint32_t eos_try_get_object_info(uint32_t handle, uint32_t *rc_out);
@@ -722,9 +702,7 @@ uint32_t ptp_get_partial_object_hook(void);
 uint32_t ptp_send_obj_info(uint16_t fmt, uint32_t size, uint32_t parent, uint16_t assoc, const char *name);
 void ptp_tx_send_ok(uint8_t *tx, uint32_t len);
 uint32_t usb_get_le32(const uint8_t *p);
-uint8_t *usb_put_le16(uint8_t *p, uint16_t v);
 uint8_t *usb_put_le32(uint8_t *p, uint32_t v);
-uint8_t *usb_put_ptp_str(uint8_t *p, const char *s);
 
 /* exif.c */
 #define EXIF_TEXT  __attribute__((section(".exif_text")))
@@ -732,13 +710,6 @@ uint8_t *usb_put_ptp_str(uint8_t *p, const char *s);
 void exif_snap_record(const uint8_t *meta, uint32_t cm, uint32_t packed_fx);
 uint32_t exif_prepare(uint8_t *job, uint32_t allow_tail);
 void exif_restore(uint32_t mode);
-
-#ifdef DP2M_BOOT_TRACE
-void stock_boot_sd_start(void);
-void boot_mark(uint32_t idx);
-#else
-#define boot_mark(idx) ((void)0)
-#endif
 
 #endif /* !__ASSEMBLER__ */
 #endif

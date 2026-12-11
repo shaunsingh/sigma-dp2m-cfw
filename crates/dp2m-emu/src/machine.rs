@@ -1,10 +1,10 @@
 //! ARM926EJ-S firmware harness with M6M hardware and uITRON hooks.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use crate::arm9::{Cpu, HookAction, RET_SENTINEL, SDRAM_BASE};
+use crate::arm9::{Cpu, HookAction, RET_SENTINEL};
 use crate::image::{BASE, Image};
 use crate::stock;
 
@@ -35,129 +35,16 @@ impl Machine {
         cpu.load_s3(img.s3());
         stock::boot_itcm(&mut cpu, img.s3(), img.stock(), STACK.1);
 
-        // uITRON bump allocator & out-pointer syscalls (start above DP3M stock .bss end 0xA0A22020)
-        let heap = Rc::new(Cell::new(0xA0A3_0000u32));
-        let bump = move |c: &mut Cpu, n: u32| {
-            let sz = n.max(16).next_multiple_of(16);
-            let ptr = heap.get();
-            heap.set(ptr.wrapping_add(sz));
-            let off = (ptr - SDRAM_BASE) as usize;
-            c.sdram_mut()[off..off + sz as usize].fill(0);
-            ptr
-        };
-
         let s = img.stock();
         cpu.stub_range(stock::UITRON.0, stock::UITRON.1, Some(0));
         crate::sim::install_im_rec(&mut cpu, &crate::sim::im_rec_fns(img.model));
-        for va in [s.get_mpf, s.pget_mpf, s.tget_mpf] {
-            let b = bump.clone();
-            cpu.add_hook(va, move |c| {
-                let p = c.r[1];
-                if (BASE..RAM_END - 4).contains(&p) {
-                    let blk = b(c, 256);
-                    c.w32(p, blk);
-                }
-                HookAction::Return(Some(0))
-            });
-        }
-        for va in [s.get_mpl, s.pget_mpl] {
-            let b = bump.clone();
-            cpu.add_hook(va, move |c| {
-                let (sz, p) = (c.r[1], c.r[2]);
-                if (BASE..RAM_END - 4).contains(&p) {
-                    let blk = b(c, sz);
-                    c.w32(p, blk);
-                }
-                HookAction::Return(Some(0))
-            });
-        }
-        cpu.add_hook(s.ref_mpl, |c| {
-            let p = c.r[1];
-            if (BASE..RAM_END - 12).contains(&p) {
-                c.w32(p, 0);
-                c.w32(p + 4, 0x0100_0000);
-                c.w32(p + 8, 0x0100_0000);
-            }
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.ref_mbx, |c| {
-            let p = c.r[1];
-            if (BASE..RAM_END - 8).contains(&p) {
-                c.write_bytes(p, &[0; 8]);
-            }
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.get_tid, |c| {
-            let p = c.r[0];
-            if (BASE..RAM_END - 2).contains(&p) {
-                c.w16(p, 0);
-            }
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.ref_tsk, |c| {
-            let p = c.r[1];
-            if (BASE..RAM_END - 0x24).contains(&p) {
-                c.write_bytes(p, &[0; 0x24]);
-                c.w16(p, 0x10); // TTS_DMT
-            }
-            HookAction::Return(Some(0))
-        });
+        crate::sim::install_kernel_and_dma_hooks(&mut cpu, s);
+        // leave get_tim returning 0 without writing *tp so unit tests drive app_get_ms via tick_fallback
+        cpu.stub(s.get_tim, Some(0));
 
         cpu.stub(s.get_lang, Some(lang));
         cpu.add_hook(s.read_boot_keys, |c| {
-            let p = c.r[0];
-            if (BASE..RAM_END - 4).contains(&p) {
-                c.w32(p, 0);
-            }
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.adc_read, |c| {
-            let Some(&v) = stock::ADC_IDLE.get(c.r[0] as usize) else {
-                return HookAction::Return(Some(0xFFFF));
-            };
-            let p = c.r[1];
-            if (BASE..RAM_END - 4).contains(&p) {
-                c.w32(p, v as u32);
-            }
-            HookAction::Return(Some(0))
-        });
-
-        // Milbeaut 2D DMA engines
-        cpu.add_hook(s.dma_2d_copy_mode, |c| {
-            let (src, ss, ds) = (c.r[1], c.r[2], c.r[3]);
-            let (dst, wb, rows) = (c.r32(c.r[13]), c.r32(c.r[13] + 4), c.r32(c.r[13] + 8));
-            copy_2d(c, src, ss, dst, ds, wb, rows);
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.dma_2d_copy, |c| {
-            let (src, ss, ds, dst) = (c.r[0], c.r[1], c.r[2], c.r[3]);
-            let (wb, rows) = (c.r32(c.r[13]), c.r32(c.r[13] + 4));
-            copy_2d(c, src, ss, dst, ds, wb, rows);
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.dma_rect_fill, |c| {
-            let (fill, stride, dst) = (c.r[1] as u8, c.r[2], c.r[3]);
-            let (wb, rows) = (c.r32(c.r[13]), c.r32(c.r[13] + 4));
-            if dst >= BASE && wb > 0 && rows > 0 && rows <= 2048 && stride <= 8192 {
-                let mut row = None;
-                for r in 0..rows {
-                    let off = dst.wrapping_add(r.wrapping_mul(stride));
-                    if off.saturating_add(wb) <= RAM_END {
-                        if off >= BASE {
-                            c.fill_bytes(off, fill, wb as usize);
-                        } else {
-                            c.write_bytes(off, row.get_or_insert_with(|| vec![fill; wb as usize]));
-                        }
-                    }
-                }
-            }
-            HookAction::Return(Some(0))
-        });
-        cpu.add_hook(s.dma_mem_copy, |c| {
-            let (dst, src, n) = (c.r[0], c.r[1], c.r[2]);
-            if dst >= BASE && src >= BASE && n > 0 && dst.saturating_add(n) <= RAM_END && src.saturating_add(n) <= RAM_END {
-                c.copy_within_bytes(dst, src, n as usize);
-            }
+            c.w32(c.r[0], 0);
             HookAction::Return(Some(0))
         });
 
@@ -175,6 +62,8 @@ impl Machine {
     pub fn load_nv_defaults(&mut self) {
         let s = self.img.stock();
         self.cpu.write_bytes(s.nv_block, self.img.rd(s.nv_defaults, stock::NV_LEN));
+        // invoke nv_reset so patched images also execute nv_reset_copy -> cs_reset & df_nr_sync
+        let _ = self.call(s.nv_reset, &[]);
     }
 
     pub fn rd(&self, va: u32, n: usize) -> Vec<u8> {
@@ -192,9 +81,7 @@ impl Machine {
     pub fn wr(&mut self, va: u32, data: &[u8]) { self.cpu.write_bytes(va, data); }
 
     pub fn cstr(&self, va: u32, max: usize) -> String {
-        let buf = self.rd(va, max);
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(&buf[..end]).into_owned()
+        self.cpu.read_cstr(va, max)
     }
 
     pub fn call(&mut self, va: u32, args: &[u32]) -> Result<u32, String> {
@@ -261,26 +148,6 @@ impl Machine {
             50_000_000,
         )?;
         Ok(self.rd(st.line_buf, stock::LINE_W * stock::LINE_ROWS))
-    }
-}
-
-fn copy_2d(c: &mut Cpu, src: u32, ss: u32, dst: u32, ds: u32, wb: u32, rows: u32) {
-    if src < BASE || dst < BASE || wb == 0 || rows == 0 || rows > 2048 {
-        return;
-    }
-    let mut row = None;
-    for r in 0..rows {
-        let s = src.wrapping_add(r.wrapping_mul(ss));
-        let d = dst.wrapping_add(r.wrapping_mul(ds));
-        if s.saturating_add(wb) <= RAM_END && d.saturating_add(wb) <= RAM_END {
-            if s >= BASE && d >= BASE {
-                c.copy_within_bytes(d, s, wb as usize);
-            } else {
-                let row = row.get_or_insert_with(|| vec![0; wb as usize]);
-                c.read_bytes(s, row);
-                c.write_bytes(d, row);
-            }
-        }
     }
 }
 

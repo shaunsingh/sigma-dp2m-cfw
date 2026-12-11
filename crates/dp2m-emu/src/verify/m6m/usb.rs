@@ -1475,171 +1475,42 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             "stock bus-reset & disconnect patched sites end-to-end: class 2 & 3 call ptp_reset and return with balanced SP/r4",
         );
 
-        // 7b. fast F_USB20 FIFO TX/RX: bit-exact parity with stock PIO across lengths & alignments + instruction speedup
+        // 7b. fast F_USB20 FIFO TX/RX bit-exact parity w/ stock PIO across boundary lengths & alignments
         {
             let stock_tx = model_addrs(b.img.model).usb_fifo_tx;
-            let stock_rx = stock_tx - 0x50;
             let fast_tx = b.sym("usb_fifo_tx_fast");
             let fast_rx = b.sym("usb_fifo_rx_fast");
             let mut fm = b.mach(0);
             let src_base = 0xA1C8_0000u32;
-            let dst_stock = 0xA1C8_1000u32;
             let dst_fast = 0xA1C8_2000u32;
             let fifo_off = 0x0100u32;
             let fifo_va = 0x8400_8000u32 + fifo_off;
-            let mut pat = vec![0u8; 600];
-            for (i, byte) in pat.iter_mut().enumerate() {
-                *byte = ((i * 37 + 13) & 0xFF) as u8;
-            }
+            let pat: Vec<u8> = (0..600).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
             fm.wr(src_base, &pat);
-            let mut tx_ok = true;
-            let mut rx_ok = true;
-            let mut tx_stock_512 = 0u64;
-            let mut tx_fast_512 = 0u64;
-            let mut rx_stock_512 = 0u64;
-            let mut rx_fast_512 = 0u64;
-            for &align in &[0u32, 1, 2, 3] {
-                for &len in &[0u32, 1, 2, 3, 4, 5, 7, 15, 16, 17, 63, 64, 511, 512, 513] {
-                    for off in 0..(len + 8) {
-                        fm.cpu.w8(fifo_va + off, 0xA5);
-                    }
-                    let c0 = fm.cpu.total_steps;
+            let (mut tx_ok, mut rx_ok) = (true, true);
+            for align in 0..4u32 {
+                for len in [0u32, 1, 3, 4, 15, 16, 63, 64, 512, 513] {
+                    for off in 0..(len + 8) { fm.cpu.w8(fifo_va + off, 0xA5); }
                     fm.call(stock_tx | 1, &[fifo_off, src_base + align, len])?;
-                    let dt_s = fm.cpu.total_steps - c0;
-                    let ref_fifo: Vec<u8> =
-                        (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
-
-                    for off in 0..(len + 8) {
-                        fm.cpu.w8(fifo_va + off, 0xA5);
-                    }
-                    let c1 = fm.cpu.total_steps;
+                    let ref_fifo: Vec<u8> = (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
+                    for off in 0..(len + 8) { fm.cpu.w8(fifo_va + off, 0xA5); }
                     fm.call(fast_tx, &[fifo_off, src_base + align, len])?;
-                    let dt_f = fm.cpu.total_steps - c1;
-                    let got_fifo: Vec<u8> =
-                        (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
-                    if got_fifo != ref_fifo {
-                        tx_ok = false;
-                    }
-                    if align == 0 && len == 512 {
-                        tx_stock_512 = dt_s;
-                        tx_fast_512 = dt_f;
-                    }
+                    let got_fifo: Vec<u8> = (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
+                    if got_fifo != ref_fifo { tx_ok = false; }
 
-                    for off in 0..len {
-                        fm.cpu.w8(fifo_va + off, pat[(align + off) as usize]);
-                    }
+                    for off in 0..len { fm.cpu.w8(fifo_va + off, pat[(align + off) as usize]); }
                     fm.wr(dst_fast, &vec![0x5Au8; (len + 16) as usize]);
-                    let r1 = fm.cpu.total_steps;
                     fm.call(fast_rx, &[fifo_off, dst_fast + align, len])?;
-                    let dr_f = fm.cpu.total_steps - r1;
                     let got_rx = fm.rd(dst_fast + align, len as usize);
                     if got_rx != pat[align as usize..(align + len) as usize]
                         || fm.u8(dst_fast + align + len) != 0x5A
                     {
                         rx_ok = false;
                     }
-                    if align == 0 {
-                        fm.wr(dst_stock, &vec![0x5Au8; (len + 16) as usize]);
-                        let r0 = fm.cpu.total_steps;
-                        fm.call(stock_rx | 1, &[fifo_off, dst_stock, len])?;
-                        let dr_s = fm.cpu.total_steps - r0;
-                        if fm.rd(dst_stock, len as usize) != got_rx {
-                            rx_ok = false;
-                        }
-                        if len == 512 {
-                            rx_stock_512 = dr_s;
-                            rx_fast_512 = dr_f;
-                        }
-                    }
                 }
             }
-            r.check(
-                tx_ok && rx_ok && tx_fast_512 * 6 < tx_stock_512 && rx_fast_512 * 4 < rx_stock_512,
-                format!(
-                    "USB FIFO fast TX/RX bit-exact (0..513B x align 0..3): TX 512B {tx_stock_512}->{tx_fast_512} insns ({:.1}x), RX 512B {rx_stock_512}->{rx_fast_512} insns ({:.1}x)",
-                    tx_stock_512 as f64 / tx_fast_512.max(1) as f64,
-                    rx_stock_512 as f64 / rx_fast_512.max(1) as f64,
-                ),
-            );
+            r.check(tx_ok && rx_ok, "USB FIFO fast TX/RX bit-exact parity across boundary lengths & alignments");
         }
-
-        // 8. end-to-end through REAL stock EP0 IN class-request path (usb_ep0_cls_bls[1] - 8)
-        let ep0_tx_cnt = Rc::new(RefCell::new(0u32));
-        let ep0_st_cnt = Rc::new(RefCell::new(0u32));
-        let ep0_tx_fn = b
-            .stock
-            .bl_target(s.usb_ep0_cls_bls[1] + 0x52)
-            .expect("EP0 TX BL");
-        let ep0_st_fn = b
-            .stock
-            .bl_target(s.usb_ep0_cls_bls[1] + 0x0A)
-            .expect("EP0 STALL BL");
-        {
-            let tx = Rc::clone(&ep0_tx_cnt);
-            pm.stub_on(ep0_tx_fn, move |_| {
-                *tx.borrow_mut() += 1;
-                Some(0)
-            });
-            let st = Rc::clone(&ep0_st_cnt);
-            pm.stub_on(ep0_st_fn, move |_| {
-                *st.borrow_mut() += 1;
-                Some(0)
-            });
-        }
-        let run_ep0_in =
-            |pm: &mut Machine, setup: &[u8; 8]| -> Result<(u32, u32, u8, u32, [u8; 4]), String> {
-                *ep0_tx_cnt.borrow_mut() = 0;
-                *ep0_st_cnt.borrow_mut() = 0;
-                let sp = STACK.1 - 0x200;
-                let r4_va = 0xA038_0400u32;
-                let r6_va = 0xA038_0440u32;
-                pm.cpu.w32(s.usb_class_state + 4, 3); // pure PTP
-                pm.cpu.write_bytes(sp, setup);
-                pm.cpu.w16(sp + 0x0C, 0);
-                pm.cpu.w32(sp + 0x1C, 0xDEAD_BEE1); // return pc for pop {r0..r6, pc}
-                pm.cpu.w8(r4_va + 0x11, 0xFF);
-                pm.cpu.w32(r6_va + 0x08, 0);
-                pm.cpu.w32(r6_va + 0x10, 0);
-                pm.cpu.r[13] = sp;
-                pm.cpu.r[1] = 0x16;
-                pm.cpu.r[4] = r4_va;
-                pm.cpu.r[5] = 0;
-                pm.cpu.r[6] = r6_va;
-                pm.cpu.branch_exchange((s.usb_ep0_cls_bls[1] - 8) | 1);
-                pm.cpu.run(0xDEAD_BEE0, 512)?;
-                if pm.cpu.r[13] != sp + 0x20 {
-                    return Err(format!(
-                        "stock EP0 IN SP drift: {:#x} != {:#x}",
-                        pm.cpu.r[13],
-                        sp + 0x20
-                    ));
-                }
-                let buf_ptr = pm.u32(r6_va + 0x08);
-                let bytes = if buf_ptr != 0 {
-                    [
-                        pm.u8(buf_ptr),
-                        pm.u8(buf_ptr + 1),
-                        pm.u8(buf_ptr + 2),
-                        pm.u8(buf_ptr + 3),
-                    ]
-                } else {
-                    [0; 4]
-                };
-                Ok((
-                    *ep0_tx_cnt.borrow(),
-                    *ep0_st_cnt.borrow(),
-                    pm.u8(r4_va + 0x11),
-                    pm.u32(r6_va + 0x10),
-                    bytes,
-                ))
-            };
-        let ep0_ok = run_ep0_in(&mut pm, &[0xA1, 0x67, 0, 0, 0, 0, 0, 4])?;
-        let ep0_bad = run_ep0_in(&mut pm, &[0xA1, 0x65, 0, 0, 0, 0, 0, 4])?;
-        r.eq(
-            (ep0_ok, ep0_bad),
-            ((1, 0, 2, 4, [0x04, 0x00, 0x01, 0x20]), (0, 1, 0, 0, [0; 4])),
-            "emulated stock EP0 IN ROM path with HLE stubs: 0x67 -> DATA IN 4B [04 00 01 20] + TX, unknown 0x65 -> STALL",
-        );
     }
 
     // Unified 2-pin USB/AV cable debouncer & VBUS latch

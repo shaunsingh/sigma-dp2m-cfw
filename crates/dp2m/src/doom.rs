@@ -4,13 +4,10 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::thread;
 
 use crate::elf::{self, Elf};
+use crate::m6m::{run_cmd, run_parallel};
 
-pub const APP_MAGIC: u32 = 0x4432_4150; // "D2AP"
-pub const APP_ABI_VER: u32 = 1;
 pub const APP_LOAD_VA: u32 = 0xA1CC_0000;
 pub const APP_LIMIT_VA: u32 = 0xA1E0_0000;
 
@@ -30,33 +27,12 @@ const DOOMGENERIC_CORE: &[&str] = &[
     "w_file.c", "w_main.c", "w_wad.c", "z_zone.c",
 ];
 
-const DP2M_DOOM_SRCS: &[&str] = &[
-    "rt.c",
-    "fixed.c",
-    "libc.c",
-    "wfile.c",
-    "video.c",
-    "main.c",
-];
+const DP2M_DOOM_SRCS: &[&str] = &["rt.c", "fixed.c", "libc.c", "wfile.c", "video.c", "main.c"];
 
 const HOT_ARM_UNITS: &[&str] = &[
-    "rt.c",
-    "fixed.c",
-    "video.c",
-    "main.c",
-    "r_bsp.c",
-    "r_data.c",
-    "r_draw.c",
-    "r_main.c",
-    "r_plane.c",
-    "r_segs.c",
-    "r_things.c",
-    "p_map.c",
-    "p_maputl.c",
-    "p_mobj.c",
-    "p_sight.c",
-    "w_wad.c",
-    "z_zone.c",
+    "rt.c", "fixed.c", "video.c", "main.c", "r_bsp.c", "r_data.c", "r_draw.c", "r_main.c",
+    "r_plane.c", "r_segs.c", "r_things.c", "p_map.c", "p_maputl.c", "p_mobj.c", "p_sight.c",
+    "w_wad.c", "z_zone.c",
 ];
 
 pub fn resolve_doomgeneric_dir(root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
@@ -82,19 +58,6 @@ pub fn resolve_doomgeneric_dir(root: &Path, explicit: Option<&Path>) -> Result<P
     Err("could not locate doomgeneric sources (pass --doomgeneric <dir> or set DOOMGENERIC_DIR)".into())
 }
 
-fn run_cmd(cmd: &mut Command, what: &str) -> Result<(), String> {
-    let out = cmd.output().map_err(|e| format!("{what}: {e} (needs clang & ld.lld on PATH)"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{what} failed:\n{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ))
-    }
-}
-
 pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -> Result<PathBuf, String> {
     let doom_src = root.join("firmware/doom");
     let shared_include = root.join("include");
@@ -103,107 +66,57 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
 
     let mut jobs: Vec<(PathBuf, PathBuf, bool)> = Vec::with_capacity(DOOMGENERIC_CORE.len() + DP2M_DOOM_SRCS.len());
     for &name in DP2M_DOOM_SRCS {
-        let src = doom_src.join(name);
-        if !src.is_file() {
-            return Err(format!("missing DP2M DOOM source {}", src.display()));
-        }
-        let obj = work.join(format!("dp2m_{name}.o"));
-        jobs.push((src, obj, true));
+        jobs.push((doom_src.join(name), work.join(format!("dp2m_{name}.o")), true));
     }
     for &name in DOOMGENERIC_CORE {
-        let src = dg_dir.join(name);
-        if !src.is_file() {
-            return Err(format!("missing doomgeneric source {}", src.display()));
-        }
-        let obj = work.join(format!("dg_{name}.o"));
-        jobs.push((src, obj, false));
+        jobs.push((dg_dir.join(name), work.join(format!("dg_{name}.o")), false));
     }
 
-    let queue = Mutex::new(jobs.iter().collect::<Vec<_>>());
-    let first_err: Mutex<Option<String>> = Mutex::new(None);
-    let n_threads = thread::available_parallelism().map_or(1, std::num::NonZero::get).min(jobs.len().max(1));
-
-    thread::scope(|s| {
-        for _ in 0..n_threads {
-            s.spawn(|| loop {
-                if first_err.lock().expect("err lock").is_some() {
-                    return;
-                }
-                let Some((src, obj, strict)) = queue.lock().expect("queue lock").pop() else {
-                    return;
-                };
-                let fname = src.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let hot_arm = HOT_ARM_UNITS.contains(&fname);
-
-                let mut cmd = Command::new("clang");
-                cmd.args([
-                    "--target=armeb-none-eabi",
-                    "-mcpu=arm946e-s",
-                    "-mfloat-abi=soft",
-                    "-mno-unaligned-access",
-                    "-std=gnu99",
-                    "-fsigned-char",
-                    "-ffreestanding",
-                    "-fno-builtin",
-                    "-fno-stack-protector",
-                    "-fno-common",
-                    "-nostdlibinc",
-                    "-ffunction-sections",
-                    "-fdata-sections",
-                    "-DCMAP256",
-                    "-DDOOMGENERIC_RESX=320",
-                    "-DDOOMGENERIC_RESY=200",
-                ]);
-                if hot_arm {
-                    cmd.args(["-marm", "-O2"]);
-                } else {
-                    cmd.args(["-mthumb", "-Os"]);
-                }
-                if *strict {
-                    cmd.args(["-Wall", "-Wextra", "-Werror"]);
-                } else {
-                    cmd.arg("-w");
-                }
-                cmd.arg("-isystem")
-                    .arg(doom_src.join("include"))
-                    .arg("-I")
-                    .arg(&doom_src)
-                    .arg("-I")
-                    .arg(&shared_include)
-                    .arg("-I")
-                    .arg(dg_dir)
-                    .arg("-c")
-                    .arg(src)
-                    .arg("-o")
-                    .arg(obj);
-
-                if let Err(e) = run_cmd(&mut cmd, &format!("clang {}", src.display())) {
-                    let mut slot = first_err.lock().expect("err lock");
-                    if slot.is_none() {
-                        *slot = Some(e);
-                    }
-                    return;
-                }
-            });
+    let objs = run_parallel(jobs.len(), |i| {
+        let (src, obj, strict) = &jobs[i];
+        let fname = src.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let mut cmd = Command::new("clang");
+        cmd.args([
+            "--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mfloat-abi=soft", "-mno-unaligned-access",
+            "-std=gnu99", "-fsigned-char", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            "-fno-common", "-nostdlibinc", "-ffunction-sections", "-fdata-sections",
+            "-DCMAP256", "-DDOOMGENERIC_RESX=320", "-DDOOMGENERIC_RESY=200",
+        ]);
+        if HOT_ARM_UNITS.contains(&fname) {
+            cmd.args(["-marm", "-O2"]);
+        } else {
+            cmd.args(["-mthumb", "-Os"]);
         }
-    });
-
-    if let Some(err) = first_err.into_inner().expect("err lock") {
-        return Err(err);
-    }
+        if *strict {
+            cmd.args(["-Wall", "-Wextra", "-Werror"]);
+        } else {
+            cmd.arg("-w");
+        }
+        cmd.arg("-isystem")
+            .arg(doom_src.join("include"))
+            .arg("-I")
+            .arg(&doom_src)
+            .arg("-I")
+            .arg(&shared_include)
+            .arg("-I")
+            .arg(dg_dir)
+            .arg("-c")
+            .arg(src)
+            .arg("-o")
+            .arg(obj);
+        run_cmd(&mut cmd, &format!("clang {}", src.display()))?;
+        Ok(obj.clone())
+    })?;
 
     let elf_path = work.join("doom.elf");
-    let map_path = work.join("doom.map");
     let mut link = Command::new("ld.lld");
     link.arg("-T")
         .arg(doom_src.join("doom.ld"))
         .args(["--gc-sections", "--no-undefined", "-Map"])
-        .arg(&map_path)
+        .arg(work.join("doom.map"))
         .arg("-o")
-        .arg(&elf_path);
-    for (_, obj, _) in &jobs {
-        link.arg(obj);
-    }
+        .arg(&elf_path)
+        .args(&objs);
     run_cmd(&mut link, "ld.lld DOOM.BIN")?;
 
     let elf_bytes = fs::read(&elf_path).map_err(|e| format!("read {}: {e}", elf_path.display()))?;
@@ -211,9 +124,7 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
     let image_end = elf.symbol("__image_end").ok_or("doom.elf missing __image_end")?.value;
     let bss_end = elf.symbol("__bss_end").ok_or("doom.elf missing __bss_end")?.value;
     if image_end <= APP_LOAD_VA || bss_end < image_end || bss_end > APP_LIMIT_VA {
-        return Err(format!(
-            "DOOM.BIN layout out of arena: load={APP_LOAD_VA:#x} image_end={image_end:#x} bss_end={bss_end:#x}"
-        ));
+        return Err(format!("DOOM.BIN layout out of arena: load={APP_LOAD_VA:#x} image_end={image_end:#x} bss_end={bss_end:#x}"));
     }
 
     let img_len = (image_end - APP_LOAD_VA) as usize;
@@ -234,31 +145,7 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
         bin[24..28].copy_from_slice(&(old_flags | 1).to_be_bytes());
     }
 
-    let field = |off: usize| u32::from_be_bytes(bin[off..off + 4].try_into().expect("4-byte header field"));
-    let magic = field(0);
-    let abi_ver = field(4);
-    let load_va = field(8);
-    let entry_va = field(12);
-    let header_image_size = field(16);
-    let header_bss_end = field(20);
-    if magic != APP_MAGIC {
-        return Err(format!("DOOM.BIN header magic mismatch: {magic:#010x}"));
-    }
-    if abi_ver != APP_ABI_VER || load_va != APP_LOAD_VA {
-        return Err(format!(
-            "DOOM.BIN ABI/load mismatch: abi={abi_ver}, load={load_va:#010x}"
-        ));
-    }
-    if header_image_size != img_len as u32 || header_bss_end != bss_end {
-        return Err(format!(
-            "DOOM.BIN layout header mismatch: image={header_image_size:#x}/{img_len:#x}, bss={header_bss_end:#010x}/{bss_end:#010x}"
-        ));
-    }
-    let entry_base = entry_va & !1;
-    if !(APP_LOAD_VA..image_end).contains(&entry_base) {
-        return Err(format!("DOOM.BIN entry outside image: {entry_va:#010x}"));
-    }
-
+    let entry_va = u32::from_be_bytes(bin[12..16].try_into().expect("4-byte entry"));
     fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
     let out_bin = out_dir.join("DOOM.BIN");
     fs::write(&out_bin, &bin).map_err(|e| format!("write {}: {e}", out_bin.display()))?;

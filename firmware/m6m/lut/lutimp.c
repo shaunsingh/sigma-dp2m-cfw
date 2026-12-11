@@ -48,20 +48,20 @@ static void li_scan(void) {
     stock_mdf_closedir(h);
 }
 
-void li_text(uint32_t lang, const char *s, uint32_t y) {
+static void li_text(uint32_t lang, const char *s, uint32_t y) {
     uint16_t r[4] = { 20u, (uint16_t)y, 600u, 32u };
     stock_text(lang, s, -1, 24u, 5u, 0u, 1u, r, 0x22u, 0u);
 }
 
-/* background, title & bottom guide bar: 6 = "OK  MENU Cancel" (list, picker), 0 = empty bar */
+// background, title & bottom guide bar: 6 = "OK MENU Cancel", 0 = empty bar
 void li_frame(uint32_t lang, uint32_t title, uint32_t guide) {
     stock_osd_clear_bg(0x98u);
     stock_draw_title_bar(stock_ui_string(title, lang), 0x24u, 0x25u);
     stock_qs_draw_bar_bg(guide, 0u);
 }
 
-/* stock "(OK) OK" (sid 0xEE) where the guide bar puts it (all models), over an empty guide bar */
-void li_ok_guide(uint32_t lang) {
+// stock "(OK) OK" (sid 0xEE) over an empty guide bar
+static void li_ok_guide(uint32_t lang) {
     uint16_t r[4] = { 28u, 434u, 584u, 40u };
     stock_text(lang, stock_ui_string(0xEEu, lang), -1, 0x28u, 5u, 0u, 1u, r, 0x21u, 0u);
 }
@@ -199,8 +199,6 @@ static void li_key(uint32_t ev) {
 }
 
 uint32_t lutimp_open(void) {
-    volatile uint32_t keep = (uint32_t)(uintptr_t)lutimp_screen;
-    (void)keep;
     stock_screen_post(1u, SCREEN_LUT_IMPORT);
     return 0u;
 }

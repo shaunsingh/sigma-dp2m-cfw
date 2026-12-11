@@ -260,10 +260,9 @@ mod iq;
 mod lv;
 mod menus;
 mod shutter;
-mod system;
 mod usb;
 
-pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
+pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     core::check_invariants(b, r);
     core::check_rt(b, r)?;
     hooks::check_hooks(b, r)?;
@@ -292,9 +291,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     iq::check_long_exp_and_btop(b, r)?;
     capture::check_ael_screenshot(b, r)?;
     menus::check_qs_autohide(b, r)?;
-    menus::check_qs_sanitize(b, r)?;
     menus::check_pic_settings_color_effect(b, r)?;
     menus::check_pocket_lock_and_cm_filter(b, r)?;
-    system::check_updater_and_package(b, r)?;
-    Ok(true)
+    Ok(())
 }

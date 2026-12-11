@@ -36,9 +36,7 @@ chk_stock_cm:
     ldi:32  #SCRATCH_STRENGTH, r1
     ld      @r1, r1
     cmp     #0, r1
-    beq     stock_cm
-    cmp     #10, r1
-    bls     in_range
+    bne     in_range
 stock_cm:
     ldi:32  #SYM_STOCK_MATRIX_CM, r12
     jmp     @r12

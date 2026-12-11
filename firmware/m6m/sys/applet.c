@@ -1,7 +1,6 @@
+// standalone D2AP SD applet loader (DOOM)
 #include "dp2m.h"
 #include "applet.h"
-
-extern uint8_t __bss_end[];
 
 #define PSAVE_DOOM_MASK 0x40000000u /* power-save inhibit bit */
 #define DOOM_MBX_UI     0x11
@@ -39,8 +38,6 @@ static int32_t app_mdf_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) 
 }
 
 static void app_poll_input(struct dp2m_input_snapshot *out) {
-    /* 0xA07FAA1C (KEY0): 2-bit slot per key k=0..11 (1=press, 3=repeat); 0xA07FAA28 (SW28): raw for HUD;
-     * shutter comes from dp2m_release_sources(), masking lines already held when DOOM opened */
     uint32_t k0 = REG32(M_KEY0);
     uint32_t sw = REG32(M_SW28);
     uint32_t dial = REG8(M_DIAL);
@@ -96,20 +93,11 @@ static struct dp2m_app_api app_api_tbl __attribute__((section(".qsmenu.app_rw"))
     .mdf_close = stock_mdf_close,
 };
 
-static const struct dp2m_app_api *app_build_api(uint32_t autonomous) {
-    app_api_tbl.is_autonomous = autonomous;
-    return &app_api_tbl;
-}
-
-/* returns 0 once DOOM.BIN is loaded and INIT succeeds, -1 otherwise */
+// returns 0 once DOOM.BIN is loaded & INIT succeeds, -1 otherwise
 static int32_t doom_try_load_app(uint32_t autonomous) {
-    if ((uintptr_t)__bss_end > DP2M_APP_LOAD_VA)
-        return -1;
     int32_t fd = stock_mdf_open("I:\\DOOM.BIN", 0u, 0u);
-    if (fd < 0)
-        fd = stock_mdf_open("D:\\DOOM.BIN", 0u, 0u);
-    if (fd < 0)
-        return -1;
+    if (fd < 0) fd = stock_mdf_open("D:\\DOOM.BIN", 0u, 0u);
+    if (fd < 0) return -1;
 
     struct dp2m_app_hdr hdr;
     uint32_t got = 0u;
@@ -144,24 +132,17 @@ static int32_t doom_try_load_app(uint32_t autonomous) {
     stock_mdf_close(fd);
 
     uint32_t bss_len = hdr.bss_end - (hdr.load_va + hdr.image_size);
-    if (bss_len)
-        memset((void *)(uintptr_t)(hdr.load_va + hdr.image_size), 0, bss_len);
+    if (bss_len) memset((void *)(uintptr_t)(hdr.load_va + hdr.image_size), 0, bss_len);
 
     hw_dcache_sync();
     hw_icache_inv_all();
 
     app_input_reset();
     dp2m_app_entry_fn entry = (dp2m_app_entry_fn)(uintptr_t)hdr.entry_va;
-    const struct dp2m_app_api *api = app_build_api(autonomous);
-    if (entry(api, DP2M_APP_INIT, 0u) != 0) {
-        return -1;
-    }
+    app_api_tbl.is_autonomous = autonomous;
+    if (entry(&app_api_tbl, DP2M_APP_INIT, 0u) != 0) return -1;
     app_rt.entry = entry;
     return 0;
-}
-
-static int doom_app_active(void) {
-    return app_rt.entry != 0;
 }
 
 static void doom_clear_planes(void) {
@@ -172,64 +153,24 @@ static void doom_clear_planes(void) {
 }
 
 static void doom_shutdown_app_if_active(void) {
-    if (doom_app_active()) {
+    if (app_rt.entry) {
         app_rt.entry(&app_api_tbl, DP2M_APP_SHUTDOWN, 0u);
-    }
-    app_rt.entry = 0;
-}
-
-/* 5x7 glyphs for the missing-file notice; bit 4 is left column */
-static const char notice_chars[] __attribute__((section(".qsmenu.app"))) = "ABCDEFHIMNOPRTUWY.";
-static const uint8_t notice_font[sizeof(notice_chars) - 1u][7] __attribute__((section(".qsmenu.app"))) = {
-    { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, /* A */
-    { 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E }, /* B */
-    { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E }, /* C */
-    { 0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E }, /* D */
-    { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F }, /* E */
-    { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 }, /* F */
-    { 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, /* H */
-    { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E }, /* I */
-    { 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11 }, /* M */
-    { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 }, /* N */
-    { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, /* O */
-    { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 }, /* P */
-    { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 }, /* R */
-    { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, /* T */
-    { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, /* U */
-    { 0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11 }, /* W */
-    { 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04 }, /* Y */
-    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C }, /* . */
-};
-
-static void notice_text(int32_t x, int32_t y, const char *s, int32_t scale, uint16_t col) {
-    for (; *s; s++, x += 6 * scale) {
-        uint32_t g = 0u;
-        while (notice_chars[g] && notice_chars[g] != *s)
-            g++;
-        if (!notice_chars[g])
-            continue;
-        for (int32_t r = 0; r < 7; r++) {
-            for (int32_t c = 0; c < 5; c++) {
-                if (!(notice_font[g][r] & (0x10u >> c)))
-                    continue;
-                uint16_t *p = ARGB_FB + (y + r * scale) * 640 + x + c * scale;
-                for (int32_t dy = 0; dy < scale; dy++)
-                    for (int32_t dx = 0; dx < scale; dx++)
-                        p[dy * 640 + dx] = col;
-            }
-        }
+        app_rt.entry = 0;
     }
 }
 
 static void doom_draw_notice(void) {
-    for (uint32_t i = 0u; i < 640u * 480u; i++)
-        ARGB_FB[i] = 0x111Fu;
-    notice_text(131, 205, "DOOM.BIN OR WAD ERROR", 3, 0xF7BFu);
-    notice_text(194, 250, "COPY BOTH TO THE CARD", 2, 0xDDEFu);
+    static const uint16_t r0[4] = { 20u, 200u, 600u, 40u };
+    static const uint16_t r1[4] = { 20u, 248u, 600u, 32u };
+    fill_argb(0u, 0u, 640u, 480u, 0x111Fu);
     app_present_argb();
+    stock_osd_clear();
+    stock_text(0u, "DOOM.BIN OR WAD ERROR", -1, 32u, 6u, 1u, 1u, r0, 0x22u, 0u);
+    stock_text(0u, "COPY BOTH TO THE CARD", -1, 24u, 5u, 1u, 1u, r1, 0x22u, 0u);
+    stock_osd_commit();
 }
 
-/* poll MBX 0x11 each frame so MPF 0x10 never starves and power-off (type 6) breaks out immediately */
+// drain UI MBX so MPF never starves & power-off (type 6) breaks out immediately
 static int doom_poll_ui_mbx(void **sys_msg, int app_active) {
     int should_exit = 0;
     void *msg = 0;
@@ -237,10 +178,8 @@ static int doom_poll_ui_mbx(void **sys_msg, int app_active) {
         int8_t mtype = *(const int8_t *)((const uint8_t *)msg + 8);
         uint32_t marg = *(const uint32_t *)((const uint8_t *)msg + 12);
         if (mtype == 6) {
-            if (*sys_msg == 0)
-                *sys_msg = msg;
-            else
-                stock_rel_mpf(DOOM_MPF_UI, msg);
+            if (*sys_msg == 0) *sys_msg = msg;
+            else stock_rel_mpf(DOOM_MPF_UI, msg);
             should_exit = 1;
         } else {
             stock_rel_mpf(DOOM_MPF_UI, msg);
@@ -252,18 +191,16 @@ static int doom_poll_ui_mbx(void **sys_msg, int app_active) {
     return should_exit;
 }
 
-/* hold notice ~5 s or until a fresh button press */
+// hold notice until timeout or a fresh button press
 static void doom_notice_wait(void **sys_msg) {
     doom_draw_notice();
     app_input_reset();
     uint32_t prev_held = 0xFFFFFFFFu;
     for (uint32_t i = 0u; i < 150u; i++) {
-        if (doom_poll_ui_mbx(sys_msg, 0))
-            break;
+        if (doom_poll_ui_mbx(sys_msg, 0)) break;
         struct dp2m_input_snapshot inp;
         app_poll_input(&inp);
-        if (inp.held_mask & ~prev_held)
-            break;
+        if (inp.held_mask & ~prev_held) break;
         prev_held = inp.held_mask;
         app_sleep_ms(33u);
     }
@@ -271,26 +208,13 @@ static void doom_notice_wait(void **sys_msg) {
 
 static void doom_hw_exit_to_lv(void *sys_msg) {
     stock_psave_release(PSAVE_DOOM_MASK);
-    /* sync SW28 & key edge snapshots so changes during DOOM never replay in LV */
+    // sync SW28 & key edge snapshots so changes during DOOM never replay in LV
     REG32(M_SW28_SNAP) = REG32(M_SW28);
     REG32(M_KEY0_SNAP) = REG32(M_KEY0);
-    /* drain remaining UI messages back to MPF 0x10 */
-    void *msg = 0;
-    while (stock_prcv_mbx(DOOM_MBX_UI, &msg) == 0 && msg) {
-        int8_t mtype = *(const int8_t *)((const uint8_t *)msg + 8);
-        if (mtype == 6 && !sys_msg)
-            sys_msg = msg;
-        else
-            stock_rel_mpf(DOOM_MPF_UI, msg);
-        msg = 0;
-    }
+    doom_poll_ui_mbx(&sys_msg, 1);
     doom_clear_planes();
-    if (sys_msg) {
-        /* re-queue system power-off packet (type 6) so 0xA004330C shuts down cleanly */
-        stock_snd_mbx(DOOM_MBX_UI, sys_msg);
-    } else {
-        stock_screen_goto(SCREEN_LV);
-    }
+    if (sys_msg) stock_snd_mbx(DOOM_MBX_UI, sys_msg);
+    else stock_screen_goto(SCREEN_LV);
 }
 
 static void doom_leave_to_lv(void) {
@@ -299,7 +223,8 @@ static void doom_leave_to_lv(void) {
     stock_screen_goto(SCREEN_LV);
 }
 
-/* screen vtable handler (SCREEN_DOOM = 0x21) */
+// screen vtable handler & launcher share one section so --gc-sections ties liveness to doom_open
+__attribute__((section(".applet.text.doom")))
 uint32_t doom_screen(uint32_t msg, uint32_t arg) {
     uint16_t tid = 0u;
     stock_get_tid(&tid);
@@ -310,7 +235,6 @@ uint32_t doom_screen(uint32_t msg, uint32_t arg) {
             stock_osd_clear();
             stock_osd_commit();
             if (autonomous) {
-                /* UI task stays in this call until DOOM exits */
                 void *sys_msg = 0;
                 stock_psave_inhibit(PSAVE_DOOM_MASK);
                 if (doom_try_load_app(1u) == 0) {
@@ -323,9 +247,8 @@ uint32_t doom_screen(uint32_t msg, uint32_t arg) {
                 doom_hw_exit_to_lv(sys_msg);
                 return 0u;
             }
-            if (doom_try_load_app(0u) != 0)
-                doom_draw_notice();
-        } else if (arg == 3u && doom_app_active()) {
+            if (doom_try_load_app(0u) != 0) doom_draw_notice();
+        } else if (arg == 3u && app_rt.entry) {
             if (app_rt.entry(&app_api_tbl, DP2M_APP_STEP, 0u) != 0)
                 doom_leave_to_lv();
         }
@@ -339,18 +262,14 @@ uint32_t doom_screen(uint32_t msg, uint32_t arg) {
     }
 
     if (msg == 5u) {
-        /* simulator key event: step once or dismiss notice */
-        if (!doom_app_active() || app_rt.entry(&app_api_tbl, DP2M_APP_STEP, arg) != 0)
+        if (!app_rt.entry || app_rt.entry(&app_api_tbl, DP2M_APP_STEP, arg) != 0)
             doom_leave_to_lv();
     }
     return 0u;
 }
 
-/* Setup P4 launcher row: opens SCREEN_DOOM (0x21) */
+__attribute__((section(".applet.text.doom")))
 uint32_t doom_open(void) {
-    /* keep doom_screen alive under --gc-sections when DOOM is enabled */
-    volatile uint32_t keep = (uint32_t)(uintptr_t)doom_screen;
-    (void)keep;
     stock_screen_post(1u, SCREEN_DOOM);
     return 0u;
 }

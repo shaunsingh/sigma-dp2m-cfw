@@ -1,0 +1,12 @@
+#[path = "integration/common.rs"]
+mod common;
+#[path = "integration/doom.rs"]
+mod doom;
+#[path = "integration/flow.rs"]
+mod flow;
+#[path = "integration/ipc.rs"]
+mod ipc;
+#[path = "integration/m6m.rs"]
+mod m6m;
+#[path = "integration/pbt.rs"]
+mod pbt;

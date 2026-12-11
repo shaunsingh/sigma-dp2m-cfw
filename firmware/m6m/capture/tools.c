@@ -134,16 +134,11 @@ static __attribute__((noinline)) int32_t fbrk_clamp_pos(int32_t p) {
 }
 
 static int32_t fbrk_calc_step(void) {
-    static const uint8_t n_x10[16] = {
-        28u, 32u, 35u, 40u, 45u, 50u, 56u, 63u,
-        71u, 80u, 90u, 100u, 110u, 127u, 140u, 160u
-    };
     uint32_t mode = iq_get_fbrk_step();
     if (mode == 3u) return 10;
-    uint32_t av = stock_get_lv_av();
-    if (av >= 16u) av = 15u;
+    uint32_t av = stock_get_lv_av() & 15u;
     uint32_t mult = mode + 1u;
-    uint32_t step = ((uint32_t)M_FBRK_PBASE_X10 * (uint32_t)n_x10[av] * mult + 100u) / 200u;
+    uint32_t step = ((uint32_t)M_FBRK_PBASE_X10 * (uint32_t)dp2m_av_f10[av] * mult + 100u) / 200u;
     if (step < 4u) step = 4u;
     if (step > 240u) step = 240u;
     return (int32_t)step;
@@ -162,9 +157,7 @@ static void fbrk_worker(void) {
     fbrk.running = 1u;
     stock_psave_inhibit(0x400u);
 
-    uint32_t n_idx = iq_get_fbrk_count();
-    if (n_idx > 4u) n_idx = 0u;
-    uint32_t n_shots = shot_tbl[n_idx];
+    uint32_t n_shots = shot_tbl[iq_get_fbrk_count()];
     uint32_t dir_mode = iq_get_fbrk_dir();
     int32_t step = fbrk_calc_step();
     for (uint32_t w = 0u; w < 60u && !fbrk.abort; w++) {
@@ -265,7 +258,7 @@ static void nv_scale_gains(uint16_t *dst, const uint16_t *src, uint32_t n, uint3
 
 void nv_lv_dgain_hook(uint16_t *rgb, uint32_t target) {
     uint32_t m = iq_get_night_lv();
-    if (!m || target != 1u || !rgb) {
+    if (!m || target != 1u) {
         stock_fpga_set_dgain(rgb, target);
         return;
     }
@@ -314,40 +307,36 @@ int8_t auto_horizon_sample_roll_q(void) {
 #define ETTR_STEP_MAX_Q16 0x00002800
 #define ETTR_MAX_DARK_Q16 0x00030000
 
-static struct {
-    volatile int32_t trim_q16;
-    volatile uint8_t p995;
-    uint8_t _pad[3];
-} ettr;
+static volatile int32_t ettr_trim_q16;
+
+static uint32_t ettr_eligible(void) {
+    uint32_t emode = stock_get_expo_mode();
+    return iq_get_hl_protect() != 0u && iq_get_night_lv() == 0u &&
+        stock_get_expo_sub() != 1u && emode != 4u && emode != 8u;
+}
 
 void ettr_reset(void) {
-    ettr.trim_q16 = 0;
-    ettr.p995 = 0u;
+    ettr_trim_q16 = 0;
 }
 
 int32_t ettr_get_trim_q16(void) {
-    return iq_get_hl_protect() != 0u ? ettr.trim_q16 : 0;
+    return iq_get_hl_protect() != 0u ? ettr_trim_q16 : 0;
 }
 
 int32_t ettr_step_hist(const uint32_t *hist256) {
-    uint32_t emode = stock_get_expo_mode();
-    if (iq_get_hl_protect() == 0u || iq_get_night_lv() != 0u ||
-        stock_get_expo_sub() == 1u || emode == 4u || emode == 8u) {
-        ettr.trim_q16 = 0;
-        ettr.p995 = 0u;
+    if (!ettr_eligible()) {
+        ettr_trim_q16 = 0;
         return 0;
     }
     if (stock_s1_half_pressed() != 0u || REG8(M_AE_LOCK_ADDR + 1u) != 0u ||
         REG32(M_AE_LOCK_ADDR + 8u) != 0u)
-        return ettr.trim_q16;
-    if (!hist256)
-        return ettr.trim_q16;
+        return ettr_trim_q16;
 
     uint32_t total = 0u;
     for (uint32_t i = 0u; i < 256u; i++)
         total += hist256[i];
     if (total < 4096u || total > 0x01000000u)
-        return ettr.trim_q16;
+        return ettr_trim_q16;
 
     uint32_t cum = 0u;
     uint32_t p995 = 0u;
@@ -358,9 +347,8 @@ int32_t ettr_step_hist(const uint32_t *hist256) {
             break;
         }
     }
-    ettr.p995 = (uint8_t)p995;
 
-    int32_t trim = ettr.trim_q16;
+    int32_t trim = ettr_trim_q16;
     int32_t step = 0;
     if (p995 >= 253u) {
         step = ETTR_STEP_MAX_Q16;
@@ -375,7 +363,7 @@ int32_t ettr_step_hist(const uint32_t *hist256) {
     trim += step;
     if (trim > ETTR_MAX_DARK_Q16) trim = ETTR_MAX_DARK_Q16;
     if (trim < 0) trim = 0;
-    ettr.trim_q16 = trim;
+    ettr_trim_q16 = trim;
     return trim;
 }
 
@@ -388,12 +376,8 @@ HOOK_CALL(M_HW_HIST_LV2_SITE, ettr_hw_hist_hook, M_HW_HIST_OLD);
 
 int32_t ae_meter_ev_hook(void) {
     int32_t ev = stock_ae_meter_ev();
-    uint32_t emode = stock_get_expo_mode();
-    if (ettr.trim_q16 > 0 && iq_get_hl_protect() != 0u && iq_get_night_lv() == 0u &&
-        stock_get_expo_sub() != 1u && emode != 4u && emode != 8u &&
-        REG32(M_AE_LOCK_ADDR + 8u) == 0u) {
-        ev += ettr.trim_q16;
-    }
+    if (ettr_trim_q16 > 0 && ettr_eligible() && REG32(M_AE_LOCK_ADDR + 8u) == 0u)
+        ev += ettr_trim_q16;
     return ev;
 }
 HOOK_CALL(M_AE_METER_EV_SITE, ae_meter_ev_hook, M_AE_METER_EV_OLD);

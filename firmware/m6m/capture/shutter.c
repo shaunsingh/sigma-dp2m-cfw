@@ -111,7 +111,7 @@ static inline uint32_t mech_max_tv_code(uint32_t av_idx) {
     return (av_idx < 3u) ? 0x8Bu : (av_idx < 6u) ? 0x8Du : 0x90u;
 }
 
-uint32_t tv_clamp_nv_for_mech(void) {
+static uint32_t tv_clamp_nv_for_mech(void) {
     uint32_t tv = stock_nv_get_tv();
     if (tv > 0x36u) return 0u;
     uint32_t lim = mech_max_tv_idx(stock_nv_get_av());
@@ -182,29 +182,31 @@ HOOK_CALL(M_AE_P_PROG_C4, es_ae_p_prog_tv, M_AE_P_PROG_OLD);
 // silent electronic shutter state (tracks whether RollingShutter skipped post-readout leaf close)
 static uint8_t roll_open;
 
-uint32_t shutter_mode_impl(void) {
+uint32_t shutter_mode_hook(void) {
     roll_open = 0u;
-    if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u && long_exp_active_idx() == 0u)
-        return 3u;
+    if (es_fast_active() && long_exp_active_idx() == 0u) return 3u;
     return stock_get_shutter_mode();
 }
+HOOK_CALL(M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD);
 
-uint32_t roll_close_impl(uint32_t wait_flag) {
-    if (nv_get_shutter_type() == 1u && stock_flash_active() == 0u && long_exp_active_idx() == 0u) {
+uint32_t roll_close_hook(uint32_t wait_flag) {
+    if (es_fast_active() && long_exp_active_idx() == 0u) {
         roll_open = 1u;
         return 0u;
     }
     roll_open = 0u;
     return stock_shutter_close(wait_flag);
 }
+HOOK_CALL(M_ROLL_CLOSE_SITE, roll_close_hook, M_ROLL_CLOSE_OLD);
 
-void dark_pre_close_impl(uint32_t busy) {
+void dark_pre_close_hook(uint32_t busy) {
     if (roll_open) {
         roll_open = 0u;
         stock_shutter_close(1u);
     }
     stock_cap_busy_set(busy);
 }
+HOOK_CALL(M_DARK_BUSY_SITE, dark_pre_close_hook, M_DARK_BUSY_OLD);
 
 // per-shot shutter-release latch ring: sub-row k_q16, dr_shift ([1:0] shift, [2] DR+ fit; 4 = DR100+), & auto-horizon roll_q
 #define CAP_RING_N 8u
@@ -229,90 +231,73 @@ static uint32_t dr_shift_for_iso(uint32_t iso) {
     return s || !dr ? s | (iq_get_dr_fit() << 2) : 0u;
 }
 
-static void cap_ring_put(const uint8_t *meta, uint32_t k_q16, uint8_t dr_shift, int8_t roll_q) {
-    if (!meta) return;
-    for (uint32_t i = 0u; i < CAP_RING_N; i++) {
-        if (cap_ring[i].meta == meta) {
-            cap_ring[i].k_q16 = k_q16;
-            cap_ring[i].dr_shift = dr_shift;
-            cap_ring[i].roll_q = roll_q;
-            return;
-        }
+static struct cap_latch *cap_ring_find(const uint8_t *meta) {
+    if (!meta) return 0;
+    for (uint32_t i = 0u; i < CAP_RING_N; i++)
+        if (cap_ring[i].meta == meta) return &cap_ring[i];
+    return 0;
+}
+
+static void cap_ring_latch_meta(const uint8_t *meta, uint32_t k_q16) {
+    struct cap_latch *e = cap_ring_find(meta);
+    if (!e) {
+        uint32_t slot = cap_ring_idx & (CAP_RING_N - 1u);
+        cap_ring_idx = (slot + 1u) & (CAP_RING_N - 1u);
+        e = &cap_ring[slot];
+        e->meta = meta;
     }
-    uint32_t slot = cap_ring_idx & (CAP_RING_N - 1u);
-    cap_ring_idx = (slot + 1u) & (CAP_RING_N - 1u);
-    cap_ring[slot].meta = meta;
-    cap_ring[slot].k_q16 = k_q16;
-    cap_ring[slot].dr_shift = dr_shift;
-    cap_ring[slot].roll_q = roll_q;
+    uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
+    e->k_q16 = k_q16;
+    e->dr_shift = (uint8_t)dr_shift_for_iso(iso);
+    e->roll_q = auto_horizon_sample_roll_q();
 }
 
 static void cap_ring_set_k(const uint8_t *meta, uint32_t k_q16) {
-    if (!meta) return;
-    for (uint32_t i = 0u; i < CAP_RING_N; i++) {
-        if (cap_ring[i].meta == meta) {
-            cap_ring[i].k_q16 = k_q16;
-            return;
-        }
-    }
-    uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
-    cap_ring_put(meta, k_q16, (uint8_t)dr_shift_for_iso(iso), auto_horizon_sample_roll_q());
+    struct cap_latch *e = cap_ring_find(meta);
+    if (e) { e->k_q16 = k_q16; return; }
+    cap_ring_latch_meta(meta, k_q16);
 }
 
 static uint32_t cap_ring_get_k(const uint8_t *meta) {
-    if (!meta) return 0x10000u;
-    for (uint32_t i = 0u; i < CAP_RING_N; i++)
-        if (cap_ring[i].meta == meta) return cap_ring[i].k_q16;
-    return 0x10000u;
+    struct cap_latch *e = cap_ring_find(meta);
+    return e ? e->k_q16 : 0x10000u;
 }
 
 uint32_t cap_ring_get_dr(const uint8_t *meta, uint32_t iso) {
-    if (meta) {
-        for (uint32_t i = 0u; i < CAP_RING_N; i++)
-            if (cap_ring[i].meta == meta) return cap_ring[i].dr_shift;
-    }
-    return dr_shift_for_iso(iso);
+    struct cap_latch *e = cap_ring_find(meta);
+    return e ? e->dr_shift : dr_shift_for_iso(iso);
 }
 
 int8_t cap_ring_get_roll(const uint8_t *meta) {
-    if (meta) {
-        for (uint32_t i = 0u; i < CAP_RING_N; i++)
-            if (cap_ring[i].meta == meta) return cap_ring[i].roll_q;
-    }
-    return auto_horizon_sample_roll_q();
+    struct cap_latch *e = cap_ring_find(meta);
+    return e ? e->roll_q : auto_horizon_sample_roll_q();
 }
 
 void shutter_boot_sync(void) {
     if (!es_fast_active()) tv_clamp_nv_for_mech();
 }
 
-// latch dr_shift + auto-horizon roll_q at mechanical shutter release and enforce leaf speed ceiling
+// latch dr_shift & auto-horizon roll_q at mechanical shutter release and enforce leaf speed ceiling
 uint32_t mech_shutter_gate(uint8_t *job) {
     uint8_t *meta = *(uint8_t **)(job + 100u);
-    if (meta) {
-        uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
-        cap_ring_put(meta, 0x10000u, (uint8_t)dr_shift_for_iso(iso), auto_horizon_sample_roll_q());
-        uint32_t av_idx = REG8(M_CAP_AV_IDX);
-        uint32_t max_code = mech_max_tv_code(av_idx);
-        if (meta[0xF36u] > max_code) {
-            meta[0xF36u] = (uint8_t)max_code;
-            stock_tv_code_to_exif_rat(max_code, meta + 0xF70u);
-            *(uint32_t *)(meta + 0xF48u) = *(uint32_t *)(meta + 0xF70u);
-            *(uint32_t *)(meta + 0xF4Cu) = *(uint32_t *)(meta + 0xF74u);
-            *(uint32_t *)(meta + 0x48u) = (max_code == 0x8Bu) ? 750u : (max_code == 0x8Du) ? 630u : 490u;
-        }
+    cap_ring_latch_meta(meta, 0x10000u);
+    uint32_t av_idx = REG8(M_CAP_AV_IDX);
+    uint32_t max_code = mech_max_tv_code(av_idx);
+    if (meta[0xF36u] > max_code) {
+        meta[0xF36u] = (uint8_t)max_code;
+        stock_tv_code_to_exif_rat(max_code, meta + 0xF70u);
+        *(uint32_t *)(meta + 0xF48u) = *(uint32_t *)(meta + 0xF70u);
+        *(uint32_t *)(meta + 0xF4Cu) = *(uint32_t *)(meta + 0xF74u);
+        *(uint32_t *)(meta + 0x48u) = (max_code == 0x8Bu) ? 750u : (max_code == 0x8Du) ? 630u : 490u;
     }
     return stock_mech_shutter_exec(job);
 }
 HOOK_CALL(M_MECH_SHUTTER_CALL, mech_shutter_gate, M_MECH_SHUTTER_OLD);
 
-// latch dr_shift + auto-horizon roll_q at electronic shutter release
+// latch dr_shift & auto-horizon roll_q at electronic shutter release
 uint32_t roll_shutter_wrap(uint8_t *job) {
     const uint8_t *meta = *(const uint8_t **)(job + 100u);
-    if (meta) {
-        uint32_t iso = *(const uint16_t *)(meta + 0xEFCu);
-        cap_ring_put(meta, 0x10000u, (uint8_t)dr_shift_for_iso(iso), auto_horizon_sample_roll_q());
-    }
+    cap_ring_latch_meta(meta, 0x10000u);
     roll_active_meta = meta;
     uint32_t rc = stock_rolling_shutter(job);
     roll_active_meta = 0;
@@ -340,7 +325,7 @@ uint32_t us_to_exp_rows_hook(uint32_t *rows_out, uint32_t exp_us, uint32_t mode)
     const uint8_t *meta = (const uint8_t *)roll_active_meta;
     if (!meta) return stock_us_to_exp_rows(rows_out, exp_us, mode);
     if (exp_us >= 16384u) {
-        if (meta) cap_ring_set_k(meta, 0x10000u);
+        cap_ring_set_k(meta, 0x10000u);
         return stock_us_to_exp_rows(rows_out, exp_us, mode);
     }
     uint32_t pclk = stock_row_pclk(mode);

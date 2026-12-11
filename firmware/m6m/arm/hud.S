@@ -26,43 +26,9 @@
 .equ HIST_OFF_G,   ((HIST_BINS + HIST_STR_R + HIST_PAD_G) * 4)
 .equ HIST_OFF_B,   ((HIST_BINS + HIST_STR_R + HIST_STR_G + HIST_PAD_B) * 4)
 
-// materialize 32-bit compile-time constant with zero literal pool ($d) words
-.macro mov32 reg, val
-    .if ((\val) & 0xFFFFFFFF) == 0
-        mov     \reg, #0
-    .else
-        .set _m32_init, 0
-        .if ((\val) & 0xFF000000) != 0
-            mov     \reg, #((\val) & 0xFF000000)
-            .set _m32_init, 1
-        .endif
-        .if ((\val) & 0x00FF0000) != 0
-            .if _m32_init
-                orr     \reg, \reg, #((\val) & 0x00FF0000)
-            .else
-                mov     \reg, #((\val) & 0x00FF0000)
-                .set _m32_init, 1
-            .endif
-        .endif
-        .if ((\val) & 0x0000FF00) != 0
-            .if _m32_init
-                orr     \reg, \reg, #((\val) & 0x0000FF00)
-            .else
-                mov     \reg, #((\val) & 0x0000FF00)
-                .set _m32_init, 1
-            .endif
-        .endif
-        .if ((\val) & 0x000000FF) != 0
-            .if _m32_init
-                orr     \reg, \reg, #((\val) & 0x000000FF)
-            .else
-                mov     \reg, #((\val) & 0x000000FF)
-            .endif
-        .endif
-    .endif
-.endm
+    .include "arm/macros.inc"
 
-// materialize repeated 16-bit halfword ((hw << 16) | hw) in 2-3 insns with optional condition code
+// materialize repeated 16-bit halfword ((hw << 16) | hw) w/ optional condition code
 .macro mov16x2 reg, hw, cc=
     .if ((\hw) & 0xFF00) == 0
         mov\cc  \reg, #((\hw) & 0xFF)
@@ -85,29 +51,6 @@
     .globl \name
     .type \name, %function
 \name:
-.endm
-
-// Exported zero-wait-state ITCM kernel: 8-byte ARM tail-trampoline in SDRAM (zero linker veneer,
-// zero stack/register clobber) jumping to the body placed in .itcm.<name> (0x00000400..0x00003FFF)
-.macro itcm_fn name, tramp_sec=
-    .ifb \tramp_sec
-        .section .text.\name, "ax", %progbits
-    .else
-        .section \tramp_sec, "ax", %progbits
-    .endif
-    .balign 4
-    .globl \name
-    .type \name, %function
-\name:
-    ldr     pc, [pc, #-4]
-    .word   \name\()_itcm
-    .size   \name, . - \name
-
-    .section .itcm.\name, "ax", %progbits
-    .balign 4
-    .globl \name\()_itcm
-    .type \name\()_itcm, %function
-\name\()_itcm:
 .endm
 
 // void fill_argb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t px)
@@ -999,14 +942,21 @@ arm_fn draw_zebras_arm
     .ltorg
     .size   draw_zebras_arm, . - draw_zebras_arm
 
-arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
+// shared 8-word OR-reject ITCM zebra kernel (is_band=0: Y >= thresh, is_band=1: Y in [164..195])
+.macro zebra_scan_itcm pfx, is_band
     stmfd   sp!, {r4-r11, lr}
     mov     r12, r0                 // r12 = Y
     mov32   r11, ARGB_FB_ADDR       // r11 = o0
-    mov     r5, r2, lsl #24         // r5 = thresh << 24 (exact unsigned OR-reject bound)
-    mov     r7, r3                  // r7 = &zebra_stripe_buf[0]
+.if \is_band
+    mov     r5, #(164 << 24)
+    mov     r7, r2                  // &zebra_stripe_buf[0]
+    mov     r3, #0
+.else
+    mov     r5, r2, lsl #24         // thresh << 24
+    mov     r7, r3                  // &zebra_stripe_buf[0]
     rsb     r3, r2, #256            // add = 256 - thresh
     orr     r3, r3, r3, lsl #16     // add_pair
+.endif
     and     r1, r1, #3
     add     r2, r7, #16             // hi_end
     add     r7, r7, r1, lsl #2      // row stripe ptr
@@ -1014,10 +964,10 @@ arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     mov     r4, #0                  // y0
     mov     r6, #0                  // y1
     stmfd   sp!, {r0, r2, r3, r4, r6} // +0 rem, +4 hi_end, +8 add_pair, +12 y0, +16 y1
-.Lzb_row:
+.L\pfx\()_row:
     mov     lr, #20                 // 20 * 32 px = 640 px
     mov     r10, #0                 // nonzero once any block in row hits
-.Lzb_blk:
+.L\pfx\()_blk:
     ldmia   r12!, {r0, r1, r2, r3, r4, r6, r8, r9}
     orr     r0, r0, r1
     orr     r2, r2, r3
@@ -1026,25 +976,57 @@ arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     orr     r0, r0, r2
     orr     r4, r4, r8
     orr     r0, r0, r4
-    orr     r0, r0, r0, lsl #16     // top byte = OR of all 16 even pixels
+    orr     r0, r0, r0, lsl #16
     cmp     r0, r5
-    bhs     .Lzb_chk
+    bhs     .L\pfx\()_chk
     add     r11, r11, #64
     subs    lr, lr, #1
-    bne     .Lzb_blk
-    b       .Lzb_next
-.Lzb_chk:
+    bne     .L\pfx\()_blk
+    b       .L\pfx\()_next
+.L\pfx\()_chk:
     sub     r12, r12, #32
-    orr     lr, lr, #0x80000000     // bit 31 = first 16-px half
-.Lzb_half:
+    orr     lr, lr, #0x80000000
+.L\pfx\()_half:
     ldmia   r12!, {r0, r1, r2, r3}
     mov     r4, #0xFF
     orr     r4, r4, r4, lsl #16     // 0x00FF00FF
-    ldr     r6, [sp, #8]            // add_pair
     and     r0, r4, r0, lsr #8
     and     r1, r4, r1, lsr #8
     and     r2, r4, r2, lsr #8
     and     r3, r4, r3, lsr #8
+.if \is_band
+    mov     r6, #0x5C
+    orr     r6, r6, r6, lsl #16     // 0x005C005C (256 - 164)
+    add     r0, r0, r6
+    add     r1, r1, r6
+    add     r2, r2, r6
+    add     r3, r3, r6
+    mov     r6, #0x100
+    orr     r6, r6, r6, lsl #16
+    eor     r0, r0, r6
+    eor     r1, r1, r6
+    eor     r2, r2, r6
+    eor     r3, r3, r6
+    mov     r6, #0x1E0
+    orr     r6, r6, r6, lsl #16
+    and     r0, r0, r6
+    and     r1, r1, r6
+    and     r2, r2, r6
+    and     r3, r3, r6
+    add     r0, r0, r6
+    add     r1, r1, r6
+    add     r2, r2, r6
+    add     r3, r3, r6
+    // bit 25 / bit 9 == 0 iff Y in [164..195]
+    and     r8, r0, r1
+    and     r8, r8, r2
+    and     r8, r8, r3
+    tst     r8, #0x02000000
+    tstne   r8, #0x00000200
+    addne   r11, r11, #32
+    bne     .L\pfx\()_hdone
+.else
+    ldr     r6, [sp, #8]            // add_pair
     add     r0, r0, r6
     add     r1, r1, r6
     add     r2, r2, r6
@@ -1054,13 +1036,13 @@ arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     orr     r8, r8, r3
     bics    r8, r8, r4
     addeq   r11, r11, #32
-    beq     .Lzb_hdone
+    beq     .L\pfx\()_hdone
     and     r8, r0, r1
     and     r8, r8, r2
     and     r8, r8, r3
     tst     r8, #0x01000000
     tstne   r8, #0x00000100
-    beq     .Lzb_hmix
+    beq     .L\pfx\()_hmix
     ldmia   r7, {r0, r1, r2, r3}
     mov     r4, r0
     mov     r6, r1
@@ -1069,39 +1051,48 @@ arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     add     r10, r11, #0x500
     stmia   r11!, {r0, r1, r2, r3, r4, r6, r8, r9}
     stmia   r10,  {r0, r1, r2, r3, r4, r6, r8, r9}
-    b       .Lzb_hdone
-.Lzb_hmix:
-    // compact 4-word partial-block writer (only runs on highlight boundary blocks)
+    b       .L\pfx\()_hdone
+.L\pfx\()_hmix:
+.endif
     stmfd   sp!, {r0, r1, r2, r3}
     mov     r4, sp
     mov     r6, #0
     add     r10, r11, #0x500
-.Lzb_mloop:
+.L\pfx\()_mloop:
     ldr     r8, [r4], #4
     and     r9, r6, #8
     mov     r0, #0
+.if \is_band
+    tst     r8, #0x02000000
+    ldreq   r0, [r7, r9]
+    add     r9, r9, #4
+    mov     r1, #0
+    tst     r8, #0x00000200
+    ldreq   r1, [r7, r9]
+.else
     tst     r8, #0x01000000
     ldrne   r0, [r7, r9]
     add     r9, r9, #4
     mov     r1, #0
     tst     r8, #0x00000100
     ldrne   r1, [r7, r9]
+.endif
     stmia   r11!, {r0, r1}
     stmia   r10!, {r0, r1}
     add     r6, r6, #8
     cmp     r6, #32
-    blo     .Lzb_mloop
+    blo     .L\pfx\()_mloop
     add     sp, sp, #16
-.Lzb_hdone:
+.L\pfx\()_hdone:
     tst     lr, #0x80000000
     bicne   lr, lr, #0x80000000
-    bne     .Lzb_half
+    bne     .L\pfx\()_half
     subs    lr, lr, #1
-    bne     .Lzb_blk
-.Lzb_next:
+    bne     .L\pfx\()_blk
+.L\pfx\()_next:
     ldmia   sp, {r0, r1}            // r0 = rem, r1 = hi_end
     cmp     r10, #0
-    beq     .Lzb_nohit
+    beq     .L\pfx\()_nohit
     rsb     r2, r0, #(LV_H / 2)
     mov     r2, r2, lsl #1
     ldr     r3, [sp, #16]
@@ -1109,7 +1100,7 @@ arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     streq   r2, [sp, #12]
     add     r2, r2, #2
     str     r2, [sp, #16]
-.Lzb_nohit:
+.L\pfx\()_nohit:
     add     r12, r12, #640
     add     r11, r11, #1280
     add     r7, r7, #4
@@ -1117,12 +1108,16 @@ arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
     subeq   r7, r7, #16
     subs    r0, r0, #1
     strne   r0, [sp]
-    bne     .Lzb_row
+    bne     .L\pfx\()_row
     ldr     r1, [sp, #12]
     ldr     r0, [sp, #16]
     orr     r0, r0, r1, lsl #16
     add     sp, sp, #20
     ldmfd   sp!, {r4-r11, pc}
+.endm
+
+arm_fn draw_zebras_arm_itcm, .itcm.draw_zebras_arm
+    zebra_scan_itcm zb, 0
     .size draw_zebras_arm_itcm, . - draw_zebras_arm_itcm
 
 
@@ -1288,129 +1283,7 @@ arm_fn draw_zebras_band_arm, .focus.text.draw_zebras_band_arm
     .size   draw_zebras_band_arm, . - draw_zebras_band_arm
 
 arm_fn draw_zebras_band_arm_itcm, .itcm.draw_zebras_band_arm
-    stmfd   sp!, {r4-r11, lr}
-    mov     r12, r0
-    mov32   r11, ARGB_FB_ADDR
-    mov     r5, #(164 << 24)
-    mov     r7, r2                  // &zebra_stripe_buf[0]
-    add     r2, r7, #16             // hi_end
-    and     r1, r1, #3
-    add     r7, r7, r1, lsl #2      // row stripe ptr
-    mov     r0, #(LV_H / 2)         // rem = 212
-    mov     r4, #0                  // y0
-    mov     r6, #0                  // y1
-    stmfd   sp!, {r0, r2, r4, r6}   // +0 rem, +4 hi_end, +8 y0, +12 y1
-.Lzbd_row:
-    mov     lr, #20                 // 20 * 32 px = 640 px
-    mov     r10, #0
-.Lzbd_blk:
-    ldmia   r12!, {r0, r1, r2, r3, r4, r6, r8, r9}
-    orr     r0, r0, r1
-    orr     r2, r2, r3
-    orr     r4, r4, r6
-    orr     r8, r8, r9
-    orr     r0, r0, r2
-    orr     r4, r4, r8
-    orr     r0, r0, r4
-    orr     r0, r0, r0, lsl #16
-    cmp     r0, r5
-    bhs     .Lzbd_chk
-    add     r11, r11, #64
-    subs    lr, lr, #1
-    bne     .Lzbd_blk
-    b       .Lzbd_next
-.Lzbd_chk:
-    sub     r12, r12, #32
-    orr     lr, lr, #0x80000000
-.Lzbd_half:
-    ldmia   r12!, {r0, r1, r2, r3}
-    mov     r4, #0xFF
-    orr     r4, r4, r4, lsl #16     // 0x00FF00FF
-    and     r0, r4, r0, lsr #8
-    and     r1, r4, r1, lsr #8
-    and     r2, r4, r2, lsr #8
-    and     r3, r4, r3, lsr #8
-    mov     r6, #0x5C
-    orr     r6, r6, r6, lsl #16     // 0x005C005C (256 - 164)
-    add     r0, r0, r6
-    add     r1, r1, r6
-    add     r2, r2, r6
-    add     r3, r3, r6
-    mov     r6, #0x100
-    orr     r6, r6, r6, lsl #16     // 0x01000100
-    eor     r0, r0, r6
-    eor     r1, r1, r6
-    eor     r2, r2, r6
-    eor     r3, r3, r6
-    mov     r6, #0x1E0
-    orr     r6, r6, r6, lsl #16     // 0x01E001E0
-    and     r0, r0, r6
-    and     r1, r1, r6
-    and     r2, r2, r6
-    and     r3, r3, r6
-    add     r0, r0, r6
-    add     r1, r1, r6
-    add     r2, r2, r6
-    add     r3, r3, r6
-    // bit 25 / bit 9 == 0 iff Y in [164..195]
-    and     r8, r0, r1
-    and     r8, r8, r2
-    and     r8, r8, r3
-    tst     r8, #0x02000000
-    tstne   r8, #0x00000200
-    addne   r11, r11, #32
-    bne     .Lzbd_hdone
-    stmfd   sp!, {r0, r1, r2, r3}
-    mov     r4, sp
-    mov     r6, #0
-    add     r10, r11, #0x500
-.Lzbd_mloop:
-    ldr     r8, [r4], #4
-    and     r9, r6, #8
-    mov     r0, #0
-    tst     r8, #0x02000000
-    ldreq   r0, [r7, r9]
-    add     r9, r9, #4
-    mov     r1, #0
-    tst     r8, #0x00000200
-    ldreq   r1, [r7, r9]
-    stmia   r11!, {r0, r1}
-    stmia   r10!, {r0, r1}
-    add     r6, r6, #8
-    cmp     r6, #32
-    blo     .Lzbd_mloop
-    add     sp, sp, #16
-.Lzbd_hdone:
-    tst     lr, #0x80000000
-    bicne   lr, lr, #0x80000000
-    bne     .Lzbd_half
-    subs    lr, lr, #1
-    bne     .Lzbd_blk
-.Lzbd_next:
-    ldmia   sp, {r0, r1}            // r0 = rem, r1 = hi_end
-    cmp     r10, #0
-    beq     .Lzbd_nohit
-    rsb     r2, r0, #(LV_H / 2)
-    mov     r2, r2, lsl #1
-    ldr     r3, [sp, #12]
-    cmp     r3, #0
-    streq   r2, [sp, #8]
-    add     r2, r2, #2
-    str     r2, [sp, #12]
-.Lzbd_nohit:
-    add     r12, r12, #640
-    add     r11, r11, #1280
-    add     r7, r7, #4
-    cmp     r7, r1
-    subeq   r7, r7, #16
-    subs    r0, r0, #1
-    strne   r0, [sp]
-    bne     .Lzbd_row
-    ldr     r1, [sp, #8]
-    ldr     r0, [sp, #12]
-    orr     r0, r0, r1, lsl #16
-    add     sp, sp, #16
-    ldmfd   sp!, {r4-r11, pc}
+    zebra_scan_itcm zbd, 1
     .size draw_zebras_band_arm_itcm, . - draw_zebras_band_arm_itcm
 
 // uint32_t draw_false_color_arm(const uint8_t *Y)

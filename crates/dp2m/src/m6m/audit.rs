@@ -38,13 +38,6 @@ pub struct StackAudit {
 }
 
 #[derive(Clone, Debug)]
-pub struct StackSkip {
-    pub va: u32,
-    pub records: usize,
-    pub category: &'static str,
-}
-
-#[derive(Clone, Debug)]
 pub struct HookAudit {
     pub total: usize,
     pub by_kind: [usize; 6], // 1=CALL, 2=BL, 3=WORD, 4=HALF, 5=ARM_CALL
@@ -68,7 +61,6 @@ pub struct M6mAuditReport {
     pub thumb_insns_checked: usize,
     pub bad_opcodes: Vec<(u32, String)>,
     pub hot_hooks: Vec<StackAudit>,
-    pub stack_skipped: Vec<StackSkip>,
     pub hooks: HookAudit,
 }
 
@@ -1050,7 +1042,6 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
     // 4. .dp2m.hooks section integrity: required, whole 16B records, kind/S3 bounds, zero overlaps
     let mut hooks = HookAudit { total: 0, by_kind: [0; 6], overlaps: Vec::new(), invalid: Vec::new() };
     let mut hook_code_targets: BTreeMap<u32, bool> = BTreeMap::new();
-    let mut skip_counts: BTreeMap<(u32, &'static str), usize> = BTreeMap::new();
     if let Some(sec) = elf.section(".dp2m.hooks") {
         let (chunks, rem) = sec.data.as_chunks::<16>();
         if !rem.is_empty() {
@@ -1076,25 +1067,8 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
             }
             ranges.push((site, site + width));
             let target_va = target & !1;
-            match kind {
-                1 | 2 | 5 => {
-                    if find_exec_sec(target_va).is_some() {
-                        hook_code_targets.entry(target_va).or_insert((target & 1) != 0);
-                    } else {
-                        *skip_counts.entry((target_va, "external")).or_insert(0) += 1;
-                    }
-                }
-                3 => {
-                    if find_exec_sec(target_va).is_some() {
-                        hook_code_targets.entry(target_va).or_insert((target & 1) != 0);
-                    } else {
-                        *skip_counts.entry((target, "word")).or_insert(0) += 1;
-                    }
-                }
-                4 => {
-                    *skip_counts.entry((site, "half")).or_insert(0) += 1;
-                }
-                _ => {}
+            if matches!(kind, 1 | 2 | 3 | 5) && find_exec_sec(target_va).is_some() {
+                hook_code_targets.entry(target_va).or_insert((target & 1) != 0);
             }
         }
         ranges.sort_unstable();
@@ -1198,11 +1172,6 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
             worst_chain,
         });
     }
-    let stack_skipped: Vec<StackSkip> = skip_counts
-        .into_iter()
-        .map(|((va, category), records)| StackSkip { va, records, category })
-        .collect();
-
     Ok(M6mAuditReport {
         model: spec.model.name(),
         caves,
@@ -1218,7 +1187,6 @@ pub fn audit_m6m_elf(elf_bytes: &[u8], spec: &ModelSpec) -> Result<M6mAuditRepor
         thumb_insns_checked: thumb_insns,
         bad_opcodes,
         hot_hooks,
-        stack_skipped,
         hooks,
     })
 }
@@ -1305,43 +1273,16 @@ pub fn enforce_m6m_audit(r: &M6mAuditReport) -> Result<(), String> {
     Ok(())
 }
 
-pub type CaveTopSymbols = (&'static str, Vec<(String, u32, u32)>);
-
-/// top N largest symbols inside each M6M flash cave (for space hillclimbing)
-pub fn cave_top_symbols(elf_bytes: &[u8], spec: &ModelSpec, top_n: usize) -> Result<Vec<CaveTopSymbols>, String> {
-    let elf = Elf::parse(elf_bytes)?;
-    let mut out = Vec::with_capacity(spec.regions.len());
-    for &(name, lo, hi) in spec.regions {
-        let mut syms: Vec<(String, u32, u32)> = elf
-            .symbols
-            .iter()
-            .filter(|s| !s.name.is_empty() && !s.name.starts_with('$') && s.size > 0)
-            .filter_map(|s| {
-                let va = s.value & !1;
-                (va >= lo && va < hi).then(|| (s.name.clone(), va, s.size))
-            })
-            .collect();
-        syms.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
-        syms.dedup_by(|a, b| a.1 == b.1 && a.0 == b.0);
-        syms.truncate(top_n);
-        out.push((name, syms));
-    }
-    Ok(out)
-}
-
 #[derive(clap::Args)]
 pub struct AuditArgs {
     /// output directory or path to m6m.elf
     out_dir: Option<std::path::PathBuf>,
-    #[arg(long, default_value_t = 5)]
-    top: usize,
     #[arg(long)]
     model: Option<String>,
 }
 
 pub fn run(root: &std::path::Path, a: AuditArgs) -> Result<(), String> {
     use dp2m_emu::image::CameraModel;
-    let top_n = a.top;
     let out_dir = a.out_dir.unwrap_or_else(|| root.join("out"));
     let elf_path = if out_dir.is_file() {
         std::borrow::Cow::Borrowed(out_dir.as_path())
@@ -1370,7 +1311,6 @@ pub fn run(root: &std::path::Path, a: AuditArgs) -> Result<(), String> {
     let m5_src = std::fs::read_to_string(root.join("firmware/m5/addrs.inc"))
         .map_err(|e| format!("read addrs.inc: {e}"))?;
     let m5_equs = audit_m5_addrs(&m5_src)?;
-    let top = cave_top_symbols(&elf_bytes, spec, top_n)?;
 
     println!("== dp2m static audit ({}) — {}", rep.model, elf_path.display());
     println!(
@@ -1405,17 +1345,13 @@ pub fn run(root: &std::path::Path, a: AuditArgs) -> Result<(), String> {
     );
     println!("  M5 SRAM : {m5_equs} .equ checked (0 DCHCR, all within verified SRAM windows)");
 
-    println!("\n== M6M {}-Cave Budget & Top-{top_n} Symbols", rep.caves.len());
+    println!("\n== M6M {}-Cave Budget", rep.caves.len());
     let (mut tot_used, mut tot_lim) = (0u32, 0u32);
-    for (c, (_, syms)) in rep.caves.iter().zip(&top) {
+    for c in &rep.caves {
         tot_used += c.used;
         tot_lim += c.limit;
         let pct = 100.0 * (c.used as f64) / (c.limit.max(1) as f64);
         println!("  {:<7} {:6}/{:<6} B  ({:5} B free, {:5.1}%)", c.name, c.used, c.limit, c.free(), pct);
-        if top_n > 0 && !syms.is_empty() {
-            let parts: Vec<String> = syms.iter().map(|(n, _, sz)| format!("{n}({sz}B)")).collect();
-            println!("          top: {}", parts.join(", "));
-        }
     }
     println!(
         "  TOTAL   {:6}/{:<6} B  ({:5} B free, {:5.1}%)",
@@ -1425,22 +1361,7 @@ pub fn run(root: &std::path::Path, a: AuditArgs) -> Result<(), String> {
         100.0 * (tot_used as f64) / (tot_lim.max(1) as f64)
     );
 
-    let (mut skip_word, mut skip_half, mut skip_ext) = (0usize, 0usize, 0usize);
-    for s in &rep.stack_skipped {
-        match s.category {
-            "word" => skip_word += s.records,
-            "half" => skip_half += s.records,
-            _ => skip_ext += s.records,
-        }
-        let _ = s.va;
-    }
-    println!(
-        "\n== Hook Static Stack & 8-Byte SP Alignment ({} code targets; skipped: {} word, {} half, {} external)",
-        rep.hot_hooks.len(),
-        skip_word,
-        skip_half,
-        skip_ext
-    );
+    println!("\n== Hook Static Stack & 8-Byte SP Alignment ({} code targets)", rep.hot_hooks.len());
     for h in &rep.hot_hooks {
         let depth_tag = if h.depth_complete { "" } else { "+" };
         println!(
@@ -1461,13 +1382,7 @@ pub fn run(root: &std::path::Path, a: AuditArgs) -> Result<(), String> {
     enforce_m6m_audit(&rep)?;
     let firm_path = out_dir.join("Firm.bin");
     let stock_path = crate::default_stock_path(root, model);
-    if out_dir.is_file() {
-        println!("\n  M5 FR80  : skipped (ELF-only input)");
-    } else if !firm_path.is_file() {
-        println!("\n  M5 FR80  : skipped (no {})", firm_path.display());
-    } else if !stock_path.is_file() {
-        println!("\n  M5 FR80  : skipped (no stock ROM at {})", stock_path.display());
-    } else {
+    if out_dir.is_dir() && firm_path.is_file() && stock_path.is_file() {
         let stock = crate::read(&stock_path)?;
         let (stock_model, stock_s2) = crate::m5::extract_stock_s2(&stock)?;
         if stock_model != Some(model) {

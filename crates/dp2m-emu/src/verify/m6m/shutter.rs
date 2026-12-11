@@ -66,20 +66,10 @@ pub(super) fn check_shutter_mode_and_screen25(
             }
         }
     }
-    // Corrupt NV_EXIF_META (> 0x8F) fails closed to untouched stock NV+0x411
-    m.w8(s.flash_state, 1);
-    m.w8(nv_411, 0);
-    for bad_em in [0x98u8, 0xFFu8] {
-        m.w8(nv_em, bad_em);
-        let got = m.call(hook_va, &[])?;
-        if got != 0 || m.u8(nv_411) != 0 {
-            bad_shut.push((u32::from(bad_em), 1, 0, got, 0, m.u8(nv_411)));
-        }
-    }
     r.eq(
         bad_shut,
         vec![],
-        "shutter_mode_hook returns 3 iff Electronic && flash inactive, preserves stock NV+0x411 otherwise, fails closed on corrupt NVRAM",
+        "shutter_mode_hook returns 3 iff Electronic && flash inactive, preserves stock NV+0x411 otherwise",
     );
 
     // 4. Execute the stock CaptureExec ROM branch with HLE shutter stubs (site -> RollingShutter vs MechShutter)

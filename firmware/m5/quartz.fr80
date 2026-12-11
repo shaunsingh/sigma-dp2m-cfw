@@ -13,20 +13,12 @@
 
     st      r4, @(r14, #-4)
 
-    // validate fmt (1..4), mm (1..12), dd (1..31) and upper bits == 0
-    mov     r5, r0 ; lsr2 #19, r0 ; cmp #0, r0 ; bne.far qz_ret
+    // unpack fmt, mm, dd & ROI dims (validated at M6M ipc_pack)
     mov     r5, r6 ; ldi:8 #7, r1 ; and r1, r6
-    cmp     #1, r6 ; blt.far qz_ret ; cmp #4, r6 ; bgt.far qz_ret
     mov     r5, r7 ; lsr #10, r7 ; ldi:8 #0xF, r1 ; and r1, r7
-    cmp     #1, r7 ; blt.far qz_ret ; cmp #12, r7 ; bgt.far qz_ret
     mov     r5, r8 ; lsr #14, r8 ; ldi:8 #0x1F, r1 ; and r1, r8
-    cmp     #1, r8 ; blt.far qz_ret
-
-    // validate ROI dims W >= 128, H >= 64
     ldi:8   #12, r13 ; ld @(r13, r4), r9
-    ldi:8   #128, r0 ; cmp r0, r9 ; blt.far qz_ret
     ldi:8   #16, r13 ; ld @(r13, r4), r10
-    ldi:8   #64, r0 ; cmp r0, r10 ; blt.far qz_ret
 
     // unpack yy_off (0..127) -> y_hun (0/1), y_ten, y_one; mm -> m_ten, m_one; dd -> d_ten, d_one
     mov     r5, r0 ; lsr #3, r0 ; ldi:8 #0x7F, r1 ; and r1, r0

@@ -10,10 +10,6 @@ enum {
     USB_OFF_TICKS     = 16u,
 };
 
-static __attribute__((noinline)) void ptp_dc_clean(const void *p, uint32_t n) {
-    hw_dcache_clean_range(p, n);
-}
-
 static __attribute__((noinline)) uint32_t bswap32(uint32_t x) {
     return ((x & 0xFFu) << 24) | ((x & 0xFF00u) << 8) | ((x >> 8) & 0xFF00u) | (x >> 24);
 }
@@ -22,7 +18,7 @@ __attribute__((noinline)) uint32_t usb_get_le32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-__attribute__((noinline)) uint8_t *usb_put_le16(uint8_t *p, uint16_t v) {
+static __attribute__((noinline)) uint8_t *usb_put_le16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
     return p + 2;
@@ -36,7 +32,7 @@ __attribute__((noinline)) uint8_t *usb_put_le32(uint8_t *p, uint32_t v) {
     return p + 4;
 }
 
-__attribute__((noinline)) uint8_t *usb_put_ptp_str(uint8_t *p, const char *s) {
+static __attribute__((noinline)) uint8_t *usb_put_ptp_str(uint8_t *p, const char *s) {
     uint32_t n = 0u;
     while (s[n]) n++;
     if (n == 0u) {
@@ -72,23 +68,18 @@ static __attribute__((noinline)) void usb_write_str_desc(uint8_t *dst, const cha
         dst[2u + (i << 1)] = (uint8_t)s[i];
         dst[3u + (i << 1)] = 0u;
     }
-    ptp_dc_clean(dst, 2u + (n << 1));
+    hw_dcache_clean_range(dst, 2u + (n << 1));
 }
 
 static __attribute__((noinline)) void usb_apply_identity(uint32_t is_eos) {
     uint8_t *dev  = (uint8_t *)(M_USB_DESC_BASE + 0x028u);
     uint8_t *str1 = (uint8_t *)(M_USB_DESC_BASE + 0x14Cu);
     uint8_t *str2 = (uint8_t *)(M_USB_DESC_BASE + 0x250u);
-#if DP2M_EOS_TETHER
     if (is_eos) {
         dev[8] = 0xA9u; dev[9] = 0x04u; dev[10] = 0x99u; dev[11] = 0x31u;
         usb_write_str_desc(str1, "Canon Inc.");
         usb_write_str_desc(str2, "Canon EOS 5D Mark II");
-    } else
-#else
-    (void)is_eos;
-#endif
-    {
+    } else {
         dev[8] = 0x03u; dev[9] = 0x10u;
         dev[10] = (uint8_t)(0x62u + ((M_USB_MODEL_DIGIT - '0') << 4));
         dev[11] = 0xC7u;
@@ -97,7 +88,7 @@ static __attribute__((noinline)) void usb_apply_identity(uint32_t is_eos) {
         usb_write_str_desc(str1, "SIGMA");
         usb_write_str_desc(str2, prod);
     }
-    ptp_dc_clean(dev, 18u);
+    hw_dcache_clean_range(dev, 18u);
 }
 
 uint32_t usb_mode_get_hook(void) {
@@ -140,7 +131,7 @@ int32_t usb_ep0_class_req_hook(const uint8_t *setup, uint8_t *buf, uint16_t *rep
         static const uint8_t status_ok[4] = { 0x04u, 0x00u, 0x01u, 0x20u };
         uint16_t n = wlen < 4u ? wlen : 4u;
         for (uint16_t i = 0u; i < n; i++) buf[i] = status_ok[i];
-        ptp_dc_clean(buf, n);
+        hw_dcache_clean_range(buf, n);
         *reply_len = n;
         return 0;
     }
@@ -150,7 +141,7 @@ int32_t usb_ep0_class_req_hook(const uint8_t *setup, uint8_t *buf, uint16_t *rep
         return 0;
     }
     if (req == 0x64u && bm == 0x21u && wval == 0u && widx == 0u && wlen == 6u && buf) {
-        if (reply_len) *reply_len = 0u;
+        *reply_len = 0u;
         return 0;
     }
     return -1;
@@ -189,7 +180,7 @@ static uint32_t ptp_dcf_range(uint32_t *dcf_out, uint32_t *handles_out, uint32_t
 }
 
 __attribute__((noinline)) void ptp_tx_send_ok(uint8_t *tx, uint32_t len) {
-    ptp_dc_clean(tx + 0x0Cu, len);
+    hw_dcache_clean_range(tx + 0x0Cu, len);
     stock_ptp_send_data(len);
     stock_ptp_send_resp(0x2001u);
 }
@@ -205,6 +196,12 @@ static uint32_t ptp_folder_first_handle(uint32_t dcf_base, uint32_t handles, uin
         if (h != 0u)
             return h;
     }
+    return 0u;
+}
+
+static uint32_t ptp_has_any_files(uint32_t dcf_base, uint32_t handles, uint32_t f_lo, uint32_t f_hi) {
+    for (uint32_t f = f_lo; f <= f_hi; f++)
+        if (ptp_folder_first_handle(dcf_base, handles, f) != 0u) return 1u;
     return 0u;
 }
 
@@ -254,15 +251,8 @@ static uint32_t ptp_enum_objects(uint32_t *out_le, uint32_t *err_resp) {
         return 0u;
 
     uint32_t dcf_base = 0u, handles = 0u, f_lo = 0u, f_hi = 0u;
-    uint32_t has_any = 0u;
-    if (ptp_dcf_range(&dcf_base, &handles, &f_lo, &f_hi)) {
-        for (uint32_t f = f_lo; f <= f_hi; f++) {
-            if (ptp_folder_first_handle(dcf_base, handles, f) != 0u) {
-                has_any = 1u;
-                break;
-            }
-        }
-    }
+    uint32_t has_any = ptp_dcf_range(&dcf_base, &handles, &f_lo, &f_hi)
+        && ptp_has_any_files(dcf_base, handles, f_lo, f_hi);
 
     uint32_t total = 0u;
     if (parent == 0u) {
@@ -403,12 +393,9 @@ uint32_t ptp_get_object_info_hook(void) {
 
     if (handle == PTP_DCIM_HANDLE) {
         uint32_t dcf_base = 0u, handles = 0u, f_lo = 0u, f_hi = 0u;
-        if (ptp_dcf_range(&dcf_base, &handles, &f_lo, &f_hi)) {
-            for (uint32_t f = f_lo; f <= f_hi; f++) {
-                if (ptp_folder_first_handle(dcf_base, handles, f) != 0u)
-                    return ptp_send_obj_info(0x3001u, 0u, 0u, 1u, "DCIM");
-            }
-        }
+        if (ptp_dcf_range(&dcf_base, &handles, &f_lo, &f_hi)
+            && ptp_has_any_files(dcf_base, handles, f_lo, f_hi))
+            return ptp_send_obj_info(0x3001u, 0u, 0u, 1u, "DCIM");
         stock_ptp_send_resp(0x2009u);
         return 1u;
     }
@@ -458,7 +445,7 @@ void ptp_send_object_info_hook(uint32_t len) {
         && (handle >> 16) != 0u && (handle & 0xFFFFu) != 0u && len >= 0x34u) {
         uint8_t *tx = *(uint8_t *const *)(st + 0x18u);
         usb_put_le32(tx + 0x0Cu + 0x26u, handle & 0xFFFF0000u);
-        ptp_dc_clean(tx + 0x0Cu + 0x26u, 4u);
+        hw_dcache_clean_range(tx + 0x0Cu + 0x26u, 4u);
     }
     stock_ptp_send_data(len);
 }
@@ -479,7 +466,6 @@ uint32_t ptp_get_devinfo_hook(void) {
         0x1001u, 0x1002u, 0x1003u, 0x1004u, 0x1005u, 0x1006u,
         0x1007u, 0x1008u, 0x1009u, 0x100Au, 0x101Bu,
     };
-#if DP2M_EOS_TETHER
     static const uint16_t ops_eos[44] = {
         0x1001u, 0x1002u, 0x1003u, 0x1004u, 0x1005u, 0x1006u, 0x1007u, 0x1008u, 0x1009u, 0x100Au,
         0x1014u, 0x1015u, 0x1016u, 0x101Bu,
@@ -491,46 +477,30 @@ uint32_t ptp_get_devinfo_hook(void) {
     static const uint16_t ev_eos[6] = { 0x4002u, 0x4003u, 0x4004u, 0x4005u, 0xC101u, 0xC186u };
     static const uint16_t dp_eos[1] = { 0xD402u };
     static const uint16_t cap_eos[1] = { 0x3801u };
-#endif
     static const uint16_t fmts[3] = { 0x3001u, 0x3801u, 0x300Au };
 
     uint8_t *tx = *(uint8_t *const *)(M_USB_PTP_STATE + 0x18u);
     uint8_t *start = tx + 0x0Cu;
     uint8_t *p = start;
-
-#if DP2M_EOS_TETHER
     uint32_t is_eos = nv_get_usb_mode() == 2u;
-#else
-    uint32_t is_eos = 0u;
-#endif
 
     p = usb_put_le16(p, 100u);
     p = usb_put_le32(p, is_eos ? 0x0000000Bu : 0u);
     p = usb_put_le16(p, is_eos ? 200u : 0u);
     *p++ = 0u;
     p = usb_put_le16(p, 0u);
-#if DP2M_EOS_TETHER
     p = put_u16_arr(p, is_eos ? ops_eos : ops_ptp, is_eos ? 44u : 11u);
     p = put_u16_arr(p, ev_eos, is_eos ? 6u : 0u);
     p = put_u16_arr(p, dp_eos, is_eos ? 1u : 0u);
     p = put_u16_arr(p, cap_eos, is_eos ? 1u : 0u);
-#else
-    p = put_u16_arr(p, ops_ptp, 11u);
-    p = put_u16_arr(p, (const uint16_t *)0, 0u);
-    p = put_u16_arr(p, (const uint16_t *)0, 0u);
-    p = put_u16_arr(p, (const uint16_t *)0, 0u);
-#endif
     p = put_u16_arr(p, fmts, 3u);
 
-#if DP2M_EOS_TETHER
     if (is_eos) {
         p = usb_put_ptp_str(p, "Canon Inc.");
         p = usb_put_ptp_str(p, "Canon EOS 5D Mark II");
         p = usb_put_ptp_str(p, "3-2.1.2");
         p = usb_put_ptp_str(p, "00000000000000000000000000000001");
-    } else
-#endif
-    {
+    } else {
         char model[18] = "SIGMA DP2 Merrill";
         model[8] = (char)M_USB_MODEL_DIGIT;
         char ver[5] = "1.05";
@@ -659,7 +629,7 @@ static const uint32_t crc32_nib[16] = {
     0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
 };
 
-static __attribute__((noinline)) uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t n) {
+__attribute__((noinline)) uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t n) {
     for (uint32_t i = 0u; i < n; i++) {
         crc ^= (uint32_t)p[i];
         crc = (crc >> 4) ^ crc32_nib[crc & 0xFu];
@@ -778,7 +748,7 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
                 return;
             }
         }
-        ptp_dc_clean(pay, plen);
+        hw_dcache_clean_range(pay, plen);
         uint32_t got = 0u;
         if (stock_mdf_write(fw_stage.fd, pay, plen, &got) != 0 || got != plen) {
             ptp_fw_stage_reset(1u);
@@ -849,49 +819,28 @@ static __attribute__((noinline)) void ptp_fw_stage(uint8_t *tx, uint32_t sub, ui
 }
 
 static __attribute__((noinline)) void ptp_dbg_reg_io(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
-    uint8_t val = 0u;
+    if (sub - 1u >= 6u) { stock_ptp_send_resp(0x201Du); return; }
+    uint32_t img = sub > 3u;
+    uint32_t op  = img ? sub - 3u : sub;
+    uint32_t lim = img ? 0xFBu : 0xF4u;
     uint8_t *dst = tx + 0x0Cu;
-    if (sub == 1u) {
-        if (p2 >= 0xF4u) { stock_ptp_send_resp(0x201Du); return; }
-        if (stock_fpga_read_reg(p2, &val) != 0) { stock_ptp_send_resp(0x2002u); return; }
+    if (op == 1u) {
+        uint8_t val = 0u;
+        if (p2 >= lim) { stock_ptp_send_resp(0x201Du); return; }
+        int32_t rc = img ? stock_imager_read_reg(p2, &val) : stock_fpga_read_reg(p2, &val);
+        if (rc != 0) { stock_ptp_send_resp(0x2002u); return; }
         stock_ptp_send_resp_ex(1u, 0x2001u, val, 0u, 0u, 0u, 0u);
-        return;
-    }
-    if (sub == 2u) {
-        if (p2 >= 0xF4u || p3 > 0xFFu) { stock_ptp_send_resp(0x201Du); return; }
-        stock_ptp_send_resp(stock_fpga_write_reg(p2, p3) == 0 ? 0x2001u : 0x2002u);
-        return;
-    }
-    if (sub == 3u) {
-        for (uint32_t i = 0u; i < 0xF4u; i++) {
-            uint8_t b = 0u;
-            if (stock_fpga_read_reg(i, &b) != 0) { stock_ptp_send_resp(0x2002u); return; }
-            dst[i] = b;
+    } else if (op == 2u) {
+        if (p2 >= lim || p3 > 0xFFu) { stock_ptp_send_resp(0x201Du); return; }
+        int32_t rc = img ? stock_imager_write_reg(p2, p3) : stock_fpga_write_reg(p2, p3);
+        stock_ptp_send_resp(rc == 0 ? 0x2001u : 0x2002u);
+    } else {
+        for (uint32_t i = 0u; i < lim; i++) {
+            int32_t rc = img ? stock_imager_read_reg(i, &dst[i]) : stock_fpga_read_reg(i, &dst[i]);
+            if (rc != 0) { stock_ptp_send_resp(0x2002u); return; }
         }
-        ptp_tx_send_ok(tx, 0xF4u);
-        return;
+        ptp_tx_send_ok(tx, lim);
     }
-    if (sub == 4u) {
-        if (p2 >= 0xFBu) { stock_ptp_send_resp(0x201Du); return; }
-        if (stock_imager_read_reg(p2, &val) != 0) { stock_ptp_send_resp(0x2002u); return; }
-        stock_ptp_send_resp_ex(1u, 0x2001u, val, 0u, 0u, 0u, 0u);
-        return;
-    }
-    if (sub == 5u) {
-        if (p2 >= 0xFBu || p3 > 0xFFu) { stock_ptp_send_resp(0x201Du); return; }
-        stock_ptp_send_resp(stock_imager_write_reg(p2, p3) == 0 ? 0x2001u : 0x2002u);
-        return;
-    }
-    if (sub == 6u) {
-        for (uint32_t i = 0u; i < 0xFBu; i++) {
-            uint8_t b = 0u;
-            if (stock_imager_read_reg(i, &b) != 0) { stock_ptp_send_resp(0x2002u); return; }
-            dst[i] = b;
-        }
-        ptp_tx_send_ok(tx, 0xFBu);
-        return;
-    }
-    stock_ptp_send_resp(0x201Du);
 }
 
 void ptp_default_hook(void) {
@@ -930,7 +879,7 @@ void ptp_default_hook(void) {
         if (p3 == 1u) REG8(p1) = (uint8_t)p2;
         else if (p3 == 2u) REG16(p1) = (uint16_t)p2;
         else REG32(p1) = p2;
-        ptp_dc_clean((const void *)p1, p3);
+        hw_dcache_clean_range((const void *)p1, p3);
         stock_ptp_send_resp(0x2001u);
         return;
     }
@@ -988,8 +937,10 @@ uint32_t usb_vbus_hook(void) {
     return stock_is_mwusb_vbus();
 }
 
-void fw_upd_cable_flags_impl(uint32_t *out) {
+// allow USB plugged in on firmware update pre-flight when USB mode is PTP/EOS (not MSC)
+void fw_upd_cable_flags_hook(uint32_t *out) {
     stock_get_cable_flags(out);
     if (nv_get_usb_mode() != 0u)
         *out &= ~0x80000000u;
 }
+HOOK_CALL(M_FW_UPD_CABLE_SITE, fw_upd_cable_flags_hook, M_FW_UPD_CABLE_OLD);

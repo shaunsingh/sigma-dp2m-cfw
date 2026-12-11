@@ -14,11 +14,21 @@ mod hooks;
 mod isp;
 mod m5;
 
-use hooks::{clear_yuv420_buf, install_m6m_hooks};
+use hooks::{clear_yuv420_buf, install_dma_hooks, install_kernel_hooks, install_m6m_hooks};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use hooks::{ImRecFns, REC_E_BUSY};
 pub(crate) use hooks::{im_rec_fns, install_im_rec};
-use isp::{invert_monotonic_lut, default_scene_srgb, mean_scene_luma, sv_to_iso_speed, sensor_noise_rgb, hue_sector_12, apply_contrast_u8, apply_luma_sharpness, read_cstr, stock_cm_name, wb_q7_matrix, tv_idx_rational, av_idx_rational, ycbcr_to_rgb};
+use isp::{
+    apply_luma_sharpness, av_idx_rational, default_scene_srgb, develop_pixel, invert_monotonic_lut,
+    mean_scene_luma, sensor_noise_rgb, stock_cm_name, sv_to_iso_speed, tv_idx_rational, wb_q7_matrix,
+    ycbcr_to_rgb,
+};
+
+pub(crate) fn install_kernel_and_dma_hooks(cpu: &mut Cpu, sm: &'static StockMap) {
+    let hw = Rc::new(RefCell::new(HwState::new(&[0; 1024])));
+    install_kernel_hooks(cpu, &hw, sm);
+    install_dma_hooks(cpu, sm);
+}
 use m5::{M5_DELTA, M5_FLASH_LIMIT, M5_STD_LUT_VA};
 
 pub const LCD_W: usize = 640;
@@ -252,7 +262,6 @@ pub struct Camera {
     pub(crate) lcd_rgba: Vec<u8>, // 640 * 480 * 4
     pub(crate) lcd_dirty: bool,
     pub(crate) luma_src: Vec<u8>,
-    last_shoot_err: Option<String>,
 }
 
 impl Camera {
@@ -264,14 +273,17 @@ impl Camera {
         self.model.stock()
     }
 
-    pub fn from_package(pkg: &[u8]) -> Result<Self, &'static str> {
+    fn split_package(pkg: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
         let model = CameraModel::from_pkg_bytes(pkg)
             .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
         if pkg.len() < model.s3_off() + PKG_C78_LEN {
             return Err("firmware package truncated");
         }
-        let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
-        let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
+        Ok((&pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN], &pkg[model.s2_off()..model.s2_off() + S2_LEN]))
+    }
+
+    pub fn from_package(pkg: &[u8]) -> Result<Self, &'static str> {
+        let (c78, firm) = Self::split_package(pkg)?;
         Self::new(c78, firm)
     }
 
@@ -291,47 +303,18 @@ impl Camera {
         self.hw.borrow().b2y_mcas_calls
     }
 
-    /// Cold-boots from a package with optional persisted NOR snapshot, dirty payload `.bss` (`0xA5`),
-    /// and an optional early `lv_config` (`lv_gamma_hook`) call before `ui_init` (`labels_boot`)
-    pub fn from_package_cold_boot(
-        pkg: &[u8],
-        nor: Option<&[u8; 0x800]>,
-        dirty_bss: bool,
-        early_lv_gamma: bool,
-    ) -> Result<Self, &'static str> {
-        Self::from_package_cold_boot_fill(pkg, nor, dirty_bss.then_some(0xA5), early_lv_gamma)
-    }
-
-    /// cold-boots from a package with an arbitrary dirty `.bss` fill byte (`0x00..=0xFF`)
+    /// cold-boot from package w/ optional NOR snapshot, pre-boot dirty `.bss` fill byte, & early `lv_config`
     pub fn from_package_cold_boot_fill(
         pkg: &[u8],
         nor: Option<&[u8; 0x800]>,
         dirty_bss_fill: Option<u8>,
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
-        Self::from_package_cold_boot_custom(pkg, nor, dirty_bss_fill, &[], early_lv_gamma)
+        let (c78, firm) = Self::split_package(pkg)?;
+        Self::new_with_boot(c78, firm, nor, dirty_bss_fill, early_lv_gamma)
     }
 
-    /// Cold-boots with dirty `.bss` plus explicit SDRAM `(va, u32)` pre-boot patches
-    /// (e.g. retained `cache.magic` / `gamma.boot_magic` / `gamma.mcas_magic` across a warm power cycle)
-    pub fn from_package_cold_boot_custom(
-        pkg: &[u8],
-        nor: Option<&[u8; 0x800]>,
-        dirty_bss_fill: Option<u8>,
-        bss_words: &[(u32, u32)],
-        early_lv_gamma: bool,
-    ) -> Result<Self, &'static str> {
-        let model = CameraModel::from_pkg_bytes(pkg)
-            .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
-        if pkg.len() < model.s3_off() + PKG_C78_LEN {
-            return Err("firmware package truncated");
-        }
-        let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
-        let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
-        Self::new_with_boot(c78, firm, nor, dirty_bss_fill, bss_words, early_lv_gamma)
-    }
-
-    /// Lightweight header validation before dropping an existing `Camera` (e.g. WASM 128 MiB SDRAM reuse)
+    /// lightweight header check before dropping an existing `Camera` (wasm SDRAM reuse)
     pub fn validate_split(c78: &[u8], firm: &[u8]) -> Result<CameraModel, &'static str> {
         if c78.len() < IPL_LEN + S3_LEN {
             return Err("M6M firmware image truncated");
@@ -343,18 +326,12 @@ impl Camera {
     }
 
     pub fn validate_package(pkg: &[u8]) -> Result<CameraModel, &'static str> {
-        let model = CameraModel::from_pkg_bytes(pkg)
-            .ok_or("not a valid DP1/DP2/DP3 Merrill firmware package")?;
-        if pkg.len() < model.s3_off() + PKG_C78_LEN {
-            return Err("firmware package truncated");
-        }
-        let firm = &pkg[model.s2_off()..model.s2_off() + S2_LEN];
-        let c78 = &pkg[model.s3_off()..model.s3_off() + PKG_C78_LEN];
+        let (c78, firm) = Self::split_package(pkg)?;
         Self::validate_split(c78, firm)
     }
 
     pub fn new(c78: &[u8], firm: &[u8]) -> Result<Self, &'static str> {
-        Self::new_with_boot(c78, firm, None, None, &[], false)
+        Self::new_with_boot(c78, firm, None, None, false)
     }
 
     fn new_with_boot(
@@ -362,7 +339,6 @@ impl Camera {
         firm: &[u8],
         nor: Option<&[u8; 0x800]>,
         dirty_bss_fill: Option<u8>,
-        bss_words: &[(u32, u32)],
         early_lv_gamma: bool,
     ) -> Result<Self, &'static str> {
         let model = Self::validate_split(c78, firm)?;
@@ -392,9 +368,6 @@ impl Camera {
             let p_start = (0xA1C0_0000u32 - SDRAM_BASE) as usize;
             let p_end = (0xA1E0_0000u32 - SDRAM_BASE) as usize;
             cpu.sdram_mut()[p_start..p_end].fill(fill);
-        }
-        for &(va, val) in bss_words {
-            cpu.w32(va, val);
         }
         crate::stock::boot_itcm(&mut cpu, s3, s, CALL_SP);
         cpu.w32(s.font_scale, 1);
@@ -428,7 +401,6 @@ impl Camera {
             lcd_rgba: vec![0u8; LCD_W * LCD_H * 4],
             lcd_dirty: true,
             luma_src: Vec::new(),
-            last_shoot_err: None,
         };
 
         cam.boot_m6m(nor.is_some(), early_lv_gamma);
@@ -463,12 +435,9 @@ impl Camera {
         } else {
             self.call_thumb(s.ui_init_a, &[]);
         }
-        // WaitLVStabization complete: 0xA01689BE calls labels_boot() on patched FW (or stock_disp_init on stock FW)
-        let hw1 = self.cpu.r16_be(s.labels_boot_site);
-        let hw2 = self.cpu.r16_be(s.labels_boot_site + 2);
-        if (hw1 & 0xF800) == 0xF000 && (hw2 & 0xF800) == 0xF800 {
-            let off = ((((hw1 as u32 & 0x7FF) << 12) | ((hw2 as u32 & 0x7FF) << 1)) as i32) << 9 >> 9;
-            let target = s.labels_boot_site.wrapping_add(4).wrapping_add(off as u32);
+        // WaitLVStabization complete: calls labels_boot() on patched FW (or stock_disp_init on stock FW)
+        let (hw1, hw2) = (self.cpu.r16_be(s.labels_boot_site), self.cpu.r16_be(s.labels_boot_site + 2));
+        if let Some(target) = crate::image::decode_thumb_bl(s.labels_boot_site, hw1, hw2) {
             self.call_thumb(target, &[]);
         }
         self.call_thumb(s.ui_init_b, &[]);
@@ -492,7 +461,8 @@ impl Camera {
 
     fn call_thumb(&mut self, va: u32, args: &[u32]) -> u32 {
         self.cpu.call(va | 1, args, &[], CALL_SP, 25_000_000)
-            .map_or(0, |(r0, _)| r0)
+            .expect("ARM9 fault in call_thumb")
+            .0
     }
 
     fn drain_events(&mut self) -> u64 {
@@ -681,15 +651,10 @@ impl Camera {
             st.sim_ms = st.sim_ms.wrapping_add(ms);
         }
         let site = self.model.stock().sw28_guard_site;
-        let hi = self.cpu.r16_be(site);
-        let lo = self.cpu.r16_be(site + 2);
+        let (hi, lo) = (self.cpu.r16_be(site), self.cpu.r16_be(site + 2));
         let mut insns = 0u64;
-        if (hi & 0xF800) == 0xF000 && (lo & 0xF800) == 0xF800 {
-            let off = ((((hi & 0x7FF) as i32) << 21) >> 9) | (((lo & 0x7FF) as i32) << 1);
-            let target = site.wrapping_add(4).wrapping_add(off as u32);
-            if let Ok((_, n)) = self.cpu.call(target | 1, &[], &[], CALL_SP, 5_000_000) {
-                insns += n;
-            }
+        if let Some(target) = crate::image::decode_thumb_bl(site, hi, lo) {
+            insns += self.cpu.call(target | 1, &[], &[], CALL_SP, 5_000_000).expect("ARM9 fault in sw28_guard").1;
         }
         insns += self.drain_events();
         self.lcd_dirty = true;
@@ -816,8 +781,8 @@ impl Camera {
         self.call_menu_set(crate::stock::MENU_EXPOSURE_HUD, meter);
     }
 
-    pub fn aspect_mode(&mut self) -> u32 {
-        let tbl = self.call_thumb(self.model.stock().get_menu_table, &[crate::stock::MENU_ASPECT]);
+    fn call_menu_get(&mut self, menu_id: u32) -> u32 {
+        let tbl = self.call_thumb(self.model.stock().get_menu_table, &[menu_id]);
         if tbl == 0 {
             return 0;
         }
@@ -825,13 +790,12 @@ impl Camera {
         if get_fn == 0 { 0 } else { self.call_thumb(get_fn, &[]) }
     }
 
+    pub fn aspect_mode(&mut self) -> u32 {
+        self.call_menu_get(crate::stock::MENU_ASPECT)
+    }
+
     pub fn meter_mode(&mut self) -> u32 {
-        let tbl = self.call_thumb(self.model.stock().get_menu_table, &[crate::stock::MENU_EXPOSURE_HUD]);
-        if tbl == 0 {
-            return 0;
-        }
-        let get_fn = self.cpu.r32(tbl + 20) & !1;
-        if get_fn == 0 { 0 } else { self.call_thumb(get_fn, &[]) }
+        self.call_menu_get(crate::stock::MENU_EXPOSURE_HUD)
     }
 
     /// Mounts a 4160-byte `D2ML` binary into `D:\LUT{slot}.BIN` (`slot = 1..=8`), sets
@@ -923,41 +887,23 @@ impl Camera {
                     let y_row = LV_Y_OFF + y * LCD_W;
                     for k in 0..2 {
                         let px_idx = row_px + pair * 2 + k;
-                        let srgb = self.scene_srgb[px_idx];
-                        let mut r_in = ((inv[srgb[0] as usize] as i32) * exp.gain_q8 + 128) >> 8;
-                        let mut g_in = ((inv[srgb[1] as usize] as i32) * exp.gain_q8 + 128) >> 8;
-                        let mut b_in = ((inv[srgb[2] as usize] as i32) * exp.gain_q8 + 128) >> 8;
-                        if exp.noise_amp > 0 {
+                        let noise = (exp.noise_amp > 0).then(|| {
                             let [nr, ng, nb] = sensor_noise_rgb(px_idx as u32, exp.noise_amp);
-                            r_in += nr >> 2;
-                            g_in += ng >> 2;
-                            b_in += nb >> 2;
-                        }
-                        r_in = r_in.clamp(0, 1023);
-                        g_in = g_in.clamp(0, 1023);
-                        b_in = b_in.clamp(0, 1023);
-
-                        let mut r_m = ((mat[0] * r_in + mat[1] * g_in + mat[2] * b_in + 64) >> 7).clamp(0, 1023);
-                        let mut g_m = ((mat[3] * r_in + mat[4] * g_in + mat[5] * b_in + 64) >> 7).clamp(0, 1023);
-                        let mut b_m = ((mat[6] * r_in + mat[7] * g_in + mat[8] * b_in + 64) >> 7).clamp(0, 1023);
-                        if mcas_en {
-                            let m = &mcas[hue_sector_12(r_m, g_m, b_m)];
-                            let rm = ((m[0] * r_m + m[1] * g_m + m[2] * b_m + 512) >> 10).clamp(0, 1023);
-                            let gm = ((m[3] * r_m + m[4] * g_m + m[5] * b_m + 512) >> 10).clamp(0, 1023);
-                            let bm = ((m[6] * r_m + m[7] * g_m + m[8] * b_m + 512) >> 10).clamp(0, 1023);
-                            r_m = rm;
-                            g_m = gm;
-                            b_m = bm;
-                        }
-
-                        let mut r = gamma[r_m as usize] as i32;
-                        let mut g = gamma[g_m as usize] as i32;
-                        let mut b = gamma[b_m as usize] as i32;
-                        if contrast_q8 != 256 {
-                            r = apply_contrast_u8(r, contrast_q8);
-                            g = apply_contrast_u8(g, contrast_q8);
-                            b = apply_contrast_u8(b, contrast_q8);
-                        }
+                            [nr >> 2, ng >> 2, nb >> 2]
+                        });
+                        let [r, g, b] = develop_pixel(
+                            self.scene_srgb[px_idx],
+                            inv,
+                            exp.gain_q8,
+                            noise,
+                            1023,
+                            mat,
+                            mcas_en.then_some(mcas),
+                            gamma,
+                            gamma,
+                            gamma,
+                            contrast_q8,
+                        );
                         let yv = (77 * r + 150 * g + 29 * b + 128) >> 8;
                         sdram[y_row + pair * 2 + k] = yv.clamp(0, 255) as u8;
                         rs += r;
@@ -1006,36 +952,19 @@ impl Camera {
     fn step_lv_duotone(&mut self) -> u64 {
         let s = self.model.stock();
         let site = s.lv_duotone_sites[0];
-        let hi = self.cpu.r16_be(site) as u32;
-        let lo = self.cpu.r16_be(site + 2) as u32;
-        if (hi & 0xF800) != 0xF000 || (lo & 0xF800) != 0xF800 {
+        let (hi, lo) = (self.cpu.r16_be(site), self.cpu.r16_be(site + 2));
+        let Some(target) = crate::image::decode_thumb_bl(site, hi, lo) else {
             return 0;
-        }
-        let off = ((((hi & 0x7FF) << 12) | ((lo & 0x7FF) << 1)) as i32) << 9 >> 9;
-        let target = site.wrapping_add(4).wrapping_add(off as u32);
+        };
         self.cpu.w32(SCRATCH_VA, LV_Y_VA + 0x4_2900);
         self.cpu.w32(SCRATCH_VA + 4, LV_CB_VA + 0x1_0A40);
         self.cpu.w32(SCRATCH_VA + 8, LV_CR_VA + 0x1_0A40);
-        self.cpu.call(target | 1, &[SCRATCH_VA, 640, 54], &[], CALL_SP, 2_000_000).map_or(0, |(_, n)| n)
+        self.cpu.call(target | 1, &[SCRATCH_VA, 640, 54], &[], CALL_SP, 2_000_000).expect("ARM9 fault in duotone").1
     }
 
-    /// last error recorded by `shoot()`, if any
-    pub fn last_shoot_error(&self) -> Option<&str> {
-        self.last_shoot_err.as_deref()
-    }
-
-    /// run M6M + M5 capture routines and present the simulated frame in playback; returns 0 without publishing on CPU error
+    /// run M6M + M5 capture routines & present the simulated frame in playback
     pub fn shoot(&mut self) -> u64 {
-        match self.try_shoot() {
-            Ok(n) => {
-                self.last_shoot_err = None;
-                n
-            }
-            Err(e) => {
-                self.last_shoot_err = Some(e);
-                0
-            }
-        }
+        self.try_shoot().expect("Camera::shoot fault")
     }
 
     /// fallible capture: propagates any ARM9 or FR80 fault instead of publishing a partial frame
@@ -1102,7 +1031,7 @@ impl Camera {
             self.cpu.r[13] = CALL_SP;
             self.cpu.branch_exchange(s.mn_cm_site | 1);
             total_insns += self.cpu.run(s.mn_cm_end, 500_000).map_err(|e| format!("M6M mn_cm: {e}"))?;
-            (read_cstr(&self.cpu, t3d_va, 16), read_cstr(&self.cpu, t59_va, 32))
+            (self.cpu.read_cstr(t3d_va, 16), self.cpu.read_cstr(t59_va, 32))
         } else {
             let name = stock_cm_name(cm);
             self.cpu.write_bytes(t3d_va, name.as_bytes());

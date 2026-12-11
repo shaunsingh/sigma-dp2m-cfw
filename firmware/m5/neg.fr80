@@ -47,12 +47,6 @@ nm_rn_yes:
     ldi:8   #20, r13 ; ld @(r13, r4), r3 ; st r3, @(r14, #-24)
     ldi:8   #24, r13 ; ld @(r13, r4), r12 ; st r12, @(r14, #-28)
 
-    // check 8px (4-pair) 32-bit word alignment: (W & 7)==0 and (Y|Cb|Cr|y_str|c_str) & 3 == 0
-    or      r1, r0 ; or r2, r0 ; or r3, r0 ; or r12, r0
-    ldi:8   #3, r1 ; and r1, r0
-    ldi:8   #7, r1 ; and r6, r1 ; or r1, r0
-    st      r0, @(r14, #-76)
-
     // bw silver negative if cm >= PACKED_BW_FLAT0 (215) or 151 <= cm <= 190
     ldi:8   #PACKED_BW_FLAT0, r0 ; cmp r0, r5 ; bge ni_bw
     ldi:8   #151, r0 ; cmp r0, r5 ; blt.far ni_color
@@ -76,7 +70,6 @@ ni_bw_lut:
     ld      @(r14, #-8), r9
     ld      @(r14, #-12), r10
     ld      @(r14, #-20), r11
-    ld      @(r14, #-76), r0 ; cmp #0, r0 ; bne ni_bw_slow_row
 
     // 8px (4-pair) word path: 1.5 SDRAM/pair (2 Y ld + 2 Y st + 1 Cb st + 1 Cr st)
     ldi:32  #0x80808080, r3
@@ -103,23 +96,6 @@ ni_bw_lut4:
     mov     r0, r13 ; extub r13 ; ldub @(r13, r6), r12
     ret:d
     or      r12, r1
-
-ni_bw_slow_row:
-    ldi:8   #128, r3
-    ld      @(r14, #-16), r0 ; lsr #1, r0 ; st r0, @(r14, #-32)
-ni_bw_srow:
-    mov     r8, r4 ; mov r9, r5 ; mov r10, r7
-    ld      @(r14, #-32), r2
-ni_bw_scol:
-    ldub    @r4, r13 ; ldub @(r13, r6), r0 ; stb r0, @r4 ; add #1, r4
-    ldub    @r4, r13 ; ldub @(r13, r6), r0 ; stb r0, @r4 ; add #1, r4
-    stb     r3, @r5 ; add #1, r5
-    stb     r3, @r7 ; add #1, r7
-    add2    #-1, r2 ; cmp #0, r2 ; bgt ni_bw_scol
-    ld      @(r14, #-24), r0 ; add r0, r8
-    ld      @(r14, #-28), r0 ; add r0, r9 ; add r0, r10
-    add2    #-1, r11 ; cmp #0, r11 ; bgt ni_bw_srow
-    jmp.far ni_done
 
 ni_color:
     // stage 1 KB VA_CLAMP_LUT -> 1-cycle CPU SRAM SCRATCH_CLAMP_LUT (0.00 NOR/pair)
@@ -149,29 +125,24 @@ ni_clcp:
     ldi:8   #20, r13 ; ldub @(r13, r6), r1 ; lsl #8, r1 ; or r1, r0 ; st r0, @(r14, #-72)
 
     ldi:20  #SCRATCH_CLAMP_CENTER, r11
-    ld      @(r14, #-76), r0 ; cmp #0, r0 ; bne.far ni_c_srow
 
-    // check if packed non-negative 16+16 SWAR bounds fit u16 for both Cb and Cr rows
+    // compute packed non-negative 16+16 SWAR offsets (u16 & clamp bounds validated at build time)
     // Cb row: a10=-44, a11=-48, a12=-52 -> -96=mn0_b, -100=mn1_b, -104=mn2_b, -108=mnal_b, -112=rem_b
     ld      @(r14, #-44), r0 ; ld @(r14, #-48), r1 ; ld @(r14, #-52), r2
     call    ni_c_row_bounds
-    ldi:20  #65535, r1 ; cmp r1, r0 ; bgt.far ni_c_srow
     st      r4, @(r14, #-96) ; st r5, @(r14, #-100) ; st r6, @(r14, #-104)
     st      r2, @(r14, #-108) ; st r3, @(r14, #-112)
 
     // Cr row: a20=-56, a21=-60, a22=-64 -> -116=mn0_r, -120=mn1_r, -124=mn2_r, -128=mnal_r, -132=rem_r
     ld      @(r14, #-56), r0 ; ld @(r14, #-60), r1 ; ld @(r14, #-64), r2
     call    ni_c_row_bounds
-    ldi:20  #65535, r1 ; cmp r1, r0 ; bgt.far ni_c_srow
     st      r4, @(r14, #-116) ; st r5, @(r14, #-120) ; st r6, @(r14, #-124)
     st      r2, @(r14, #-128) ; st r3, @(r14, #-132)
 
-    // guard SCRATCH_CLAMP_CENTER [-384..+639] bounds for custom neg_mask, then build 256 B Cb/Cr clamp LUTs
+    // build 256 B Cb/Cr clamp LUTs
     ld      @(r14, #-72), r0 ; extub r0 ; ld @(r14, #-108), r1 ; asr #8, r1 ; add r1, r0
-    ldi:20  #384, r1 ; add r0, r1 ; ldi:20 #768, r2 ; cmp r2, r1 ; bhi.far ni_c_srow
     ldi:20  #SCRATCH_NEG_CLAMP_CB, r2 ; call ni_c_build_clamp
     ld      @(r14, #-72), r0 ; lsr #8, r0 ; ld @(r14, #-128), r1 ; asr #8, r1 ; add r1, r0
-    ldi:20  #384, r1 ; add r0, r1 ; ldi:20 #768, r2 ; cmp r2, r1 ; bhi.far ni_c_srow
     ldi:20  #SCRATCH_NEG_CLAMP_CR, r2 ; call ni_c_build_clamp
 
     // build SCRATCH_NEG_Y00[y] = a00*y + (bY<<8) + 128 (running accumulator, 0 mul)
@@ -265,26 +236,23 @@ ni_sw_next:
     ld      @(r14, #-20), r0 ; add2 #-1, r0 ; st r0, @(r14, #-20) ; cmp #0, r0 ; bgt ni_sw_row
     jmp.far ni_done
 
-// row bounds helper: in r0=a0, r1=a1, r2=a2 -> r0=max_acc, r2=mn_al, r3=rem, r4=mn0, r5=mn1, r6=mn2
+// row min offsets: in r0=a0, r1=a1, r2=a2 -> r2=mn_al, r3=rem, r4=mn0, r5=mn1, r6=mn2
 ni_c_row_bounds:
     ldi:20  #255, r13 ; mulh r0, r13 ; mov MDL, r7
-    ldi:8   #0, r4 ; mov r7, r8 ; cmp #0, r0 ; bge nirb0 ; mov r7, r4 ; ldi:8 #0, r8
+    ldi:8   #0, r4 ; cmp #0, r0 ; bge nirb0 ; mov r7, r4
 nirb0:
     ldi:8   #127, r13 ; mulh r1, r13 ; mov MDL, r7
-    mov     r1, r9 ; lsl #7, r9 ; ldi:8 #0, r13 ; sub r9, r13
-    mov     r13, r5 ; mov r7, r9 ; cmp #0, r1 ; bge nirb1 ; mov r7, r5 ; mov r13, r9
+    mov     r1, r9 ; lsl #7, r9 ; ldi:8 #0, r5 ; sub r9, r5
+    cmp     #0, r1 ; bge nirb1 ; mov r7, r5
 nirb1:
     ldi:8   #127, r13 ; mulh r2, r13 ; mov MDL, r7
-    mov     r2, r10 ; lsl #7, r10 ; ldi:8 #0, r13 ; sub r10, r13
-    mov     r13, r6 ; mov r7, r10 ; cmp #0, r2 ; bge nirb2 ; mov r7, r6 ; mov r13, r10
+    mov     r2, r9 ; lsl #7, r9 ; ldi:8 #0, r6 ; sub r9, r6
+    cmp     #0, r2 ; bge nirb2 ; mov r7, r6
 nirb2:
     mov     r4, r1 ; add r5, r1 ; add r6, r1          // mn_tot
-    mov     r8, r0 ; add r9, r0 ; add r10, r0         // mx_tot
-    sub     r1, r0                                    // span = mx_tot - mn_tot
     ldi:8   #128, r13 ; add r13, r1                   // mn_tot + 128
     ldi:32  #0xFFFFFF00, r13 ; mov r1, r2 ; and r13, r2 // mn_al = (mn_tot + 128) & ~255
     mov     r1, r3 ; sub r2, r3                       // rem = (mn_tot + 128) - mn_al
-    add     r3, r0                                    // max_acc = span + rem
     ret
 
 // build 256 B clamp LUT at r2: dst[k] = clamp(r0 + k) using r11=SCRATCH_CLAMP_CENTER
@@ -297,29 +265,6 @@ nibc_lp:
     add     #1, r3 ; cmp r4, r3 ; blt nibc_lp
     ret
 
-
-
-// unaligned/narrow C-41 fallback
-ni_c_srow:
-    ld      @(r14, #-4), r8
-    ld      @(r14, #-8), r9
-    ld      @(r14, #-12), r10
-    ld      @(r14, #-16), r7 ; lsr #1, r7
-ni_c_scol:
-    ldub    @r8, r4
-    ldi:8   #1, r13 ; ldub @(r13, r8), r5
-    ldub    @r9, r2 ; ldi:8 #128, r0 ; sub r0, r2
-    ldub    @r10, r3 ; sub r0, r3
-    call    ni_c_eval_pair
-    stb     r4, @r8 ; ldi:8 #1, r13 ; stb r5, @(r13, r8) ; add #2, r8
-    stb     r2, @r9 ; add #1, r9
-    stb     r3, @r10 ; add #1, r10
-    add2    #-1, r7 ; cmp #0, r7 ; bgt ni_c_scol
-    ld      @(r14, #-4), r0 ; ld @(r14, #-24), r1 ; add r1, r0 ; st r0, @(r14, #-4)
-    ld      @(r14, #-8), r0 ; ld @(r14, #-28), r1 ; add r1, r0 ; st r0, @(r14, #-8)
-    ld      @(r14, #-12), r0 ; add r1, r0 ; st r0, @(r14, #-12)
-    ld      @(r14, #-20), r0 ; add2 #-1, r0 ; st r0, @(r14, #-20) ; cmp #0, r0 ; bgt ni_c_srow
-
 ni_done:
     ld      @r15+, RP
     ld      @r15+, r14
@@ -328,37 +273,3 @@ ni_done:
     ld      @r15+, r9
     ret:d
     ld      @r15+, r8
-
-// exact 16x16 signed affine C-41 pair: in r4=Y0, r5=Y1, r2=cb, r3=cr, r11=SCRATCH_CLAMP_CENTER
-// out: r4=Y0n, r5=Y1n, r2=Cbn, r3=Crn; preserves r7..r11, r14
-ni_c_eval_pair:
-    // y_ch = a01 * cb + a02 * cr + 128 -> r6
-    ld      @(r14, #-36), r6 ; mulh r2, r6 ; mov MDL, r6
-    ld      @(r14, #-40), r1 ; mulh r3, r1 ; mov MDL, r1 ; add r1, r6
-    ldi:8   #128, r0 ; add r0, r6
-
-    // ym = (Y0 + Y1) >> 1 kept in r0 across Y0_n, Y1_n
-    mov     r4, r0 ; add r5, r0 ; lsr #1, r0
-
-    // Y0_n, Y1_n
-    ld      @(r14, #-32), r12
-    ld      @(r14, #-68), r1
-    mulh    r12, r4 ; mov MDL, r13 ; add r6, r13 ; asr #8, r13 ; add r1, r13 ; ldub @(r13, r11), r4
-    mulh    r12, r5 ; mov MDL, r13 ; add r6, r13 ; asr #8, r13 ; add r1, r13 ; ldub @(r13, r11), r5
-    // Cb_n = clamp(bCb + ((a10*ym + a11*cb + a12*cr + 128) >> 8))
-    ld      @(r14, #-44), r6 ; mulh r0, r6 ; mov MDL, r6
-    ld      @(r14, #-48), r1 ; mulh r2, r1 ; mov MDL, r1 ; add r1, r6
-    ld      @(r14, #-52), r1 ; mulh r3, r1 ; mov MDL, r1 ; add r1, r6
-    ldi:8   #128, r1 ; add r1, r6 ; asr #8, r6
-    ld      @(r14, #-72), r12 ; mov r12, r1 ; extub r1 ; add r1, r6
-    mov     r6, r13 ; ldub @(r13, r11), r6
-
-    // Cr_n = clamp(bCr + ((a20*ym + a21*cb + a22*cr + 128) >> 8))
-    ld      @(r14, #-56), r1 ; mulh r0, r1 ; mov MDL, r0
-    ld      @(r14, #-60), r1 ; mulh r2, r1 ; mov MDL, r1 ; add r1, r0
-    ld      @(r14, #-64), r1 ; mulh r3, r1 ; mov MDL, r1 ; add r1, r0
-    ldi:8   #128, r1 ; add r1, r0 ; asr #8, r0
-    mov     r12, r1 ; lsr #8, r1 ; add r1, r0
-    mov     r0, r13 ; ldub @(r13, r11), r3
-    ret:d
-    mov     r6, r2

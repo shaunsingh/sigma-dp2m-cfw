@@ -36,10 +36,10 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t cm = meta[0x1E];
     uint32_t no_paper = neg_no_paper(cm);
     uint32_t raw_neg = neg_raw_mode(cm);
-    uint32_t g = REG8(NV_GRAIN); if (g > 4u) g = 0u;
-    uint32_t h = REG8(NV_HALATION); if (h > 4u) h = 0u;
-    uint32_t eng = REG8(NV_ENGINE); if (eng > 1u) eng = 0u;
-    uint32_t fill = REG8(NV_FILL); if (fill > 3u) fill = 0u;
+    uint32_t g = REG8(NV_GRAIN);
+    uint32_t h = REG8(NV_HALATION);
+    uint32_t eng = REG8(NV_ENGINE);
+    uint32_t fill = REG8(NV_FILL);
     uint32_t b0 = no_paper ? raw_neg : eng;
     uint32_t fx = b0 | (uint32_t)(g != 0u) << 1 | (uint32_t)(h != 0u) << 2;
     uint32_t gl = g ? ((g - 1u) & 3u) : 0u;
@@ -48,7 +48,7 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     cmd[6] = (uint8_t)((meta[0x1D] & 3u) | fx << 2 | fill << 5 | no_paper << 7);
     *cs_slot = (*cs_slot & 1u) | (active_crop_mode() << 1) | (gl << 4) | (hl << 6);
 
-    uint32_t efx = extra_fx_byte();
+    uint32_t efx = REG8(NV_EXTRA_FX);
     uint32_t qd = (efx >> 2) & 7u;
     uint32_t vig = (efx >> 5) & 3u;
     uint32_t qword = (vig << 19) | ((nv_get_lens_dist() & 1u) << 22);
@@ -83,7 +83,6 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
 
 // sync exif PixelX/YDimension (job+0x1C/+0x1E) from m5's encoded jpeg sof0
 static void sync_exif_dims(uint8_t *job) {
-    if (!job) return;
     const uint8_t *buf = *(const uint8_t *const *)job;
     uint32_t len = *(const uint32_t *)(job + 4);
     if (!buf || len < 16u) return;
@@ -173,7 +172,6 @@ static inline uint32_t qv_planes_ok(const uint32_t *p) {
 static __attribute__((noinline)) void duotone_apply_yuv420(
     uint32_t pal, const uint8_t *y, uint8_t *cb, uint8_t *cr) {
     uint32_t str = REG8(NV_CM_EFFECT);
-    if (str > 10u) str = 0u;
     uint32_t key = 0x80000000u | (pal << 8) | str;
     if (duo_lut_key != key) {
         int32_t alpha = (int32_t)dp2m_effect_alpha_q8[str];
@@ -204,7 +202,7 @@ static __attribute__((noinline)) void qv_apply_frame(
     const uint32_t *planes, uint32_t w, uint32_t h, uint32_t crop) {
     stock_qv_black(planes, w, h);
     uint32_t duo = packed_cm(stock_get_cm()) - PACKED_DUOTONE0;
-    if ((!crop && duo >= 8u) || !planes || w != 640u || h != 54u) return;
+    if (!crop && duo >= 8u) return;
     if (!qv_planes_ok(planes)) return;
     uint32_t do_duo = (duo < 8u) && !((planes[0] | planes[1] | planes[2]) & 3u);
     if (!crop && !do_duo) return;
@@ -255,9 +253,14 @@ static __attribute__((noinline)) void fill_rect_ycc(
     fill_plane((uint8_t *)d->cr + (y >> 1) * cst + (x >> 1), cst, w >> 1, h >> 1, 0x80u);
 }
 
+static void shift_plane_right(uint8_t *base, uint32_t stride, uint32_t w, uint32_t h, uint32_t dx, uint8_t fill) {
+    for (; h; h--, base += stride) {
+        for (uint32_t i = w; i; i--) base[i + dx - 1u] = base[i - 1u];
+        memset(base, fill, dx);
+    }
+}
+
 uint32_t pb_hires_resize(const struct ycc_desc *src, uint32_t src_fmt, struct ycc_desc *dst, uint32_t dst_fmt) {
-    if (!src || !dst || !src->w || !src->h || !dst->w || !dst->h)
-        return stock_pb_resize(src, src_fmt, dst, dst_fmt);
     uint32_t sw = src->w, sh = src->h, dw = dst->w, dh = dst->h;
     uint32_t fw, fh;
     if (sw * dh > dw * sh) {
@@ -411,7 +414,7 @@ static __attribute__((noinline)) const struct menu_row *qs_copy_table(uint32_t i
 // desc = one nibble per menu_row word (id flags icons sid value get set extra, id in [31:28]):
 //   bit 3 = varies per row, [2:0] = BE byte width 0..4, or 5 = 1-byte index into dp2m_menu_fn
 // shm bit f = field f stored >> 16 (sid & most flags have a zero low half)
-// runs from nv_load_copy (cm_fav_sanitize reads m_9) & again from labels_boot: stock nv_load (DP1M 0xA0040324)
+// runs from nv_load_copy (early boot reads m_*) & again from labels_boot: stock nv_load (DP1M 0xA0040324)
 // skips the hooked memcpy, & so nv_load_copy, when its 2 KB malloc fails; decoding twice is harmless
 #define MENU_TEXT __attribute__((section(".data_text.menus"), noinline))
 static MENU_TEXT uint32_t mp_rd(const uint8_t **pp, uint32_t code) {
@@ -601,7 +604,6 @@ static void af_custom_bounds(int32_t *near_out, int32_t *far_out) {
 }
 
 int32_t af_near_limit_impl(void) {
-    boot_mark(1u);
     if (stock_get_focus_mode() != 1u) return M_AF_MFD_PULSE;
     int32_t near, far;
     af_custom_bounds(&near, &far);

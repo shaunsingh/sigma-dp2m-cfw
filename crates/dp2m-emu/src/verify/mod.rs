@@ -305,10 +305,6 @@ impl Build {
         self.catalog.menus.get("m_13a").is_some_and(|rows| rows.len() >= 3)
     }
 
-    pub fn has_all(&self, names: &[&str]) -> bool {
-        names.iter().all(|n| self.syms.contains_key(*n))
-    }
-
     pub fn cat(&self, name: &str) -> u32 {
         *self.cat.get(name).unwrap_or_else(|| panic!("missing catalog.h define {name}"))
     }
@@ -423,49 +419,29 @@ pub fn menu_tables(m: &mut Machine, ids: impl IntoIterator<Item = u32>) -> BTree
     out
 }
 
-pub struct SuiteSummary {
+pub struct SuiteResult {
     pub name: &'static str,
-    pub skipped: bool,
-    pub passed: usize,
-    pub failed: usize,
-    pub fails: Vec<String>,
+    pub pass: usize,
+    pub fail: usize,
+    pub details: Vec<String>,
 }
 
-pub fn run_suites(b: &Build, suites: &[&str], verbose: bool) -> Vec<SuiteSummary> {
-    run_suites_with_artifacts(b, suites, verbose, None)
-}
-
-pub fn run_suites_with_artifacts(
-    b: &Build,
-    suites: &[&str],
-    verbose: bool,
-    artifacts: Option<&Path>,
-) -> Vec<SuiteSummary> {
+pub fn run_suites(build: &Build, only: &[&str], verbose: bool) -> Vec<SuiteResult> {
     let all = ["m6m", "custom", "labels"];
-    let selected: Vec<&str> = if suites.is_empty() { all.to_vec() } else { suites.to_vec() };
-    let run_one = |name: &str| -> SuiteSummary {
+    let selected: Vec<&str> = if only.is_empty() { all.to_vec() } else { only.to_vec() };
+    let run_one = |name: &str| -> SuiteResult {
         if verbose {
             println!("== {name}");
         }
         let mut r = Report::new(verbose);
         let res = match name {
-            "m6m" => m6m::run(b, &mut r),
-            "custom" => custom::run(b, &mut r),
-            "labels" => labels::run_with_artifacts(b, &mut r, artifacts),
+            "m6m" => m6m::run(build, &mut r),
+            "custom" => custom::run(build, &mut r),
+            "labels" => labels::run(build, &mut r),
             _ => Err(format!("unknown suite '{name}'")),
         };
-        let mut skipped = false;
-        match res {
-            Ok(true) => {}
-            Ok(false) => {
-                skipped = true;
-                if verbose {
-                    println!("  SKIP {name} (required symbols absent)");
-                }
-            }
-            Err(e) => {
-                r.check(false, format!("suite aborted: {e}"));
-            }
+        if let Err(e) = res {
+            r.check(false, format!("suite aborted: {e}"));
         }
         let static_name = match name {
             "m6m" => "m6m",
@@ -473,16 +449,9 @@ pub fn run_suites_with_artifacts(
             "labels" => "labels",
             _ => "unknown",
         };
-        SuiteSummary {
-            name: static_name,
-            skipped,
-            passed: r.passed,
-            failed: r.failed,
-            fails: r.fails,
-        }
+        SuiteResult { name: static_name, pass: r.passed, fail: r.failed, details: r.fails }
     };
-    // Artifact writers must not race if a suite was explicitly selected twice
-    if !verbose && selected.len() > 1 && !(artifacts.is_some() && selected.iter().filter(|&&s| s == "labels").count() > 1) {
+    if !verbose && selected.len() > 1 {
         return std::thread::scope(|s| {
             let handles: Vec<_> = selected.iter().map(|&n| s.spawn(move || run_one(n))).collect();
             handles.into_iter().map(|h| h.join().expect("verify suite worker")).collect()

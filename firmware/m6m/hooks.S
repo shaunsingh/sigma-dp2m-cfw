@@ -178,27 +178,14 @@ fn ipc_fx23_hook
     movs r0, #1
 1:  ldr  r1, =M_NV_BLOCK + 0x10
     ldrb r1, [r1]
-    cmp  r1, #10
-    bls  2f
-    movs r1, #0
-2:  lsls r1, r1, #4
+    lsls r1, r1, #4
     orrs r0, r1
     ldr  r1, =M_NV_BLOCK + 0x13
     ldrb r1, [r1]
-    lsls r1, r1, #25
-    lsrs r1, r1, #25
-    cmp  r1, #0x73
-    bhi  3f
-    push {r2}
-    lsls r2, r1, #27
-    lsrs r2, r2, #29
-    cmp  r2, #4
-    pop  {r2}
-    bhi  3f
     lsls r1, r1, #30
     lsrs r1, r1, #29
     orrs r0, r1
-3:  bx   lr
+    bx   lr
     .ltorg
     hook HOOK_BL, M_IPC_FX23_SITE, ipc_fx23_hook, 0x2800D000
     hook HOOK_HALF, M_IPC_FX23_SITE + 4, 0x46C0, 0x2001
@@ -314,10 +301,7 @@ fn bkt5_hook
 fn autoiso_a_hook
     ldr  r2, =(M_NV_BLOCK + 7)
     ldrb r2, [r2]
-    cmp  r2, #6
-    bls  1f
-    movs r2, #0
-1:  lsls r2, r2, #2
+    lsls r2, r2, #2
     ldr  r3, =dp2m_tv_min_q16
     ldr  r0, [r3, r2]
     mov  r2, lr
@@ -330,8 +314,7 @@ fn autoiso_p_hook
     ldr  r2, =(M_NV_BLOCK + 7)
     ldrb r2, [r2]
     subs r2, #1
-    cmp  r2, #5
-    bhi  1f
+    bmi  1f
     lsls r2, r2, #2
     ldr  r3, =dp2m_tv_min_q16 + 4
     ldr  r0, [r3, r2]
@@ -621,8 +604,7 @@ fn usb_scsi_prevent_hook
     hook HOOK_CALL, M_USB_PTP_GDI_BL, ptp_get_devinfo_hook, M_USB_PTP_GDI_FN
     hook HOOK_CALL, M_USB_PTP_GSI_BL, ptp_get_storage_info_hook, M_USB_PTP_GSI_FN
     hook HOOK_CALL, M_USB_PTP_DEF_BL, ptp_default_hook, M_USB_PTP_DEF_FN
-#if DP2M_EOS_TETHER
-    // EOS mode: widen vendor opcode gate (0x9500..0x95FF -> 0x9000..0x9FFF), keep LV/sensor alive, track saved JPEGs
+    // EOS mode: widen vendor opcode gate, keep LV/sensor alive, track saved JPEGs
     hook HOOK_CALL, M_USB_PTP_GO_BL, ptp_get_object_hook, M_USB_PTP_GO_FN
     hook HOOK_CALL, M_USB_PTP_GPO_BL, ptp_get_partial_object_hook, M_USB_PTP_GPO_FN
     hook HOOK_HALF, M_USB_PTP_OP_GATE + 0, 0x0B08, 0x2095
@@ -637,7 +619,6 @@ fn usb_scsi_prevent_hook
     hook HOOK_CALL, M_USB_LV_HUD_CONN_BL, usb_lv_conn_hook, M_USB_CONN_FN
     hook HOOK_CALL, M_USB_LV_RESUME_CONN_BL, usb_lv_conn_hook, M_USB_CONN_FN
     hook HOOK_CALL, M_JPG_CREATE_BL, eos_jpg_create_hook, M_MDF_CREATE_FN
-#endif
 
 // unified 2-pin USB/AV cable debouncer & VBUS latch: prevents false TV-out (OSD0 corruption) on USB plug-in/dip
 // and prevents unthrottled MWUSB VBUS polling loop from aborting transfers on transient VBUS glitches
@@ -783,59 +764,6 @@ usb_fifo_rx_fast:
     hook HOOK_CALL, M_USB_FIFO_RX3, usb_fifo_rx_fast, M_USB_FIFO_RX
     hook HOOK_CALL, M_USB_FIFO_RX4, usb_fifo_rx_fast, M_USB_FIFO_RX
     hook HOOK_CALL, M_USB_FIFO_RX5, usb_fifo_rx_fast, M_USB_FIFO_RX
-
-// single-site CaptureExec NV+0x411 shutter-mode override (RollingShutter with stock_flash_active fallback)
-    .section .x3f_text.shutter_mode_hook, "ax", %progbits
-    .balign 2
-    .globl shutter_mode_hook
-    .type shutter_mode_hook, %function
-    .thumb_func
-shutter_mode_hook:
-    push {r4, lr}
-    bl   shutter_mode_impl
-    pop  {r4, pc}
-    .size shutter_mode_hook, . - shutter_mode_hook
-    hook HOOK_CALL, M_SHUTTER_MODE_SITE, shutter_mode_hook, M_SHUTTER_MODE_OLD
-
-
-// skip RollingShutter post-readout leaf-shutter close in Electronic mode (truly silent, +0 count)
-    .section .x3f_text.roll_close_hook, "ax", %progbits
-    .balign 2
-    .globl roll_close_hook
-    .type roll_close_hook, %function
-    .thumb_func
-roll_close_hook:
-    push {r4, lr}
-    bl   roll_close_impl
-    pop  {r4, pc}
-    .size roll_close_hook, . - roll_close_hook
-    hook HOOK_CALL, M_ROLL_CLOSE_SITE, roll_close_hook, M_ROLL_CLOSE_OLD
-
-// close leaf shutter before dark-frame exposure when RollingShutter left it open
-    .section .x3f_text.dark_pre_close_hook, "ax", %progbits
-    .balign 2
-    .globl dark_pre_close_hook
-    .type dark_pre_close_hook, %function
-    .thumb_func
-dark_pre_close_hook:
-    push {r4, lr}
-    bl   dark_pre_close_impl
-    pop  {r4, pc}
-    .size dark_pre_close_hook, . - dark_pre_close_hook
-    hook HOOK_CALL, M_DARK_BUSY_SITE, dark_pre_close_hook, M_DARK_BUSY_OLD
-
-// Screen 0x3B Firmware Update pre-flight: allow USB plugged in when USB Mode is PTP/EOS (not MSC)
-    .section .x3f_text.fw_upd_cable_flags_hook, "ax", %progbits
-    .balign 2
-    .globl fw_upd_cable_flags_hook
-    .type fw_upd_cable_flags_hook, %function
-    .thumb_func
-fw_upd_cable_flags_hook:
-    push {r4, lr}
-    bl   fw_upd_cable_flags_impl
-    pop  {r4, pc}
-    .size fw_upd_cable_flags_hook, . - fw_upd_cable_flags_hook
-    hook HOOK_CALL, M_FW_UPD_CABLE_SITE, fw_upd_cable_flags_hook, M_FW_UPD_CABLE_OLD
 
 // electronic-only fast shutter (>1/2000s & 1/2000s @ f/2.8..f/4) + sub-row fpga dgain compensation
     .section .code_text.ae_a_iso_dn_hook, "ax", %progbits

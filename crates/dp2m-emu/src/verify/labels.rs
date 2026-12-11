@@ -3,12 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::BufWriter;
-use std::path::Path;
 use std::rc::Rc;
-
-use crate::image::{Image, write_rgb_png};
 use crate::machine::{Machine, STACK};
 use crate::stock;
 
@@ -38,66 +33,6 @@ struct RenderedIcon {
     w: usize,
     h: usize,
     px: Vec<u8>,
-}
-
-#[derive(Default)]
-struct IconBand {
-    stock: Vec<RenderedIcon>,
-    labels: Vec<RenderedIcon>,
-}
-
-fn write_sheet(dir: &Path, img: &Image, bands: &[IconBand]) -> Result<(), String> {
-    // Stock references on the left; rendered samples on the right. Each band
-    // is one class, ordered as in DIMS, with native pixels sampled at 2x
-    const STOCK_COLS: usize = 4;
-    const LABEL_COLS: usize = 8;
-    const PAD: usize = 8;
-    const SCALE: usize = 2;
-    let s = img.stock();
-    let width = (STOCK_COLS + LABEL_COLS) * (DIMS[0].1 * SCALE + PAD) + 3 * PAD;
-    let band_height = |h: usize| 2 * (h * SCALE + PAD) + PAD;
-    let height = DIMS.iter().map(|&(_, _, h, _)| band_height(h)).sum::<usize>() + PAD;
-    let mut pixels = vec![[24, 24, 24]; width * height];
-    let mut palette = [[0; 3]; stock::CLUT_N];
-    for (rgb, ayuv) in palette.iter_mut().zip(img.rd(s.clut, 4 * stock::CLUT_N).as_chunks::<4>().0) {
-        let (y, cb, cr) = (f64::from(ayuv[1]), f64::from(ayuv[2]) - 128.0, f64::from(ayuv[3]) - 128.0);
-        *rgb = [y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb]
-            .map(|v| v.clamp(0.0, 255.0) as u8);
-    }
-    let mut y = PAD;
-    for (band, &(_, w, h, _)) in bands.iter().zip(DIMS) {
-        let (cw, ch) = (SCALE * w + PAD, SCALE * h + PAD);
-        let split = PAD + STOCK_COLS * cw;
-        for row in pixels.chunks_exact_mut(width).skip(y).take(band_height(h) - PAD) {
-            row[PAD..split].fill([57, 47, 35]); // mark the stock-reference area
-            row[split + PAD..split + PAD + LABEL_COLS * cw].fill([37, 40, 46]);
-        }
-        for (tiles, cols, x) in [(&band.stock, STOCK_COLS, PAD), (&band.labels, LABEL_COLS, split + PAD)] {
-            for (k, tile) in tiles.iter().enumerate() {
-                let (tx, ty) = (x + k % cols * cw + PAD / 2, y + k / cols * ch + PAD / 2);
-                for dy in 0..SCALE * tile.h.min(h) {
-                    for dx in 0..SCALE * tile.w.min(w) {
-                        let v = tile.px[dy / SCALE * tile.w + dx / SCALE];
-                        pixels[(ty + dy) * width + tx + dx] = match v {
-                            0 => [52, 58, 70],
-                            1..=16 => palette[usize::from(stock::ICON_HI + 1 - v)],
-                            _ => palette[usize::from(v).min(palette.len() - 1)],
-                        };
-                    }
-                }
-            }
-        }
-        y += band_height(h);
-    }
-    fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let path = dir.join("labels.png");
-    let write = || {
-        use std::io::Write;
-        let mut file = BufWriter::new(fs::File::create(&path)?);
-        write_rgb_png(&mut file, width as u32, height as u32, &pixels)?;
-        file.flush()
-    };
-    write().map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 fn render_icon(m: &mut Machine, id: u32) -> Result<Option<RenderedIcon>, String> {
@@ -137,14 +72,7 @@ fn outline_gaps(px: &[u8], w: usize, h: usize) -> usize {
     gaps
 }
 
-pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
-    run_with_artifacts(b, r, None)
-}
-
-pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&Path>) -> Result<bool, String> {
-    if !b.has_all(&["label_icon", "cache", "arena", "lv_status_cm"]) {
-        return Ok(false);
-    }
+pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let get_cm = s.get_cm | 1;
     let get_iso = s.get_iso_idx | 1;
@@ -217,15 +145,11 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
 
     m.cpu.start_write_log(&allowed);
     let mut bad_stock = Vec::new();
-    let mut bands = artifacts.map(|_| DIMS.iter().map(|_| IconBand::default()).collect::<Vec<_>>());
-    for (class, &(_, _, _, ids)) in DIMS.iter().enumerate() {
+    for &(_, _, _, ids) in DIMS {
         for &id in ids {
             let x = render_icon(&mut m, id)?;
             if x.as_ref().is_none_or(|ic| ic.res != s.icon_result) {
                 bad_stock.push(id);
-            }
-            if let (Some(bands), Some(icon)) = (&mut bands, x) {
-                bands[class].stock.push(icon);
             }
         }
     }
@@ -234,7 +158,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     m.w32(s.font_scale + 4, 7);
     let dirty0 = m.rd(s.osd_dirty, 16);
 
-    for (class, &(cls_name, w, h, _)) in DIMS.iter().enumerate() {
+    for &(cls_name, w, h, _) in DIMS {
         let base = b.cat(&format!("ICON_LABEL_{cls_name}"));
         let list: Vec<&str> = match cls_name {
             "MODE" | "WIDGET" => TOKENS.iter().map(|&(_, t)| t).chain(std::iter::once("Cinema")).collect(),
@@ -274,9 +198,6 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
                 ok,
                 format!("{cls_name} '{name}': {w}x{h} tile in arena, cached, levels 0..16 with fill & outline, outline gaps {gap}"),
             );
-            if let Some(bands) = &mut bands {
-                bands[class].labels.push(RenderedIcon { res, ptr: p, w: tw, h: th, px });
-            }
         }
     }
     r.eq((m.u32(s.font_scale), m.u32(s.font_scale + 4)), (5, 7), "font scale restored");
@@ -344,10 +265,6 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let stray: Vec<u32> = log.iter().map(|&(a, _)| a).collect::<BTreeSet<_>>().into_iter().take(8).collect();
     r.eq(stray, vec![], "arena reset writes only allowed ranges");
 
-    if let (Some(dir), Some(bands)) = (artifacts, bands) {
-        write_sheet(dir, &b.stock, &bands)?;
-    }
-
     // UI checks: QS strip routing & LV icons
     m.load_nv_defaults();
     m.stub(s.strip_bg_clear, None);
@@ -392,7 +309,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let cm_slot = slots.iter().find(|&(_, &(_, g))| g == get_cm).map(|(&k, _)| k);
     let Some(cm_slot) = cm_slot else {
         r.check(false, format!("QS color mode slot found in {} slots", slots.len()));
-        return Ok(true);
+        return Ok(());
     };
     r.check(true, format!("QS color mode slot found in {} slots", slots.len()));
     let rows = slots[&cm_slot].0;
@@ -451,7 +368,7 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
     let iso_slot = slots.iter().find(|&(_, &(_, g))| g == get_iso).map(|(&k, _)| k);
     let Some(iso_slot) = iso_slot else {
         r.check(false, "QS ISO slot found");
-        return Ok(true);
+        return Ok(());
     };
     r.check(true, "QS ISO slot found");
     for (step, sel) in [(0u8, 2usize), (1, 19)] {
@@ -790,5 +707,5 @@ pub(crate) fn run_with_artifacts(b: &Build, r: &mut Report, artifacts: Option<&P
         "QS dynamic Auto paper renders 4 distinct cached tiles for Portra / Vision3 / Acros / SD LUT",
     );
     m.load_nv_defaults();
-    Ok(true)
+    Ok(())
 }

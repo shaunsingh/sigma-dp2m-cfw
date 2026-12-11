@@ -302,73 +302,14 @@ const struct icon *label_icon(uint32_t id) {
     return ICON_RESULT;
 }
 
-#ifdef DP2M_BOOT_TRACE
-static uint32_t boot_trace_seen;
-
-struct boot_color { uint16_t argb; uint8_t osd; };
-static const struct boot_color boot_colors[11] = {
-    { 0xFFFFu, 0x07u }, /* 0: nv_load_copy (white) */
-    { 0xF22Fu, 0xAAu }, /* 1: af_near_limit_hook (red) */
-    { 0xF62Fu, 0x32u }, /* 2: lv_gamma_hook (orange) */
-    { 0xFD0Fu, 0x2Fu }, /* 3: lv_mono_hook (yellow) */
-    { 0x7F0Fu, 0x35u }, /* 4: lv_cmcm_hook (lime) */
-    { 0x0B4Fu, 0x34u }, /* 5: reserved (emerald) */
-    { 0x0AFFu, 0x27u }, /* 6: labels_boot entry (cyan) */
-    { 0x05FFu, 0x26u }, /* 7: labels_boot exit (blue) */
-    { 0xF68Fu, 0x37u }, /* 8: expo_boot_reload (rose pink) */
-    { 0xF92Fu, 0x33u }, /* 9: reserved (amber gold) */
-    { 0xBDFFu, 0xD4u }, /* 10: grid_draw_hook (lavender) */
-};
-
-__attribute__((noinline, minsize))
-void boot_mark(uint32_t idx) {
-    uint32_t mask = boot_trace_seen;
-    if (idx < 11u) {
-        uint32_t bit = 1u << idx;
-        if (mask & bit) return;
-        boot_trace_seen = mask |= bit;
-    }
-    for (uint32_t j = 0; j < 11u; j++, mask >>= 1) {
-        uint32_t off = 8u * 640u + 8u + j * 24u;
-        uint8_t *y = SPLASH_Y_FB + off;
-        uint8_t *o = OSD0_FB + off;
-        uint16_t *a = ARGB_FB + off;
-        uint16_t argb = boot_colors[j].argb;
-        uint8_t osd = boot_colors[j].osd;
-        uint32_t on = mask & 1u;
-        for (uint32_t r = 0; r < 22u; r++, y += 640u, o += 640u, a += 640u) {
-            if (r < 16u && on) {
-                memset(y, 0xFFu, 20u);
-                memset(o, osd, 20u);
-                for (uint32_t c = 0; c < 20u; c++) a[c] = argb;
-            } else if (r >= 18u) {
-                memset(y, 0x55u, 20u);
-            }
-        }
-    }
-    hw_dcache_clean();
-}
-
-/* post-splash repaint after BootMain SD/LED init so early bits + 11-slot ruler show over logo */
-__attribute__((section(".lv_text"), minsize))
-void boot_sd_hook(void) {
-    stock_boot_sd_start();
-    boot_mark(11u);
-}
-HOOK_CALL(M_BOOT_SD_SITE, boot_sd_hook, M_BOOT_SD_OLD);
-#endif
-
-// boot init 0xA01689BC: sanitize NVRAM state & release LV/label boot gates after stock_disp_init
+// boot init: sync shutter/DF-NR & release LV/label boot gates after stock_disp_init
 void labels_boot(void) {
-    boot_mark(6u);
-    menus_unpack(); // again, see ui.c
-    qs_sanitize_nv((uint8_t *)M_NV_BLOCK);
+    menus_unpack();
     shutter_boot_sync();
     df_nr_sync();
     stock_disp_init();
     labels_ready = 1u;
     lv_mark_ready();
-    boot_mark(7u);
 }
 HOOK_CALL(M_LABELS_BOOT_SITE, labels_boot, M_DISP_INIT_OLD);
 

@@ -88,7 +88,6 @@
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
 .equ SCRATCH_SD_PATH,     0x80104550
-.equ SCRATCH_VIG_MODE,    0x801047E0  // active lens vignette lift mode (0..3) for SpatialGain_Fill
 .equ SCRATCH_VIG_MAGIC,   0x801047E4  // "VIG1" (0x56494731) guarding unzeroed SDRAM on cold boot
 .equ SCRATCH_VIG_CACHED,  0x801047E8  // last vignette mode baked into hardware SpatialGain LUT
 .equ SCRATCH_VIG_EFF,     0x801047EC  // headroom-capped Q10 radial lift coeff shared across ch0/ch1/ch2
@@ -160,11 +159,11 @@
 .equ VA_SCATTER_BLUR121,  0x0074AE00  // 2-pass zero-mul [1,2,1]/4 binomial gaussian (bias 0 or 128)
 .equ VA_SCATTER_BLUR5SYM, 0x0074B000  // 5-tap separable box blur with exact neutral-128 rounding
 .equ VA_SCATTER_HDF_PYR,  0x0074B280  // 80x53 peak_rgb HDF pyramid + halation pre-fusion + 3-plane blur
+.equ VA_SCATTER_BLUR_DUAL,0x0074BE00  // dual-scale 2x[1,2,1]/4 + 3x5-tap 50/50 SWAR plane blur
 .equ VA_QUARTZ_IMPRINT,   0x0074C000  // crop-aware 4:2:2 quartz date back optical imprinter
 .equ VA_QUARTZ_LUT,       0x0074C800  // 256 x 4 B [Y, Cb, Cr, alpha] optical phosphor ramp
 .equ VA_QUARTZ_GLYPHS,    0x0074CC00  // 11 x 32x48 pre-bloomed slanted 7-segment glyphs (16,896 B)
-.equ VA_GRAIN_FAST,       0x00750E00  // 8x2 SWAR pure-grain & fused fx=6 scatter+grain fast path
-.equ VA_SCATTER_FAST,     0x00752000  // 8x1 Q6 Halation & 8x1 Q7/Q1 GR HDF fast path
+.equ VA_GRAIN_FAST,       0x00750E00  // merged SWAR pure-grain, scatter, & fused scatter+grain fast paths
 .equ VA_AFN_HOOK,         0x00762D00  // Im_AFN radial mesh, cache, guards, and two-pass plane rotation
 .equ VA_AFN_SIZES,        0x00764000  // 4 x 48 B fixed-point geometry and tiling constants
 .equ VA_AFN_PROFILE,      0x00764100  // "AFN2" + signed Q30 k1/k2/k3/zoom (20 B)

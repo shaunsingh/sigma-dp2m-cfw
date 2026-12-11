@@ -17,7 +17,7 @@ static struct {
     uint8_t ord[64]; /* 0 = CM_ORD_IMPORT, 1..n_rows-1 = m_9 indices */
 } cm_scr;
 
-void cm_cache_drop(void) {
+static void cm_cache_drop(void) {
     cm_cache.valid = 0u;
 }
 
@@ -81,19 +81,8 @@ const struct menu_row *cm_filtered_table(void) {
     return cm_cache.rows;
 }
 
-// boot (NOR load): keep visible, distinct color modes of m_9 in saved order
-void cm_fav_sanitize(void) {
-    uint8_t *f = cm_fav_buf();
-    uint32_t n = 0u;
-    for (uint32_t k = 0u; k < CM_FAV_MAX && f[k]; k++) {
-        int32_t r = cm_row_of(f[k]);
-        if (r >= 0 && cm_row_enabled((uint32_t)r) && fav_pos(f, f[k]) == (int32_t)k) f[n++] = f[k];
-    }
-    memset(f + n, 0, CM_FAV_MAX - n);
-}
-
 // color mode row state: 0 Off, 1 On, 2 Favorite
-uint32_t cm_row_state(uint32_t idx) {
+static uint32_t cm_row_state(uint32_t idx) {
     if (!cm_row_enabled(idx)) return 0u;
     return fav_pos(cm_fav_list(), m_9[idx].value) >= 0 ? 2u : 1u;
 }
@@ -120,15 +109,6 @@ static uint32_t cm_row_set_state(uint32_t idx, uint32_t target) {
         fav_del(f, (uint32_t)k);
     }
     return 0u;
-}
-
-// cycle row state forward (+1: On->Fav->Off->On) or backward (-1: Fav->On->Off->Fav); Standard toggles On<->Fav
-uint32_t cm_row_cycle(uint32_t idx) {
-    uint32_t st = cm_row_state(idx);
-    uint32_t next = (st == 1u) ? 2u : (st == 2u) ? (m_9[idx].value == 3u ? 1u : 0u) : 1u;
-    if (next == 2u && fav_pos(cm_fav_list(), m_9[idx].value) < 0 && fav_count(cm_fav_list()) >= CM_FAV_MAX)
-        next = m_9[idx].value == 3u ? 1u : 0u;
-    return cm_row_set_state(idx, next);
 }
 
 static uint32_t cm_row_step(uint32_t idx, int32_t dir) {
@@ -217,8 +197,6 @@ static void cm_filter_draw(uint32_t force_cur) {
 }
 
 uint32_t cm_filter_screen_open(void) {
-    volatile uint32_t keep = (uint32_t)(uintptr_t)cm_filter_screen;
-    (void)keep;
     stock_screen_post(1u, SCREEN_CM_FILTER);
     return 0u;
 }

@@ -186,10 +186,12 @@ static HUD_CTRL struct tilt read_tilt(void) {
     int32_t ax = (int8_t)stock_accel_x(), ay = (int8_t)stock_accel_y();
     int32_t abs_x = ax < 0 ? -ax : ax, abs_y = ay < 0 ? -ay : ay;
     uint32_t portrait = abs_x > abs_y;
-    int32_t num = portrait ? ay : ax, den = portrait ? abs_x : abs_y;
-    if (den < 16) den = 16;
-    int32_t neg = num < 0;
-    uint32_t q = ((uint32_t)(neg ? -num : num) << 6) / (uint32_t)den;
+    uint32_t mag = (uint32_t)(portrait ? abs_y : abs_x);
+    uint32_t den = (uint32_t)(portrait ? abs_x : abs_y);
+    if (den < 16u) den = 16u;
+    // MXC6226XC mounts w/ ax = +g sin(phi), ay = -g cos(phi) -> horizon slope = -num / sden
+    int32_t neg = (ax ^ ay) >= 0;
+    uint32_t q = (mag << 6) / den;
     int32_t slope = 0;
     if (q > 2u) {
         if (q > 38u) q = 38u;

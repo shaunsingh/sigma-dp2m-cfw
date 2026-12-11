@@ -389,6 +389,29 @@ pub(super) fn check_hud(
         px(&m, 319, 112) == 0x1F3E && px(&m, 212, 211) == 0,
         "grid 7 portrait: vertical end-cap & landscape wings cleared",
     );
+    // 4-orientation horizon sign: ax = +g sin(phi), ay = -g cos(phi) keeps horizon tilt CW for CCW camera roll across 0/90/180/270 deg
+    {
+        let slope_of = |m: &mut Machine, x: i8, y: i8, tick_ms: &mut u32| -> Result<(u32, i32), String> {
+            {
+                let mut s = st.borrow_mut();
+                s.2 = x;
+                s.3 = y;
+            }
+            bump_tick(m, tick_ms, 60);
+            let k = m.call(wget, &[])?;
+            let port = (k >> 8) & 1;
+            let sl = ((k & 0xFF) as i32) - 64;
+            Ok((port, sl))
+        };
+        let (p0, s0) = slope_of(&mut m, 20, -64, &mut tick_ms)?;     // 0 deg upright, +CCW -> +slope
+        let (p180, s180) = slope_of(&mut m, -20, 64, &mut tick_ms)?; // 180 deg inverted, +CCW -> +slope
+        let (p90ccw, s90ccw) = slope_of(&mut m, 64, 20, &mut tick_ms)?;  // 90 deg CCW portrait, +CCW -> -slope
+        let (p90cw, s90cw) = slope_of(&mut m, -64, -20, &mut tick_ms)?;  // 90 deg CW portrait, +CCW -> -slope
+        r.check(
+            p0 == 0 && s0 == 20 && p180 == 0 && s180 == 20 && p90ccw == 1 && s90ccw == -20 && p90cw == 1 && s90cw == -20,
+            format!("grid 7 4-orientation horizon sign: 0=({p0},{s0}) 180=({p180},{s180}) 90ccw=({p90ccw},{s90ccw}) 90cw=({p90cw},{s90cw})"),
+        );
+    }
     {
         let mut s = st.borrow_mut();
         s.2 = 0;

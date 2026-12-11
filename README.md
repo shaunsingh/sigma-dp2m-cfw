@@ -60,7 +60,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 </p>
 </details>
 
-See `dp2m.example.fnl` for configuration and [docs/hardware.md](docs/hardware.md) ([ISP pipeline](docs/isp-pipeline.md)) for internals.
+See `dp2m.example.fnl` for build configuration and [docs/usage.md](docs/usage.md) for further documentation
 
 ## Requirements
 

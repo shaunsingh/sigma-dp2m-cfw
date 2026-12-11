@@ -1,0 +1,124 @@
+# Usage
+
+need to make a proper manual but this will suffice for now hopefully
+
+## Menus
+
+(5 blue pages 2 red 4 yellow)
+
+#1, menu location is stock but additional features
+- ISO -> can be stepped down to 50, Auto ISO can set a minimum shutterspeed
+- Auto Bracketing -> Allows for 5 shot
+- Drive Mode -> Interval timer -> time interval can go down to 1s from 15s & "times" is uncapped
+
+#2
+- Color mode -> 30+ additional modes, enable/disable/favorite, import custom LUTs
+    - command dial toggles Off / On / Favorite, Left/Right reorders favorites or pages, OK applies
+    - row 0 (`Import .cube LUT`) converts `.cube` files (up to `65^3`) from the SD card root straight into `LUT1.BIN`..`LUT8.BIN`
+- Picture settings -> Filter Strength adjusts strength of color mode (`-1.0`..`+1.0`)
+
+#3, film emulation settings menu
+- Print paper -> w/ color negative film, the fully analogue method of processing involves projecting light through the flim onto RA-4 paper, this simulates that process
+    - you can take a "flat" scan &/or emulate a raw negative if you'd like
+    - w/ B&W films this switches darkroom toning papers instead
+- Film Engine -> HW takes advantage of the builtin acceleration in the camera used for filters, but isn't as accurate, 3D handles colours in software w/ greater acuracy, but is slower
+- Film Grain -> Simulated grain, strength low/medium/high are baked at build time
+- Diffusion -> Attempts to simulate a diffusion filter a la gr HDF, uses the halation pipeline
+- Halation -> Simulated Halation, strength low/medium/high are baked at build time
+- X3 Fill Light -> local tonal lift/contrast (`+0.5` / `+1.0` / `-0.5`)
+
+#4
+- Grid Segment Display -> now opens a composable Live View overlay menu so you can stack overlays instead of picking just one
+    - Grid Lines -> stock grids + diagonal
+    - Aspect Mask -> `21:9 XPan`, `16:9 Cinema`, `1:1 Square`, `7:6`, `4:3`, `A Size`
+    - Electronic Level -> live tilt bar off the internal accelerometer
+    - Focus Peaking -> on/off, works at 1x & under magnified Live View (`4x`/`8x` loupe & Magnify; hw accelerated; color & sensitivity are in Yellow #1 -> Live View)
+    - Exposure Assist -> `Zebra Pattern`, `RGB Histogram`, `False Color (IRE)`, `Luma Waveform`
+        - `Luma Waveform` plots brightness (`0..100%` IRE, bottom to top) per image column (left to right) in a bottom-right scope; unlike a histogram it keeps horizontal position so you can see *where* across the frame shadows crush or highlights clip (brighter trace = more pixels, amber at 88..96% IRE, red at 97..100% clip; border turns red on clip or amber when Highlight Protect is trimming)
+    - Center Mark -> `Off` / `Dot` / `Cross`
+- Match LV Mask -> crops saved JPEGs (& playback previews) to match the active Aspect Mask, X3F stays full sensor
+
+#5
+- AEL Button Settings -> adds `Custom` (press right/OK to configure)
+    - Tap Toggle -> quick-tap AEL in Live View to flip a toggle (defaults to Shutter Mode; can also bind Match LV Mask, Level, Film Engine, Distortion, Auto Horizon, Highlight Protect, Long Exp NR, Peaking Mode, MF DoF, AF-S Priority, Outer Frame, LCD Wake)
+    - Hold + Dial -> hold AEL & spin the command dial in Live View to tweak any QS/film/LV setting on the fly
+- Focus Settings -> submenu for all the focus stuff
+    - AF Limit Mode -> moved here & unlocked on DP1M/DP2M (custom near/far bounds)
+    - Focus Ring Control -> `Standard` or velocity-independent `Linear Fast` / `Linear Medium` / `Linear Fine`
+    - Auto Magnification -> MF-only auto loupe when you turn the focus ring (`1s` / `2s` / `5s` / `Hold`, OK or half-press exits; AF+MF keeps stock S1-held loupe)
+    - Focus Peaking Mode -> `Always` or `MF Only`
+    - MF Distance / DoF -> live distance & hyperfocal DoF readout above the MF bar
+    - AF-S Priority -> `Release` (stock) or `Focus` (won't fire unless AF locked; MF, Movie, & Snap Focus bypass it)
+    - Snap Focus -> full-press snaps straight to `1.0m`..`5.0m`, dynamic `Hyperfocal` (tracks aperture), or `INF` w/o AF hunting; half-press still runs normal AF, & pressing all the way through mid-hunt aborts AF & snaps
+    - Focus Bracketing -> automated focus stack (`Start Stack`, `Shutter Trigger` armed, `Step Size`, `Shots` 3..15, `Direction` Far/Near/Both)
+
+Red #1 & #2 (Playback)
+- stock
+
+Yellow #1
+- Custom QS -> configures all 4 banks (`QS1..QS4`, cycle banks w/ dial or left/right on the bank row) & lets you assign 16 extra cfw items (film controls, overlays, Diffusion, Quartz Date, Shutter Mode, Dynamic Range, etc.)
+- Live View -> overlay appearance & low-light framing
+    - Outer Frame -> `Semi-transparent` or `Black` bars outside the aspect mask
+    - Zebra Pattern Level -> `95%` / `90%` / `100%` / `Dual` / `70%` IRE
+    - Zebra Pattern Color -> `Orange` / `Red` / `Yellow` / `White`
+    - Focus Peaking Level -> `Low` / `Medium` / `High` / `Auto`
+    - Focus Peaking Color -> `Red` / `Yellow` / `White` / `Black`
+    - Night Vision LV -> `+2 EV`, `+4 EV`, or `Astro 3fps` gain-boosted preview for framing in the dark
+- LCD Wake Delay -> `3 sec.` (stock) or `0 sec.` (stops accidental dial/button bumps from waking the LCD in DISP-off mode)
+- USB Mode -> `EOS` (default, Canon EOS tethering / live view / remote capture), `PTP` (native photo transfer + `dp2m cam` bridge), `MSC` (stock USB drive)
+
+Yellow #2
+- Extended EXIF -> writes cfw film/FX notes into JPEG EXIF (`On` by default)
+- Image Processing -> hardware ISP pipeline controls
+    - Chroma NR / Luma NR -> `Standard` / `Off` / `Low` / `High`
+    - Sharpness Mode -> `Standard` / `Off` (true zero) / `Anti-Halo` / `Clarity`
+    - Dynamic Range -> classic `DR200`/`DR400` or fitted `DR100+`/`DR200+`/`DR400+` (curves fitted to the active mode's real white point; DR200/400 & DR200+/400+ step down w/ ISO, DR+ steps down to DR100+ at ISO 100)
+    - DR+ Knee (`Auto`, `30%`..`90%`), DR+ Shoulder (`Even` / `Moderate` / `Soft` / `Follow Curve`), DR+ Highlight Limit (`0`..`-1.0 EV`) -> global shoulder tuning for DR+
+    - Highlight Protect -> auto-trims exposure in P/A/S to keep highlights from clipping
+    - X3F Compatibility Mode -> hides custom Color Mode IDs as stock Standard in X3F metadata so SPP / raw converters open them cleanly
+- Lens & Shutter
+    - Vignetting -> `Off` / `+1` / `+2` / `+3` corner lift
+    - Distortion Correction -> `Off` / `On` hardware radial distortion correction
+    - Shutter Mode -> `Mechanical` or silent `Electronic` (leaf shutter stays open, goes up to `1/8000s`, +0 shutter count; falls back to mechanical w/ flash)
+    - Long Exposure NR -> `Auto` (stock dark frame every shot), `Off` (skip dark frame), or `Cached` (reuses one dark frame across matching shots for up to 5 min)
+    - Auto Horizon -> automatically levels JPEGs in hardware using the accelerometer roll angle at shutter release
+- Display & Power -> stock LCD Brightness / LCD Off / Auto Power Off, plus:
+    - Pocket Lock -> requires holding `AEL` while powering on or the camera blinks green twice & powers right back off
+    - QS Caption -> text caption for the focused QS slot (`Auto` = below the cross in Simplified Chinese & off in other languages; or pick `Below Cross` / `Lower Left` / `Upper Left` explicitly in any language)
+
+Yellow #3
+- Sound Settings -> moved here (replaces stock Video Mode)
+- Quartz Date -> right under `Date / Time`, stamps a retro amber 7-segment date onto JPEGs (`'YY MM DD`, `YYYY MM DD`, `MM DD 'YY`, `DD MM 'YY`)
+
+Yellow #4
+- Imager Temp -> stock hidden sensor temp readout
+- Shutter Count -> stock hidden real shutter count
+- AEL Screenshot -> stock hidden OSD screenshot toggle
+- DOOM -> launches `DOOM.BIN` off the SD card (controls in `README.md`)
+
+## Controls & Shortcuts
+
+- Quick Set (`QS1..QS4`) -> press `QS` to cycle all 4 banks (blue / orange / green / red). turning the dial on live-preview items (WB, Color Mode, Contrast/Sharpness/Saturation, overlays, Print Paper, Filter Strength) hides the center grid so you can actually see the preview, then pops back after ~1.8s idle
+- Custom Modes (`C1..C3`, `F1`, `F2`) -> `MODE` strip adds `F1` & `F2` past `C1..C3`
+    - saved per slot -> stock shooting settings (P/A/S/M, Color Mode, WB, ISO/Auto ISO, exposure comp, drive/bracket, metering, AF/MF mode, AF limit, quality/size, stock Grid Lines) + cfw Film/FX (`Print Paper`, `Film Engine`, `Film Grain`, `Diffusion`, `Halation`, `X3 Fill Light`, `Filter Strength`, `DuoTone` palette, `LUT` slot, `Match LV Mask`, `Quartz Date`, `Vignetting`), Focus (`Focus Ring Control`, `Auto Magnification`, `Focus Peaking Mode`, `MF Distance / DoF`, `AF-S Priority`, `Snap Focus`), Lens/Shutter (`Distortion Correction`, `Shutter Mode`, `Long Exposure NR`, `Auto Horizon`, `45s..600s` shutter dial), `Slowest Shutter Limit`, `Extended EXIF`, & IQ (`Chroma NR`, `Luma NR`, `Sharpness Mode`, `Dynamic Range` mode, `Highlight Protect`)
+    - global (shared across all modes) -> composable LV overlays (`Aspect Mask`, `Electronic Level`, `Focus Peaking` on/off, `Exposure Assist`, `Center Mark`), LV appearance (`Outer Frame`, Zebra/Peaking color & level, `Night Vision LV`), `DR+ Knee`/`Shoulder`/`Highlight Limit`, `Focus Bracketing` params, `QS1..QS4` assignments, `AEL Custom` tap/hold, Color Mode enable/favorites list, `Pocket Lock`, `X3F Compatibility`, `QS Caption`, `LCD Wake Delay`, `USB Mode`, & stock setup menus
+- Exposure Comp -> expanded to `±5.0 EV` in 1/3 stops in P/A/S
+- Long Exposures -> in `M` or `S`, turn the shutter dial past `30s` for `45s`..`600s` (press `OK` mid-exposure to end it early)
+- OK Shortcut -> defaults to `Magnify` after reset (still changeable in the stock menu)
+- Custom `.cube` LUTs -> either convert on-camera (Blue #2 -> Color Mode -> `Import .cube LUT`) or on a computer w/ `dp2m lut in.cube LUT1.BIN` & drop `LUT1.BIN`..`LUT8.BIN` on the SD root
+
+## Boot
+
+- Safe Mode -> hold `MENU` + `DISP` while powering on. green LED blinks 3x & camera boots w/ all cfw settings at default (Pocket Lock off, USB Mode EOS, mechanical shutter, stock QS, P / Standard / 0 EV) while keeping language & date/time. saved to NOR on the next normal power-off
+- Pocket Lock -> 2 quick green blinks then power-off means it's locked. hold `AEL` while powering on to unlock (`PLAY`, Safe Mode, `QS` + `MODE`, & `MENU` + `RIGHT` also bypass it)
+- PLAY boot -> hold `PLAY` while powering on to boot straight into Playback (useful for `MENU -> Setup -> Firmware Update` or full reset w/o extending the lens)
+- Camera Reset (Yellow #4 -> `Camera reset`):
+    - plain `Yes` only resets stock blue-tab capture settings (cfw settings survive)
+    - press `AEL` in the dialog first so it asks *Reset all camera settings to factory defaults?* -> `Yes` clears everything incl. cfw settings & sets language back to English (date/time & `LUTn.BIN` on SD stay). do a full reset after upgrading builds
+- Emergency M6M flash -> hold `QS` + `MODE` while powering on w/ raw `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` on the SD root (never rename `DPxMVxxx.bin` to `C7xFRM.bin`, see [docs/recovery.md](recovery.md)). w/o a flash file it boots on cfw defaults
+
+## USB & CLI
+
+- `EOS` -> works w/ standard Canon EOS tethering apps (live view, remote capture, transfer)
+- `PTP` -> native photo import + `dp2m cam` CLI (`info`, `ls`, `pull`, `screen`, `snap`, `peek`/`poke`, `nvram`, `raw`, `act`, `fpga`, `imager`, `hil`, `flash <pkg> [--stage-only|--confirm]`)
+- `MSC` -> mounts the SD card as a regular USB drive

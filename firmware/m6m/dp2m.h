@@ -28,6 +28,7 @@ void stock_lv_cmcm(uint32_t lv_mode, uint32_t cm);
 void stock_get_lv_cc7(void *buf);
 void stock_get_lv_ccn(void *buf);
 void stock_grid_draw(uint32_t arg);
+void stock_zoom_draw(void);
 void stock_af_box_save(const uint16_t *rect);
 void stock_fill_rect(const uint16_t *rect, const uint16_t *rgba);
 void stock_flush_rect(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
@@ -363,6 +364,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_QS_SLOTS_OFF 0x108u
 #define ROM_QS_SLOTS   (M_NV_DEFAULTS + NV_QS_SLOTS_OFF)
 
+#define LV_ZOOM_ACTIVE (M_NV_BLOCK + 0x3CEu)
 #define MF_SPOT_ACTIVE (M_NV_BLOCK + 0x3CFu)
 #define DP2M_RLS_STATE M_RLS_STATE
 

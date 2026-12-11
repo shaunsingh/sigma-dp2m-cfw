@@ -134,7 +134,7 @@ impl ModelSpec {
     }
 }
 
-fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 94] {
+fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 95] {
     [
         ("M_NV_BLOCK", s.nv_block),
         ("M_NV_DEFAULTS", s.nv_defaults),
@@ -215,6 +215,7 @@ fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 94] {
         ("M_LV_MONO_SITE", s.lv_mono_site),
         ("M_LV_CMCM_SITE", s.lv_cmcm_site),
         ("M_GRID_WIDGET_SITE", s.grid_widget_slot),
+        ("M_ZOOM_DRAW_SITE", s.zoom_draw_slot),
         ("M_AF_BOX_SAVE_SITE", s.af_box_save_site),
         ("M_LABELS_BOOT_SITE", s.labels_boot_site),
         ("M_MENU_QS_SLOT0", s.menu_qs_slot0),
@@ -438,6 +439,7 @@ const MACROS: &[(&str, [u32; 3])] = &[
     ("M_NV_FLUSH_SITE", [0xA004_03FA, 0xA004_01E6, 0xA004_06F6]),
     ("M_NV_RESET_SITE", [0xA016_7796, 0xA016_757E, 0xA016_7A96]),
     ("M_GET_GRID_OLD", [0xA016_81B1, 0xA016_7F99, 0xA016_84A1]),
+    ("M_ZOOM_DRAW_OLD", [0xA016_CC43, 0xA016_CA2B, 0xA016_CF8F]),
     ("M_GRID_DRAW1_SITE", [0xA016_C920, 0xA016_C708, 0xA016_CC6C]),
     ("M_GRID_DRAW2_SITE", [0xA004_C7C2, 0xA004_C5AE, 0xA004_CABA]),
     ("M_BOOT_SD_SITE", [0xA016_5CBA, 0xA016_5AA2, 0xA016_5FC2]),
@@ -616,6 +618,7 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_lv_mono", Some("M_LV_MONO_OLD"), [0xA003_9AD1, 0xA003_989D, 0xA003_9DB5]),
     ("stock_lv_cmcm", Some("M_LV_CMCM_OLD"), [0xA003_9F17, 0xA003_9CE3, 0xA003_A1FB]),
     ("stock_grid_draw", Some("M_GRID_DRAW_OLD"), [0xA004_C601, 0xA004_C3ED, 0xA004_C8F9]),
+    ("stock_zoom_draw", None, [0xA016_CC43, 0xA016_CA2B, 0xA016_CF8F]),
     ("stock_af_box_save", Some("M_AF_BOX_SAVE_OLD"), [0xA004_C32D, 0xA004_C119, 0xA004_C625]),
     ("stock_fill_rect", None, [0xA004_1BBB, 0xA004_19A7, 0xA004_1EB7]),
     ("stock_flush_rect", None, [0xA004_1E8F, 0xA004_1C7B, 0xA004_218B]),

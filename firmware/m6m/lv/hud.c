@@ -42,7 +42,7 @@ static int plane_ok(uint32_t a) {
 }
 
 static HUD_CTRL uint32_t peak_suppressed(void) {
-    return nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE);
+    return nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE) && !REG8(LV_ZOOM_ACTIVE);
 }
 
 static HUD_CTRL struct hud_cfg read_hud_cfg(void) {
@@ -537,7 +537,7 @@ static HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
     static const uint16_t color[4] = { 0xF11E, 0xFE1E, 0xFFFE, 0x111E };
     uint32_t on = color[nv_get_peakcol()];
     uint32_t sens = nv_get_peaksens();
-    if (sens == 3u) sens = REG8(MF_SPOT_ACTIVE) ? 1u : 0u;
+    if (sens == 3u) sens = (REG8(MF_SPOT_ACTIVE) || REG8(LV_ZOOM_ACTIVE)) ? 1u : 0u;
     uint32_t hw_thr = (PEAKING_THRESH * (sens == 1u ? 10u : sens == 2u ? 22u : 15u) + 22u) / 44u;
     if (hw_thr < 2u) hw_thr = 2u;
     else if (hw_thr > 120u) hw_thr = 120u;
@@ -800,3 +800,24 @@ void af_box_save_hook(const uint16_t *rect) {
         flush_center_mark(cm);
 }
 HOOK_CALL(M_AF_BOX_SAVE_SITE, af_box_save_hook, M_AF_BOX_SAVE_OLD);
+
+__attribute__((minsize))
+void zoom_draw_hook(void) {
+    stock_zoom_draw();
+    if (!REG8(LV_ZOOM_ACTIVE)) return;
+    hud.prev_sig = 0u;
+    hud.was_custom = 1u;
+    hud.ov_y0 = 0u;
+    hud.ov_y1 = LV_H;
+    if (!iq_peaking_on() || peak_suppressed()) return;
+    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u || stock_lv_disp_get() == 3u) return;
+    uint32_t y = lv_planes.y;
+    if (!plane_ok(y)) return;
+    hw_dcache_sync();
+    uint32_t band = draw_peaking((const uint8_t *)y);
+    if (band) {
+        hw_dcache_clean();
+        stock_flush_rect(0, (int32_t)(band >> 16), FB_W, (int32_t)(band & 0xFFFFu));
+    }
+}
+HOOK_WORD(M_ZOOM_DRAW_SITE, zoom_draw_hook, M_ZOOM_DRAW_OLD);

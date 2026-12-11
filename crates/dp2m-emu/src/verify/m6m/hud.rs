@@ -32,6 +32,11 @@ pub(super) fn check_hud(
         Some(b.sym("af_box_save_hook")),
         "AF box save call site BL -> af_box_save_hook",
     );
+    r.eq(
+        b.img.u32(s.zoom_draw_slot),
+        b.sym("zoom_draw_hook") | 1,
+        "LV zoom widget 0x2C draw slot -> zoom_draw_hook",
+    );
 
     let mut m = b.mach(0);
     m.load_nv_defaults();
@@ -488,6 +493,75 @@ pub(super) fn check_hud(
         (vec![hi, med, lo, med, hi], 5),
         "grid 11 Im_REC0 sensitivity: High(10)/Med(15)/Low(22) on 10/15/22 steps & Auto MF-magnify boost",
     );
+    // Magnified LV (zoom widget 0x2C): zoom_draw_hook runs HW/SW focus peaking on magnified 640x424 Y plane
+    {
+        let zdraw = b.sym("zoom_draw_hook");
+        let z_calls = Rc::new(RefCell::new(0u32));
+        let z_log = Rc::clone(&z_calls);
+        m.stub_on(b.sym("stock_zoom_draw"), move |_| {
+            *z_log.borrow_mut() += 1;
+            Some(0)
+        });
+        let clear_fb = |m: &mut Machine| {
+            m.wr(stock::ARGB_FB, &vec![0u8; 640 * 424 * 2]);
+        };
+        m.w32(lp, yv);
+        m.wr(yv, &y_plane);
+        m.call(b.sym("iq_set_peaking"), &[2])?; // Medium
+        m.w8(peakcol_addr, 0); // Red, Always
+        m.w8(s.mf_spot_active, 0);
+        // zoom == 0: pass-through only, zero REC0 runs & zero ARGB writes
+        m.w8(s.zoom_active, 0);
+        clear_fb(&mut m);
+        let r0 = rec.borrow().runs;
+        m.call(zdraw, &[])?;
+        let idle_ok = *z_calls.borrow() == 1 && rec.borrow().runs == r0 && px(&m, 160, 120) == 0;
+        // zoom == 1: HW Im_REC0 Edge_Out draws peaking on magnified Y plane
+        m.w8(s.zoom_active, 1);
+        clear_fb(&mut m);
+        let r0 = rec.borrow().runs;
+        m.call(zdraw, &[])?;
+        let hw_ok = *z_calls.borrow() == 2
+            && rec.borrow().runs == r0 + 1
+            && px(&m, 160, 120) == 0xF11E
+            && px(&m, 300, 120) == 0;
+        // zoom == 1 + Auto sensitivity (peaksens=3) + MF-Only in AF (focus_mode=0): boosts to High & not suppressed
+        m.wr(yv, &soft_hw);
+        m.w8(peakcol_addr, 1 << 4); // MF Only bit 4, Red
+        m.w8(peaksens_addr, 3); // Auto
+        clear_fb(&mut m);
+        m.call(zdraw, &[])?;
+        let auto_mf_ok = px(&m, 160, 120) == 0xF11E && px(&m, 320, 120) == 0xF11E;
+        // zoom == 1 + REC0ch busy: falls back to SW draw_peaking_arm
+        m.wr(yv, &y_plane);
+        m.w8(peakcol_addr, 0);
+        m.w8(peaksens_addr, 0);
+        rec.borrow_mut().busy_inject = true;
+        clear_fb(&mut m);
+        let r0 = rec.borrow().runs;
+        m.call(zdraw, &[])?;
+        rec.borrow_mut().busy_inject = false;
+        let sw_ok = rec.borrow().runs == r0 && px(&m, 160, 120) == 0xF11E;
+        // zoom == 1 + DISP == 3 (LCD off): skips peaking draw
+        m.w8(s.nv_display_mode, 3);
+        clear_fb(&mut m);
+        m.call(zdraw, &[])?;
+        let disp_ok = px(&m, 160, 120) == 0;
+        m.w8(s.nv_display_mode, 0);
+        // zoom == 1 + peaking OFF: zero REC0 runs, still invalidates hud state so 1x exit repaints cleanly
+        m.call(b.sym("iq_set_peaking"), &[0])?;
+        clear_fb(&mut m);
+        let r0 = rec.borrow().runs;
+        m.call(zdraw, &[])?;
+        let off_ok = rec.borrow().runs == r0 && px(&m, 160, 120) == 0;
+        m.w8(s.zoom_active, 0);
+        r.check(
+            idle_ok && hw_ok && auto_mf_ok && sw_ok && disp_ok && off_ok,
+            format!(
+                "zoom_draw_hook peaking under zoom: idle={idle_ok} hw={hw_ok} auto_mf={auto_mf_ok} sw={sw_ok} disp={disp_ok} off={off_ok}"
+            ),
+        );
+    }
     // REC0ch held by Playback/QV: stock_rec_open times out and draw_peaking_arm renders the same frame
     let mut soft_sw = vec![80u8; 640 * 424];
     for row in soft_sw.as_chunks_mut::<640>().0 {

@@ -778,6 +778,7 @@ itcm_fn peaking_blit_mask_arm, .lv_mcas.peaking_blit_mask_arm
     orr     lr, lr, r6
     orrs    lr, lr, r7
     beq     .Lbm_hi
+    orr     r3, r3, #0x80000000
     cmp     r4, #0
     blne    .Lbm_w4
     add     r12, r12, #8
@@ -806,6 +807,7 @@ itcm_fn peaking_blit_mask_arm, .lv_mcas.peaking_blit_mask_arm
     orr     lr, lr, r10
     orrs    lr, lr, r11
     beq     .Lbm_done
+    orr     r3, r3, #0x80000000
     cmp     r8, #0
     movne   r4, r8
     blne    .Lbm_w4
@@ -829,7 +831,6 @@ itcm_fn peaking_blit_mask_arm, .lv_mcas.peaking_blit_mask_arm
     ldr     lr, [sp, #8]
     b       .Lbm_next
 .Lbm_w4:
-    orr     r3, r3, #0x80000000
     tst     r4, #0xFF000000
     strhne  r2, [r12, #0]
     strhne  r2, [r1, #0]

@@ -105,45 +105,8 @@ static __attribute__((noinline)) void clear_dma(uint16_t x, uint16_t y, uint16_t
 
 struct tilt { uint32_t portrait; int32_t slope; }; /* slope q6, |slope| <= 38; |slope| <= 2 snapped to 0 */
 
-#define TILT_POLL_MS 60u
-
-// frame-locked (4,2) wake state shared w/ lv_ycap_hook & ael_lv_commit_hook
-volatile uint8_t lv_hud_pace;
-static volatile uint8_t lv_hud_pending;
-static volatile uint32_t lv_hud_req_fcnt;
-
-static inline void lv_hud_set_pace(uint32_t pace) {
-    if (lv_hud_pace != (uint8_t)pace) lv_hud_pace = (uint8_t)pace;
-}
-
-__attribute__((minsize))
-void lv_hud_commit_done(void) {
-    if (lv_hud_pending) lv_hud_pending = 0u;
-}
-
-__attribute__((minsize))
-void lv_hud_stop(void) {
-    lv_hud_set_pace(0u);
-    if (lv_hud_pending) lv_hud_pending = 0u;
-}
-
-__attribute__((minsize))
-void lv_hud_frame_notify(uint32_t fcnt) {
-    uint32_t pace = lv_hud_pace;
-    if (!pace || (fcnt & (pace - 1u)) != 0u) return;
-    if (lv_hud_pending && (uint32_t)(fcnt - lv_hud_req_fcnt) < 4u) return;
-    uint32_t disp = stock_lv_disp_get();
-    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u ||
-        disp == 3u || (disp == 2u && !REG8(LV_ZOOM_ACTIVE))) {
-        lv_hud_pace = 0u;
-        lv_hud_pending = 0u;
-        return;
-    }
-    // arm before post so a higher-priority UI task committing inline clears pending cleanly
-    lv_hud_req_fcnt = fcnt;
-    lv_hud_pending = 1u;
-    stock_screen_post(4u, 2u);
-}
+#define TILT_POLL_MS     60u
+#define LV_HUD_MIN_GAP_MS 10u
 
 static struct {
     uint32_t prev_sig; /* 0 = uninitialized; bit 31 set once drawn */
@@ -160,6 +123,48 @@ static struct {
     uint8_t  prev_cm;
     uint8_t  was_custom;
 } hud;
+
+// frame-locked (4,2) wake state shared w/ lv_ycap_hook & ael_lv_commit_hook
+volatile uint8_t lv_hud_pace;
+static volatile uint32_t lv_hud_done_ms;
+static volatile uint8_t  lv_hud_done_valid;
+
+static inline void lv_hud_set_pace(uint32_t pace) {
+    if (lv_hud_pace != (uint8_t)pace) lv_hud_pace = (uint8_t)pace;
+}
+
+__attribute__((minsize))
+void lv_hud_commit_done(void) {
+    if (lv_hud_pace) {
+        lv_hud_done_ms = app_get_ms();
+        lv_hud_done_valid = 1u;
+    }
+}
+
+__attribute__((minsize))
+void lv_hud_stop(void) {
+    lv_hud_set_pace(0u);
+    if (lv_hud_done_valid) lv_hud_done_valid = 0u;
+    if (hud.prev_sig) hud.prev_sig = 0u;
+}
+
+// only wake when UI task is idle in rcv_mbx(0x11) w/ empty queue so screen_post(5,key) never drops keys
+__attribute__((minsize))
+void lv_hud_frame_notify(uint32_t fcnt) {
+    uint32_t pace = lv_hud_pace;
+    if (!pace || (fcnt & (pace - 1u)) != 0u) return;
+    uint32_t disp = stock_lv_disp_get();
+    if (stock_ui_screen_id() != SCREEN_LV || stock_lv_active() != 1u ||
+        disp == 3u || (disp == 2u && !REG8(LV_ZOOM_ACTIVE))) {
+        lv_hud_pace = 0u;
+        lv_hud_done_valid = 0u;
+        return;
+    }
+    struct rmbx mbx = { 0u, 0u, 0u };
+    if (stock_ref_mbx(0x11u, &mbx) != 0 || !mbx.wtskid || mbx.pk_msg) return;
+    if (lv_hud_done_valid && (uint32_t)(app_get_ms() - lv_hud_done_ms) < LV_HUD_MIN_GAP_MS) return;
+    stock_screen_post(4u, 2u);
+}
 
 static HUD_CTRL uint32_t union_band(uint32_t a, uint32_t b) {
     uint32_t a0 = a >> 16, a1 = a & 0xFFFFu;
@@ -728,8 +733,9 @@ static HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t changed) {
     if (!plane_ok(y)) return;
     const uint8_t *Yp = (const uint8_t *)y;
     uint32_t has_static = c->grid || c->aspect;
-    uint32_t py0 = (changed || has_static) ? 0u : hud.ov_y0;
-    uint32_t py1 = (changed || has_static) ? LV_H : hud.ov_y1;
+    if (!changed && (c->aspect || c->grid == GRID_DIAGONAL) && ARGB_FB[0] == 0u) changed = 1u;
+    uint32_t py0 = changed ? 0u : hud.ov_y0;
+    uint32_t py1 = changed ? LV_H : hud.ov_y1;
     if (c->level && py0 >= py1 && hud.lvl_port != 0u) {
         py0 = hud.lvl_port == 2u ? 108u : hud.lvl_y0;
         py1 = hud.lvl_port == 2u ? 316u : hud.lvl_y1;
@@ -742,10 +748,8 @@ static HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t changed) {
     else if (c->meter == METER_ZEBRA) band = draw_zebras(Yp);
     if (pk_act) band = union_band(band, draw_peaking(Yp));
 
-    if (has_static) {
+    if (has_static && (changed || py0 < py1 || band))
         draw_static_layers(c);
-        band = (0u << 16) | LV_H;
-    }
     if (c->level) {
         draw_level(0u, 1u);
         uint32_t ly0 = hud.lvl_port == 2u ? 108u : hud.lvl_y0;

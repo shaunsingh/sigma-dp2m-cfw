@@ -261,6 +261,12 @@ int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out); 
 int32_t stock_twai_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out, uint32_t ms);  /* ARM */
 int32_t stock_wai_sem(int32_t semid);                                           /* ARM */
 int32_t stock_sig_sem(int32_t semid);                                           /* ARM */
+struct rmbx {
+    uint16_t wtskid;
+    uint16_t pad;
+    uint32_t pk_msg;
+};
+int32_t stock_ref_mbx(uint32_t mbxid, struct rmbx *out);                        /* ARM */
 
 /* stock Milbeaut Im_REC hardware 2D filter + LUT DMA driver (ARM) */
 struct im_rec_cmn {

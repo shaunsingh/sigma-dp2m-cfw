@@ -238,7 +238,7 @@ fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 99] {
     ]
 }
 
-fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 89] {
+fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 90] {
     [
         ("stock_get_cm", Some("M_GET_CM_OLD"), s.get_cm | 1),
         ("stock_get_grid", None, s.get_grid | 1),
@@ -329,6 +329,7 @@ fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 
         ("stock_clr_flg", None, s.clr_flg),
         ("stock_pol_flg", None, s.pol_flg),
         ("stock_twai_flg", None, s.twai_flg),
+        ("stock_ref_mbx", None, s.ref_mbx),
     ]
 }
 

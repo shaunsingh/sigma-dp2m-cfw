@@ -2218,9 +2218,39 @@ pub(super) fn check_hud(
             mask_ok && level_ok && peak_ok && hist_ok,
             format!("Orthogonal HUD composition (21:9 + level + peaking + RGB hist): mask={mask_ok} level={level_ok} peak={peak_ok} hist={hist_ok}"),
         );
+
+        // 6. Static grid (thirds) + peaking keeps sparse dynamic DMA band on steady-state frames w/o erasing grid
+        ms.call(b.sym("iq_set_aspect"), &[0])?;
+        ms.call(b.sym("iq_set_level"), &[0])?;
+        ms.call(b.sym("iq_set_meter"), &[0])?;
+        ms.w8(s.nv_grid, 3);
+        ms.call(b.sym("iq_set_peaking"), &[2])?;
+        ms.wr(yv, &p_hi);
+        ms.call(gdraw, &[SCRATCH])?;
+        fills.borrow_mut().clear();
+        flushes.borrow_mut().clear();
+        ms.wr(yv, &p_lo);
+        ms.call(gdraw, &[SCRATCH])?;
+        let grid_sparse_ok = fills.borrow().len() == 1
+            && fills.borrow()[0][3] < 100
+            && flushes.borrow().last().is_some_and(|f| f[1] >= 56 && f[3] <= 320)
+            && flushes.borrow().iter().all(|f| f[1] >= 56 && f[3] <= 320)
+            && px(&ms, 212, 10) == 0xFFF8
+            && px(&ms, 212, 76) == 0xFFF8
+            && (280..316usize).any(|y| px(&ms, 320, y) != 0);
+        r.check(
+            grid_sparse_ok,
+            format!(
+                "Grid + peaking steady-state sparse DMA: fills={:?} flushes={:?} g0={:#x} g1={:#x}",
+                fills.borrow(),
+                flushes.borrow(),
+                px(&ms, 212, 10),
+                px(&ms, 212, 76),
+            ),
+        );
     }
 
-    // Frame-locked LV overlay wakes via lv_ycap_hook -> lv_hud_frame_notify & ael_lv_commit_hook
+    // Frame-locked LV overlay wakes via lv_ycap_hook -> lv_hud_frame_notify (ref_mbx(0x11) idle gate + cooldown)
     {
         use std::cell::Cell;
         let mut mw = b.mach(0);
@@ -2228,6 +2258,10 @@ pub(super) fn check_hud(
         let _mw_rec = crate::sim::install_im_rec(&mut mw.cpu, &rec_fns);
         let scr_id = Rc::new(Cell::new(0x15u32));
         let lv_act = Rc::new(Cell::new(1u32));
+        let mbx_wtsk = Rc::new(Cell::new(0x19u16));
+        let mbx_msg = Rc::new(Cell::new(0u32));
+        let mbx_rc = Rc::new(Cell::new(0u32));
+        let mbx_calls = Rc::new(Cell::new(0u32));
         let posts: Rc<RefCell<Vec<(u32, u32)>>> = Rc::new(RefCell::new(Vec::new()));
         {
             let c = Rc::clone(&scr_id);
@@ -2236,6 +2270,21 @@ pub(super) fn check_hud(
         {
             let c = Rc::clone(&lv_act);
             mw.stub_on(b.sym("stock_lv_active"), move |_| Some(c.get()));
+        }
+        {
+            let w = Rc::clone(&mbx_wtsk);
+            let msg = Rc::clone(&mbx_msg);
+            let rc = Rc::clone(&mbx_rc);
+            let cnt = Rc::clone(&mbx_calls);
+            mw.stub_on(b.sym("stock_ref_mbx"), move |cpu| {
+                cnt.set(cnt.get() + 1);
+                let out = cpu.r[1];
+                if cpu.r[0] == 0x11 && rc.get() == 0 {
+                    cpu.w16(out, w.get());
+                    cpu.w32(out + 4, msg.get());
+                }
+                Some(rc.get())
+            });
         }
         {
             let p = Rc::clone(&posts);
@@ -2267,6 +2316,8 @@ pub(super) fn check_hud(
         mw.w8(pace_va, 0);
         mw.w8(s.nv_display_mode, 0);
         mw.w8(s.zoom_active, 0);
+        let mut t_ms = 1000u32;
+        mw.w32(s.tick_fallback, t_ms);
 
         let step_ycap = |m: &mut Machine| -> Result<bool, String> {
             m.run_slice(
@@ -2279,20 +2330,24 @@ pub(super) fn check_hud(
             Ok(m.cpu.r[1] == 0x1357_2468 && m.cpu.r[5] == ycap_lit && m.cpu.r[7] == p_va)
         };
 
-        // 1. Idle (pace=0): fast-skip preserves r1/r5/r7, increments fcnt, posts nothing
+        // 1. Idle (pace=0): fast-skip preserves r1/r5/r7, increments fcnt, never calls ref_mbx or posts
         let mut regs_ok = true;
         for _ in 0..4 {
             regs_ok &= step_ycap(&mut mw)?;
         }
-        let idle_ok = regs_ok && posts.borrow().is_empty() && mw.u32(lp + 12) == 4;
+        let idle_ok =
+            regs_ok && posts.borrow().is_empty() && mbx_calls.get() == 0 && mw.u32(lp + 12) == 4;
 
-        // 2. Peaking (pace=1): wakes every frame w/ commit, coalesces in-flight, self-heals on 4th frame
+        // 2. Peaking (pace=1): wakes every frame when UI task idle in rcv_mbx(0x11) w/ >=10 ms post-commit gap
         set_ov(&mut mw, 11)?;
         mw.call(wget, &[])?;
         let pace1 = mw.u8(pace_va);
         posts.borrow_mut().clear();
         for _ in 0..4 {
+            t_ms += 33;
+            mw.w32(s.tick_fallback, t_ms);
             regs_ok &= step_ycap(&mut mw)?;
+            mw.w32(s.tick_fallback, t_ms + 12);
             mw.call(commit_hook, &[])?;
         }
         let peak_30hz_ok = pace1 == 1
@@ -2300,15 +2355,33 @@ pub(super) fn check_hud(
             && posts.borrow().len() == 4
             && posts.borrow().iter().all(|&e| e == (4, 2));
 
-        // Coalesce while pending without commit, then self-heal once delta reaches 4 frames
+        // Never posts when UI task is busy (wtskid==0), mailbox has a queued msg (pk_msg!=0), or ref_mbx errors
         posts.borrow_mut().clear();
-        for _ in 0..4 {
-            regs_ok &= step_ycap(&mut mw)?;
-        }
-        let coal_ok = posts.borrow().len() == 1;
+        t_ms += 40;
+        mw.w32(s.tick_fallback, t_ms);
+        mbx_wtsk.set(0);
         regs_ok &= step_ycap(&mut mw)?;
-        let heal_ok = posts.borrow().len() == 2;
+        mbx_wtsk.set(0x19);
+        mbx_msg.set(0xA100_1234);
+        regs_ok &= step_ycap(&mut mw)?;
+        mbx_msg.set(0);
+        mbx_rc.set(0xFFFF_FFEF);
+        regs_ok &= step_ycap(&mut mw)?;
+        mbx_rc.set(0);
+        let mbx_gate_ok = posts.borrow().is_empty();
+
+        // Cooldown guard: skips if <10 ms after commit (heavy frame), resumes once >=10 ms elapsed
+        posts.borrow_mut().clear();
+        mw.w32(s.tick_fallback, t_ms);
         mw.call(commit_hook, &[])?;
+        mw.w32(s.tick_fallback, t_ms + 5);
+        regs_ok &= step_ycap(&mut mw)?;
+        let cool_skip_ok = posts.borrow().is_empty();
+        mw.w32(s.tick_fallback, t_ms + 10);
+        regs_ok &= step_ycap(&mut mw)?;
+        let cool_resume_ok = posts.borrow().as_slice() == [(4, 2)];
+        t_ms += 50;
+        mw.w32(s.tick_fallback, t_ms);
 
         // 3. False Color & Level (pace=2): wakes on even frames only (4 frames -> 2 wakes)
         set_ov(&mut mw, 17)?;
@@ -2320,7 +2393,10 @@ pub(super) fn check_hud(
         mw.w32(lp + 12, 0);
         posts.borrow_mut().clear();
         for _ in 0..4 {
+            t_ms += 33;
+            mw.w32(s.tick_fallback, t_ms);
             regs_ok &= step_ycap(&mut mw)?;
+            mw.w32(s.tick_fallback, t_ms + 10);
             mw.call(commit_hook, &[])?;
         }
         let pace2_ok = pace_fc == 2 && pace_lvl == 2 && posts.borrow().len() == 2;
@@ -2338,7 +2414,10 @@ pub(super) fn check_hud(
         mw.w32(lp + 12, 0);
         posts.borrow_mut().clear();
         for _ in 0..8 {
+            t_ms += 33;
+            mw.w32(s.tick_fallback, t_ms);
             regs_ok &= step_ycap(&mut mw)?;
+            mw.w32(s.tick_fallback, t_ms + 10);
             mw.call(commit_hook, &[])?;
         }
         let pace4_ok = pace_zeb == 4 && pace_hist == 4 && pace_wave == 4 && posts.borrow().len() == 2;
@@ -2348,6 +2427,8 @@ pub(super) fn check_hud(
         mw.call(wget, &[])?;
         mw.call(leave_lv, &[])?;
         posts.borrow_mut().clear();
+        t_ms += 33;
+        mw.w32(s.tick_fallback, t_ms);
         regs_ok &= step_ycap(&mut mw)?;
         let leave_ok = mw.u8(pace_va) == 0 && posts.borrow().is_empty();
 
@@ -2362,25 +2443,31 @@ pub(super) fn check_hud(
             lv_act.set(act);
             mw.w8(s.nv_display_mode, disp);
             posts.borrow_mut().clear();
+            t_ms += 33;
+            mw.w32(s.tick_fallback, t_ms);
             regs_ok &= step_ycap(&mut mw)?;
             guard_ok &= mw.u8(pace_va) == 0 && posts.borrow().is_empty();
         }
         scr_id.set(0x15);
         lv_act.set(1);
 
-        // 6. Zoomed peaking (including DISP==2): zoom_draw_hook sets pace=1 & wakes every frame; peaking OFF stops wakes
+        // 6. Zoomed peaking (including DISP==2): zoom_draw_hook sets pace=1 & wakes when UI idle; peaking OFF stops wakes
         mw.w8(s.nv_display_mode, 2);
         mw.w8(s.zoom_active, 1);
         mw.wr(yv, &y_plane);
         mw.call(b.sym("iq_set_peaking"), &[2])?;
         mw.call(zdraw, &[])?;
         posts.borrow_mut().clear();
+        t_ms += 33;
+        mw.w32(s.tick_fallback, t_ms);
         regs_ok &= step_ycap(&mut mw)?;
         mw.call(commit_hook, &[])?;
         let zoom_on_ok = mw.u8(pace_va) == 1 && posts.borrow().as_slice() == [(4, 2)];
         mw.call(b.sym("iq_set_peaking"), &[0])?;
         mw.call(zdraw, &[])?;
         posts.borrow_mut().clear();
+        t_ms += 33;
+        mw.w32(s.tick_fallback, t_ms);
         regs_ok &= step_ycap(&mut mw)?;
         let zoom_off_ok = mw.u8(pace_va) == 0 && posts.borrow().is_empty();
         mw.w8(s.zoom_active, 0);
@@ -2390,8 +2477,9 @@ pub(super) fn check_hud(
             regs_ok
                 && idle_ok
                 && peak_30hz_ok
-                && coal_ok
-                && heal_ok
+                && mbx_gate_ok
+                && cool_skip_ok
+                && cool_resume_ok
                 && pace2_ok
                 && pace4_ok
                 && leave_ok
@@ -2399,7 +2487,7 @@ pub(super) fn check_hud(
                 && zoom_on_ok
                 && zoom_off_ok,
             format!(
-                "lv_ycap_hook frame-locked LV wakes: regs={regs_ok} idle={idle_ok} peak={peak_30hz_ok} coal={coal_ok} heal={heal_ok} pace2={pace2_ok} pace4={pace4_ok} leave={leave_ok} guard={guard_ok} zoom_on={zoom_on_ok} zoom_off={zoom_off_ok}"
+                "lv_ycap_hook frame-locked LV wakes: regs={regs_ok} idle={idle_ok} peak={peak_30hz_ok} mbx={mbx_gate_ok} cool=({cool_skip_ok},{cool_resume_ok}) pace2={pace2_ok} pace4={pace4_ok} leave={leave_ok} guard={guard_ok} zoom_on={zoom_on_ok} zoom_off={zoom_off_ok}"
             ),
         );
     }

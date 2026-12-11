@@ -480,7 +480,8 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         "Auto Magnification: S1 down (ev4) after exit is a no-op (g_auto_enlarged cleared)",
     );
 
-    // AF modes (3=AF, 1=AF Limit, and any non-MF value): Auto Magnification must NEVER trigger, even with S1 held (AF+MF)
+    // AF modes (3=AF, 1=AF Limit, and any non-MF value): Auto Magnification never arms; the gate stays stock
+    // (S1 held passes, so AF+MF keeps its S1-held loupe)
     let mut af_bad = Vec::new();
     for fm in [0u32, 1, 2, 3] {
         fmode.set(fm);
@@ -490,8 +491,9 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
                 reset(&mut m);
                 m.call(set_enlarge, &[mode])?;
                 let got = m.call(gate, &[])?;
-                if got != 0 {
-                    af_bad.push((fm, s1, mode, got));
+                let armed = m.u8(focus_sym.va());
+                if got != s1 || armed != 0 {
+                    af_bad.push((fm, s1, mode, got, armed));
                 }
             }
         }
@@ -499,9 +501,9 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         af_bad,
         vec![],
-        "Auto Magnification: never triggers in AF/AF-Limit for any mode (0..=4) or S1 state (0/1)",
+        "Auto Magnification: never arms in AF/AF-Limit (mode 0..=4); gate returns stock S1 state",
     );
-    // confirm g_auto_enlarged was not armed in AF (ev2/ev4 remain no-ops and ev3 passes through to stock)
+    // confirm g_auto_enlarged was not armed in AF+MF (ev2/ev4 remain no-ops and ev3 passes through to stock)
     m.w8(f.mf_spot_state, 2);
     posts.borrow_mut().clear();
     m.call(st2_ev2_slot & !1, &[])?;
@@ -510,7 +512,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (st2_ev3_calls.get(), posts.borrow().clone()),
         (2, vec![(3, 2, 0, 0)]),
-        "Auto Magnification in AF: g_auto_enlarged stays clear (ev2/ev4 no-ops, ev3 passes through)",
+        "Auto Magnification in AF+MF: g_auto_enlarged stays clear (ev2/ev4 no-ops, ev3 passes through)",
     );
 
     // MF (focus_mode == 4) with Auto-Mag Off + S1 held: passes stock gate without arming g_auto_enlarged
@@ -583,9 +585,12 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     )));
     let cur_pos = Rc::new(std::cell::Cell::new(0i32));
     {
+        // a ring re-open leaves a stray +-1 in the count on hardware (issue #12)
         let c = Rc::clone(&stock_calls);
-        m.stub_on(b.sym("stock_mf_ring_open"), move |_| {
+        let cnt = f.mf_ring_count;
+        m.stub_on(b.sym("stock_mf_ring_open"), move |cpu| {
             c.borrow_mut().0 += 1;
+            cpu.w32(cnt, 1);
             Some(0)
         });
     }
@@ -658,7 +663,7 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(
         (m.u32(f.mf_ring_count), stock_calls.borrow().0),
         (0, 1),
-        "focus_ring_open_hook zeroes stale count before stock open",
+        "focus_ring_open_hook zeroes the count after stock open (stale and re-open stray counts dropped)",
     );
     m.w32(f.mf_ring_count, (-13i32) as u32);
     let clr_before = stock_calls.borrow().1;

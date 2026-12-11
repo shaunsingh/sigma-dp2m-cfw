@@ -149,6 +149,7 @@ int32_t focus_dist_mm(void);
 int32_t focus_mm_to_pulse(int32_t mm);
 void stock_af_start(void (*cb)(void));
 uint32_t stock_afproc(void);
+void stock_rls_key_notify(void);
 uint32_t stock_get_lv_av(void);
 uint32_t stock_mf_unit_get(void);
 uint32_t stock_wid07_key(void);
@@ -253,7 +254,9 @@ void stock_imager_pwr_wait(void);
 void stock_alarm_stop(uint32_t id);
 void stock_shutter_close_isr(void);
 void stock_tmr32_stop(uint32_t ch);                                  /* ARM */
-int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out); /* ARM */
+int32_t stock_clr_flg(uint32_t id, uint32_t clrptn);                                           /* ARM */
+int32_t stock_pol_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out);                /* ARM */
+int32_t stock_twai_flg(uint32_t id, uint32_t ptn, uint32_t mode, uint32_t *out, uint32_t ms);  /* ARM */
 int32_t stock_wai_sem(int32_t semid);                                           /* ARM */
 int32_t stock_sig_sem(int32_t semid);                                           /* ARM */
 

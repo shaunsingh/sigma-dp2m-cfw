@@ -1125,7 +1125,8 @@ pub(crate) fn install_kernel_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, sm:
     for va in [sm.wai_flg, sm.rcv_mbx] {
         cpu.stub(va, Some(E_RLWAI));
     }
-    for va in [sm.pol_flg, sm.trcv_mbx, sm.sta_cyc, sm.stp_cyc] {
+    cpu.stub(sm.clr_flg, Some(0));
+    for va in [sm.pol_flg, sm.twai_flg, sm.trcv_mbx, sm.sta_cyc, sm.stp_cyc] {
         cpu.stub(va, Some(E_TMOUT));
     }
 }

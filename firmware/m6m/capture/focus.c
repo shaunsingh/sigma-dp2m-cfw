@@ -257,6 +257,32 @@ static __attribute__((noinline)) int32_t snap_target_pulse(uint32_t mode) {
     return p;
 }
 
+static uint32_t snap_active(void) {
+    return nv_get_snap_focus() != 0u && stock_get_focus_mode() != 4u;
+}
+
+// s2 press isr: wake s1 grace wait or abort in-progress af via flg 0x3a bit 1 (stock s1-release abort path)
+void snap_s2_isr_hook(void) {
+    stock_rls_key_notify();
+    if (snap_active() && REG8(M_RLS_STATE + 5u) == 1u && REG8(M_RLS_STATE + 2u) == 0u)
+        stock_set_flg(0x3Au, 2u);
+}
+HOOK_CALL(M_SNAP_S2_ISR_SITE, snap_s2_isr_hook, M_RLS_KEY_NOTIFY_OLD);
+
+// s1 afproc hook: event-driven 70 ms grace wait on flg 0x3a bit 1 (zero polling jitter, wakes on s2 or s1 release)
+uint32_t snap_s1_afproc_hook(void) {
+    if (snap_active()) {
+        uint32_t flg = 0u;
+        stock_clr_flg(0x3Au, ~2u);
+        if (REG8(M_RLS_STATE + 1u) != 0u || REG8(M_RLS_STATE) == 0u) return 0u;
+        stock_twai_flg(0x3Au, 2u, 1u, &flg, 70u);
+        stock_clr_flg(0x3Au, ~2u);
+        if (REG8(M_RLS_STATE + 1u) != 0u || REG8(M_RLS_STATE) == 0u) return 0u;
+    }
+    return stock_afproc();
+}
+HOOK_CALL(M_SNAP_S1_SITE, snap_s1_afproc_hook, M_SNAP_AFPROC_OLD);
+
 uint32_t snap_afproc_hook(void) {
     focus_state.snap_ctx = 1u;
     focus_state.snap_fired = 0u;
@@ -270,9 +296,8 @@ HOOK_CALL(M_SNAP_S2_SITE_2, snap_afproc_hook, M_SNAP_AFPROC_OLD);
 HOOK_CALL(M_SNAP_S2_SITE_3, snap_afproc_hook, M_SNAP_AFPROC_OLD);
 
 void snap_af_start_hook(void (*cb)(void)) {
-    uint32_t mode = nv_get_snap_focus();
-    if (focus_state.snap_ctx && mode != 0u && stock_get_focus_mode() != 4u) {
-        stock_afif_move_abs(snap_target_pulse(mode), 1u);
+    if (focus_state.snap_ctx && snap_active()) {
+        stock_afif_move_abs(snap_target_pulse(nv_get_snap_focus()), 1u);
         focus_state.snap_fired = 1u;
         if (cb) cb();
         return;

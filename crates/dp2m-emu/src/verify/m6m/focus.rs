@@ -1235,6 +1235,90 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             (vec![(0, 1)], 2),
             "Snap Focus INF drives pulse 0; MF mode (4) bypasses Snap Focus",
         );
+
+        // S1 grace wait (snap_s1_afproc_hook) & S2 ISR abort (snap_s2_isr_hook) across issue #15 scenarios
+        let snap_s1 = b.sym("snap_s1_afproc_hook");
+        let snap_s2_isr = b.sym("snap_s2_isr_hook");
+        let rls_va = b.img.stock().rls_state;
+        let key_notifies = Rc::new(std::cell::Cell::new(0u32));
+        let flg_sets = Rc::new(std::cell::RefCell::new(Vec::<(u32, u32)>::new()));
+        let flg_clrs = Rc::new(std::cell::RefCell::new(Vec::<(u32, u32)>::new()));
+        let twai_calls = Rc::new(std::cell::RefCell::new(Vec::<(u32, u32, u32, u32)>::new()));
+        let twai_s2_fires = Rc::new(std::cell::Cell::new(false));
+        let afproc_direct = Rc::new(std::cell::Cell::new(0u32));
+        {
+            let kn = Rc::clone(&key_notifies);
+            mu.stub_on(b.sym("stock_rls_key_notify"), move |_| {
+                kn.set(kn.get() + 1);
+                Some(0)
+            });
+            let fs = Rc::clone(&flg_sets);
+            mu.stub_on(b.sym("stock_set_flg"), move |cpu| {
+                fs.borrow_mut().push((cpu.r[0], cpu.r[1]));
+                Some(0)
+            });
+            let fc = Rc::clone(&flg_clrs);
+            mu.stub_on(b.sym("stock_clr_flg"), move |cpu| {
+                fc.borrow_mut().push((cpu.r[0], cpu.r[1]));
+                Some(0)
+            });
+            let tc = Rc::clone(&twai_calls);
+            let tf = Rc::clone(&twai_s2_fires);
+            mu.stub_on(b.sym("stock_twai_flg"), move |cpu| {
+                let ms = cpu.r32(cpu.r[13]);
+                tc.borrow_mut().push((cpu.r[0], cpu.r[1], cpu.r[2], ms));
+                if tf.get() {
+                    cpu.w8(rls_va + 1, 1); // S2 closed during grace window
+                    cpu.w32(cpu.r[3], 2);
+                    Some(0)
+                } else {
+                    Some(-50i32 as u32) // E_TMOUT
+                }
+            });
+            let ad = Rc::clone(&afproc_direct);
+            mu.stub_on(b.sym("stock_afproc"), move |_| {
+                ad.set(ad.get() + 1);
+                Some(1)
+            });
+        }
+        // 1) fast full press: S2 arrives during 70 ms twai_flg wait -> returns 0 w/o stock_afproc
+        snap_fmode.set(3);
+        mu.call(set_snap, &[3])?; // 2.0m
+        mu.wr(rls_va, &[1, 0, 0, 0, 0, 1]); // s1=1, s2=0, af_done=0, state=1
+        twai_s2_fires.set(true);
+        let r_fast = mu.call(snap_s1, &[])?;
+        let af_fast = afproc_direct.get();
+        let twai_fast = twai_calls.borrow().clone();
+        // 2) half-press timeout: S1 held past 70 ms -> falls through to stock_afproc (returns 1)
+        mu.wr(rls_va, &[1, 0, 0, 0, 0, 1]);
+        twai_s2_fires.set(false);
+        let r_half = mu.call(snap_s1, &[])?;
+        let af_half = afproc_direct.get();
+        // 3) S1 already released or S2 already down -> skips twai_flg & stock_afproc immediately
+        twai_calls.borrow_mut().clear();
+        mu.wr(rls_va, &[0, 0, 0, 0, 0, 1]);
+        let r_rel = mu.call(snap_s1, &[])?;
+        let twai_rel = twai_calls.borrow().len();
+        // 4) Snap Off -> bypasses twai_flg directly to stock_afproc
+        mu.call(set_snap, &[0])?;
+        mu.wr(rls_va, &[1, 0, 0, 0, 0, 1]);
+        let r_off = mu.call(snap_s1, &[])?;
+        let twai_off = twai_calls.borrow().len();
+        // 5) S2 ISR mid-AF (state=1, af_done=0) sets flg 0x3A bit 1; locked AF (af_done=1) or MF does not
+        mu.call(set_snap, &[3])?;
+        flg_sets.borrow_mut().clear();
+        mu.wr(rls_va, &[1, 1, 0, 0, 0, 1]); // mid-AF
+        mu.call(snap_s2_isr, &[])?;
+        mu.wr(rls_va, &[1, 1, 1, 0, 0, 1]); // AF already locked
+        mu.call(snap_s2_isr, &[])?;
+        snap_fmode.set(4); // MF
+        mu.wr(rls_va, &[1, 1, 0, 0, 0, 1]);
+        mu.call(snap_s2_isr, &[])?;
+        r.eq(
+            (r_fast, af_fast, twai_fast, r_half, af_half, r_rel, twai_rel, r_off, twai_off, key_notifies.get(), flg_sets.borrow().clone()),
+            (0, 0, vec![(0x3A, 2, 1, 70)], 1, 1, 0, 0, 1, 0, 3, vec![(0x3A, 2)]),
+            "Snap Focus S1 grace window wakes on S2 / skips AF, falls through on half-press timeout, & S2 ISR aborts only un-locked AF via flg 0x3A bit 1",
+        );
         mu.call(set_snap, &[0])?;
     }
     Ok(())

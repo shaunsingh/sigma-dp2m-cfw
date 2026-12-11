@@ -233,7 +233,7 @@ fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 94] {
     ]
 }
 
-fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 87] {
+fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 89] {
     [
         ("stock_get_cm", Some("M_GET_CM_OLD"), s.get_cm | 1),
         ("stock_get_grid", None, s.get_grid | 1),
@@ -321,7 +321,9 @@ fn syms_from_stock(s: &StockMap) -> [(&'static str, Option<&'static str>, u32); 
         ("stock_adc_read", None, s.adc_read | 1),
         ("stock_shutter_cnt", None, s.rec_counter_get | 1),
         ("stock_ae_sync_tv_from_nv", None, s.ae_sync_tv | 1),
+        ("stock_clr_flg", None, s.clr_flg),
         ("stock_pol_flg", None, s.pol_flg),
+        ("stock_twai_flg", None, s.twai_flg),
     ]
 }
 
@@ -505,6 +507,8 @@ const MACROS: &[(&str, [u32; 3])] = &[
     ("M_WID07_DRAW_HOOK", [0xA016_D09C, 0xA016_CE7C, 0xA016_D3E0]),
     ("M_S2_RLS_READY_HOOK", [0xA001_F6EC, 0xA001_F51C, 0xA001_F9D0]),
     ("M_SNAP_AF_START_HOOK", [0xA001_F4D0, 0xA001_F300, 0xA001_F7B4]),
+    ("M_SNAP_S1_SITE", [0xA001_FA0A, 0xA001_F83A, 0xA001_FCEE]),
+    ("M_SNAP_S2_ISR_SITE", [0xA001_FDFC, 0xA001_FBFE, 0xA002_00E0]),
     ("M_SNAP_S2_SITE_0", [0xA001_FA60, 0xA001_F890, 0xA001_FD44]),
     ("M_SNAP_S2_SITE_1", [0xA001_FB7C, 0xA001_F980, 0xA001_FE60]),
     ("M_SNAP_S2_SITE_2", [0xA001_FCCE, 0xA001_FAD0, 0xA001_FFB2]),
@@ -760,6 +764,7 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_lv_key", Some("M_LV_KEY_OLD"), [0xA016_A713, 0xA016_A4FB, 0xA016_AA5F]),
     ("stock_af_start", Some("M_SNAP_AF_START_OLD"), [0xA000_C4B5, 0xA000_C4C9, 0xA000_C42B]),
     ("stock_afproc", Some("M_SNAP_AFPROC_OLD"), [0xA001_F5D9, 0xA001_F409, 0xA001_F8BD]),
+    ("stock_rls_key_notify", Some("M_RLS_KEY_NOTIFY_OLD"), [0xA004_0749, 0xA004_0535, 0xA004_0A45]),
     ("stock_lens_dist_to_pulse", None, [0xA000_5695, 0xA000_5695, 0xA000_5693]),
     ("stock_i2d", None, [0xA017_5D44, 0xA017_5B14, 0xA017_60D4]),
     ("stock_rec_open", None, [0xA00A_A45C, 0xA00A_A248, 0xA00A_A764]),

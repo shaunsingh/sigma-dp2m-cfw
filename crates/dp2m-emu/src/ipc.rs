@@ -19,7 +19,8 @@ pub struct IpcFieldSpec {
     pub guard_zero: bool,
 }
 
-/// canonical `cmd 0x20` bit map (`0x05..=0x34`) shared across M6M producer, M5 consumer, and verifier
+/// canonical `cmd 0x20` bit map (`0x05..=0x34`) shared across M6M producer, M5 consumer, and verifier;
+/// `dr_fit` & `dr_knee`/`dr_shape`/`dr_limit` carry DR+ (IQ word bit 8 & [15:9])
 pub const CMD20_FIELDS: &[IpcFieldSpec] = &[
     IpcFieldSpec { name: "packed_mode", byte_off: 0x05, bit_len: 8, lsb: 0, max_valid: 233, guard_zero: false },
     IpcFieldSpec { name: "cs", byte_off: 0x06, bit_len: 2, lsb: 0, max_valid: 2, guard_zero: false },
@@ -43,10 +44,14 @@ pub const CMD20_FIELDS: &[IpcFieldSpec] = &[
     IpcFieldSpec { name: "luma_nr", byte_off: 0x31, bit_len: 2, lsb: 2, max_valid: 3, guard_zero: false },
     IpcFieldSpec { name: "sharpness", byte_off: 0x31, bit_len: 2, lsb: 4, max_valid: 3, guard_zero: false },
     IpcFieldSpec { name: "dr_shift", byte_off: 0x31, bit_len: 2, lsb: 6, max_valid: 2, guard_zero: false },
-    IpcFieldSpec { name: "guard_32", byte_off: 0x32, bit_len: 8, lsb: 0, max_valid: 0, guard_zero: true },
+    IpcFieldSpec { name: "dr_fit", byte_off: 0x32, bit_len: 1, lsb: 0, max_valid: 1, guard_zero: false },
+    IpcFieldSpec { name: "guard_32_hi", byte_off: 0x32, bit_len: 7, lsb: 1, max_valid: 0, guard_zero: true },
     IpcFieldSpec { name: "roll_q", byte_off: 0x33, bit_len: 6, lsb: 0, max_valid: 0x3F, guard_zero: false },
     IpcFieldSpec { name: "guard_33_hi", byte_off: 0x33, bit_len: 2, lsb: 6, max_valid: 0, guard_zero: true },
-    IpcFieldSpec { name: "rsvd_34", byte_off: 0x34, bit_len: 8, lsb: 0, max_valid: 0, guard_zero: true },
+    IpcFieldSpec { name: "dr_knee", byte_off: 0x34, bit_len: 3, lsb: 0, max_valid: 7, guard_zero: false },
+    IpcFieldSpec { name: "dr_shape", byte_off: 0x34, bit_len: 2, lsb: 3, max_valid: 3, guard_zero: false },
+    IpcFieldSpec { name: "dr_limit", byte_off: 0x34, bit_len: 2, lsb: 5, max_valid: 3, guard_zero: false },
+    IpcFieldSpec { name: "guard_34_7", byte_off: 0x34, bit_len: 1, lsb: 7, max_valid: 0, guard_zero: true },
 ];
 
 /// typed representation of the 7-byte extended `cmd 0x20` tail (`cmd[0x2E..=0x34]`)
@@ -61,7 +66,9 @@ pub struct Cmd20Ext {
     pub chroma_nr: u8,    // 0..=3
     pub luma_nr: u8,      // 0..=3
     pub sharpness: u8,    // 0..=3
-    pub dr_shift: u8,     // 0=Off, 1=DR200, 2=DR400
+    pub dr_shift: u8,     // 0=Off, 1=DR200, 2=DR400 (the + variants add dr_fit)
+    pub dr_fit: bool,     // DR+ shoulder fitted to the curve's white point (DR100+ when dr_shift == 0)
+    pub dr_params: u8,    // DR+ shoulder params 0..=0x7F: [2:0] knee, [4:3] shape, [6:5] highlight limit
     pub roll_q: i8,       // signed 6-bit auto-horizon roll (-31..=+31; -32 reserved)
 }
 
@@ -103,6 +110,9 @@ impl Cmd20Ext {
         }
         if self.dr_shift > 2 {
             return Err(format!("invalid dr_shift {} (must be 0..=2)", self.dr_shift));
+        }
+        if self.dr_params > 0x7F {
+            return Err(format!("invalid dr_params {:#04x} (must be 0..=0x7F)", self.dr_params));
         }
         if !(-31..=31).contains(&self.roll_q) {
             return Err(format!("invalid roll_q {} (must be -31..=+31)", self.roll_q));
@@ -146,9 +156,9 @@ impl Cmd20Ext {
             ((qword >> 8) & 0xFF) as u8,
             ((qword >> 16) & 0xFF) as u8,
             self.iq_byte(),
-            0, // guard_32
+            u8::from(self.dr_fit), // [0] dr_fit, [7:1] guard_32_hi = 0
             self.roll_bits(),
-            0, // rsvd_34
+            self.dr_params, // [6:0] DR+ params, [7] guard_34_7 = 0
         ])
     }
 
@@ -163,8 +173,8 @@ impl Cmd20Ext {
         }
         let c31 = ext[3];
         let c32 = ext[4];
-        if c32 != 0 {
-            return Err(format!("guard_32 violated: cmd[0x32]={c32:#04x}"));
+        if c32 > 1 {
+            return Err(format!("guard_32_hi violated: cmd[0x32]={c32:#04x}"));
         }
         let c33 = ext[5];
         if c33 & 0xC0 != 0 {
@@ -174,8 +184,8 @@ impl Cmd20Ext {
             return Err("reserved roll_q=-32 (cmd[0x33]=0x20) rejected".into());
         }
         let c34 = ext[6];
-        if c34 != 0 {
-            return Err(format!("rsvd_34 violated: cmd[0x34]={c34:#04x}"));
+        if c34 & 0x80 != 0 {
+            return Err(format!("guard_34_7 violated: cmd[0x34]={c34:#04x}"));
         }
 
         let qword = u32::from(ext[0]) | (u32::from(ext[1]) << 8) | (u32::from(c30) << 16);
@@ -204,6 +214,8 @@ impl Cmd20Ext {
             luma_nr,
             sharpness,
             dr_shift,
+            dr_fit: c32 != 0,
+            dr_params: c34,
             roll_q,
         };
         out.validate()?;
@@ -260,7 +272,7 @@ pub struct M5DecodedCmd20 {
 }
 
 impl M5DecodedCmd20 {
-    /// exact `afn_key = (slot_p1d >> 24) & !2` consumed by `hook_afn.fr80` (with `-32` rejected)
+    /// exact `afn_key = (slot_p1d >> 24) & !2` consumed by `hooks/afn.fr80` (with `-32` rejected)
     pub const fn afn_key(&self) -> u32 {
         let mut key = (self.slot_p1d >> 24) & 0xFD;
         if (key >> 2) == 0x20 {
@@ -269,13 +281,13 @@ impl M5DecodedCmd20 {
         key
     }
 
-    /// decoded vignette mode `0..=3` consumed by `hook_sgain.fr80`
+    /// decoded vignette mode `0..=3` consumed by `hooks/sgain.fr80`
     pub const fn vig_mode(&self) -> u32 {
         let v = (self.slot_p1d >> 21) & 7;
         if v <= 3 { v } else { 0 }
     }
 
-    /// decoded `dr_shift` (`0..=2`) latched from `SCRATCH_JOB_IQ` by `hook_iq.fr80`
+    /// decoded `dr_shift` (`0..=2`) latched from `SCRATCH_JOB_IQ` by `hooks/iq.fr80`
     pub const fn dr_shift(&self) -> u32 {
         if (self.job_iq >> 16) != (IQ_MAGIC_HI >> 16) {
             return 0;
@@ -283,9 +295,22 @@ impl M5DecodedCmd20 {
         let d = (self.job_iq >> 6) & 3;
         if d <= 2 { d } else { 0 }
     }
+
+    /// decoded DR+ fit flag (IQ word bit 8)
+    pub const fn dr_fit(&self) -> bool {
+        (self.job_iq >> 16) == (IQ_MAGIC_HI >> 16) && (self.job_iq >> 8) & 1 != 0
+    }
+
+    /// decoded DR+ shoulder params (IQ word bits [15:9])
+    pub const fn dr_params(&self) -> u32 {
+        if (self.job_iq >> 16) != (IQ_MAGIC_HI >> 16) {
+            return 0;
+        }
+        (self.job_iq >> 9) & 0x7F
+    }
 }
 
-/// reference oracle matching M5 `hook_ipc_exif.fr80:ipc_unpack_ext` + `hook_iq.fr80:iq_ipc_ext` bit-for-bit
+/// reference oracle matching M5 `hooks/exif.fr80:ipc_unpack_ext` + `hooks/iq.fr80:iq_ipc_ext` bit-for-bit
 pub fn m5_expected_decode(cmd: &[u8; CMD20_LEN], prev_cm: u32, prev_p1d: u32) -> M5DecodedCmd20 {
     let slot_cm = if cmd[5] >= 9 { u32::from(cmd[5]) } else { prev_cm };
     let mut p1d = if cmd[6] != 0 { u32::from(cmd[6]) } else { prev_p1d & 0xFF };
@@ -310,19 +335,26 @@ pub fn m5_expected_decode(cmd: &[u8; CMD20_LEN], prev_cm: u32, prev_p1d: u32) ->
         }
     }
 
-    let iq_byte = if (cmd[0x30] & 0x80) != 0 {
-        0u8
+    // IQ word: [7:0] = cmd[0x31], [8] = DR+ fit (cmd[0x32] bit 0), [15:9] = DR+ params (cmd[0x34] [6:0]);
+    // cmd[0x30] bit 7 or cmd[0x32] > 1 zero the word, dr_shift 3 clears shift & fit, cmd[0x34] bit 7 drops the params
+    let iq_word = if (cmd[0x30] & 0x80) != 0 {
+        0u32
     } else {
         let r33 = cmd[0x33];
         if (r33 & 0xC0) == 0 && r33 != 0x20 {
             p1d |= u32::from(r33) << 26;
         }
-        if cmd[0x32] != 0 {
-            0u8
-        } else if (cmd[0x31] >> 6) == 3 {
-            cmd[0x31] & 0x3F
+        if cmd[0x32] > 1 {
+            0u32
         } else {
-            cmd[0x31]
+            let mut w = u32::from(cmd[0x31]) | (u32::from(cmd[0x32]) << 8);
+            if (w >> 6) & 3 == 3 {
+                w &= 0x3F;
+            }
+            if cmd[0x34] <= 0x7F {
+                w |= u32::from(cmd[0x34]) << 9;
+            }
+            w
         }
     };
 
@@ -331,7 +363,7 @@ pub fn m5_expected_decode(cmd: &[u8; CMD20_LEN], prev_cm: u32, prev_p1d: u32) ->
         slot_p1d: p1d,
         job_flag15: cmd[0x23] & 1,
         quartz_word,
-        job_iq: IQ_MAGIC_HI | u32::from(iq_byte),
+        job_iq: IQ_MAGIC_HI | iq_word,
     }
 }
 
@@ -354,15 +386,17 @@ mod tests {
                 luma_nr: 2,
                 sharpness: 1,
                 dr_shift: 2,
+                dr_fit: rq & 1 != 0,
+                dr_params: (rq as u8) & 0x7F,
                 roll_q: rq,
             };
             let mut cmd = [0u8; CMD20_LEN];
             pack_ext(&ext, &mut cmd).expect("valid ext must pack");
             assert_eq!(cmd[0x30] & 0xA0, 0, "cmd[0x30] guard bits must stay 0");
-            assert_eq!(cmd[0x32], 0, "cmd[0x32] guard byte must stay 0");
+            assert_eq!(cmd[0x32], u8::from(ext.dr_fit), "cmd[0x32] carries only the DR+ fit bit");
             assert_eq!(cmd[0x33] & 0xC0, 0, "cmd[0x33] guard bits must stay 0");
             assert_ne!(cmd[0x33], 0x20, "cmd[0x33] must never encode -32");
-            assert_eq!(cmd[0x34], 0, "cmd[0x34] reserved byte must stay 0");
+            assert_eq!(cmd[0x34], ext.dr_params, "cmd[0x34] carries the DR+ params with bit 7 clear");
             let got = unpack_ext(&cmd).expect("valid packet must unpack");
             assert_eq!(got, ext, "roundtrip mismatch for roll_q={rq}");
 
@@ -371,6 +405,8 @@ mod tests {
             assert_eq!(decoded_rq, rq, "M5 sign-extended roll_q mismatch");
             assert_eq!(dec.vig_mode(), 3);
             assert_eq!(dec.dr_shift(), 2);
+            assert_eq!(dec.dr_fit(), ext.dr_fit);
+            assert_eq!(dec.dr_params(), u32::from(ext.dr_params));
             assert_eq!(dec.quartz_word, ext.quartz_word());
         }
 
@@ -410,6 +446,7 @@ mod tests {
             Cmd20Ext { luma_nr: 4, ..Cmd20Ext::default() },
             Cmd20Ext { sharpness: 4, ..Cmd20Ext::default() },
             Cmd20Ext { dr_shift: 3, ..Cmd20Ext::default() },
+            Cmd20Ext { dr_params: 0x80, ..Cmd20Ext::default() },
             Cmd20Ext { roll_q: -32, ..Cmd20Ext::default() },
             Cmd20Ext { roll_q: 32, ..Cmd20Ext::default() },
         ];
@@ -429,6 +466,8 @@ mod tests {
             luma_nr: 2,
             sharpness: 3,
             dr_shift: 1,
+            dr_fit: true,
+            dr_params: 0x5A,
             roll_q: -17,
         };
         let mut valid_cmd = [0u8; CMD20_LEN];
@@ -439,10 +478,11 @@ mod tests {
             (0x30usize, 0x20u8, "cmd[0x30] bit 5"),
             (0x30, 0x80, "cmd[0x30] bit 7"),
             (0x31, 0xC0, "cmd[0x31] dr_shift=3"),
-            (0x32, 0x01, "cmd[0x32] != 0"),
+            (0x32, 0x02, "cmd[0x32] bit 1"),
+            (0x32, 0x80, "cmd[0x32] bit 7"),
             (0x33, 0x40, "cmd[0x33] bit 6"),
             (0x33, 0x80, "cmd[0x33] bit 7"),
-            (0x34, 0x01, "cmd[0x34] != 0"),
+            (0x34, 0x80, "cmd[0x34] bit 7"),
         ] {
             let mut bad = valid_cmd;
             bad[off] |= mask;
@@ -464,6 +504,20 @@ mod tests {
         assert_eq!(dec80.vig_mode(), 0);
         assert_eq!(dec80.afn_key(), 0);
         assert_eq!(dec80.job_iq, IQ_MAGIC_HI);
+
+        // cmd[0x32] > 1 zeroes the IQ word; cmd[0x34] bit 7 drops only the DR+ params; dr_shift 3 drops shift and fit
+        let ok = m5_expected_decode(&valid_cmd, 3, 1);
+        assert!(ok.dr_fit() && ok.dr_params() == 0x5A && ok.dr_shift() == 1);
+        let mut g32 = valid_cmd;
+        g32[0x32] = 3;
+        assert_eq!(m5_expected_decode(&g32, 3, 1).job_iq, IQ_MAGIC_HI);
+        let mut g34 = valid_cmd;
+        g34[0x34] |= 0x80;
+        assert_eq!(m5_expected_decode(&g34, 3, 1).job_iq, ok.job_iq & !(0x7F << 9));
+        let mut d3 = valid_cmd;
+        d3[0x31] |= 0xC0;
+        let dec3 = m5_expected_decode(&d3, 3, 1);
+        assert!(!dec3.dr_fit() && dec3.dr_shift() == 0 && dec3.dr_params() == 0x5A);
 
         // validate_cmd20_wire also catches cmd[0x23] reserved bit 3 & strength > 10 & crop > 6
         let mut bad23 = valid_cmd;

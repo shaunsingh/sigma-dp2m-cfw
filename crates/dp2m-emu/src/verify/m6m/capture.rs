@@ -19,7 +19,7 @@ pub(super) fn check_ael_screenshot(b: &Build, r: &mut Report) -> Result<(), Stri
     }
     let s = b.img.stock();
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let io = Rc::new(RefCell::new(IoLog {
         create_rc: 7,
@@ -176,7 +176,7 @@ fn check_cached_dfs(b: &Build, r: &mut Report) -> Result<(), String> {
     r.eq(b.img.bl_target(commit_site), Some(commit_hook), "dark-cache commit BL points to dark_cache_commit_hook");
     r.eq(b.img.bl_target(vtt_site), Some(inv), "FPGA VTT PWR OFF BL points to cached_dfs_invalidate");
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let stock_calls = Rc::new(RefCell::new(Vec::new()));
     let commit_calls = Rc::new(Cell::new(0u32));
@@ -355,7 +355,7 @@ fn check_cached_dfs(b: &Build, r: &mut Report) -> Result<(), String> {
 }
 
 fn check_cached_dfs_exif(b: &Build, r: &mut Report) -> Result<(), String> {
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let nv = b.img.stock().nv_block;
     let job = SCRATCH;
@@ -383,7 +383,7 @@ fn check_cached_dfs_exif(b: &Build, r: &mut Report) -> Result<(), String> {
 pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), String> {
     check_cached_dfs(b, r)?;
     check_cached_dfs_exif(b, r)?;
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
 
     // 1. NVRAM bitfield persistence in per-slot iq_cur[2] + global prefs without affecting iq_pipe_word()
@@ -407,6 +407,24 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         pd_rt,
         (2, 1, 3, 2, 4, 2, 1),
         "Advanced capture NVRAM fields round-trip in iq_cur/prefs without perturbing iq_pipe_word() (0x3F)",
+    );
+    let mut cap_rt = Vec::new();
+    m.call(b.sym("iq_set_x3f_compat"), &[1])?;
+    for v in [2u32, 1, 3, 0] {
+        m.call(b.sym("iq_set_qs_cap_pos"), &[v])?;
+        cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
+    }
+    m.call(b.sym("iq_set_qs_cap_pos"), &[2])?;
+    cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
+    cap_rt.push(m.call(b.sym("iq_get_fbrk_dir"), &[])?);
+    cap_rt.push(m.call(b.sym("iq_get_night_lv"), &[])?);
+    cap_rt.push(m.call(b.sym("iq_get_x3f_compat"), &[])?);
+    m.call(b.sym("iq_set_qs_cap_pos"), &[0])?;
+    m.call(b.sym("iq_set_x3f_compat"), &[0])?;
+    r.eq(
+        cap_rt,
+        vec![2, 1, 0, 0, 2, 2, 3, 1],
+        "QS Caption position round-trips 0..2 in prefs [12:11], rejects 3, and leaves fbrk_dir/night_lv/x3f_compat intact",
     );
 
     // 2. Interval Timer Pro: fast floor, trampoline, busy deferral, and INF OSD formatter
@@ -734,7 +752,7 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         "Auto-ETTR BL hooks: LV1/LV2 -> ettr_hw_hist_hook, AE meter -> ae_meter_ev_hook",
     );
 
-    let mut me = Machine::new(&b.img, 0);
+    let mut me = b.mach(0);
     me.load_nv_defaults();
     let s1_flag = Rc::new(std::cell::Cell::new(0u32));
     let expo_sub = Rc::new(std::cell::Cell::new(3u32)); // Aperture Priority (A)

@@ -19,11 +19,11 @@
 #define AEL_HOLD_DEF 0x0001u
 #define FX_RAW_N     13u
 #define FX_FOCUS_IDX 13u
-#define FX_IQ0_IDX   14u /* [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr(0..2) */
-#define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9) */
+#define FX_IQ0_IDX   14u /* [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr (0 Off, 1 DR200, 2 DR400, 3 DR100+) */
+#define FX_IQ1_IDX   15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9), [6]=DR+ fit (DR200+/DR400+) */
 #define FX_N         16u
 #define FOCUS_MASK   0x3Cu
-#define GL_PREFS_MASK 0x07FFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [10]=x3f_compat */
+#define GL_PREFS_MASK 0x1FFFu /* [1:0]=night_lv, [3:2]=fbrk_step, [6:4]=fbrk_cnt, [8:7]=fbrk_dir, [9]=pocket_lock, [10]=x3f_compat, [12:11]=qs_cap_pos */
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
 
 static const uint8_t fx_off[FX_RAW_N] = {
@@ -64,7 +64,8 @@ static struct {
     uint32_t cm_mask_hi;
     uint8_t  fav[CM_FAV_MAX];
     uint16_t ov;
-    uint16_t ov_pad;
+    uint8_t  drp;      /* DR+ shoulder: [2:0] knee, [4:3] shape, [6:5] highlight limit */
+    uint8_t  drp_pad;
     uint32_t tail_magic;
 } cs;
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
@@ -73,10 +74,11 @@ static __attribute__((noinline)) uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
 }
 
+// iq_cur[0][7:6]: 0 Off, 1 DR200, 2 DR400, 3 DR100+ (older fw sanitizes 3 -> Off)
+// iq_cur[1][6]: DR+ fit for DR200/DR400 (-> DR200+/DR400+), dropped w/ any other DR
 static void iq_pair_sanitize(uint8_t p[2]) {
-    if (((p[0] >> 6) & 3u) > 2u) p[0] &= 0x3Fu;
-    p[1] &= 0x3Fu;
-    if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x03u;
+    p[1] &= ((p[0] >> 6) - 1u) < 2u ? 0x7Fu : 0x3Fu;
+    if (((p[1] >> 2) & 0xFu) > 9u) p[1] &= 0x43u;
 }
 
 static void fx_sanitize(void) {
@@ -144,8 +146,38 @@ uint32_t iq_get_luma_nr(void) { return iq_cur_get(0u, 2u, 3u); }
 void iq_set_luma_nr(uint32_t v) { iq_cur_set(0u, 2u, 3u, v); }
 uint32_t iq_get_sharp_mode(void) { return iq_cur_get(0u, 4u, 3u); }
 void iq_set_sharp_mode(uint32_t v) { iq_cur_set(0u, 4u, 3u, v); }
-uint32_t iq_get_dr_mode(void) { uint32_t v = iq_cur_get(0u, 6u, 3u); return v <= 2u ? v : 0u; }
-void iq_set_dr_mode(uint32_t v) { iq_cur_set(0u, 6u, 3u, v <= 2u ? v : 0u); }
+// DR menu value: 0 Off, 1 DR200, 2 DR400, 3 DR100+, 4 DR200+, 5 DR400+
+// + = shoulder fitted to the curve's white point; DR100+ keeps the ISO gain, so no ISO gating
+// level = gain step before ISO gating: 0 = 1x (Off, DR100+), 1 = DR200(+), 2 = DR400(+)
+uint32_t iq_get_dr_level(void) { uint32_t v = iq_cur_get(0u, 6u, 3u); return v <= 2u ? v : 0u; }
+uint32_t iq_get_dr_mode(void) {
+    uint32_t v = iq_cur_get(0u, 6u, 3u);
+    return v - 1u < 2u && iq_cur_get(1u, 6u, 1u) ? v + 3u : v;
+}
+uint32_t iq_get_dr_fit(void) { return iq_get_dr_mode() >= 3u; }
+void iq_set_dr_mode(uint32_t v) {
+    if (v > 5u) v = 0u;
+    iq_cur_set(0u, 6u, 3u, v > 3u ? v - 3u : v);
+    iq_cur_set(1u, 6u, 1u, v > 3u);
+}
+
+// cs.drp (global, sent as cmd[0x34]): knee 0 Auto / 1..7 = 30..90% of the curve's white index,
+// shape 0 Moderate / 1 Even / 2 Soft / 3 Follow Curve, highlight limit 0 / -1/4 / -1/2 / -1 EV
+static __attribute__((noinline)) uint32_t drp_get(uint32_t shift, uint32_t mask) {
+    return cs.magic == CS_MAGIC ? (((uint32_t)cs.drp >> shift) & mask) : 0u;
+}
+static __attribute__((noinline)) void drp_set(uint32_t shift, uint32_t mask, uint32_t v) {
+    cs_ready();
+    if (v > mask) v = 0u;
+    cs.drp = (uint8_t)((cs.drp & ~(mask << shift)) | (v << shift));
+}
+uint32_t iq_dr_params(void) { return drp_get(0u, 0x7Fu); }
+uint32_t iq_get_dr_knee(void) { return drp_get(0u, 7u); }
+void iq_set_dr_knee(uint32_t v) { drp_set(0u, 7u, v); }
+uint32_t iq_get_dr_shape(void) { return drp_get(3u, 3u); }
+void iq_set_dr_shape(uint32_t v) { drp_set(3u, 3u, v); }
+uint32_t iq_get_dr_limit(void) { return drp_get(5u, 3u); }
+void iq_set_dr_limit(uint32_t v) { drp_set(5u, 3u, v); }
 uint32_t iq_get_auto_horizon(void) { return iq_cur_get(1u, 0u, 1u); }
 void iq_set_auto_horizon(uint32_t v) { iq_cur_set(1u, 0u, 1u, v); }
 uint32_t iq_get_hl_protect(void) { return iq_cur_get(1u, 1u, 1u); }
@@ -165,6 +197,8 @@ uint32_t iq_get_pocket_lock(void) { return gl_pref_get(9u, 1u); }
 void iq_set_pocket_lock(uint32_t v) { gl_pref_set(9u, 1u, v ? 1u : 0u); }
 uint32_t iq_get_x3f_compat(void) { return gl_pref_get(10u, 1u); }
 void iq_set_x3f_compat(uint32_t v) { gl_pref_set(10u, 1u, v ? 1u : 0u); }
+uint32_t iq_get_qs_cap_pos(void) { uint32_t v = gl_pref_get(11u, 3u); return v <= 2u ? v : 0u; }
+void iq_set_qs_cap_pos(uint32_t v) { gl_pref_set(11u, 3u, v <= 2u ? v : 0u); }
 
 static __attribute__((noinline)) uint32_t ov_bits_get(uint32_t shift, uint32_t mask) {
     return cs.magic == CS_MAGIC ? (((uint32_t)cs.ov >> shift) & mask) : 0u;
@@ -490,8 +524,29 @@ HOOK_HALF(M_CUST_SCR_BASE + 0x068u, 0x3092, 0x30E6);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0AAu, 0x2178, 0x21BC);
 HOOK_HALF(M_CUST_SCR_BASE + 0x0B0u, 0x3033, 0x3065);
 
-// 0=normal, 1=Safe Mode (MENU+DISP debounced 20 ms), 2=emergency flasher (QS+MODE)
-static uint32_t boot_recovery_mode(void) {
+// stock_read_boot_keys decodes the ADC cache (DP1M 0xA0978A74), which the ADC ISR (0xA007F64C) fills w/ all 7
+// channels at once per scan. at nv_load_copy the first scan hasn't landed yet (DP1M boot diag: still empty on
+// the first poll, filled by the next one 4 ms later) & an all-0 cache decodes as held keys (0x24800000, MENU +
+// RIGHT among them), so poll until the first scan is in: ch0/2/4 nonzero (ch1 is 0 w/ MENU held, ch3 always
+// 0), 4 ms steps, 100 ms cap
+// the 20 ms after that is margin, not a measured settle time: a DP1M boot diag already read the right keys
+// on the first filled scan, but reading right then missed QS + MODE once; reading ~20 ms in hasn't since
+__attribute__((section(".data_text.boot_keys"))) static void boot_adc_wait(void) {
+    for (uint32_t i = 0u; i < 25u; i++) {
+        uint32_t a = 0u, b = 0u, c = 0u;
+        stock_adc_read(0u, &a);
+        stock_adc_read(2u, &b);
+        stock_adc_read(4u, &c);
+        if ((a | b | c) != 0u) {
+            stock_dly_tsk(20u);
+            return;
+        }
+        stock_dly_tsk(4u);
+    }
+}
+
+// 0=normal, 1=Safe Mode (MENU+DISP debounced 20 ms), 2=emergency flasher (QS+MODE); boot-only, so DATA like nv_load_copy
+__attribute__((section(".data_text.boot_keys"))) static uint32_t boot_recovery_mode(void) {
     uint32_t keys = 0u;
     stock_read_boot_keys(&keys);
     if ((keys & BOOT_EMERG_MASK) == BOOT_EMERG_MASK) return 2u;
@@ -502,13 +557,16 @@ static uint32_t boot_recovery_mode(void) {
     return (keys & BOOT_SAFE_MASK) == BOOT_SAFE_MASK ? 1u : 0u;
 }
 
-void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+// boot-only -> DATA (.data_text) to keep CODE free
+__attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
+    menus_unpack(); // menu tables ship packed; the sanitizers below (& the recovery cs_reset) run after this
     boot_mark(0u);
     // skip redundant store on power-wake so nv_load_copy stays write-silent outside NVRAM/cs
     uint8_t pw = stock_boot_mode_get() != 0u;
     if (boot_play_wake != pw) boot_play_wake = pw;
     memcpy(dst, src, n);
     uint8_t *nv = (uint8_t *)dst;
+    boot_adc_wait();
     uint32_t rec = boot_recovery_mode();
     if (rec != 0u) {
         if (rec == 1u && n >= NV_QS_SLOTS_OFF + 32u) {
@@ -539,6 +597,7 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
         cs.prefs &= GL_PREFS_MASK;
         if (((cs.prefs >> 4) & 7u) > 4u) cs.prefs &= (uint16_t)~(7u << 4);
         if (((cs.prefs >> 7) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 7);
+        if (((cs.prefs >> 11) & 3u) > 2u) cs.prefs &= (uint16_t)~(3u << 11);
         if (!ael_id_valid(MENU_AEL_TAP, cs.ael_tap)) cs.ael_tap = (uint16_t)AEL_TAP_DEF;
         if (!ael_id_valid(MENU_AEL_HOLD, cs.ael_hold)) cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
         if (m_9[0].value == 3u) cs.cm_mask_lo |= 1u;
@@ -547,7 +606,8 @@ void nv_load_copy(void *dst, const uint8_t *src, uint32_t n) {
         if ((ov & 7u) > 6u) ov &= ~7u;
         if (((ov >> 5) & 7u) > 4u) ov &= ~(7u << 5);
         cs.ov = (uint16_t)ov;
-        cs.ov_pad = 0u;
+        cs.drp &= 0x7Fu; // any [6:0] is valid; bit 7 is the cmd[0x34] guard
+        cs.drp_pad = 0u;
     }
     df_nr_sync();
 }

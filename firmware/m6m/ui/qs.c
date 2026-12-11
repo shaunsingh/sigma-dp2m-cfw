@@ -268,32 +268,50 @@ static const char *qs_cur_str(const struct menu_row *t, uint32_t lang) {
     int32_t idx = stock_menu_cur_idx(t);
     if (idx < 0 || !t[idx].id) return 0;
     uint32_t sid = t[idx].sid >> 16;
-    return sid ? stock_ui_string(sid, lang) : 0;
+    const char *str = sid ? stock_ui_string(sid, lang) : 0;
+    return str && *str ? str : 0;
 }
 
 static char *ael_append(char *p, char *end, const char *s);
 
-// Simplified Chinese caption of focused QS slot below the cross (other languages keep stock QS pixel-exact)
+// Simplified Chinese caption of the focused QS slot (other languages keep stock QS pixel-exact). QS Caption
+// position: 0 one "<item>: <value>" line under the cross, between the down-slot value (y <= 355) & the bank tabs;
+// 1 / 2 lower-left / upper-left corner, item over value, left of the slot values. boxes measured on emulator
+// renders of the stock QS screen; on a DP1M all 3 checked by eye only
+static const uint16_t qs_cap_geo[3][4] = {
+    { 150u, 358u, 340u, 32u },
+    { 6u, 318u, 224u, 64u },
+    { 6u, 8u, 224u, 64u },
+};
+
 static __attribute__((noinline)) void qs_draw_caption(uint32_t bank, uint32_t slot) {
     uint32_t lang = stock_get_lang();
     if (lang != QS_CAP_LANG || bank > 3u || slot > 3u) return;
     const char *name = qs_cur_str(qs_slot_table(bank * 4u + qs_slot_to_k[slot]), lang);
     const char *val = qs_cur_str(stock_get_menu_table(qs_slot_get_raw(bank, slot) & 0xFFFFu), lang);
-    static char buf[64];
-    char *p = ael_append(buf, buf + sizeof buf - 1u, name);
-    if (val && *val) {
-        if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
-        p = ael_append(p, buf + sizeof buf - 1u, val);
-    }
-    *p = 0;
-    if (p == buf) return;
-    uint16_t box[4] = { 150u, 358u, 340u, 32u };
-    uint16_t inn[4] = { 152u, 360u, 336u, 28u };
-    uint16_t tr[4]  = { 158u, 360u, 324u, 28u };
-    uint32_t acc = qs_accent[bank & 3u];
-    stock_osd_rect(box, acc, acc, 0u);
+    if (!name && !val) return;
+    uint32_t pos = iq_get_qs_cap_pos();
+    const uint16_t *g = qs_cap_geo[pos];
+    uint16_t inn[4] = { (uint16_t)(g[0] + 2u), (uint16_t)(g[1] + 2u), (uint16_t)(g[2] - 4u), (uint16_t)(g[3] - 4u) };
+    uint32_t acc = qs_accent[bank];
+    stock_osd_rect(g, acc, acc, 0u);
     stock_osd_rect(inn, 0x98u, 0x98u, 0u);
-    stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, tr, 0x22u, 0u);
+    if (pos == 0u) {
+        static char buf[64];
+        char *p = ael_append(buf, buf + sizeof buf - 1u, name);
+        if (val) {
+            if (p != buf) p = ael_append(p, buf + sizeof buf - 1u, ": ");
+            p = ael_append(p, buf + sizeof buf - 1u, val);
+        }
+        *p = 0;
+        uint16_t tr[4] = { 158u, 360u, 324u, 28u };
+        stock_text(lang, buf, -1, 24u, 5u, 0u, 1u, tr, 0x22u, 0u);
+        return;
+    }
+    uint16_t tr[4] = { (uint16_t)(g[0] + 10u), (uint16_t)(g[1] + 4u), (uint16_t)(g[2] - 20u), 28u };
+    if (name) stock_text(lang, name, -1, 24u, 5u, 0u, 1u, tr, 0x21u, 0u);
+    tr[1] = (uint16_t)(tr[1] + 28u);
+    if (val) stock_text(lang, val, -1, 24u, 5u, 0u, 1u, tr, 0x21u, 0u);
 }
 
 void qs_draw_open(void) {

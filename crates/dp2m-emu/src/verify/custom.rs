@@ -76,7 +76,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let got_imms: Vec<(u32, u16)> = imms.iter().map(|&(a, _)| (a, b.img.u16(a))).collect();
     r.eq(got_imms, imms.to_vec(), format!("{} immediates", imms.len()));
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let calls: CallLog = Rc::new(RefCell::new(Vec::new()));
     let rects: Rc<RefCell<Vec<[u16; 4]>>> = Rc::new(RefCell::new(Vec::new()));
@@ -130,6 +130,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     let dfs_r = b.syms.get("cached_dfs").map_or((0, 0), |e| (e.va(), e.va() + 4));
     let sh = (s.expo_prev, s.expo_shadow + 1);
     let buf = (Nor::BUF, Nor::BUF + 0x800);
+    // menus_unpack (first thing in nv_load_copy) rewrites the RAM menu tables m_*
+    let menu_ram = b.catalog.menus.keys().map(|n| b.sym_info(n)).fold((u32::MAX, 0u32), |(lo, hi), s| (lo.min(s.addr), hi.max(s.addr + s.size)));
 
     let cs_sz = cs_sym.size as usize;
     let nor_end = 0x400 + cs_sz;
@@ -174,7 +176,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
     cs_rom.extend_from_slice(&[0u8; 32]);
-    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // ov + ov_pad
+    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // ov + drp (Auto knee / Moderate / 0 EV) + pad
     cs_rom.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
     r.eq(cs_rom.len(), cs_sz, "cs_rom layout matches sizeof cs");
 
@@ -207,7 +209,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     fav[..3].copy_from_slice(&[9, 3, 4]);
     cs_test.extend_from_slice(&fav);
     cs_test.extend_from_slice(&0x0019u16.to_be_bytes()); // aspect=1 (21:9), level=1, peak=1
-    cs_test.extend_from_slice(&0u16.to_be_bytes());
+    cs_test.extend_from_slice(&[0x4B, 0]); // DR+ knee 50% / Even / -0.5 EV, pad
     cs_test.extend_from_slice(&CS_TAIL_MAGIC.to_be_bytes());
     r.eq(cs_test.len(), cs_sz, "cs_test layout matches sizeof cs");
 
@@ -278,7 +280,7 @@ pub fn run(b: &Build, r: &mut Report) -> Result<bool, String> {
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(m.rd(s.nv_block, stock::NV_PERSIST) == nv_img, "load: stock 0x3C4 B copied");
     r.check(m.rd(cs, cs_sz) == nor.data.borrow()[0x400..nor_end], "load: F1/F2 + film FX record restored from NOR 0x400");
-    r.eq(outside(m.cpu.write_log(), &[nv, csr, s.hdr_words, buf]), vec![], "load: no stray writes");
+    r.eq(outside(m.cpu.write_log(), &[nv, csr, s.hdr_words, buf, menu_ram]), vec![], "load: no stray writes");
     nor.data.borrow_mut()[0x400..0x404].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing magic -> ROM defaults");

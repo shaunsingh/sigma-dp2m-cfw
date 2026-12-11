@@ -1,5 +1,6 @@
 # Simplified Chinese (stock UI language 7) translations for dp2m menus and overrides
 # Format: English<TAB>Simplified Chinese (section [stock] maps stock sid<TAB>Simplified Chinese)
+# comment = starts w/ '#' & has no TAB, so "#1 Navy/Orange<TAB>..." stays an entry
 
 FOV Classic Yellow	FOV黄色经典
 Cinema	电影
@@ -64,6 +65,8 @@ Filter Strength	滤镜强度
 $0.0	±0.0
 Slowest Shutter Limit	最慢快门速度
 Auto (1/30s)	自动 (1/30s)
+Auto (1/50s)	自动 (1/50s)
+Auto (1/80s)	自动 (1/80s)
 Low	低
 Medium	中
 High	高
@@ -77,6 +80,13 @@ Chroma NR	色度降噪
 Luma NR	亮度降噪
 Sharpness Mode	锐化模式
 Dynamic Range	动态范围
+DR+ Knee	DR+ 拐点
+DR+ Shoulder	DR+ 肩部
+DR+ Highlight Limit	DR+ 高光上限
+Even	均匀
+Moderate	适中
+Soft	柔和
+Follow Curve	跟随曲线
 Highlight Protect	高光保护
 Extended EXIF	扩展 EXIF
 Standard	标准
@@ -140,6 +150,10 @@ Astro 3fps	星空 3fps
 LCD Wake Delay	LCD 唤醒延迟
 3 sec.	3秒
 0 sec.	0秒
+QS Caption	QS 说明位置
+Below Cross	十字下方
+Lower Left	左下角
+Upper Left	左上角
 Favorite	收藏
 Pocket Lock	防误触锁定
 X3F Compatibility Mode	X3F 兼容模式

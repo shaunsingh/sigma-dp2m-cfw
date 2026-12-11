@@ -6,12 +6,12 @@ use crate::image::CameraModel;
 use crate::machine::{Machine, Nor, SCRATCH, STACK, outside};
 use crate::stock;
 
-use super::super::{Build, Report, menu_tables, read_rows_img, read_rows_mach};
+use super::super::{Build, Report, menu_tables, read_rows_mach};
 use super::{MENU_LENS_DIST, MENU_LENS_SHUTTER, MENU_SHUTTER_TYPE, menu_map, model_addrs, qs_slot_of};
 
 pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -39,7 +39,8 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         );
     }
     for (name, rows) in &b.catalog.menus {
-        let got: Vec<[u32; 8]> = read_rows_img(&b.img, b.sym(name), 128)
+        // RAM tables from menus_unpack must match the readable rows in catalog.c
+        let got: Vec<[u32; 8]> = read_rows_mach(&m, b.sym(name), 128)
             .into_iter()
             .map(|x| x.w)
             .collect();
@@ -348,6 +349,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
         stock::MENU_LUMA_NR,
         stock::MENU_SHARP_MODE,
         stock::MENU_DR_MODE,
+        stock::MENU_DR_KNEE,
+        stock::MENU_DR_SHAPE,
+        stock::MENU_DR_LIMIT,
         stock::MENU_HL_PROTECT,
         stock::MENU_X3F_COMPAT,
     ];
@@ -360,8 +364,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && setup_p2_rows[4].extra() == (b.sym("lens_shutter_screen_open") | 1)
             && setup_p2_ids[5] == 0x117
             && setup_p2_rows[5].extra() == (b.sym("disp_power_screen_open") | 1)
-            && dp_rows.len() == 4
+            && dp_rows.len() == 5
             && dp_rows[3].id() == stock::MENU_POCKET_LOCK
+            && dp_rows[4].id() == stock::MENU_QS_CAPTION
             && iq_ids == exp_iq_ids
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
@@ -370,7 +375,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_LONG_EXP_NR,
                 stock::MENU_AUTO_HORIZON,
             ],
-        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B)",
+        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B, Pocket Lock + QS Caption last)",
     );
     let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
     r.eq(
@@ -402,10 +407,29 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             dr_vals,
         ),
         (
-            vec![Some("Off"), Some("DR200"), Some("DR400")],
-            vec![0, 1, 2],
+            vec![Some("Off"), Some("DR200"), Some("DR400"), Some("DR100+"), Some("DR200+"), Some("DR400+")],
+            vec![0, 1, 2, 3, 4, 5],
         ),
-        "MENU_DR_MODE (0x173) has 3 rows [Off, DR200, DR400]",
+        "MENU_DR_MODE (0x173) has 6 rows [Off, DR200, DR400, DR100+, DR200+, DR400+]",
+    );
+    let mut drp_menus = Vec::new();
+    for (id, acc) in [(stock::MENU_DR_KNEE, "knee"), (stock::MENU_DR_SHAPE, "shape"), (stock::MENU_DR_LIMIT, "limit")] {
+        let tbl = m.menu_table(id)?;
+        let rows = read_rows_mach(&m, tbl, 16);
+        let (get, set) = (b.sym(&format!("iq_get_dr_{acc}")) & !1, b.sym(&format!("iq_set_dr_{acc}")) & !1);
+        let bound = rows.iter().all(|row| row.get() & !1 == get && row.set() & !1 == set);
+        let lbls: Vec<String> = rows.iter().map(|row| m.ui_string(row.sid(), 0).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
+        drp_menus.push((lbls, rows.iter().map(|row| row.value()).collect::<Vec<_>>(), bound));
+    }
+    let strs = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+    r.eq(
+        drp_menus,
+        vec![
+            (strs(&["Auto", "30%", "40%", "50%", "60%", "70%", "80%", "90%"]), vec![0, 1, 2, 3, 4, 5, 6, 7], true),
+            (strs(&["Even", "Moderate", "Soft", "Follow Curve"]), vec![1, 0, 2, 3], true),
+            (strs(&["0 EV", "-0.25 EV", "-0.5 EV", "-1.0 EV"]), vec![0, 1, 2, 3], true),
+        ],
+        "DR+ Knee (0x18D) [Auto, 30..90%], Shoulder (0x18E) [Even, Moderate, Soft, Follow Curve], Highlight Limit (0x18F) [0..-1 EV] bound to iq_get/set_dr_*",
     );
 
     let setup_p3_tbl = m.menu_table(0x16)?;
@@ -453,8 +477,9 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             continue;
         };
         let (page, slot) = qs_slot_of(s, first.get() & !1).ok_or("unknown QS slot getter")?;
-        let mut ok = items.len() == 15
+        let mut ok = items.len() == 16
             && items.iter().any(|row| row.value() == (stock::MENU_QUARTZ_DATE | qs))
+            && items.iter().any(|row| row.value() == (stock::MENU_DR_MODE | qs))
             && items
                 .iter()
                 .any(|row| row.value() == (MENU_SHUTTER_TYPE | qs))
@@ -523,7 +548,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
 
 pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -712,11 +737,11 @@ pub(super) fn check_strings(b: &Build, r: &mut Report) -> Result<(), String> {
 pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<String, u32>, String> {
     let s = b.img.stock();
     let nv_reserved = (s.nv_block + 0x04, s.nv_block + 0x14);
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let mut values: HashMap<u32, BTreeSet<u32>> = HashMap::new();
     for &rows in menu_map(b).values() {
-        for row in read_rows_img(&b.img, rows, 128) {
+        for row in read_rows_mach(&m, rows, 128) {
             values
                 .entry(row.get() & !1)
                 .or_default()
@@ -1089,7 +1114,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
 
 pub(super) fn check_bracketing(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     for idx in [1u16, 3] {
         m.w16(s.bkt_step_idx, idx);
         let step = b.img.u32(s.bkt_step_tbl + 4 * idx as u32) as i32;
@@ -1121,7 +1146,7 @@ pub(super) fn check_bracketing(b: &Build, r: &mut Report) -> Result<(), String> 
 
 pub(super) fn check_min_shutter(b: &Build, r: &mut Report, nv: u32) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let tv = &b.catalog.tv_min;
     let a_stop = s.autoiso_a
         + if b.img.model == CameraModel::Dp1m {
@@ -1172,7 +1197,7 @@ pub(super) fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> 
         return Ok(());
     }
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     let mut ms = Machine::new(&b.stock, 0);
     m.load_nv_defaults();
     ms.load_nv_defaults();
@@ -1373,7 +1398,7 @@ pub(super) fn check_auto_iso50(b: &Build, r: &mut Report) -> Result<(), String> 
 
 pub(super) fn check_iso_auto_menu(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
 
     let auto_tbl = m.menu_table(s.menu_iso_auto)?;
@@ -1416,7 +1441,7 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
         ),
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32))); // (osd_clr, full_draw, bottom_draw, blit, rect, close_sub, bar_bg)
     {
@@ -1565,7 +1590,7 @@ pub(super) fn check_qs_autohide(b: &Build, r: &mut Report) -> Result<(), String>
 
     // 3b. Verify 4-bank slot lookup (QS3 & QS4 defaults) on an unstubbed machine with real stock_get_menu_table
     {
-        let mut m4 = Machine::new(&b.img, 0);
+        let mut m4 = b.mach(0);
         m4.load_nv_defaults();
         let qs_rows_fn = b.sym("qs_slot_rows_hook");
         let qs_ext_set0 = m4.u32(b.sym("qs_ext_set_fn"));
@@ -1649,7 +1674,7 @@ pub(super) fn check_qs_sanitize(b: &Build, r: &mut Report) -> Result<(), String>
     let sanitize = b.sym("qs_sanitize_nv");
     let qs_slots = s.nv_block + 0x108;
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let rom_defs: Vec<u32> = (0..8u32)
         .map(|k| m.u32(s.nv_defaults + 0x108 + k * 4))
@@ -1696,7 +1721,7 @@ pub(super) fn check_pic_settings_color_effect(b: &Build, r: &mut Report) -> Resu
         ),
     );
 
-    let mut m = Machine::new(&b.img, 0);
+    let mut m = b.mach(0);
     m.load_nv_defaults();
     let st = Rc::new(RefCell::new((0u32, 0u32, 0u32, 0u32, 0u32))); // (pic_draw, pic_key, lv_refresh, focus_box, osd_commit)
     m.stub_on(b.sym("stock_pic_open"), |_| None);
@@ -1818,7 +1843,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     );
 
     // Pocket Lock boot hook: Off, AEL held, PLAY recovery, retry-pass, and locked power-off
-    let mut pm = Machine::new(&b.img, 0);
+    let mut pm = b.mach(0);
     pm.load_nv_defaults();
     let boot_mode = Rc::new(std::cell::Cell::new(0u32));
     let keys_seq = Rc::new(RefCell::new(Vec::<u32>::new()));
@@ -1926,7 +1951,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         mach.w32(nor_buf + 0x400 + stock::CS_TAIL_OFF as u32, stock::CS_TAIL_MAGIC);
     };
 
-    // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded)
+    // transient single-read glitch must NOT trigger Safe Mode (Pocket Lock & DR400 stay loaded); 20 ms ADC margin + 1 debounce
     seed_dirty_nor(&mut pm);
     *keys_seq.borrow_mut() = vec![safe_mask, 0];
     dly_cnt.set(0);
@@ -1938,7 +1963,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         dly_cnt.get(),
     );
 
-    // debounced MENU + DISP resets defaults, forces EOS USB, clears Pocket Lock, & blinks LED 3x (1 debounce + 6 half-blinks)
+    // debounced MENU + DISP resets defaults, forces EOS USB, clears Pocket Lock, & blinks LED 3x (20 ms ADC margin + 1 debounce + 6 half-blinks)
     seed_dirty_nor(&mut pm);
     *keys_seq.borrow_mut() = vec![safe_mask, safe_mask];
     dly_cnt.set(0);
@@ -1970,15 +1995,50 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     r.eq(
         (glitch_res, safe_iq, safe_nv, safe_qs_ok, safe_dly, early_cnt.get(), pwroff_cnt.get()),
         (
-            (1, 2, 40, 1),
+            (1, 2, 40, 2),
             [0, 0, 0, expected_usb],
             [0, 0, 3, 3, 0, 9, 0],
             true,
-            7,
+            8,
             1,
             0,
         ),
         "Safe Mode (MENU+DISP): debounced reset clears NOR/custom NVRAM, forces EOS USB & P/Standard, & blinks LED 3x",
+    );
+
+    // cold ADC: on hardware the cache reads 0 (= keys 0x24800000) until the first scan lands,
+    // so boot keys wait in 4 ms polls for ch0/2/4, capped at 25 polls, then 20 ms margin once data shows up
+    let adc_cold = Rc::new(std::cell::Cell::new(0u32));
+    {
+        let ac = Rc::clone(&adc_cold);
+        pm.stub_on(b.sym("stock_adc_read"), move |cpu| {
+            let v = if ac.get() > 0 {
+                ac.set(ac.get() - 1);
+                0
+            } else {
+                stock::ADC_IDLE[(cpu.r[0] as usize).min(6)] as u32
+            };
+            cpu.w32(cpu.r[1], v);
+            Some(0)
+        });
+    }
+    seed_dirty_nor(&mut pm);
+    adc_cold.set(2 * 3); // 2 empty polls of 3 reads
+    *keys_seq.borrow_mut() = vec![safe_mask, safe_mask];
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let cold_res = (pm.call(b.sym("iq_get_pocket_lock"), &[])?, dly_cnt.get(), adc_cold.get());
+    seed_dirty_nor(&mut pm);
+    adc_cold.set(u32::MAX);
+    keys_seq.borrow_mut().clear();
+    dly_cnt.set(0);
+    pm.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    let dead_res = (pm.call(b.sym("iq_get_pocket_lock"), &[])?, dly_cnt.get());
+    adc_cold.set(0);
+    r.eq(
+        (cold_res, dead_res),
+        ((0, 2 + 1 + 1 + 6, 0), (1, 25)),
+        "Boot keys wait for the first ADC scan + 20 ms (Safe Mode still fires), & give up after 25 x 4 ms",
     );
 
     // PLAY-wake snapshot: BootMain sets boot_mode=1 before nv_init_load overwrites M_NV_BLOCK+0x3E4 -> 0;
@@ -2033,12 +2093,12 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     let emerg_dly = dly_cnt.get();
     r.eq(
         (extra_ok, emerg_pl, emerg_dly),
-        (true, 0, 0),
-        "Pocket Lock passes MENU+DISP & MENU+RIGHT; nv_load_copy skips custom NOR on QS+MODE w/ 0 delay",
+        (true, 0, 1),
+        "Pocket Lock passes MENU+DISP & MENU+RIGHT; nv_load_copy skips custom NOR on QS+MODE after the 20 ms ADC margin",
     );
 
     // Color Mode enable/disable filtering + active-mode & Standard guards
-    let mut cm_m = Machine::new(&b.img, 0);
+    let mut cm_m = b.mach(0);
     cm_m.load_nv_defaults();
     cm_m.call(b.sym("qs_sanitize_nv"), &[s.nv_block])?;
     let active_cm = Rc::new(std::cell::Cell::new(3u32));

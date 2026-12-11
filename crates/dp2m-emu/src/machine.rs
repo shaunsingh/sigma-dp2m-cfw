@@ -111,6 +111,16 @@ impl Machine {
             }
             HookAction::Return(Some(0))
         });
+        cpu.add_hook(s.adc_read, |c| {
+            let Some(&v) = stock::ADC_IDLE.get(c.r[0] as usize) else {
+                return HookAction::Return(Some(0xFFFF));
+            };
+            let p = c.r[1];
+            if (BASE..RAM_END - 4).contains(&p) {
+                c.w32(p, v as u32);
+            }
+            HookAction::Return(Some(0))
+        });
 
         // Milbeaut 2D DMA engines
         cpu.add_hook(s.dma_2d_copy_mode, |c| {

@@ -1343,7 +1343,7 @@ fn hw_iq_pipeline_hooks_end_to_end() {
     const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
     const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
 
-    // 1. iq_ipc_ext: unpacks cmd[0x31..=0x32] into SCRATCH_JOB_IQ[slot & 15], zeroes on guard or nonzero cmd[0x32]
+    // 1. iq_ipc_ext: unpacks cmd[0x31..=0x32] into SCRATCH_JOB_IQ[slot & 15], zeroes on guard or cmd[0x32] > 1
     {
         let mut e = Emulator::new(&FIRM, DELTA);
         e.map_sdram(SCRATCH_BASE, SCRATCH_LEN);
@@ -1363,8 +1363,31 @@ fn hw_iq_pipeline_hooks_end_to_end() {
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
         assert_eq!(e.r32(SCRATCH_JOB_IQ + 7 * 4), 0x4951_0000 | iq_val);
 
-        // reserved cmd[0x32] != 0 forces IQ to 0
+        // cmd[0x32] bit 0 = DR200+/DR400+ fit -> word bit 8
         e.w8(cmd_va + 0x32, 0x01);
+        e.r[4] = 10;
+        e.r[5] = slot_va;
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        assert_eq!(e.r32(SCRATCH_JOB_IQ + 10 * 4), 0x4951_0100 | iq_val);
+
+        // DR100+: fit with dr_shift 0 keeps word bit 8
+        e.w8(cmd_va + 0x31, (iq_val & 0x3F) as u8);
+        e.r[4] = 11;
+        e.r[5] = slot_va;
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        assert_eq!(e.r32(SCRATCH_JOB_IQ + 11 * 4), 0x4951_0100 | (iq_val & 0x3F));
+        e.w8(cmd_va + 0x31, iq_val as u8);
+
+        // cmd[0x34] DR+ params (knee 2, Follow Curve, -0.5 EV) -> word bits [15:9]
+        e.w8(cmd_va + 0x34, 0x5A);
+        e.r[4] = 12;
+        e.r[5] = slot_va;
+        e.run(VA_IPC_UNPK_HOOK, 500).unwrap();
+        assert_eq!(e.r32(SCRATCH_JOB_IQ + 12 * 4), 0x4951_0100 | iq_val | (0x5A << 9));
+        e.w8(cmd_va + 0x34, 0x00);
+
+        // reserved cmd[0x32] > 1 forces IQ to 0
+        e.w8(cmd_va + 0x32, 0x02);
         e.r[4] = 8;
         e.r[5] = slot_va;
         e.run(VA_IPC_UNPK_HOOK, 500).unwrap();

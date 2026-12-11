@@ -246,6 +246,7 @@ void stock_lv_key(uint32_t key);
 uint32_t stock_boot_early_init(void);
 uint32_t stock_boot_mode_get(void);
 void stock_read_boot_keys(uint32_t *out);
+int32_t stock_adc_read(uint32_t ch, uint32_t *out);
 void stock_pmic_power_off(void);
 void stock_imager_pwr_wake(void);
 uint32_t stock_imager_pwr_start(uint32_t f32_us);
@@ -449,6 +450,12 @@ static inline const char *dp2m_str_at(uint32_t i) {
 }
 extern const uint32_t dp2m_tv_min_q16[7];
 struct menu_map { uint16_t id; uint16_t kind; const struct menu_row *rows; };
+// menu tables ship packed; menus_unpack decodes them at boot into the RAM tables m_* (+ zero row)
+struct menu_pack { struct menu_row *dst; const uint8_t *src; };
+#define DP2M_MENU_RAM(name, n) struct menu_row name[n]
+extern const struct menu_pack dp2m_menu_packs[];
+extern const void *const dp2m_menu_fn[]; // get/set/extra targets for packed width code 5; [0] = NULL
+void menus_unpack(void);
 extern const struct menu_map dp2m_menus[];
 extern const uint32_t dp2m_menu_count;
 extern struct menu_row m_qs_slot_tmpl[];
@@ -649,6 +656,15 @@ uint32_t iq_get_sharp_mode(void);
 void iq_set_sharp_mode(uint32_t v);
 uint32_t iq_get_dr_mode(void);
 void iq_set_dr_mode(uint32_t v);
+uint32_t iq_get_dr_level(void);
+uint32_t iq_get_dr_fit(void);
+uint32_t iq_dr_params(void);
+uint32_t iq_get_dr_knee(void);
+void iq_set_dr_knee(uint32_t v);
+uint32_t iq_get_dr_shape(void);
+void iq_set_dr_shape(uint32_t v);
+uint32_t iq_get_dr_limit(void);
+void iq_set_dr_limit(uint32_t v);
 uint32_t iq_get_auto_horizon(void);
 void iq_set_auto_horizon(uint32_t v);
 uint32_t iq_get_hl_protect(void);
@@ -667,6 +683,8 @@ uint32_t iq_get_pocket_lock(void);
 void iq_set_pocket_lock(uint32_t v);
 uint32_t iq_get_x3f_compat(void);
 void iq_set_x3f_compat(uint32_t v);
+uint32_t iq_get_qs_cap_pos(void);
+void iq_set_qs_cap_pos(uint32_t v);
 uint32_t iq_get_aspect(void);
 void iq_set_aspect(uint32_t v);
 uint32_t iq_get_level(void);

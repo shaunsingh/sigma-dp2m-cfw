@@ -30,7 +30,8 @@ Foveon F20 3-Layer Sensor (12-bit nonlinear companded ADC, 33-segment sqrt(2) ra
   │
   ├─► B2Y 1D Gamma & Per-Channel RGB LUTs (`0x4010C000/D000/E000/F000`, `GMACTL` `0x40100A00`)
   │     Hooked via `hooks/mcas.fr80` -> `iq_lut1d_commit` (`VA_IQ_LUT1D_COMMIT`):
-  │       • Optional 12-bit linear-light DR200/DR400 shoulder remap (`VA_IQ_DR_IDX`)
+  │       • Optional 12-bit linear-light DR200/DR400 shoulder remap (`VA_IQ_DR_IDX`);
+  │         DR100+/DR200+/DR400+ build an output-space shoulder from the live curve (`VA_IQ_DR_FIT`)
   │       • Independent R/G/B 1D LUTs (`GMACTL[15] = 0`) for 0.00 s HW B&W
   │         Toners (`151..190`) and 0.00 s HW DuoTone (`225..232`)
   │
@@ -82,7 +83,7 @@ Foveon F20 3-Layer Sensor (12-bit nonlinear companded ADC, 33-segment sqrt(2) ra
 
 ## 3. Dynamic Range, Highlight Neutralization & Highlight Protect
 
-`Dynamic Range` uses `iq_cur[0][7:6]` (`0=Off, 1=DR200, 2=DR400`) and shifts HN alpha thresholds right by `dr_shift` for both `thr_hi/p2` and `thr_lo/p3`, preserving stock tables at `dr_shift == 0`. The capture-side `cap_ring_get_dr` compensation is selected from ISO headroom (DR200 needs ISO 200, DR400 needs ISO 400) and composes with the 12-bit linear-light shoulder remap in `iq_lut1d_commit` (`VA_IQ_DR_IDX`, 4096 × u16).
+`Dynamic Range` uses `iq_cur[0][7:6]` (`0=Off, 1=DR200, 2=DR400, 3=DR100+`) plus the fit flag `iq_cur[1][6]` (menu `4 = DR200+`, `5 = DR400+`; only kept w/ DR200/DR400) and shifts HN alpha thresholds right by `dr_shift` for both `thr_hi/p2` and `thr_lo/p3`, preserving stock tables at `dr_shift == 0`. The capture-side `cap_ring_get_dr` compensation is selected from ISO headroom (DR200 needs ISO 200, DR400 needs ISO 400; DR200+/DR400+ gate the same way, DR100+ keeps the ISO gain at every ISO) and composes with the 12-bit linear-light shoulder remap in `iq_lut1d_commit` (`VA_IQ_DR_IDX`, 4096 × u16, or `VA_IQ_DR_FIT` for the `+` modes). The `+` modes read 3 global settings from `cs.drp` (NOR `0x5BE`; Image Processing rows `DR+ Knee` `0x18D`, `DR+ Shoulder` `0x18E`, `DR+ Highlight Limit` `0x18F`), sent per capture in `cmd[0x34]`.
 
 `Highlight Protect` (`iq_cur[1][1]`) closes a metering feedback loop over the M6M `Im_Xch` hardware 256-bin luminance histogram. It targets 94.1% IRE with a hysteresis deadband and clamps exposure trim to prevent highlight clipping; it is separate from the per-shot HN shoulder and is disabled by default.
 
@@ -105,6 +106,11 @@ Runs after stock sharpness setup and first restores stock gain from `0x800014A0`
 
 ### 4.3 Dynamic Range (`0x4010C000` & Linear DR200/DR400)
 - **Linear-Light DR200 / DR400 (`dr_shift in {1, 2}`)**: M6M pulls capture exposure down by 1 EV (`DR200`) or 2 EV (`DR400`) when ISO headroom allows, and `iq_lut1d_commit` remaps the 12-bit linear input index through `VA_IQ_DR_IDX` (`4096 × u16`) **before** gamma and RGB LUT composition. HN thresholds shift by the same `dr_shift`, so highlight neutralization follows the exposure compensation instead of the retired Soft/Filmic Y-tone curves.
+- **DR100+ / DR200+ / DR400+ (`cmd[0x32]` bit 0 → IQ word bit 8, level = `dr_shift` 0/1/2; `cmd[0x34]` → IQ word `[15:9]`)**: the classic shoulder runs from its knee (`0.45` / `0.30` of the 12-bit range) to index 4095, but stock Standard (`0x0054CC94`) is already white at 2700, so on Standard DR200 only buys `+0.14 EV` & DR400 `+0.47 EV`. Remapping the input index doesn't help either: Standard is nearly flat near the top (2000 → 250, 2400 → 254). `iq_dr_fit` (`VA_IQ_DR_FIT` @ `0x00769100`) instead rebuilds the 8-bit output per capture from the live curve: `Tv = lut[4095]`, `W` = first index at `Tv`, knee `K = (W × kq) >> 10`, `x = i << level`, `X = (4095 << level) · 2^−limit`. Up to `K` the output is `lut[x]` like the classic modes; above it `out = lut[K] + (Tv − lut[K]) · g(u)` with `u = log2(x/K) / log2(X/K)` & `g = u (1 + c) / (1 + c u)` (fixed-point details in `hooks/iq.fr80`). Settings (global `cs.drp`, `cmd[0x34]` `[2:0]` knee, `[4:3]` shape, `[6:5]` limit):
+  - **DR+ Knee**: `Auto` (`0.50 W` DR100+, `0.45 W` DR200+, `0.30 W` DR400+) or `30%`..`90%` of `W`; lower starts the roll-off in the midtones w/ more highlight separation, higher keeps more of the stock curve
+  - **DR+ Shoulder**: `Moderate` (`c = 1`, default), `Even` (`c = 0`, linear in `log2`, flattest top), `Soft` (`c = 3`, brighter highlights packed toward the top), `Follow Curve` (index-space squeeze of `[K, X]` onto `[K, W]`, output `lut[y]`, keeps the curve's own shoulder)
+  - **DR+ Highlight Limit**: `0` / `-0.25` / `-0.5` / `-1.0 EV` pulls `X` below the 12-bit top so white comes earlier (sensor clipping below 4095, or brighter highlights)
+  Standard w/ defaults: DR100+ maps the old white point (2700) to 250 & reaches 255 at 3880. DR200+/DR400+ share gain, ISO gating & HN shift w/ the classic modes; DR100+ (`dr_shift` 0 + fit, latched as `4`) keeps the ISO gain & HN thresholds, so no ISO gating. Tables: `VA_IQ_DR_TBL` (`0x00769400`: knee Q10, limit `log2` Q12 & `2^−x` Q10, shape `c`) & `VA_IQ_LOG2` (`0x00769440`, `4096 × u16`). Cost: 32-step software divide per shoulder index, up to ~1.4 M FR80 steps per capture in the emulator (`Even` skips it), not timed on hardware. `build_iq_dr_fit_lut` in `m5/mod.rs` is the bit-exact reference. Hardware: DR100+/DR200+ checked on DP1M at ISO 200 (shots matched the model); DR400/DR400+ & whether the sensor reaches past `W` at ISO 100/50 are untested.
 
 ### 4.4 Per-Channel RGB 1D LUTs & Zero-Cost DuoTone / B&W Toners
 Stock firmware sets `GMACTL[15] = 1` (`0x40100A00`) to share a single 1D gamma bank (`ch = 0`). `iq_lut1d_commit` (`VA_IQ_LUT1D_COMMIT`) switches `GMACTL[15] = 0` and programs independent `R`/`G`/`B` 4096-entry hardware LUTs (`0x4010D000`/`0x4010E000`/`0x4010F000`) for:

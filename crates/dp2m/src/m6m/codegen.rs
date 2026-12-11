@@ -4,12 +4,13 @@ use std::fmt::Write;
 
 use dp2m_emu::stock::{
     MENU_AE_ETTR, MENU_AEL_CUSTOM, MENU_AEL_HOLD, MENU_AEL_TAP, MENU_AF_PRIORITY, MENU_AUTO_HORIZON,
-    MENU_CENTER_MARK, MENU_CHROMA_NR, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_DISP_POWER, MENU_ENGINE, MENU_EXIF_META,
+    MENU_CENTER_MARK, MENU_CHROMA_NR, MENU_CM_EFFECT, MENU_DIFFUSION, MENU_DISP_POWER, MENU_DR_KNEE, MENU_DR_LIMIT,
+    MENU_DR_SHAPE, MENU_ENGINE, MENU_EXIF_META,
     MENU_FBRK, MENU_FBRK_ARM, MENU_FBRK_COUNT, MENU_FBRK_DIR, MENU_FBRK_STEP, MENU_FILL,
     MENU_FILM_PAGE, MENU_FOCUSING, MENU_FOCUS_RING, MENU_GRAIN, MENU_HALATION, MENU_IQ_PIPE,
     MENU_LCD_WAKE, MENU_LONG_EXP_NR, MENU_LUMA_NR, MENU_LV_OVERLAYS, MENU_LV_SETTINGS, MENU_MF_DOF,
     MENU_MF_ENLARGE, MENU_MINSHUTTER, MENU_NIGHT_LV, MENU_OUTER_FRAME, MENU_PAPER, MENU_PAPER_CLS0,
-    MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_LVL, MENU_PEAK_MODE, MENU_PEAK_ON, MENU_POCKET_LOCK, MENU_QS_COPY, MENU_QUARTZ_DATE,
+    MENU_ASPECT, MENU_EXPOSURE_HUD, MENU_LEVEL, MENU_PEAKCOL, MENU_PEAKSENS, MENU_PEAK_LVL, MENU_PEAK_MODE, MENU_PEAK_ON, MENU_POCKET_LOCK, MENU_QS_CAPTION, MENU_QS_COPY, MENU_QUARTZ_DATE,
     MENU_SAVED_CROP, MENU_SHARP_MODE, MENU_SNAP_FOCUS, MENU_TONE_CURVE, MENU_USB_MODE,
     MENU_VIGNETTE, MENU_X3F_COMPAT, MENU_ZEBRALVL, MENU_ZEBRA_COL,
 };
@@ -383,6 +384,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let t_grid_qs = st.intern("Grid");
     let t_mask_qs = st.intern("LV Mask");
     let t_cfx_qs = st.intern("FFX");
+    let t_dr_qs = st.intern("DR");
     let t_auto_horizon = st.add("Auto Horizon");
     let auto_horizon_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
@@ -423,12 +425,40 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, lbl)| value_row(if v == 1 { SID_OFF } else { st.intern(lbl) }, v as u32, Fp::Sym("iq_get_sharp_mode"), Fp::Sym("iq_set_sharp_mode")))
         .collect();
     menus.push((MENU_SHARP_MODE, ".rec1_rodata.menu", sharp_mode_rows));
-    let dr_mode_rows: Vec<Row> = [SID_OFF, st.intern("DR200"), st.intern("DR400")]
+    let dr_mode_rows: Vec<Row> = [
+        SID_OFF,
+        st.intern("DR200"),
+        st.intern("DR400"),
+        st.intern("DR100+"),
+        st.intern("DR200+"),
+        st.intern("DR400+"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_dr_mode"), Fp::Sym("iq_set_dr_mode")))
+    .collect();
+    menus.push((MENU_DR_MODE, ".rec1_rodata.menu", dr_mode_rows));
+    // DR+ params (cs.drp, global): knee Auto / 30..90% of the curve's white index, shoulder shape, highlight limit
+    let t_dr_knee = st.add("DR+ Knee");
+    let t_dr_shape = st.add("DR+ Shoulder");
+    let t_dr_limit = st.add("DR+ Highlight Limit");
+    let mut dr_knee_rows = vec![value_row(SID_AUTO, 0, Fp::Sym("iq_get_dr_knee"), Fp::Sym("iq_set_dr_knee"))];
+    for (v, pct) in (1u32..).zip(["30%", "40%", "50%", "60%", "70%", "80%", "90%"]) {
+        dr_knee_rows.push(value_row(st.intern(pct), v, Fp::Sym("iq_get_dr_knee"), Fp::Sym("iq_set_dr_knee")));
+    }
+    menus.push((MENU_DR_KNEE, ".rec1_rodata.menu", dr_knee_rows));
+    // listed weakest -> strongest; Moderate is stored as 0 so a reset lands on it
+    let dr_shape_rows: Vec<Row> = [("Even", 1u32), ("Moderate", 0), ("Soft", 2), ("Follow Curve", 3)]
+        .into_iter()
+        .map(|(name, v)| value_row(st.intern(name), v, Fp::Sym("iq_get_dr_shape"), Fp::Sym("iq_set_dr_shape")))
+        .collect();
+    menus.push((MENU_DR_SHAPE, ".rec1_rodata.menu", dr_shape_rows));
+    let dr_limit_rows: Vec<Row> = ["0 EV", "-0.25 EV", "-0.5 EV", "-1.0 EV"]
         .into_iter()
         .enumerate()
-        .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_dr_mode"), Fp::Sym("iq_set_dr_mode")))
+        .map(|(v, name)| value_row(st.intern(name), v as u32, Fp::Sym("iq_get_dr_limit"), Fp::Sym("iq_set_dr_limit")))
         .collect();
-    menus.push((MENU_DR_MODE, ".rec1_rodata.menu", dr_mode_rows));
+    menus.push((MENU_DR_LIMIT, ".rec1_rodata.menu", dr_limit_rows));
     let hl_protect_rows: Vec<Row> = [SID_OFF, SID_ON]
         .into_iter()
         .enumerate()
@@ -448,6 +478,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         Row::page(MENU_LUMA_NR, t_luma_nr),
         Row::page(MENU_SHARP_MODE, t_sharp_mode),
         Row::page(MENU_DR_MODE, t_dr_mode),
+        Row::page(MENU_DR_KNEE, t_dr_knee),
+        Row::page(MENU_DR_SHAPE, t_dr_shape),
+        Row::page(MENU_DR_LIMIT, t_dr_limit),
         Row::page(MENU_HL_PROTECT, t_hl_protect),
         Row::page(MENU_X3F_COMPAT, t_x3f_compat),
     ];
@@ -522,6 +555,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_DIFFUSION, t_diffusion, t_hdf_qs),
         (MENU_QUARTZ_DATE, t_qdate, t_date_qs),
         (MENU_SHUTTER_TYPE, t_shutter_type, t_shutter_qs),
+        (MENU_DR_MODE, t_dr_mode, t_dr_qs),
     ];
     if QS_ROW0 + qs_items.len() as u32 > ISO50_ROW_ID {
         return Err("qs_items row IDs collide with ISO50_ROW_ID (0x157)".into());
@@ -602,6 +636,15 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
                 0 => ("Shutter Mech", "Mech"),
                 1 => ("Shutter Elec", "Elec"),
                 other => return Err(format!("unexpected MENU_SHUTTER_TYPE value {other}")),
+            }),
+            MENU_DR_MODE => Some(match val {
+                0 => ("DR Off", "Off"),
+                1 => ("DR200", "DR200"),
+                2 => ("DR400", "DR400"),
+                3 => ("DR100+", "DR100+"),
+                4 => ("DR200+", "DR200+"),
+                5 => ("DR400+", "DR400+"),
+                other => return Err(format!("unexpected MENU_DR_MODE value {other}")),
             }),
             id if id == spec.menu_grid => Some(match val {
                 0 => ("Grid Off", "Off"),
@@ -899,6 +942,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(|(v, sid)| value_row(sid, v as u32, Fp::Sym("iq_get_night_lv"), Fp::Sym("iq_set_night_lv")))
         .collect();
     menus.push((MENU_NIGHT_LV, ".menu", night_lv_rows));
+    // zh QS caption box: under the cross, or lower-left / upper-left corner
+    let t_qs_caption = st.add("QS Caption");
+    let qs_caption_rows: Vec<Row> = ["Below Cross", "Lower Left", "Upper Left"]
+        .into_iter()
+        .enumerate()
+        .map(|(v, lbl)| value_row(st.intern(lbl), v as u32, Fp::Sym("iq_get_qs_cap_pos"), Fp::Sym("iq_set_qs_cap_pos")))
+        .collect();
+    menus.push((MENU_QS_CAPTION, ".menu", qs_caption_rows));
     // Grid Segment Display submenu (Screen 0x23): 6 top-level overlay toggles/selectors
     let lv_overlay_rows = vec![
         Row::page(spec.menu_grid, t_grid_lines),
@@ -963,6 +1014,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         .map(Row::stock)
         .collect();
     disp_power_rows.push(Row::page(MENU_POCKET_LOCK, t_pocket_lock));
+    disp_power_rows.push(Row::page(MENU_QS_CAPTION, t_qs_caption));
     let dp_row_count = disp_power_rows.len() as u32;
     menus.push((MENU_DISP_POWER, ".qsmenu.menu", disp_power_rows));
     let mut setup_p2_rows: Vec<Row> = setup_p2_stock
@@ -1190,6 +1242,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("MENU_LUMA_NR", MENU_LUMA_NR),
         ("MENU_SHARP_MODE", MENU_SHARP_MODE),
         ("MENU_DR_MODE", MENU_DR_MODE),
+        ("MENU_DR_KNEE", MENU_DR_KNEE),
+        ("MENU_DR_SHAPE", MENU_DR_SHAPE),
+        ("MENU_DR_LIMIT", MENU_DR_LIMIT),
         ("MENU_IQ_PIPE", MENU_IQ_PIPE),
         ("MENU_AUTO_HORIZON", MENU_AUTO_HORIZON),
         ("MENU_NIGHT_LV", MENU_NIGHT_LV),
@@ -1357,7 +1412,7 @@ void ael_set_hold(uint32_t);");
             (sid, off)
         })
         .collect();
-    let _ = writeln!(c, "\nconst char __attribute__((section(\".mbch1_rodata.zhpool\"))) dp2m_zh_pool[] =");
+    let _ = writeln!(c, "\nconst char __attribute__((section(\".menu.zhpool\"))) dp2m_zh_pool[] =");
     for s in &zh_pool {
         let _ = writeln!(c, "    \"{}\\0\"", c_octal_escape(s));
     }
@@ -1451,8 +1506,13 @@ void ael_set_hold(uint32_t);");
     }
     let _ = writeln!(c, "}};");
 
+    // menus ship packed (pack_menu: ~5 KB vs ~18 KB of 32-byte rows on DP1M) & menus_unpack rebuilds the RAM
+    // tables m_* at boot; readable rows stay behind as a comment for Generated::parse & the codegen tests
     let mut rows_total = 0;
     let mut map_entries: Vec<(u32, String)> = Vec::new();
+    let mut menu_fns: Vec<String> = vec!["0".to_owned()];
+    let mut packs = String::new();
+    let mut ram = String::new();
     for (id, section, rows) in &menus {
         let name = if *id == 0 {
             section
@@ -1465,13 +1525,13 @@ void ael_set_hold(uint32_t);");
         } else {
             format!("{id:x}")
         };
-        let _ = writeln!(c, "\nstruct menu_row m_{name}[] __attribute__((section(\"{section}.{name}\"))) = {{");
+        let fp = |f: Fp, cast: &str| match f {
+            Fp::Null => "0".to_owned(),
+            Fp::Addr(a) => format!("{cast}({a:#010X})"),
+            Fp::Sym(s) => s.to_owned(),
+        };
+        let _ = writeln!(c, "\n/* struct menu_row m_{name}[] = {{");
         for r in rows {
-            let fp = |f: Fp, cast: &str| match f {
-                Fp::Null => "0".to_owned(),
-                Fp::Addr(a) => format!("{cast}({a:#010X})"),
-                Fp::Sym(s) => s.to_owned(),
-            };
             let _ = writeln!(
                 c,
                 "    {{ {:#X}, {:#X}, {:#X}, {:#X}, {}, {}, {}, {} }},",
@@ -1479,12 +1539,34 @@ void ael_set_hold(uint32_t);");
 
             );
         }
-        let _ = writeln!(c, "    {{ 0 }},\n}};");
+        let _ = writeln!(c, "    {{ 0 }},\n}}; */");
+        let bytes = pack_menu(rows, &mut menu_fns)?;
+        let _ = writeln!(c, "static const uint8_t mp_{name}[] __attribute__((section(\"{section}.{name}\"))) = {{");
+        for chunk in bytes.chunks(16) {
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:#04X}")).collect();
+            let _ = writeln!(c, "    {},", hex.join(", "));
+        }
+        let _ = writeln!(c, "}};");
+        let _ = writeln!(ram, "DP2M_MENU_RAM(m_{name}, {});", rows.len() + 1);
+        let _ = writeln!(packs, "    {{ m_{name}, mp_{name} }},");
         rows_total += rows.len() + 1;
         if *id != 0 {
             map_entries.push((*id, name));
         }
     }
+    if menu_fns.len() > 256 {
+        return Err(format!("menu_pack: {} menu functions exceed the 8-bit index", menu_fns.len()));
+    }
+    c.push('\n');
+    c.push_str(&ram);
+    let _ = writeln!(c, "\nconst void *const dp2m_menu_fn[] __attribute__((section(\".mbch1_rodata.menufn\"))) = {{");
+    for f in &menu_fns {
+        let _ = writeln!(c, "    (const void *){f},");
+    }
+    let _ = writeln!(c, "}};");
+    let _ = writeln!(c, "\nconst struct menu_pack dp2m_menu_packs[] __attribute__((section(\".rec1_rodata.menupack\"))) = {{");
+    c.push_str(&packs);
+    let _ = writeln!(c, "    {{ 0, 0 }},\n}};");
     map_entries.sort_by_key(|(id, _)| *id);
     let mut map = String::from("\nconst struct menu_map dp2m_menus[] = {\n");
     for (id, name) in &map_entries {
@@ -1506,6 +1588,88 @@ void ael_set_hold(uint32_t);");
         GRIDS.len()
     );
     Ok(Generated { header: h, source: c, stats })
+}
+
+/// one menu -> the record `menus_unpack` decodes (format next to it in ui.c); symbols in get/set/extra are
+/// interned into `fns` (`dp2m_menu_fn`, [0] = NULL) & referenced by 1-byte index
+fn pack_menu(rows: &[Row], fns: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum V {
+        Num(u32),
+        Fn(usize),
+    }
+    let n = u8::try_from(rows.len()).map_err(|_| format!("menu_pack: {} rows exceed 255", rows.len()))?;
+    let mut fn_index = |e: String| -> usize {
+        fns.iter().position(|f| *f == e).unwrap_or_else(|| {
+            fns.push(e);
+            fns.len() - 1
+        })
+    };
+    let mut cols: Vec<Vec<V>> = vec![Vec::new(); 8];
+    for r in rows {
+        for (f, &w) in r.w.iter().enumerate() {
+            cols[f].push(V::Num(w));
+        }
+        for (f, p) in [r.get, r.set, r.extra].into_iter().enumerate() {
+            cols[5 + f].push(match p {
+                Fp::Null => V::Num(0),
+                Fp::Addr(a) => V::Num(a),
+                Fp::Sym(s) => V::Fn(fn_index(s.to_owned())),
+            });
+        }
+    }
+    // one symbol in a field -> the whole field goes through dp2m_menu_fn (stock addresses become G()/S() entries)
+    for (f, col) in cols.iter_mut().enumerate().skip(5) {
+        if col.iter().any(|v| matches!(v, V::Fn(_))) {
+            let cast = if f == 6 { "S" } else { "G" };
+            for v in col.iter_mut() {
+                if let V::Num(a) = *v {
+                    *v = V::Fn(if a == 0 { 0 } else { fn_index(format!("{cast}({a:#010X})")) });
+                }
+            }
+        }
+    }
+    let width = |v: u32| (0..4u8).find(|&w| u64::from(v) < 1u64 << (8 * u32::from(w))).unwrap_or(4);
+    let (mut desc, mut shm) = (0u32, 0u8);
+    let mut consts = Vec::new();
+    let mut fields: Vec<(u8, bool, Vec<V>)> = Vec::new();
+    for (f, col) in cols.iter().enumerate() {
+        let is_fn = matches!(col.first(), Some(V::Fn(_)));
+        // shift16: numeric field w/ a zero low half in every row (sid, most flags) is stored >> 16
+        let shift = !is_fn && col.iter().all(|v| matches!(v, V::Num(x) if x.trailing_zeros() >= 16)) && col.iter().any(|v| *v != V::Num(0));
+        let vals: Vec<V> = col.iter().map(|&v| match v {
+            V::Num(x) if shift => V::Num(x >> 16),
+            other => other,
+        }).collect();
+        let code = if is_fn { 5 } else { vals.iter().map(|v| if let V::Num(x) = v { width(*x) } else { 1 }).max().unwrap_or(0) };
+        let per_row = vals.windows(2).any(|w| w[0] != w[1]);
+        desc |= (u32::from(code) | if per_row { 8 } else { 0 }) << (28 - 4 * f);
+        if shift {
+            shm |= 1 << f;
+        }
+        if !per_row {
+            consts.push((code, vals.first().copied().unwrap_or(V::Num(0))));
+        }
+        fields.push((code, per_row, vals));
+    }
+    let put = |out: &mut Vec<u8>, code: u8, v: V| match v {
+        V::Fn(i) => out.push(i as u8),
+        V::Num(x) => out.extend_from_slice(&x.to_be_bytes()[4 - usize::from(code)..]),
+    };
+    let mut out = vec![n];
+    out.extend_from_slice(&desc.to_be_bytes());
+    out.push(shm);
+    for (code, v) in consts {
+        put(&mut out, code, v);
+    }
+    for k in 0..rows.len() {
+        for (code, per_row, vals) in &fields {
+            if *per_row {
+                put(&mut out, *code, vals[k]);
+            }
+        }
+    }
+    Ok(out)
 }
 
 const NV_SETTINGS: &[(&str, &str, &str)] = &[
@@ -1550,7 +1714,8 @@ fn parse_zh_tsv() -> (std::collections::BTreeMap<&'static str, &'static str>, Ve
     let mut in_stock = false;
     for raw in include_str!("../../../../data/zh.tsv").lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
+        // comment = '#' w/o a tab; DuoTone names like "#1 Navy/Orange" are entries
+        if line.is_empty() || (line.starts_with('#') && !line.contains('\t')) {
             continue;
         }
         if line == "[stock]" {
@@ -1778,6 +1943,15 @@ mod tests {
     }
 
     #[test]
+    fn zh_tsv_keeps_hash_prefixed_entries() {
+        let (map, stock) = parse_zh_tsv();
+        assert_eq!(map.get("#1 Navy/Orange"), Some(&"#1 藏青/橙"));
+        assert_eq!(map.get("#9 Midnight/Pink"), Some(&"#9 午夜蓝/粉"));
+        assert!(!map.keys().any(|k| k.starts_with("# ")), "header comments must not become entries");
+        assert_eq!(stock.len(), 5);
+    }
+
+    #[test]
     fn codegen_default_catalog_and_configured_subsets() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fw = std::fs::read(root.join("data/DP2MV105.bin")).expect("stock DP2MV105.bin");
@@ -1799,8 +1973,9 @@ mod tests {
         assert_eq!(parsed_all.menus["m_15"][3][7], "iq_screen_open");
         assert_eq!(parsed_all.menus["m_15"][4][7], "lens_shutter_screen_open");
         assert_eq!(parsed_all.menus["m_15"][5][7], "disp_power_screen_open");
-        assert_eq!(parsed_all.menus["m_13d"].len(), 4, "Display & Power (0x13D) must have LCD Brightness, LCD Off, Auto Power Off, Pocket Lock");
+        assert_eq!(parsed_all.menus["m_13d"].len(), 5, "Display & Power (0x13D) must have LCD Brightness, LCD Off, Auto Power Off, Pocket Lock, QS Caption");
         assert_eq!(parsed_all.menus["m_13d"][3][0], format!("{MENU_POCKET_LOCK:#X}"));
+        assert_eq!(parsed_all.menus["m_13d"][4][0], format!("{MENU_QS_CAPTION:#X}"));
         assert_eq!(parsed_all.menus["m_10"].len(), 6, "Shoot P4 must have 5 stock rows + Match LV Mask under Grid Segment Display");
         assert_eq!(parsed_all.menus["m_10"][2][7], "overlay_screen_open");
         assert_eq!(parsed_all.menus["m_10"][3][0], format!("{MENU_SAVED_CROP:#X}"));
@@ -1811,10 +1986,11 @@ mod tests {
         assert_eq!(parsed_all.menus["m_14"][3][7], "lv_settings_screen_open");
         assert_eq!(parsed_all.menus["m_14"][4][0], format!("{MENU_LCD_WAKE:#X}"));
         assert_eq!(parsed_all.menus["m_18c"].len(), 6, "Live View (0x18C) must have 6 overlay config rows");
-        assert_eq!(parsed_all.menus["m_175"].len(), 6, "Image Processing must have 6 rows");
+        assert_eq!(parsed_all.menus["m_175"].len(), 9, "Image Processing must have 9 rows (DR+ Knee / Shoulder / Highlight Limit after DR)");
         assert_eq!(parsed_all.menus["m_175"].last().expect("iq rows")[0], format!("{MENU_X3F_COMPAT:#X}"));
         assert_eq!(parsed_all.menus["m_140"].len(), 5, "MENU_LENS_SHUTTER must have 5 rows (no Long Exp Timer)");
         assert_eq!(parsed_all.menus["m_135"].len(), 6, "Grid Segment Display submenu must have 6 overlay rows");
+        assert_eq!(parsed_all.menus["m_190"].len(), 3, "QS Caption must offer Below Cross / Lower Left / Upper Left");
         assert_eq!(parsed_all.menus["m_17"].len(), 6, "Setup P4 must have 5 rows + DOOM");
         assert_eq!(parsed_all.menus["m_17"][5][7], "doom_open");
         assert_eq!(parsed_all.menus["m_186"].len(), 7, "MENU_ASPECT must hold Off + 6 aspect masks");

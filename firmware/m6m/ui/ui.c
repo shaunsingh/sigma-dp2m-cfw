@@ -29,8 +29,9 @@ static uint32_t active_crop_mode(void) {
 // cmd[5] = packed mode, cmd[6] = (no_paper << 7) | (fill << 5) | (fx << 2) | cs
 // cmd[0x0C] = (halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit
 // cmd[0x2E..0x30] 24-bit LE: [18:0]=quartz date, [20:19]=vignette (0..3), [21]=0, [22]=lens dist (1=On), [23]=0
-// cmd[0x31..0x32] 16-bit LE: [1:0]=chroma NR, [3:2]=luma NR, [5:4]=sharpness, [7:6]=dr_shift (0..2), [15:8]=0
-// cmd[0x33]: [5:0]=signed 6-bit latched auto-horizon roll_q (-31..+31), [7:6]=0; cmd[0x34]=0
+// cmd[0x31..0x32] 16-bit LE: [1:0]=chroma NR, [3:2]=luma NR, [5:4]=sharpness, [7:6]=dr_shift (0..2), [8]=DR+ fit (DR100+ when dr_shift is 0), [15:9]=0
+// cmd[0x33]: [5:0]=signed 6-bit latched auto-horizon roll_q (-31..+31), [7:6]=0
+// cmd[0x34]: [6:0]=DR+ shoulder params ([2:0] knee, [4:3] shape, [6:5] highlight limit), [7]=0
 void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t cm = meta[0x1E];
     uint32_t no_paper = neg_no_paper(cm);
@@ -72,9 +73,11 @@ void ipc_pack(uint8_t *cmd, const uint8_t *meta, uint32_t *cs_slot) {
     uint32_t dr = cap_ring_get_dr(meta_base, iso);
     uint32_t iq = (iq_pipe_word() & 0x3Fu) | ((dr & 3u) << 6);
     cmd[0x31] = (uint8_t)(iq & 0xFFu);
-    cmd[0x32] = 0u;
+    cmd[0x32] = (uint8_t)((dr >> 2) & 1u);
     cmd[0x33] = (uint8_t)((uint32_t)(int32_t)cap_ring_get_roll(meta_base) & 0x3Fu);
-    cmd[0x34] = 0u;
+    // shift & fit come from the shutter latch since they set the gain; cs.drp only shapes the tone curve,
+    // so the live setting at pack time is fine
+    cmd[0x34] = (uint8_t)iq_dr_params();
     exif_snap_record(meta, cm, eng | (g << 4) | (h << 8) | (fill << 12) | (efx << 16));
 }
 
@@ -402,6 +405,43 @@ static __attribute__((noinline)) const struct menu_row *qs_copy_table(uint32_t i
         return qs_copy_ram[k];
     }
     return 0;
+}
+
+// packed menu record (codegen pack_menu): [n][desc u32 BE][shm][constant fields][per-row fields, row by row]
+// desc = one nibble per menu_row word (id flags icons sid value get set extra, id in [31:28]):
+//   bit 3 = varies per row, [2:0] = BE byte width 0..4, or 5 = 1-byte index into dp2m_menu_fn
+// shm bit f = field f stored >> 16 (sid & most flags have a zero low half)
+// runs from nv_load_copy (cm_fav_sanitize reads m_9) & again from labels_boot: stock nv_load (DP1M 0xA0040324)
+// skips the hooked memcpy, & so nv_load_copy, when its 2 KB malloc fails; decoding twice is harmless
+#define MENU_TEXT __attribute__((section(".data_text.menus"), noinline))
+static MENU_TEXT uint32_t mp_rd(const uint8_t **pp, uint32_t code) {
+    const uint8_t *p = *pp;
+    uint32_t v = 0u;
+    for (uint32_t k = code == 5u ? 1u : code; k; k--) v = (v << 8) | *p++;
+    *pp = p;
+    return code == 5u ? (uint32_t)dp2m_menu_fn[v] : v;
+}
+
+MENU_TEXT void menus_unpack(void) {
+    for (const struct menu_pack *e = dp2m_menu_packs; e->dst; e++) {
+        const uint8_t *p = e->src;
+        uint32_t n = *p++;
+        uint32_t desc = mp_rd(&p, 4u);
+        uint32_t shm = *p++;
+        uint32_t cst[8];
+        for (uint32_t f = 0u; f < 8u; f++) {
+            uint32_t d = (desc >> (28u - 4u * f)) & 15u;
+            if (!(d & 8u)) cst[f] = mp_rd(&p, d) << (((shm >> f) & 1u) << 4);
+        }
+        uint32_t *w = (uint32_t *)e->dst;
+        for (uint32_t r = 0u; r < n; r++) {
+            for (uint32_t f = 0u; f < 8u; f++) {
+                uint32_t d = (desc >> (28u - 4u * f)) & 15u;
+                *w++ = d & 8u ? mp_rd(&p, d & 7u) << (((shm >> f) & 1u) << 4) : cst[f];
+            }
+        }
+        memset(w, 0, sizeof(struct menu_row));
+    }
 }
 
 const struct menu_row *menu_lookup(uint32_t id) {

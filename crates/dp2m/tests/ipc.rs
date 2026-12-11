@@ -51,6 +51,7 @@ struct Producer {
     m: Machine,
     iq_cur: u32,
     ring: u32,
+    set_drp: [u32; 3], // cs.drp setters: knee [2:0], shape [4:3], highlight limit [6:5]
 }
 
 impl Producer {
@@ -67,7 +68,15 @@ impl Producer {
         m.w32(ring + 4, 0x1_0000);
         m.w16(META - 0x64, 400);
         m.wr(META + 0x1D, &[2, 3]); // Adobe RGB, Standard
-        Self { m, iq_cur: build.sym_info("cs").addr + IQ_CUR, ring }
+        let set_drp = ["iq_set_dr_knee", "iq_set_dr_shape", "iq_set_dr_limit"].map(|n| build.sym(n));
+        Self { m, iq_cur: build.sym_info("cs").addr + IQ_CUR, ring, set_drp }
+    }
+
+    /// store DR+ shoulder params in cs.drp the way the Image Processing menus do
+    fn set_dr_params(&mut self, p: u8) {
+        for (&set, v) in self.set_drp.iter().zip([p & 7, (p >> 3) & 3, (p >> 5) & 3]) {
+            self.m.call(set, &[u32::from(v)]).expect("set DR+ param");
+        }
     }
 
     fn emit(&mut self, extra_fx: u8, exif_meta: u8, iq_cur: [u8; 2], dr: u8, roll: i8, date: [u8; 3]) -> [u8; CMD20_LEN] {
@@ -102,9 +111,11 @@ impl Producer {
     fn valid(&mut self, ext: Cmd20Ext, date: [u8; 3]) -> [u8; CMD20_LEN] {
         let extra_fx = (ext.vignette << 5) | (ext.quartz_fmt << 2) | 3;
         let exif_meta = u8::from(ext.lens_dist) << 2;
-        // live DR mode is zero, so nonzero DR on the wire must come from the latch
+        // live DR mode is zero, so nonzero DR (shift [1:0], DR+ fit [2]) on the wire must come from the latch
         let iq_cur = [ext.chroma_nr | (ext.luma_nr << 2) | (ext.sharpness << 4), 0];
-        self.emit(extra_fx, exif_meta, iq_cur, ext.dr_shift, ext.roll_q, date)
+        self.set_dr_params(ext.dr_params);
+        let dr = ext.dr_shift | (u8::from(ext.dr_fit) << 2);
+        self.emit(extra_fx, exif_meta, iq_cur, dr, ext.roll_q, date)
     }
 }
 
@@ -198,7 +209,8 @@ fn expected_m5(ext: Cmd20Ext, hdf: u32) -> M5DecodedCmd20 {
         quartz_word: u32::from(ext.quartz_fmt) | (u32::from(ext.quartz_year) << 3)
             | (u32::from(ext.quartz_month) << 10) | (u32::from(ext.quartz_day) << 14),
         job_iq: IQ_MAGIC_HI | u32::from(ext.chroma_nr) | (u32::from(ext.luma_nr) << 2)
-            | (u32::from(ext.sharpness) << 4) | (u32::from(ext.dr_shift) << 6),
+            | (u32::from(ext.sharpness) << 4) | (u32::from(ext.dr_shift) << 6)
+            | (u32::from(ext.dr_fit) << 8) | (u32::from(ext.dr_params) << 9),
         job_flag15: 1,
     }
 }
@@ -228,6 +240,8 @@ fn sweep(producer: &mut Producer, consumer: &mut Consumer<'_>, rolls: &[i8]) {
                             luma_nr: (iq >> 2) & 3,
                             sharpness: iq >> 4,
                             dr_shift,
+                            dr_fit: false,
+                            dr_params: 0,
                             roll_q: 0,
                         };
                         for &roll_q in rolls {
@@ -245,12 +259,31 @@ fn sweep(producer: &mut Producer, consumer: &mut Consumer<'_>, rolls: &[i8]) {
     assert_eq!(count, 7_680 * rolls.len());
 }
 
+// DR100+/DR200+/DR400+: every shift x fit x 128 cs.drp shoulder params reaches the M5 IQ word bits 8 and [15:9]
+fn sweep_dr_plus(producer: &mut Producer, consumer: &mut Consumer<'_>) {
+    let mut count = 0;
+    for dr_shift in 0..=2 {
+        for dr_fit in [false, true] {
+            for dr_params in 0..=0x7F {
+                let ext = Cmd20Ext { chroma_nr: 1, luma_nr: 2, sharpness: 3, dr_shift, dr_fit, dr_params, roll_q: -5, ..Cmd20Ext::default() };
+                let cmd = producer.valid(ext, [0; 3]);
+                check_wire(&cmd, ext);
+                assert_eq!((cmd[0x32], cmd[0x34]), (u8::from(dr_fit), dr_params));
+                consumer.check(&cmd, expected_m5(ext, 3));
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 768);
+    producer.set_dr_params(0);
+}
+
 fn check_corruption(build: &Build, producer: &mut Producer, consumer: &mut Consumer<'_>) {
     const OPTICS_BITS: u32 = (3 << 21) | (1 << 24);
     const ROLL_BITS: u32 = 63 << 26;
     let ext = Cmd20Ext {
         vignette: 3, lens_dist: true, quartz_fmt: 4, quartz_year: 26, quartz_month: 4, quartz_day: 20,
-        chroma_nr: 1, luma_nr: 2, sharpness: 3, dr_shift: 2, roll_q: -31,
+        chroma_nr: 1, luma_nr: 2, sharpness: 3, dr_shift: 2, dr_fit: true, dr_params: 0x5A, roll_q: -31,
     };
     let cmd = producer.valid(ext, [26, 4, 20]);
     let expected = expected_m5(ext, 3);
@@ -264,10 +297,12 @@ fn check_corruption(build: &Build, producer: &mut Producer, consumer: &mut Consu
     for (off, mask, clear) in [
         (0x30, 0x80, OPTICS_BITS | ROLL_BITS),
         (0x30, 0x20, OPTICS_BITS),
-        (0x32, 0x01, 0),
+        (0x32, 0x02, 0),
+        (0x32, 0x80, 0),
         (0x33, 0x20, ROLL_BITS),
         (0x33, 0x40, ROLL_BITS),
         (0x33, 0x80, ROLL_BITS),
+        (0x34, 0x80, 0),
     ] {
         let mut bad = cmd;
         if (off, mask) == (0x33, 0x20) {
@@ -284,11 +319,15 @@ fn check_corruption(build: &Build, producer: &mut Producer, consumer: &mut Consu
         if (off, mask) == (0x30, 0x80) || off == 0x32 {
             want.job_iq = IQ_MAGIC_HI;
         }
+        if off == 0x34 {
+            want.job_iq &= !(0x7F << 9); // a set guard bit drops only the DR+ params
+        }
         consumer.check(&bad, want);
         consumer.check(&cmd, expected);
     }
 
     // a sensor sample that would quantize to -32 saturates before the shutter latch
+    producer.set_dr_params(0);
     let s = producer.m.stock();
     producer.m.stub(s.accel_x, Some(u32::from((-9_i8) as u8)));
     producer.m.stub(s.accel_y, Some(100));
@@ -308,11 +347,16 @@ fn check_corruption(build: &Build, producer: &mut Producer, consumer: &mut Consu
     assert_eq!(bad[0x34], 0);
     consumer.check(&bad, expected_m5(Cmd20Ext { roll_q: 0, ..sanitized }, 0));
 
-    // a ring miss forces fallback to the corrupt live DR setting and tilt sampler
+    // a ring miss forces fallback to the live DR setting and tilt sampler; live DR bits 3 read as DR100+
+    // (shift 0 + fit), which keeps the ISO gain, so only cmd[0x32] differs from the latched packet
     producer.m.w32(producer.ring, 0);
     let fallback = producer.emit(0xFF, 0xFF, [0xFF; 2], 2, 17, [26, 4, 20]);
-    assert_eq!(fallback, cmd);
-    consumer.check(&fallback, expected_m5(sanitized, 0));
+    let mut want = cmd;
+    want[0x32] = 1;
+    assert_eq!(fallback, want);
+    let dr100 = Cmd20Ext { dr_fit: true, ..sanitized };
+    check_wire(&fallback, dr100);
+    consumer.check(&fallback, expected_m5(dr100, 0));
 }
 
 fn sim_capture(build: &Build, firm: &[u8], date: (u16, u8, u8), fmt: u8) -> Vec<u8> {
@@ -371,6 +415,7 @@ fn round_trip(out: &Path, fw: &Path, model: CameraModel) {
         vec![-31, -30, -1, 0, 1, 30, 31]
     };
     sweep(&mut producer, &mut consumer, &rolls);
+    sweep_dr_plus(&mut producer, &mut consumer);
     check_corruption(&build, &mut producer, &mut consumer);
     drop(producer);
     check_sim_transport(&build, &firm);

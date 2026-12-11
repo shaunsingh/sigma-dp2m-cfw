@@ -1,7 +1,7 @@
 /* m6m payload placement -> regions.ld generated from ModelSpec
  * data-only caves (0xA007_0000..0xA00B_8000) -> LOOKS, LOOKS2, HIF, MBCH1, MBCH2A, MBCH2B, REC1
  * executable caves -> CODE, APPLET, LVCODE, MCAS, FOCUS, EOS, X3F
- * menu & data caves -> MENU, QSMENU, DATA (+ITCM LMA copied by dp2m_itcm_boot)
+ * menu & data caves -> MENU, QSMENU, DATA (+ITCM LMA copied by dp2m_itcm_boot, + boot-only .data_text run in place)
  */
 
 INCLUDE regions.ld
@@ -127,6 +127,11 @@ SECTIONS {
   .data : {
     *(.rodata .rodata.*)
     *(.data .data.*)
+  } > DATA
+
+  /* boot-only code (menus_unpack, nv_load_copy) runs from DATA to save CODE space; DATA is within BL reach of CODE */
+  .data_text : {
+    *(.data_text .data_text.*)
   } > DATA
 
   .bss (NOLOAD) : ALIGN(16) {

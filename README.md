@@ -30,7 +30,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - Composable Live View overlays (framing grids, aspect masks, electronic level, zebras, RGB histogram, false color, luma waveform) & "Night Vision"
   - HW-accelerated focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
-  - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400`), & Highlight Protect
+  - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400` & `DR100+`/`DR200+`/`DR400+` w/ adjustable knee, shoulder & highlight limit), & Highlight Protect
   - Distortion correction, vignetting, & auto-horizon
   - Electronic shutter (up to `1/8000s`), long(er) exposures (w/ opt-in Cached dark-frame NR), focus bracketing, interval timer
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50
@@ -40,7 +40,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - Live debug/flash & control bridge
   - Emulated Canon EOS tethering (live view, remote capture, etc.)
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
-- Service Menus (Imager temp readout, real shutter count, & screenshot capture) & Simplified Chinese UI
+- Service Menus (Imager temp readout, real shutter count, & screenshot capture) & Simplified Chinese UI (QS caption under the cross or in a corner)
 - DOOM
 - Wasm emulator
 
@@ -132,6 +132,14 @@ As this is a full fennel program you can use it interactively if you so prefer e
 
 Accepts any version from stock onward (`1.04+` DP1M, `1.05+` DP2M, `1.02+` DP3M). `Firm.bin` & `C77FRM.bin`/`C78FRM.bin`/`C79FRM.bin` are single-CPU debug images
 
+Settings aren't migrated between builds, so after upgrading from an older build do a **full** reset:
+
+1. **Setup > Camera reset**
+2. press **AEL** & check the prompt now reads *Reset all camera settings to factory defaults?*
+3. **Yes**
+
+Without AEL, Camera reset only restores the stock capture settings (blue tab) & keeps every dp2m setting (Film, Quick Set, Color Modes, overlays, DR+, Pocket Lock, ...). Either way date/time & the imported `LUTn.BIN` files on the card are kept; the full reset also sets the language back to English. Safe Mode (see Recovery) clears the dp2m settings too but leaves most stock ones alone
+
 (Or stage & verify straight to a mounted SD card (controlled by `:sd` in `dp2m.fnl`):)
 
 ```sh
@@ -140,7 +148,10 @@ cargo run --release -- stage --to /path/to/card --wad /path/to/DOOM1.WAD
 
 ### Recovery
 
-Hold **PLAY** while powering on to boot straight into Playback, then **MENU > Setup > Firmware Update** (or **Setup > Reset**).
+- **Safe Mode**: hold **MENU** + **DISP** while powering on. The green LED blinks 3 times & the camera boots w/ every dp2m setting at default (Pocket Lock off, USB Mode EOS, mechanical shutter) plus P, Standard, 0 EV, bracketing & grid off, & stock Quick Set. Language, date/time & the other stock settings are kept. It's saved at the next normal power-off, so if the camera dies before that, hold the keys again
+- Hold **PLAY** while powering on to boot straight into Playback, then **MENU > Setup > Firmware Update** (or the full **Camera reset** w/ **AEL** above)
+- Pocket Lock: 2 quick green blinks then power-off means it's locked. Hold **AEL** while powering on (Safe Mode, PLAY, **QS** + **MODE** & **MENU** + **RIGHT** also get past it)
+- Menus won't come up at all: copy `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` (DP1M / DP2M / DP3M, from a known-good build's output) to the card root & hold **QS** + **MODE** while powering on. That's Sigma's own M6M emergency flasher, run before any dp2m UI code. That boot skips the dp2m settings, so w/o a flash file the camera comes up on dp2m defaults & saves them at the next power-off. More in [docs/recovery.md](docs/recovery.md)
 
 ## DOOM
 

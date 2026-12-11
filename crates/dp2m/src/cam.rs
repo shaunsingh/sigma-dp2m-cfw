@@ -955,16 +955,16 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, confirm: bo
         return Ok(());
     }
 
-    // enter stock Menu first so its open handler clears ARGB_FB, stops LV & wakes LCD before 0x3B
+    // post screen open (1, id) so Menu 0x1B clears/commits ARGB_FB & stops LV, & 0x3B paints its full backdrop
     let cur_screen = cam.bridge_info().map_or(info.screen_id, |c| c.screen_id);
     if cur_screen != MENU_SCREEN && cur_screen != FW_UPDATER_SCREEN {
-        let rm = cam.send(0x9504, &[1, MENU_SCREEN, 0], &[])?;
+        let rm = cam.send(0x9504, &[2, 1, MENU_SCREEN], &[])?;
         if rm.code == PTP_OK {
             let _ = wait_for_screen(cam, MENU_SCREEN, Duration::from_secs(2));
         }
     }
 
-    let rl = cam.send(0x9504, &[1, FW_UPDATER_SCREEN, 0], &[])?;
+    let rl = cam.send(0x9504, &[2, 1, FW_UPDATER_SCREEN], &[])?;
     if rl.code != PTP_OK {
         return Err(format!("launch stock updater screen 0x3B failed: {:#06x} ({})", rl.code, ptp_resp_name(rl.code)));
     }
@@ -1418,7 +1418,7 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), String> {
         CamCmd::Snap { out, timeout } => cmd_snap(&mut cam, out.as_deref(), timeout),
         CamCmd::Act { cmd } => {
             let (kind, id, v1, v2) = match cmd {
-                ActCmd::Screen { id } => ("screen", 1u32, parse_u32_auto(&id)?, 0),
+                ActCmd::Screen { id } => ("screen", 2u32, 1, parse_u32_auto(&id)?),
                 ActCmd::Post { kind, arg } => ("post", 2, parse_u32_auto(&kind)?, parse_u32_auto(&arg)?),
                 ActCmd::Focus { a1, a2 } => ("focus", 3, parse_u32_auto(&a1)?, parse_u32_auto(&a2)?),
                 ActCmd::Refresh => ("refresh", 4, 0, 0),

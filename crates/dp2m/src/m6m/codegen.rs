@@ -766,7 +766,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
 
     let t_disp_power = st.add("Display & Power");
     let t_pocket_lock = st.add("Pocket Lock");
-    let t_mute_dial = st.add("Mute Dial");
+    let t_mute_dial = st.add("Disable Dial/Encoder");
     push_seq(&mut menus, MENU_POCKET_LOCK, ".hif_rodata.menu", Fp::Sym("iq_get_pocket_lock"), Fp::Sym("iq_set_pocket_lock"), &[SID_OFF, SID_ON]);
     push_seq(&mut menus, MENU_MUTE_DIAL, ".hif_rodata.menu", Fp::Sym("iq_get_mute_dial"), Fp::Sym("iq_set_mute_dial"), &[SID_OFF, SID_ON]);
     let setup_p2_stock = stock_rows(s3, sm.setup_p2, 5)?;
@@ -1649,7 +1649,7 @@ mod tests {
         let parsed_all = dp2m_emu::verify::Generated::parse(&gen_all.source).unwrap();
         assert_eq!(parsed_all.menus["m_13a"].len(), 3, "USB Mode includes EOS/PTP/MSC");
         assert_eq!(parsed_all.menus["m_175"].len(), 9, "Image Processing has 9 rows incl. DR+ Knee/Shoulder/Limit");
-        assert_eq!(parsed_all.menus["m_13d"].len(), 6, "Display & Power has 6 rows incl. QS Caption & Mute Dial");
+        assert_eq!(parsed_all.menus["m_13d"].len(), 6, "Display & Power has 6 rows incl. QS Caption & Disable Dial/Encoder");
         assert_eq!(parsed_all.menus["m_13d"][4][0], format!("{MENU_QS_CAPTION:#X}"));
         assert_eq!(parsed_all.menus["m_13d"][5][0], format!("{MENU_MUTE_DIAL:#X}"));
         assert_eq!(parsed_all.menus["m_190"].len(), 4, "QS Caption has Auto + 3 positions");

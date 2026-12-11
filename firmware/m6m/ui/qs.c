@@ -29,6 +29,15 @@ static struct {
 } ael_st;
 
 static struct {
+    volatile uint8_t  held;
+    volatile uint8_t  used;
+    volatile uint8_t  sticky;
+    volatile uint8_t  pill_expire;
+    volatile uint8_t  drawn;
+    volatile uint32_t press_ms;
+} dial_st;
+
+static struct {
     uint8_t synced;
     uint8_t orig;
     uint8_t cur;
@@ -255,6 +264,7 @@ void qs_close_hook(uint32_t arg) {
     }
     qs_ui.hidden = 0u;
     qs_ui.detail = 0u;
+    dial_st.drawn = 0u;
     stock_qs_close_sub(arg);
 }
 HOOK_CALL(M_QS_CLOSE_HOOK, qs_close_hook, M_QS_CLOSE_EXPECT);
@@ -567,6 +577,8 @@ void ael_leave_lv(void) {
     ael_st.toast_on = 0u;
     ael_st.tap_pending = 0u;
     ael_st.toast_expire = 0u;
+    dial_st.drawn = 0u;
+    dial_st.pill_expire = 0u;
 }
 
 // SW28 key-scan task only: never draw OSD0 or touch LINE_BUF here; post (4,2) for UI task
@@ -642,6 +654,8 @@ void ael_lv_commit_hook(void) {
 }
 HOOK_CALL(M_LV_COMMIT1_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
 HOOK_CALL(M_LV_COMMIT2_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
+HOOK_CALL(M_LV_COMMIT3_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
+HOOK_CALL(M_LV_COMMIT4_SITE, ael_lv_commit_hook, M_LV_COMMIT_OLD);
 
 // LCD Brightness -5..+5 (0..10): keeps stock -3..+3 (35%..95%) intact, extends -5/-4 to 6%/20% & +4/+5 to 98%/100%
 HOOK_HALF(M_LCD_BRI_BASE + 0x000u, 0x2024, 0x202E);
@@ -663,31 +677,31 @@ void lcd_bright_hook(uint32_t level) {
 HOOK_CALL(M_LCD_BRI1_SITE, lcd_bright_hook, M_LCD_BRI_OLD);
 HOOK_CALL(M_LCD_BRI2_SITE, lcd_bright_hook, M_LCD_BRI_OLD);
 
-// universal dial emulation (DISP + L/R chord, 400ms DISP sticky 1-hand mode, & Mute Dial for broken encoders)
-static struct {
-    volatile uint8_t  held;
-    volatile uint8_t  used;
-    volatile uint8_t  sticky;
-    volatile uint8_t  pill_expire;
-    volatile uint32_t press_ms;
-} dial_st;
-
-static const uint16_t dial_pill_box[4] = { 280u, 8u, 80u, 28u };
-static const uint16_t dial_pill_in[4]  = { 282u, 10u, 76u, 24u };
-static const uint16_t dial_pill_txt[4] = { 286u, 10u, 68u, 24u };
+// universal dial emulation (DISP + L/R chord, 400ms DISP sticky 1-hand mode, & Disable Dial/Encoder)
+static const uint16_t dial_pill_box[4] = { 552u, 42u, 82u, 26u };
 
 static inline uint32_t disp_phys_held(void) {
     return ((REG32(M_KEY0) >> 18) & 3u) != 0u;
 }
 
+static uint32_t dial_pill_present(void) {
+    for (uint32_t y = 48u; y < 64u; y += 2u) {
+        const uint8_t *row = OSD0_FB + y * 640u + 552u;
+        for (uint32_t x = 0u; x < 82u; x++)
+            if (row[x]) return 1u;
+    }
+    return 0u;
+}
+
 __attribute__((noinline, minsize))
 static void dial_draw_pill(void) {
     if (dial_st.sticky) {
-        stock_osd_rect(dial_pill_box, 0x27u, 0x27u, 0u);
-        stock_osd_rect(dial_pill_in, 0x16u, 0x16u, 0u);
-        stock_text(0u, "DIAL", -1, 24u, 5u, 0u, 1u, dial_pill_txt, 0x22u, 0u);
+        if (dial_st.drawn && dial_pill_present()) return;
+        stock_text(0u, "DIAL", -1, 24u, 6u, 1u, 1u, dial_pill_box, 0x4024u, 0u);
+        dial_st.drawn = 1u;
     } else if (dial_st.pill_expire) {
         dial_st.pill_expire = 0u;
+        dial_st.drawn = 0u;
         stock_osd_rect(dial_pill_box, 0u, 0u, 0u);
     }
 }

@@ -368,6 +368,8 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
             && dp_rows[3].id() == stock::MENU_POCKET_LOCK
             && dp_rows[4].id() == stock::MENU_QS_CAPTION
             && dp_rows[5].id() == stock::MENU_MUTE_DIAL
+            && m.ui_string(dp_rows[5].sid(), 0)?.as_deref() == Some("Disable Dial/Encoder")
+            && m.ui_string(dp_rows[5].sid(), 7)?.as_deref() == Some("禁用拨盘")
             && iq_ids == exp_iq_ids
             && ls_ids == vec![
                 stock::MENU_VIGNETTE,
@@ -376,7 +378,7 @@ pub(super) fn check_menus(b: &Build, r: &mut Report) -> Result<(), String> {
                 stock::MENU_LONG_EXP_NR,
                 stock::MENU_AUTO_HORIZON,
             ],
-        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B, Pocket Lock + QS Caption last)",
+        "Setup P2 (0x15) puts Extended EXIF + Image Processing (0x26) + Lens & Shutter (0x25) + Display & Power (0x2B, Pocket Lock + QS Caption + Disable Dial/Encoder)",
     );
     let nr_rows = read_rows_mach(&m, gmap[&stock::MENU_LONG_EXP_NR], 128);
     r.eq(
@@ -1072,7 +1074,7 @@ pub(super) fn check_lcd_and_dial(b: &Build, r: &mut Report) -> Result<(), String
         "lcd_bright_hook maps -5..+5 (0..10) keeping stock -3..+3 intact & clamping >10 to 0",
     );
 
-    // 3. Universal dial emulation: DISP chord, deferred short tap, 400ms sticky 1-hand mode, & Mute Dial
+    // 3. Universal dial emulation: DISP chord, deferred short tap, 400ms sticky 1-hand mode, & Disable Dial/Encoder
     let kp = b.sym("key_post_hook");
     let poll = b.sym("dial_emu_poll");
     let set_mute = b.sym("iq_set_mute_dial");
@@ -1096,13 +1098,13 @@ pub(super) fn check_lcd_and_dial(b: &Build, r: &mut Report) -> Result<(), String
     };
     let take = || std::mem::take(&mut *posted.borrow_mut());
 
-    // Mute Dial off: physical dial passes through
+    // Disable Dial/Encoder off: physical dial passes through
     m.call(set_mute, &[0])?;
     m.call(kp, &[5, 0x20])?;
     m.call(kp, &[5, 0x40])?;
     let unmuted = take();
 
-    // Mute Dial on: physical dial dropped; DISP+L/R chord still emits dial & suppresses DISP tap on release
+    // Disable Dial/Encoder on: physical dial dropped; DISP+L/R chord still emits dial & suppresses DISP tap on release
     m.call(set_mute, &[1])?;
     let mute_val = m.call(get_mute, &[])?;
     m.call(kp, &[5, 0x20])?;
@@ -1190,7 +1192,116 @@ pub(super) fn check_lcd_and_dial(b: &Build, r: &mut Report) -> Result<(), String
             && sh_exit == vec![(4, 2), (5, 0x04)]
             && disp3_ev == vec![(5, 0x07)],
         format!(
-            "dial emulation & Mute Dial: unmuted={unmuted:?} drop={muted_drop:?} chord={chord_out:?} tap={rel_tap:?} sticky={sticky_ev:?} exit={exit_ev:?} sh={sh_exit:?} disp3={disp3_ev:?}"
+            "dial emulation & Disable Dial/Encoder: unmuted={unmuted:?} drop={muted_drop:?} chord={chord_out:?} tap={rel_tap:?} sticky={sticky_ev:?} exit={exit_ev:?} sh={sh_exit:?} disp3={disp3_ev:?}"
+        ),
+    );
+
+    // 3b. Sticky DIAL indicator: native outline text at {552,42,82,26}, zero-overdraw steady state, post-wipe redraw, & clean clear
+    let lv_commit = b.sym("ael_lv_commit_hook");
+    let rect_calls = Rc::new(RefCell::new(Vec::<([u16; 4], u32, u32, u32)>::new()));
+    let text_calls = Rc::new(RefCell::new(Vec::<(String, u32, u32, u32, [u16; 4], u32, u32)>::new()));
+    {
+        let rc = Rc::clone(&rect_calls);
+        m.stub_on(b.sym("stock_osd_rect"), move |c| {
+            let p = c.r[0];
+            let rect = [c.r16_be(p), c.r16_be(p + 2), c.r16_be(p + 4), c.r16_be(p + 6)];
+            rc.borrow_mut().push((rect, c.r[1], c.r[2], c.r[3]));
+            Some(0)
+        });
+        m.stub_on(b.sym("stock_osd_commit"), |_| Some(0));
+    }
+    let wipe_pill_osd = |m: &mut Machine| {
+        let zeros = [0u8; 82];
+        for y in 42u32..68 {
+            m.wr(0xA213_0000 + y * 640 + 552, &zeros);
+        }
+    };
+    wipe_pill_osd(&mut m);
+    now.set(6000);
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    now.set(6450);
+    m.call(poll, &[])?;
+    set_disp(&mut m, false);
+    m.call(poll, &[])?;
+    let _ = take();
+
+    // Real stock_text render into OSD0_FB: single-pass amber (0x32) + black outline (0xB9), no solid box rect
+    m.call(lv_commit, &[])?;
+    let rects_draw = std::mem::take(&mut *rect_calls.borrow_mut());
+    let (mut n_amber, mut n_outline, mut n_zero) = (0u32, 0u32, 0u32);
+    for y in 42u32..68 {
+        for px in m.rd(0xA213_0000 + y * 640 + 552, 82) {
+            match px {
+                0x32 => n_amber += 1,
+                0xB9 => n_outline += 1,
+                0x00 => n_zero += 1,
+                _ => {}
+            }
+        }
+    }
+
+    // Stub stock_text & keep OSD0_FB intact: steady-state LV commits must skip redraw completely (0 flicker)
+    {
+        let tc = Rc::clone(&text_calls);
+        m.stub_on(b.sym("stock_text"), move |c| {
+            let sp = c.r[13];
+            let rp = c.r32_be(sp + 12);
+            let rect = [c.r16_be(rp), c.r16_be(rp + 2), c.r16_be(rp + 4), c.r16_be(rp + 6)];
+            tc.borrow_mut().push((
+                c.read_cstr(c.r[1], 16),
+                c.r[3],
+                c.r32_be(sp),
+                c.r32_be(sp + 4),
+                rect,
+                c.r32_be(sp + 16),
+                c.r32_be(sp + 20),
+            ));
+            Some(0)
+        });
+    }
+    m.call(lv_commit, &[])?;
+    m.call(lv_commit, &[])?;
+    let steady_texts = std::mem::take(&mut *text_calls.borrow_mut());
+    let steady_rects = std::mem::take(&mut *rect_calls.borrow_mut());
+
+    // Stock OSD0 wipe under rect: next commit redraws once w/ exact native outline args
+    wipe_pill_osd(&mut m);
+    m.call(lv_commit, &[])?;
+    let wipe_texts = std::mem::take(&mut *text_calls.borrow_mut());
+    let wipe_rects = std::mem::take(&mut *rect_calls.borrow_mut());
+
+    // Exit sticky: clears rect once, subsequent commits are no-ops
+    set_disp(&mut m, true);
+    m.call(kp, &[5, 0x07])?;
+    set_disp(&mut m, false);
+    m.call(poll, &[])?;
+    m.call(lv_commit, &[])?;
+    let exit_rects = std::mem::take(&mut *rect_calls.borrow_mut());
+    let exit_texts = std::mem::take(&mut *text_calls.borrow_mut());
+    m.call(lv_commit, &[])?;
+    let post_exit_rects = std::mem::take(&mut *rect_calls.borrow_mut());
+    let post_exit_texts = std::mem::take(&mut *text_calls.borrow_mut());
+
+    r.check(
+        rects_draw.is_empty()
+            && n_amber > 50
+            && n_outline > 50
+            && n_zero > 1000
+            && steady_texts.is_empty()
+            && steady_rects.is_empty()
+            && wipe_texts == vec![("DIAL".to_owned(), 24, 6, 1, [552, 42, 82, 26], 0x4024, 0)]
+            && wipe_rects.is_empty()
+            && exit_rects == vec![([552, 42, 82, 26], 0, 0, 0)]
+            && exit_texts.is_empty()
+            && post_exit_rects.is_empty()
+            && post_exit_texts.is_empty(),
+        format!(
+            "DIAL native indicator: amber={n_amber} outline={n_outline} zero={n_zero} steady=({},{}) wipe={wipe_texts:?} exit={exit_rects:?} post=({},{})",
+            steady_texts.len(),
+            steady_rects.len(),
+            post_exit_rects.len(),
+            post_exit_texts.len(),
         ),
     );
 

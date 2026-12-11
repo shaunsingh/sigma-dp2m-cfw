@@ -152,7 +152,7 @@ pub(super) fn check_shutter_mode_and_screen25(
         ),
         (
             vec![
-                Some("Vignetting"),
+                Some("Vignette Comp."),
                 Some("Distortion Correction"),
                 Some("Shutter Mode"),
                 Some("Long Exposure NR"),
@@ -254,7 +254,7 @@ pub(super) fn check_shutter_mode_and_screen25(
         (
             "Lens & Shutter".to_owned(),
             vec![
-                (0, 1, "Vignetting".to_owned(), "Off".to_owned()),
+                (0, 1, "Vignette Comp.".to_owned(), "Off".to_owned()),
                 (1, 0, "Distortion Correction".to_owned(), "Off".to_owned()),
                 (2, 0, "Shutter Mode".to_owned(), "Mechanical".to_owned()),
                 (3, 0, "Long Exposure NR".to_owned(), "Auto".to_owned()),
@@ -289,8 +289,8 @@ pub(super) fn check_shutter_mode_and_screen25(
         .map(|r| (r.0, r.2.clone()));
     r.eq(
         (sel_after_up, sel_after_down),
-        (Some((4, "Auto Horizon".to_owned())), Some((0, "Vignetting".to_owned()))),
-        "Screen 0x25 Up/Down wraps cleanly between row 0 (Vignetting) and row 4 (Auto Horizon)",
+        (Some((4, "Auto Horizon".to_owned())), Some((0, "Vignette Comp.".to_owned()))),
+        "Screen 0x25 Up/Down wraps cleanly between row 0 (Vignette Comp.) and row 4 (Auto Horizon)",
     );
 
     // Toggle all 4 rows via picker keys (plus cancel check on Row 2)

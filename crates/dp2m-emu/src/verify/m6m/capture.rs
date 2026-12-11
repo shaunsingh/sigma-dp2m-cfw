@@ -408,8 +408,7 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         (2, 1, 3, 2, 4, 2, 1),
         "Advanced capture NVRAM fields round-trip in iq_cur/prefs without perturbing iq_pipe_word() (0x3F)",
     );
-    let mut cap_rt = Vec::new();
-    m.call(b.sym("iq_set_x3f_compat"), &[1])?;
+    let mut cap_rt = vec![m.call(b.sym("iq_get_x3f_compat"), &[])?];
     for v in [3u32, 2, 1, 0] {
         m.call(b.sym("iq_set_qs_cap_pos"), &[v])?;
         cap_rt.push(m.call(b.sym("iq_get_qs_cap_pos"), &[])?);
@@ -420,11 +419,10 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
     cap_rt.push(m.call(b.sym("iq_get_night_lv"), &[])?);
     cap_rt.push(m.call(b.sym("iq_get_x3f_compat"), &[])?);
     m.call(b.sym("iq_set_qs_cap_pos"), &[0])?;
-    m.call(b.sym("iq_set_x3f_compat"), &[0])?;
     r.eq(
         cap_rt,
-        vec![3, 2, 1, 0, 3, 2, 3, 1],
-        "QS Caption round-trips 0..3 (Auto/Below/LowerLeft/UpperLeft) in prefs [12:11] w/o perturbing neighbors",
+        vec![1, 3, 2, 1, 0, 3, 2, 3, 1],
+        "QS Caption round-trips 0..3 (Auto/Below/LowerLeft/UpperLeft) in prefs [12:11] w/o perturbing neighbors (X3F Compat default On)",
     );
     // verify qs_draw_caption across lang=0 (English) & lang=7 (Chinese): Auto = Chinese Below Cross / English Off; 1..3 draw in any lang
     {

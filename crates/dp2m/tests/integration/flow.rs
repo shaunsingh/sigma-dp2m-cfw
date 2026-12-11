@@ -422,7 +422,7 @@ fn scenario_ael_remap_long_exp_nr_and_vignette() {
     let (nv_grain, nv_crop, nv_exif, nv_extra) = (nv + 0x09, nv + 0x0F, nv + 0x12, nv + 0x13);
     let (nv_qs_slots, nv_df_nr, nv_shutter_stock) = (nv + 0x108, nv + 0x40B, nv + 0x411);
 
-    // seed HDF=2 & Quartz Date=3 so Vignetting proves sibling preservation
+    // seed HDF=2 & Quartz Date=3 so Vignette Comp. proves sibling preservation
     cam.write_u8(nv_extra, (3u8 << 2) | 2u8);
 
     // Setup P2 -> Image Processing (0x26) & Lens & Shutter (0x25)
@@ -469,7 +469,7 @@ fn scenario_ael_remap_long_exp_nr_and_vignette() {
     cam.press(Key::Ok);
     cam.press(Key::Down);
     cam.press(Key::Down);
-    cam.press(Key::Ok); // Vignetting +2
+    cam.press(Key::Ok); // Vignette Comp. +2
     assert_eq!((cam.cpu().r8(nv_extra) >> 5) & 3, 2);
     assert_eq!(cam.cpu().r8(nv_extra) & 0x1F, (3u8 << 2) | 2u8);
 

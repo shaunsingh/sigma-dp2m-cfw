@@ -64,7 +64,8 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         Some(0)
     });
 
-    // CRC-32 NOR round-trip preserves Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9
+    // X3F Compatibility Mode defaults to On (1), & CRC-32 NOR round-trip preserves both On (1) and Off (0)
+    let x3f_def = m.call(b.sym("iq_get_x3f_compat"), &[])?;
     m.wr(nor_buf, &[0u8; 0x600]);
     m.w32(nor_buf + 0x400, stock::CS_MAGIC);
     m.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, 0x8024_0600);
@@ -72,16 +73,24 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
     m.w32(nor_buf + 0x400 + stock::CS_CRC_OFF as u32, cs_crc);
     m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
     m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
+    let on_rt = (
+        m.call(b.sym("iq_get_dr_mode"), &[])?,
+        m.call(b.sym("iq_get_long_exp"), &[])?,
+        m.call(b.sym("iq_get_pocket_lock"), &[])?,
+        m.call(b.sym("iq_get_x3f_compat"), &[])?,
+        flushed_gl.get(),
+    );
+    // verify Off (0) persists across NOR flush & reload without reverting to default On
+    m.w32(nor_buf + 0x400 + stock::CS_IQ_CUR_OFF as u32, 0x8024_0200);
+    let cs_crc_off = stock::cs_crc32(&m.rd(nor_buf + 0x400, stock::CS_CRC_OFF));
+    m.w32(nor_buf + 0x400 + stock::CS_CRC_OFF as u32, cs_crc_off);
+    m.call(b.sym("nv_load_copy"), &[nv_dst, nor_buf + 0x20, 0x200])?;
+    m.call(b.sym("nv_flush_write"), &[0x08, 0x100, nv_dst])?;
+    let off_rt = (m.call(b.sym("iq_get_x3f_compat"), &[])?, flushed_gl.get());
     r.eq(
-        (
-            m.call(b.sym("iq_get_dr_mode"), &[])?,
-            m.call(b.sym("iq_get_long_exp"), &[])?,
-            m.call(b.sym("iq_get_pocket_lock"), &[])?,
-            m.call(b.sym("iq_get_x3f_compat"), &[])?,
-            flushed_gl.get(),
-        ),
-        (2, 9, 1, 1, (cs_crc, 0x8024_0600)),
-        "cs NOR load & flush preserve Pocket Lock, X3F Compatibility Mode, DR400, & long_exp=9",
+        (x3f_def, on_rt, off_rt),
+        (1, (2, 9, 1, 1, (cs_crc, 0x8024_0600)), (0, (cs_crc_off, 0x8024_0200))),
+        "cs NOR load & flush default X3F Compatibility Mode On & preserve both On/Off w/ Pocket Lock, DR400, & long_exp",
     );
 
     let meta_base = 0xA093_2000u32;

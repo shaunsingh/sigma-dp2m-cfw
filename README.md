@@ -31,14 +31,14 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
   - HW-accelerated focus peaking, linear focusing, auto magnification, & MF distance / DoF HUD
 - Hardware ISP & shooting controls
   - Luma/Chroma NR, sharpness, Dynamic Range (`DR200`/`DR400` & `DR100+`/`DR200+`/`DR400+` w/ adjustable knee, shoulder & highlight limit), & Highlight Protect
-  - Distortion correction, vignetting, & auto-horizon
+  - Distortion correction, vignette compensation, & auto-horizon
   - Electronic shutter (up to `1/8000s`), long(er) exposures (w/ opt-in Cached dark-frame NR), focus bracketing, interval timer
 - 2x extra Custom exposure modes (`F1`/`F2`), ISO 50
 - 2x extra Quick Set modes w/ Auto-hide for live-preview items
 - Revised USB stack
-  - Native PTP photo transfer
+  - Emulated Canon EOS tethering (default `EOS` mode identifies as "Canon EOS 5D Mark II" so standard EOS live view, remote capture, & `dp2m cam` work out of the box)
+  - Native PTP photo transfer (switch to `PTP` for native iOS/macOS import w/o EOS emulation, or `MSC` for regular USB mass-storage SD access)
   - Live debug/flash & control bridge
-  - Emulated Canon EOS tethering (live view, remote capture, etc.)
 - `±5.0 EV` exposure compensation (expanded from `±3.0 EV` in 1/3-EV steps, w/ EXIF & LV OSD support)
 - Service Menus (Imager temp readout, real shutter count, & screenshot capture) & Simplified Chinese UI (QS caption under the cross or in a corner)
 - DOOM

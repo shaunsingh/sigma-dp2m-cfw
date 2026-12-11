@@ -1193,6 +1193,94 @@ pub(super) fn check_lcd_and_dial(b: &Build, r: &mut Report) -> Result<(), String
             "dial emulation & Mute Dial: unmuted={unmuted:?} drop={muted_drop:?} chord={chord_out:?} tap={rel_tap:?} sticky={sticky_ev:?} exit={exit_ev:?} sh={sh_exit:?} disp3={disp3_ev:?}"
         ),
     );
+
+    // 4. AEL Custom -> Tap Toggle: Focus Peaking (MENU_PEAK_ON) & Exposure Assist (MENU_EXPOSURE_HUD)
+    //    grouped next to Electronic Level, cycling values w/ immediate HUD redraw post & clean toasts
+    let mut am = b.mach(0);
+    am.load_nv_defaults();
+    let tap_tbl = am.call(b.sym("menu_lookup"), &[stock::MENU_AEL_TAP])?;
+    let tap_ids: Vec<u32> = read_rows_mach(&am, tap_tbl, 32).into_iter().map(super::super::MenuRow::value).collect();
+    let lvl_pos = tap_ids.iter().position(|&v| v == stock::MENU_LEVEL);
+    let grouped_ok = lvl_pos.is_some_and(|i| {
+        tap_ids.get(i + 1) == Some(&stock::MENU_PEAK_ON)
+            && tap_ids.get(i + 2) == Some(&stock::MENU_EXPOSURE_HUD)
+    });
+    let ael_posts = Rc::new(RefCell::new(Vec::<(u32, u32)>::new()));
+    let ael_toasts = Rc::new(RefCell::new(Vec::<String>::new()));
+    let ael_commits = Rc::new(Cell::new(0u32));
+    {
+        let p = Rc::clone(&ael_posts);
+        am.stub_on(b.sym("stock_screen_post"), move |c| {
+            p.borrow_mut().push((c.r[0], c.r[1]));
+            Some(0)
+        });
+        let t = Rc::clone(&ael_toasts);
+        am.stub_on(b.sym("stock_text"), move |c| {
+            t.borrow_mut().push(c.read_cstr(c.r[1], 64));
+            Some(0)
+        });
+        let cm = Rc::clone(&ael_commits);
+        am.stub_on(b.sym("stock_osd_commit"), move |_| {
+            cm.set(cm.get() + 1);
+            Some(0)
+        });
+        am.stub_on(b.sym("stock_osd_rect"), |_| Some(0));
+        am.stub_on(b.sym("stock_menu_refresh_flags"), |_| Some(0));
+        am.stub_on(b.sym("stock_ael_get"), |_| Some(3));
+        am.stub_on(b.sym("app_get_ms"), |_| Some(1000));
+    }
+    am.w32(s.key0_word, 0); // quick tap (physical key already released)
+    let lv_key = b.sym("lv_key_hook");
+
+    // Focus Peaking: Off -> On -> Off
+    am.call(b.sym("ael_set_tap"), &[stock::MENU_PEAK_ON])?;
+    let mut peak_vals = Vec::new();
+    for _ in 0..2 {
+        am.call(lv_key, &[0x08])?;
+        peak_vals.push(am.call(b.sym("iq_peaking_on"), &[])?);
+    }
+    let peak_posts = std::mem::take(&mut *ael_posts.borrow_mut());
+    let peak_toasts = std::mem::take(&mut *ael_toasts.borrow_mut());
+
+    // Exposure Assist: Off -> Zebra -> RGB Hist -> False Color -> Waveform -> Off
+    am.call(b.sym("ael_set_tap"), &[stock::MENU_EXPOSURE_HUD])?;
+    let mut meter_vals = Vec::new();
+    for _ in 0..5 {
+        am.call(lv_key, &[0x08])?;
+        meter_vals.push(am.call(b.sym("iq_get_meter"), &[])?);
+    }
+    let meter_posts = std::mem::take(&mut *ael_posts.borrow_mut());
+    let meter_toasts = std::mem::take(&mut *ael_toasts.borrow_mut());
+
+    // Non-HUD item (Shutter Mode) must not post redundant HUD redraws
+    am.call(b.sym("ael_set_tap"), &[MENU_SHUTTER_TYPE])?;
+    am.call(lv_key, &[0x08])?;
+    let non_hud_posts = std::mem::take(&mut *ael_posts.borrow_mut());
+
+    r.check(
+        grouped_ok
+            && peak_vals == vec![1, 0]
+            && peak_posts == vec![(4, 2); 2]
+            && peak_toasts == vec!["Focus Peaking: On", "Focus Peaking: Off"]
+            && meter_vals == vec![1, 2, 3, 4, 0]
+            && meter_posts == vec![(4, 2); 5]
+            && meter_toasts
+                == vec![
+                    "Exposure Assist: Zebra Pattern",
+                    "Exposure Assist: RGB Histogram",
+                    "Exposure Assist: False Color (IRE)",
+                    "Exposure Assist: Luma Waveform",
+                    "Exposure Assist: Off",
+                ]
+            && non_hud_posts.is_empty()
+            && ael_commits.get() == 8,
+        format!(
+            "AEL Tap Toggle Focus Peaking & Exposure Assist: grouped={grouped_ok} peak={peak_vals:?} {peak_toasts:?} meter={meter_vals:?} {meter_toasts:?} posts=({},{},{})",
+            peak_posts.len(),
+            meter_posts.len(),
+            non_hud_posts.len(),
+        ),
+    );
     Ok(())
 }
 
@@ -1942,6 +2030,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
     let expected_usb = if b.has_eos() { 2u32 } else { 0u32 };
     let safe_iq = [
         pm.call(b.sym("iq_get_pocket_lock"), &[])?,
+        pm.call(b.sym("iq_get_x3f_compat"), &[])?,
         pm.call(b.sym("iq_get_dr_mode"), &[])?,
         pm.call(b.sym("iq_get_long_exp"), &[])?,
         pm.call(b.sym("nv_get_usb_mode"), &[])?,
@@ -1967,7 +2056,7 @@ pub(super) fn check_pocket_lock_and_cm_filter(b: &Build, r: &mut Report) -> Resu
         (glitch_res, safe_iq, safe_nv, safe_qs_ok, safe_dly, early_cnt.get(), pwroff_cnt.get()),
         (
             (1, 2, 40, 2),
-            [0, 0, 0, expected_usb],
+            [0, 1, 0, 0, expected_usb],
             [0, 0, 3, 3, 0, 9, 0],
             true,
             8,

@@ -10,6 +10,7 @@ use super::{Build, Report};
 
 const SZ: usize = 0x8C;
 const CS_MAGIC: u32 = stock::CS_MAGIC;
+const CS_PREFS_DEF: u16 = 1 << 10; // X3F Compatibility Mode On by default
 const AEL_TAP_DEF: u16 = 0x013F; // MENU_SHUTTER_TYPE
 const AEL_HOLD_DEF: u16 = 0x0001; // ISO Sensitivity
 const FX_RAW_N: usize = 13;
@@ -166,7 +167,8 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     for v in qs_ext_def {
         cs_rom.extend_from_slice(&v.to_be_bytes());
     }
-    cs_rom.extend_from_slice(&0u32.to_be_bytes()); // iq_cur[2] + prefs
+    cs_rom.extend_from_slice(&[0u8; 2]); // iq_cur[2]
+    cs_rom.extend_from_slice(&CS_PREFS_DEF.to_be_bytes()); // prefs
     cs_rom.extend_from_slice(&AEL_TAP_DEF.to_be_bytes());
     cs_rom.extend_from_slice(&AEL_HOLD_DEF.to_be_bytes());
     cs_rom.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());

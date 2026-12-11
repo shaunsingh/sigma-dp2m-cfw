@@ -412,7 +412,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
 
     let t_diffusion = st.add("Highlight Diffusion");
     let t_lens_shutter = st.add("Lens & Shutter");
-    let t_vignette = st.add("Vignetting");
+    let t_vignette = st.add("Vignette Comp.");
     let t_lens_dist = st.add("Distortion Correction");
     let t_shutter_type = SID_SHUTTER_MODE;
     let t_long_exp_nr = st.add("Long Exposure NR");
@@ -856,6 +856,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         (MENU_SHUTTER_TYPE, t_shutter_type),
         (MENU_SAVED_CROP, t_saved_crop),
         (MENU_LEVEL, t_level),
+        (MENU_PEAK_ON, t_peaksens),
+        (MENU_EXPOSURE_HUD, t_exp_hud),
         (MENU_ENGINE, t_engine),
         (MENU_LENS_DIST, t_lens_dist),
         (MENU_AUTO_HORIZON, t_auto_horizon),

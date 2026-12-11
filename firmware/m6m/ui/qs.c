@@ -48,7 +48,7 @@ static uint32_t qs_slot_menu_id(uint32_t bank, uint32_t slot) {
 
 static uint32_t qs_is_hud_item(uint32_t id) {
     return id == M_MENU_GRID || id == MENU_ASPECT || id == MENU_LEVEL ||
-           id == MENU_PEAKSENS || id == MENU_EXPOSURE_HUD;
+           id == MENU_PEAKSENS || id == MENU_PEAK_ON || id == MENU_EXPOSURE_HUD;
 }
 
 static uint32_t qs_is_preview_item(uint32_t id) {
@@ -543,7 +543,7 @@ static void ael_step_menu(uint32_t list_menu, uint32_t menu_id, int32_t dir, uin
     if (!tbl[next].set) return;
     tbl[next].set(tbl[next].value);
     stock_menu_refresh_flags();
-    if (qs_is_hud_item(menu_id)) stock_grid_draw(0u);
+    if (qs_is_hud_item(menu_id)) stock_screen_post(4u, 2u);
 
     uint32_t lang = stock_get_lang();
     const char *name = ael_item_name(list_menu, menu_id, lang);

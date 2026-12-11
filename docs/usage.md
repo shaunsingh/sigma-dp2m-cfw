@@ -40,7 +40,7 @@ need to make a proper manual but this will suffice for now hopefully
 
 #5
 - AEL Button Settings -> adds `Custom` (press right/OK to configure)
-    - Tap Toggle -> quick-tap AEL in Live View to flip a toggle (defaults to Shutter Mode; can also bind Match LV Mask, Level, Film Engine, Distortion, Auto Horizon, Highlight Protect, Long Exp NR, Peaking Mode, MF DoF, AF-S Priority, Outer Frame, LCD Wake)
+    - Tap Toggle -> quick-tap AEL in Live View to flip a toggle (defaults to Shutter Mode; can also bind Match LV Mask, Level, Focus Peaking, Exposure Assist, Film Engine, Distortion, Auto Horizon, Highlight Protect, Long Exp NR, Peaking Mode, MF DoF, AF-S Priority, Outer Frame, LCD Wake)
     - Hold + Dial -> hold AEL & spin the command dial in Live View to tweak any QS/film/LV setting on the fly
 - Focus Settings -> submenu for all the focus stuff
     - AF Limit Mode -> moved here & unlocked on DP1M/DP2M (custom near/far bounds)
@@ -65,7 +65,7 @@ Yellow #1
     - Focus Peaking Color -> `Red` / `Yellow` / `White` / `Black`
     - Night Vision LV -> `+2 EV`, `+4 EV`, or `Astro 3fps` gain-boosted preview for framing in the dark
 - LCD Wake Delay -> `3 sec.` (stock) or `0 sec.` (stops accidental dial/button bumps from waking the LCD in DISP-off mode)
-- USB Mode -> `EOS` (default, Canon EOS tethering / live view / remote capture), `PTP` (native photo transfer + `dp2m cam` bridge), `MSC` (stock USB drive)
+- USB Mode -> `EOS` (default; identifies over USB as "Canon EOS 5D Mark II" so standard Canon EOS tethering / Live View / remote-capture software & `dp2m cam` work out of the box), `PTP` (native iOS/macOS photo import + `dp2m cam`, w/o EOS emulation), `MSC` (stock USB mass-storage drive)
 
 Yellow #2
 - Extended EXIF -> writes cfw film/FX notes into JPEG EXIF (`On` by default)
@@ -75,9 +75,9 @@ Yellow #2
     - Dynamic Range -> classic `DR200`/`DR400` or fitted `DR100+`/`DR200+`/`DR400+` (curves fitted to the active mode's real white point; DR200/400 & DR200+/400+ step down w/ ISO, DR+ steps down to DR100+ at ISO 100)
     - DR+ Knee (`Auto`, `30%`..`90%`), DR+ Shoulder (`Even` / `Moderate` / `Soft` / `Follow Curve`), DR+ Highlight Limit (`0`..`-1.0 EV`) -> global shoulder tuning for DR+
     - Highlight Protect -> auto-trims exposure in P/A/S to keep highlights from clipping
-    - X3F Compatibility Mode -> hides custom Color Mode IDs as stock Standard in X3F metadata so SPP / raw converters open them cleanly
+    - X3F Compatibility Mode -> hides custom Color Mode IDs as stock Standard in X3F metadata so SPP / raw converters open them cleanly (`On` by default)
 - Lens & Shutter
-    - Vignetting -> `Off` / `+1` / `+2` / `+3` corner lift
+    - Vignette Comp. -> `Off` / `+1` / `+2` / `+3` corner lift
     - Distortion Correction -> `Off` / `On` hardware radial distortion correction
     - Shutter Mode -> `Mechanical` or silent `Electronic` (leaf shutter stays open, goes up to `1/8000s`, +0 shutter count; falls back to mechanical w/ flash)
     - Long Exposure NR -> `Auto` (stock dark frame every shot), `Off` (skip dark frame), or `Cached` (reuses one dark frame across matching shots for up to 5 min)
@@ -102,8 +102,8 @@ Yellow #4
 
 - Quick Set (`QS1..QS4`) -> press `QS` to cycle all 4 banks (blue / orange / green / red). turning the dial on live-preview items (WB, Color Mode, Contrast/Sharpness/Saturation, overlays, Print Paper, Filter Strength) hides the center grid so you can actually see the preview, then pops back after ~1.8s idle
 - Custom Modes (`C1..C3`, `F1`, `F2`) -> `MODE` strip adds `F1` & `F2` past `C1..C3`
-    - saved per slot -> stock shooting settings (P/A/S/M, Color Mode, WB, ISO/Auto ISO, exposure comp, drive/bracket, metering, AF/MF mode, AF limit, quality/size, stock Grid Lines) + cfw Film/FX (`Print Paper`, `Film Engine`, `Film Grain`, `Diffusion`, `Halation`, `X3 Fill Light`, `Filter Strength`, `DuoTone` palette, `LUT` slot, `Match LV Mask`, `Quartz Date`, `Vignetting`), Focus (`Focus Ring Control`, `Auto Magnification`, `Focus Peaking Mode`, `MF Distance / DoF`, `AF-S Priority`, `Snap Focus`), Lens/Shutter (`Distortion Correction`, `Shutter Mode`, `Long Exposure NR`, `Auto Horizon`, `45s..600s` shutter dial), `Slowest Shutter Limit`, `Extended EXIF`, & IQ (`Chroma NR`, `Luma NR`, `Sharpness Mode`, `Dynamic Range` mode, `Highlight Protect`)
-    - global (shared across all modes) -> composable LV overlays (`Aspect Mask`, `Electronic Level`, `Focus Peaking` on/off, `Exposure Assist`, `Center Mark`), LV appearance (`Outer Frame`, Zebra/Peaking color & level, `Night Vision LV`), `DR+ Knee`/`Shoulder`/`Highlight Limit`, `Focus Bracketing` params, `QS1..QS4` assignments, `AEL Custom` tap/hold, Color Mode enable/favorites list, `Pocket Lock`, `X3F Compatibility`, `QS Caption`, `LCD Wake Delay`, `USB Mode`, & stock setup menus
+    - saved per slot -> stock shooting settings (P/A/S/M, Color Mode, WB, ISO/Auto ISO, exposure comp, drive/bracket, metering, AF/MF mode, AF limit, quality/size, stock Grid Lines) + cfw Film/FX (`Print Paper`, `Film Engine`, `Film Grain`, `Diffusion`, `Halation`, `X3 Fill Light`, `Filter Strength`, `DuoTone` palette, `LUT` slot, `Match LV Mask`, `Quartz Date`, `Vignette Comp.`), Focus (`Focus Ring Control`, `Auto Magnification`, `Focus Peaking Mode`, `MF Distance / DoF`, `AF-S Priority`, `Snap Focus`), Lens/Shutter (`Distortion Correction`, `Shutter Mode`, `Long Exposure NR`, `Auto Horizon`, `45s..600s` shutter dial), `Slowest Shutter Limit`, `Extended EXIF`, & IQ (`Chroma NR`, `Luma NR`, `Sharpness Mode`, `Dynamic Range` mode, `Highlight Protect`)
+    - global (shared across all modes) -> composable LV overlays (`Aspect Mask`, `Electronic Level`, `Focus Peaking` on/off, `Exposure Assist`, `Center Mark`), LV appearance (`Outer Frame`, Zebra/Peaking color & level, `Night Vision LV`), `DR+ Knee`/`Shoulder`/`Highlight Limit`, `Focus Bracketing` params, `QS1..QS4` assignments, `AEL Custom` tap/hold, Color Mode enable/favorites list, `Pocket Lock`, `X3F Compatibility`, `QS Caption`, `Mute Dial`, `LCD Wake Delay`, `USB Mode`, & stock setup menus
 - Exposure Comp -> expanded to `±5.0 EV` in 1/3 stops in P/A/S
 - Long Exposures -> in `M` or `S`, turn the shutter dial past `30s` for `45s`..`600s` (press `OK` mid-exposure to end it early)
 - Dial Emulation (broken/worn dials, works everywhere) -> short-tap `DISP` acts as normal `DISP`; hold `DISP` + `Left`/`Right` emulates Dial CCW/CW on any screen (LV aperture/shutter/zoom, QS values, Playback zoom, Color Mode fav toggle); long-hold `DISP` (~0.4s) toggles sticky one-handed `DIAL` mode (top `DIAL` pill, bare `Left`/`Right` turns the dial until `DISP`, `MENU`, `MODE`, `PLAY`, or shutter exits). pair w/ `Mute Dial` -> `On` in Yellow #2 -> Display & Power if the physical encoder jumps on its own
@@ -122,6 +122,6 @@ Yellow #4
 
 ## USB & CLI
 
-- `EOS` -> works w/ standard Canon EOS tethering apps (live view, remote capture, transfer)
-- `PTP` -> native photo import + `dp2m cam` CLI (`info`, `ls`, `pull`, `screen`, `snap`, `peek`/`poke`, `nvram`, `raw`, `act`, `fpga`, `imager`, `hil`, `flash <pkg> [--stage-only|--confirm]`)
-- `MSC` -> mounts the SD card as a regular USB drive
+- `EOS` (default) -> identifies over USB as "Canon EOS 5D Mark II" so standard Canon EOS tethering / Live View / remote-capture apps (& `dp2m cam`) work out of the box
+- `PTP` -> native iOS/macOS photo import + `dp2m cam` CLI w/o EOS emulation (`info`, `ls`, `pull`, `screen`, `snap`, `peek`/`poke`, `nvram`, `raw`, `act`, `fpga`, `imager`, `hil`, `flash <pkg> [--stage-only|--confirm]`)
+- `MSC` -> mounts the SD card as a regular USB mass-storage drive

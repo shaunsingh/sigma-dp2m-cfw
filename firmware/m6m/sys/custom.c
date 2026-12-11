@@ -14,6 +14,7 @@
 #define SLOT_SZ       0x8Cu
 #define NOR_REC       0x400u /* bank 0 offset; stock record ends at 0x3E4 */
 #define CS_MAGIC      0x44324D32u /* "D2M2" */
+#define CS_PREFS_DEF  (1u << 10)
 #define AEL_TAP_DEF   MENU_SHUTTER_TYPE
 #define AEL_HOLD_DEF  0x0001u
 #define FX_RAW_N      13u
@@ -80,6 +81,7 @@ static void cs_reset(void) {
     memcpy(cs.slot[0], (const void *)ROM_CUR, SLOT_SZ);
     memcpy(cs.slot[1], (const void *)ROM_CUR, SLOT_SZ);
     memcpy(cs.qs, qs_ext_def, sizeof cs.qs);
+    cs.prefs = CS_PREFS_DEF;
     cs.ael_tap = (uint16_t)AEL_TAP_DEF;
     cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
     cs.cm_mask_lo = 0xFFFFFFFFu;

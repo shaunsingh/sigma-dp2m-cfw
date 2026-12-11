@@ -274,6 +274,7 @@ pub(super) fn check_ipc(
 pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
     let s = b.img.stock();
     let mut m = b.mach(0);
+    m.load_nv_defaults();
     let (sp, rec, txt) = (STACK.1 - 0x200, SCRATCH, SCRATCH + 0x100);
     let mut cms: Vec<u32> = vec![0, 1, 2, 3, 4];
     cms.extend(b.catalog.films.iter().map(|f| f.cm));
@@ -349,6 +350,8 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
         Ok((m.rd(s.mn_tag_3d, 11), m.rd(s.mn_tag_59, 16)))
     };
 
+    // default is On (1): x3f_save_hook sets x3f_compat_active = 1 out of the box
+    let x3f_def = m.call(b.sym("iq_get_x3f_compat"), &[])?;
     // Off (0): x3f_save_hook leaves x3f_compat_active == 0
     m.call(b.sym("iq_set_x3f_compat"), &[0])?;
     m.run_slice(s.x3f_save_site, s.x3f_save_site + 4, 100_000, sp, &[(0, SCRATCH)])?;
@@ -368,10 +371,11 @@ pub(super) fn check_makernote(b: &Build, r: &mut Report) -> Result<(), String> {
     // cleared (standalone JPG save): custom film still gets "Film NN" + film name
     m.w8(x3f_active, 0);
     let (jpg_film_3d, jpg_film_59) = run_mn(&mut m, film_cm)?;
-    m.call(b.sym("iq_set_x3f_compat"), &[0])?;
+    m.call(b.sym("iq_set_x3f_compat"), &[1])?;
 
     r.check(
-        flag_when_off == 0
+        x3f_def == 1
+            && flag_when_off == 0
             && after_off == 0
             && flag_when_on == 1
             && after_on == 0

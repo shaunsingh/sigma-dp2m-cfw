@@ -347,7 +347,7 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define NV_ENGINE      (M_NV_BLOCK + 0x05u) /* 0=HW fast, 1=3D spectral */
 #define NV_FILL        (M_NV_BLOCK + 0x06u) /* X3 fill 0..3 */
 #define NV_MINSHUTTER  (M_NV_BLOCK + 0x07u) /* 0..6 */
-#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* [1:0]=color(0..3), [3:2]=focus ring(0..3), [4]=peak mf-only, [5]=mf dof off, [7:6]=center mark(0..2) */
+#define NV_PEAKCOL     (M_NV_BLOCK + 0x08u) /* [1:0]=color(0..3), [3:2]=focus ring(0..3), [5:4]=peak mode(0=always,1=mf,2=zoom), [7:6]=center mark(0..2) */
 #define NV_GRAIN       (M_NV_BLOCK + 0x09u) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_HALATION    (M_NV_BLOCK + 0x0Au) /* 0=Off, 1=Auto, 2=Low, 3=Med, 4=High */
 #define NV_BW_PAPER    (M_NV_BLOCK + 0x0Bu) /* 0=Auto, 1..8=papers, 9=Flat Scan, 10=Raw Negative */
@@ -538,7 +538,7 @@ const struct menu_row *qs_slot_table(uint32_t k);
 void df_nr_sync(void);
 uint32_t qs_slot_valid(uint32_t v);
 void qs_sanitize_nv(uint8_t *nv_base);
-uint32_t nv_get_peak_mf_only(void);
+uint32_t nv_get_peak_mode(void);
 uint32_t nv_get_peakcol(void);
 uint32_t nv_get_peaksens(void);
 void nv_set_peaksens(uint32_t v);
@@ -559,7 +559,6 @@ uint32_t nv_get_snap_focus(void);
 void nv_set_snap_focus(uint32_t v);
 uint32_t nv_get_long_exp_nr(void);
 uint32_t nv_get_focus_ring(void);
-uint32_t nv_get_mf_dof(void);
 uint32_t nv_get_mf_enlarge(void);
 uint32_t nv_get_af_priority(void);
 uint32_t nv_get_cm_effect(void);
@@ -661,6 +660,8 @@ uint32_t iq_get_hl_protect(void);
 void iq_set_hl_protect(uint32_t v);
 uint32_t iq_get_long_exp(void);
 void iq_set_long_exp(uint32_t v);
+uint32_t iq_get_mf_dof(void);
+void iq_set_mf_dof(uint32_t v);
 uint32_t iq_get_night_lv(void);
 void iq_set_night_lv(uint32_t v);
 uint32_t iq_get_fbrk_step(void);

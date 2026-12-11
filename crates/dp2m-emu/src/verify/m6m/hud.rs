@@ -244,28 +244,32 @@ pub(super) fn check_hud(
     );
     m.w8(nv_disp, 0);
 
-    // MF-Only peaking in AF mode: returns static key (0 Hz) and executes 0 SWI 10 wipes
-    m.w8(peakcol_addr, 0x10); // peak_mf_only = 1
+    // MF-Only (1) in AF & Zoom-Only (2) at 1x: static 0 Hz key, pace=0, zero SWI 10 wipes
+    m.w8(s.nv_block + 0x3CE, 0); // LV_ZOOM_ACTIVE = 0
     m.w8(s.nv_block + 0x3CF, 0); // MF_SPOT_ACTIVE = 0
     set_ov(&mut m, 11)?;
-    m.w32(lp + 12, 4);
-    let k_mf0 = m.call(wget, &[])?;
-    m.w32(lp + 12, 8);
-    let k_mf1 = m.call(wget, &[])?;
-    m.call(gdraw, &[SCRATCH])?; // initial clear on mode change
-    m.cpu.start_cache_log();
-    m.call(gdraw, &[SCRATCH])?; // steady-state AF call
-    let af_swi10 = m
-        .cpu
-        .stop_cache_log()
-        .into_iter()
-        .filter(|&(n, _, _)| n == 10)
-        .count();
+    let mut sup_ok = true;
+    for pm in [1u8, 2u8] {
+        m.w8(peakcol_addr, pm << 4);
+        m.w32(lp + 12, 4);
+        let k0 = m.call(wget, &[])?;
+        let p0 = m.u8(pace_addr);
+        m.w32(lp + 12, 8);
+        let k1 = m.call(wget, &[])?;
+        m.call(gdraw, &[SCRATCH])?; // initial clear on mode change
+        m.cpu.start_cache_log();
+        m.call(gdraw, &[SCRATCH])?; // steady-state suppressed call
+        let swi10 = m
+            .cpu
+            .stop_cache_log()
+            .into_iter()
+            .filter(|&(n, _, _)| n == 10)
+            .count();
+        sup_ok &= k0.trailing_zeros() >= 16 && k1 == k0 && p0 == 0 && swi10 == 0;
+    }
     r.check(
-        k_mf0.trailing_zeros() >= 16 && k_mf1 == k_mf0 && af_swi10 == 0,
-        format!(
-            "MF-Only peaking in AF: static 0 Hz key ({k_mf0:#x}) & zero SWI 10 wipes ({af_swi10})"
-        ),
+        sup_ok,
+        "MF-Only (AF) & Zoom-Only (1x) peaking: static 0 Hz key, pace=0, & zero SWI 10 wipes",
     );
     m.w8(peakcol_addr, 0);
 
@@ -526,13 +530,17 @@ pub(super) fn check_hud(
             && rec.borrow().runs == r0 + 1
             && px(&m, 160, 120) == 0xF11E
             && px(&m, 300, 120) == 0;
-        // zoom == 1 + Auto sensitivity (peaksens=3) + MF-Only in AF (focus_mode=0): boosts to High & not suppressed
+        // zoom == 1 + Auto sensitivity (peaksens=3) + MF-Only / Zoom-Only in AF: boosts to High, renders & sets pace=1
         m.wr(yv, &soft_hw);
-        m.w8(peakcol_addr, 1 << 4); // MF Only bit 4, Red
         m.w8(peaksens_addr, 3); // Auto
-        clear_fb(&mut m);
-        m.call(zdraw, &[])?;
-        let auto_mf_ok = px(&m, 160, 120) == 0xF11E && px(&m, 320, 120) == 0xF11E;
+        let mut auto_mf_ok = true;
+        for pm in [1u8, 2u8] {
+            m.w8(peakcol_addr, pm << 4);
+            clear_fb(&mut m);
+            m.call(zdraw, &[])?;
+            auto_mf_ok &=
+                px(&m, 160, 120) == 0xF11E && px(&m, 320, 120) == 0xF11E && m.u8(pace_addr) == 1;
+        }
         // zoom == 1 + REC0ch busy: falls back to SW draw_peaking_arm
         m.wr(yv, &y_plane);
         m.w8(peakcol_addr, 0);

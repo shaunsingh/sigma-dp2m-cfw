@@ -394,6 +394,7 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
     m.call(b.sym("iq_set_fbrk_count"), &[4])?;
     m.call(b.sym("iq_set_fbrk_dir"), &[2])?;
     m.call(b.sym("iq_set_hl_protect"), &[1])?;
+    m.call(b.sym("iq_set_mf_dof"), &[1])?;
     let pd_rt = (
         m.call(b.sym("iq_pipe_word"), &[])?,
         m.call(b.sym("iq_get_auto_horizon"), &[])?,
@@ -402,10 +403,12 @@ pub(super) fn check_advanced_capture(b: &Build, r: &mut Report) -> Result<(), St
         m.call(b.sym("iq_get_fbrk_count"), &[])?,
         m.call(b.sym("iq_get_fbrk_dir"), &[])?,
         m.call(b.sym("iq_get_hl_protect"), &[])?,
+        m.call(b.sym("iq_get_mf_dof"), &[])?,
     );
+    m.call(b.sym("iq_set_mf_dof"), &[0])?;
     r.eq(
         pd_rt,
-        (2, 1, 3, 2, 4, 2, 1),
+        (2, 1, 3, 2, 4, 2, 1, 1),
         "Advanced capture NVRAM fields round-trip in iq_cur/prefs without perturbing iq_pipe_word() (0x3F)",
     );
     let mut cap_rt = vec![m.call(b.sym("iq_get_x3f_compat"), &[])?];

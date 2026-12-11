@@ -187,7 +187,7 @@ static char *dof_puts(char *p, const char *s) {
 }
 
 uint32_t focus_wid07_key_hook(void) {
-    return stock_wid07_key() ^ ((stock_get_lv_av() & 15u) << 24) ^ (nv_get_mf_dof() << 28);
+    return stock_wid07_key() ^ ((stock_get_lv_av() & 15u) << 24) ^ (iq_get_mf_dof() << 28);
 }
 HOOK_WORD(M_WID07_KEY_SITE, focus_wid07_key_hook, M_WID07_KEY_OLD);
 
@@ -200,7 +200,7 @@ HOOK_WORD(M_WID07_CLR_SITE, focus_wid07_clear_hook, M_WID07_CLR_OLD);
 void focus_wid07_draw_hook(void) {
     stock_wid07_mf_bar_draw();
     stock_osd_rect(dof_rect, 0u, 0u, 0u);
-    if (nv_get_mf_dof() != 0u) return;
+    if (iq_get_mf_dof() != 0u) return;
     uint32_t av = stock_get_lv_av() & 15u;
     uint32_t ft = stock_mf_unit_get() == 1u;
     uint32_t h_mm = (M_FOCAL_MM * M_FOCAL_MM * 10000u) / ((uint32_t)dp2m_av_f10[av] * 19u);

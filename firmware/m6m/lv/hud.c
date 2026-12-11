@@ -42,7 +42,9 @@ static int plane_ok(uint32_t a) {
 }
 
 static HUD_CTRL uint32_t peak_suppressed(void) {
-    return nv_get_peak_mf_only() && stock_get_focus_mode() != 4u && !REG8(MF_SPOT_ACTIVE) && !REG8(LV_ZOOM_ACTIVE);
+    uint32_t m = nv_get_peak_mode();
+    if (!m || REG8(LV_ZOOM_ACTIVE) || REG8(MF_SPOT_ACTIVE)) return 0u;
+    return m == 2u || stock_get_focus_mode() != 4u;
 }
 
 static HUD_CTRL struct hud_cfg read_hud_cfg(void) {

@@ -651,9 +651,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     push_seq(&mut menus, MENU_FOCUS_RING, ".menu", Fp::Nv("focus_ring"), Fp::Nv("focus_ring"), &ring_sids);
     let mfe_sids = [SID_OFF, st.add("1 sec."), st.add("2 sec."), st.add("5 sec."), st.add("Hold")];
     push_seq(&mut menus, MENU_MF_ENLARGE, ".menu", Fp::Nv("mf_enlarge"), Fp::Nv("mf_enlarge"), &mfe_sids);
-    let pkm_sids = [st.add("Always"), st.add("MF Only")];
-    push_seq(&mut menus, MENU_PEAK_MODE, ".menu", Fp::Nv("peak_mf_only"), Fp::Nv("peak_mf_only"), &pkm_sids);
-    push_seq(&mut menus, MENU_MF_DOF, ".qsmenu.menu", Fp::Nv("mf_dof"), Fp::Nv("mf_dof"), &[SID_ON, SID_OFF]);
+    let pkm_sids = [st.add("Always"), st.add("MF Only"), st.add("Zoom Only")];
+    push_seq(&mut menus, MENU_PEAK_MODE, ".menu", Fp::Nv("peak_mode"), Fp::Nv("peak_mode"), &pkm_sids);
+    push_seq(&mut menus, MENU_MF_DOF, ".qsmenu.menu", Fp::Sym("iq_get_mf_dof"), Fp::Sym("iq_set_mf_dof"), &[SID_ON, SID_OFF]);
     let afp_sids = [st.add("Release"), st.add("Focus")];
     push_seq(&mut menus, MENU_AF_PRIORITY, ".data.menu", Fp::Nv("af_priority"), Fp::Nv("af_priority"), &afp_sids);
     let snap_sids = [

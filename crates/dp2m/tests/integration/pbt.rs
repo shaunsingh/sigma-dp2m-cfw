@@ -316,11 +316,11 @@ fn pbt_stateful_camera_fsm_cold_boot_and_ipc() {
         let nv = cam.stock().nv_block;
         switch_expo(&mut cam, 3);
         let presets: [(usize, u32, u8, [u32; 5]); 2] = [
-            (0, 14, (1 << 2) | 1, [1, 1, 1, 0, 0]), // C1: Powder Blue + HDF/QDate + Focus5
-            (4, 45, 3, [3, 4, 0, 1, 1]),            // F2: Tri-X 400 + HDF 1/2 + Focus5
+            (0, 14, (1 << 2) | 1, [1, 1, 2, 0, 0]), // C1: Powder Blue + HDF/QDate + Focus5 (Zoom Only)
+            (4, 45, 3, [3, 4, 1, 1, 1]),            // F2: Tri-X 400 + HDF 1/2 + Focus5 (MF Only + mf_dof)
         ];
-        let set_f5 = ["nv_set_focus_ring", "nv_set_mf_enlarge", "nv_set_peak_mf_only", "nv_set_mf_dof", "nv_set_af_priority"];
-        let get_f5 = ["nv_get_focus_ring", "nv_get_mf_enlarge", "nv_get_peak_mf_only", "nv_get_mf_dof", "nv_get_af_priority"];
+        let set_f5 = ["nv_set_focus_ring", "nv_set_mf_enlarge", "nv_set_peak_mode", "iq_set_mf_dof", "nv_set_af_priority"];
+        let get_f5 = ["nv_get_focus_ring", "nv_get_mf_enlarge", "nv_get_peak_mode", "iq_get_mf_dof", "nv_get_af_priority"];
         for (slot, cm, efx, foc) in presets {
             cam.set_color_mode(cm);
             cam.cpu_mut().w8(nv + 0x13, efx);

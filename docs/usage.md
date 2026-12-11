@@ -46,7 +46,7 @@ need to make a proper manual but this will suffice for now hopefully
     - AF Limit Mode -> moved here & unlocked on DP1M/DP2M (custom near/far bounds)
     - Focus Ring Control -> `Standard` or velocity-independent `Linear Fast` / `Linear Medium` / `Linear Fine`
     - Auto Magnification -> MF-only auto loupe when you turn the focus ring (`1s` / `2s` / `5s` / `Hold`, OK or half-press exits; AF+MF keeps stock S1-held loupe)
-    - Focus Peaking Mode -> `Always` or `MF Only`
+    - Focus Peaking Mode -> `Always`, `MF Only`, or `Zoom Only` (active only in 4x/8x Magnify & MF Auto Magnification loupe)
     - MF Distance / DoF -> live distance & hyperfocal DoF readout above the MF bar
     - AF-S Priority -> `Release` (stock) or `Focus` (won't fire unless AF locked; MF, Movie, & Snap Focus bypass it)
     - Snap Focus -> full-press snaps straight to `1.0m`..`5.0m`, dynamic `Hyperfocal` (tracks aperture), or `INF` w/o AF hunting; half-press still runs normal AF, & pressing all the way through mid-hunt aborts AF & snaps

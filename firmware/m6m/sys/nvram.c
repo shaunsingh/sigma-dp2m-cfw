@@ -36,8 +36,7 @@ void nv_set_none(uint32_t v) { (void)v; }
 
 NV_BITS(peakcol, NV_PEAKCOL, 0u, 3u)
 NV_BITS(focus_ring, NV_PEAKCOL, 2u, 3u)
-NV_BITS(peak_mf_only, NV_PEAKCOL, 4u, 1u)
-NV_BITS(mf_dof, NV_PEAKCOL, 5u, 1u)
+NV_BITS_CLAMP(peak_mode, NV_PEAKCOL, 4u, 3u, 2u)
 NV_BITS_CLAMP(center_mark, NV_PEAKCOL, 6u, 3u, 2u)
 
 NV_BITS(peaksens, NV_PEAKSENS, 0u, 3u)
@@ -103,6 +102,7 @@ void qs_sanitize_nv(uint8_t *nv_base) {
     };
     for (uint32_t i = 0u; i < 16u; i++)
         if (nv_base[4u + i] > nv_max[i]) nv_base[4u + i] = 0u;
+    if (((nv_base[0x08u] >> 4) & 3u) > 2u) nv_base[0x08u] &= 0xCFu;
     if (((nv_base[0x0Du] >> 2) & 7u) > 4u) nv_base[0x0Du] &= 0x63u;
     if ((nv_base[0x0Eu] & 7u) > 4u) nv_base[0x0Eu] &= 0xF8u;
     if ((nv_base[0x13u] & 0x7Fu) > (NV_EXTRA_FX_MAX & 0x7Fu) || ((nv_base[0x13u] >> 2) & 7u) > 4u)

@@ -826,7 +826,7 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
     let packed_groups: &[(&str, &[_])] = &[
         ("NV_EXTRA_FX", &[("diffusion", 3, 2), ("quartz_date", 4, 3), ("vignette", 3, 2), ("long_exp_nr", 2, 2)]),
         ("NV_EXIF_META", &[("exif_meta", 1, 1), ("long_exp_nr", 2, 1), ("lens_dist", 1, 1), ("shutter_type", 1, 1)]),
-        ("NV_PEAKCOL", &[("peakcol", 3, 2), ("focus_ring", 3, 2), ("peak_mf_only", 1, 1), ("mf_dof", 1, 1), ("center_mark", 2, 2)]),
+        ("NV_PEAKCOL", &[("peakcol", 3, 2), ("focus_ring", 3, 2), ("peak_mode", 2, 2), ("center_mark", 2, 2)]),
         ("NV_PEAKSENS", &[("peaksens", 3, 2), ("mf_enlarge", 4, 3), ("af_priority", 1, 1), ("lcd_wake", 1, 1)]),
         ("NV_ZEBRALVL", &[("zebralvl", 4, 3), ("zebra_col", 3, 2), ("outer_frame", 1, 1), ("usb_mode", 2, 1)]),
     ];
@@ -871,11 +871,10 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
             && addrs.contains_key("lens_dist")
             && addrs.contains_key("shutter_type")
             && addrs.contains_key("snap_focus"),
-    ) + 4 * usize::from(
+    ) + 3 * usize::from(
         addrs.contains_key("peakcol")
             && addrs.contains_key("focus_ring")
-            && addrs.contains_key("peak_mf_only")
-            && addrs.contains_key("mf_dof")
+            && addrs.contains_key("peak_mode")
             && addrs.contains_key("center_mark"),
     ) + 3 * usize::from(
         addrs.contains_key("peaksens")
@@ -919,8 +918,8 @@ pub(super) fn check_settings(b: &Build, r: &mut Report) -> Result<BTreeMap<Strin
                 "quartz_date" | "mf_enlarge" => (raw >> 2) & 7,
                 "vignette" => (raw >> 5) & 3,
                 "focus_ring" => (raw >> 2) & 3,
-                "peak_mf_only" => (raw >> 4) & 1,
-                "mf_dof" | "af_priority" | "outer_frame" => (raw >> 5) & 1,
+                "peak_mode" => (raw >> 4) & 3,
+                "af_priority" | "outer_frame" => (raw >> 5) & 1,
                 "center_mark" => (raw >> 6) & 3,
                 "usb_mode" => {
                     let r = (raw >> 6) & 3;

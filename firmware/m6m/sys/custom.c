@@ -20,7 +20,7 @@
 #define FX_RAW_N      13u
 #define FX_FOCUS_IDX  13u
 #define FX_IQ0_IDX    14u /* [1:0]=chroma_nr, [3:2]=luma_nr, [5:4]=sharp, [7:6]=dr (0 Off, 1 DR200, 2 DR400, 3 DR100+) */
-#define FX_IQ1_IDX    15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9), [6]=DR+ fit (DR200+/DR400+) */
+#define FX_IQ1_IDX    15u /* [0]=auto_horizon, [1]=hl_protect, [5:2]=long_exp(0..9), [6]=DR+ fit (DR200+/DR400+), [7]=mf_dof off */
 #define FX_N          16u
 #define FOCUS_MASK    0x3Cu
 #define LABEL(cls, sid) ((cls) + (sid) - DP2M_SID0)
@@ -121,6 +121,7 @@ CS_BITS(iq_get_sharp_mode, iq_set_sharp_mode, iq_cur[0], uint8_t, 4u, 3u, (void)
 CS_BOOL(iq_get_auto_horizon, iq_set_auto_horizon, iq_cur[1], uint8_t, 0u, (void)0)
 CS_BOOL(iq_get_hl_protect, iq_set_hl_protect, iq_cur[1], uint8_t, 1u, ettr_reset())
 CS_BITS_CLAMP(iq_get_long_exp, iq_set_long_exp, iq_cur[1], uint8_t, 2u, 0xFu, 9u)
+CS_BOOL(iq_get_mf_dof, iq_set_mf_dof, iq_cur[1], uint8_t, 7u, (void)0)
 
 // DR menu value: 0 Off, 1 DR200, 2 DR400, 3 DR100+, 4 DR200+, 5 DR400+
 uint32_t iq_get_dr_level(void) { uint32_t v = (uint32_t)cs.iq_cur[0] >> 6; return v <= 2u ? v : 0u; }

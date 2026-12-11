@@ -57,7 +57,8 @@ static uint32_t qs_slot_menu_id(uint32_t bank, uint32_t slot) {
 
 static uint32_t qs_is_hud_item(uint32_t id) {
     return id == M_MENU_GRID || id == MENU_ASPECT || id == MENU_LEVEL ||
-           id == MENU_PEAKSENS || id == MENU_PEAK_ON || id == MENU_EXPOSURE_HUD;
+           id == MENU_PEAKSENS || id == MENU_PEAK_ON || id == MENU_EXPOSURE_HUD ||
+           id == MENU_PEAK_MODE;
 }
 
 static uint32_t qs_is_preview_item(uint32_t id) {

@@ -189,9 +189,9 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
             Some("AF-S Priority"),
             Some("Snap Focus"),
             Some("Focus Bracketing"),
-            vec![2, 4, 5, 2, 2, 2, 9, 1],
+            vec![2, 4, 5, 3, 2, 2, 9, 1],
         ),
-        "MENU_FOCUSING (0x12F) has 8 rows (AF Limit Mode at row 0) with option counts [2, 4, 5, 2, 2, 2, 9, 1]",
+        "MENU_FOCUSING (0x12F) has 8 rows (AF Limit Mode at row 0) with option counts [2, 4, 5, 3, 2, 2, 9, 1]",
     );
 
     // 1b. Grid Segment Display submenu (MENU_LV_OVERLAYS = 0x135, Screen 0x23)
@@ -286,14 +286,14 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         (0, 0, 0),
         "qs_sanitize_nv clears 0xFF in NV_PEAKCOL, NV_PEAKSENS, and NV_ZEBRALVL",
     );
-    m.w8(s.nv_peakcol, (2 << 6) | (1 << 4) | 3);
+    m.w8(s.nv_peakcol, (2 << 6) | (3 << 4) | 3);
     m.w8(s.nv_peaksens, (1 << 6) | (1 << 5) | (6 << 2) | 2);
     m.w8(nv_zebralvl, (1 << 5) | (2 << 3) | 6);
     m.call(san, &[s.nv_block])?;
     r.eq(
         (m.u8(s.nv_peakcol), m.u8(s.nv_peaksens), m.u8(nv_zebralvl)),
-        ((2 << 6) | (1 << 4) | 3, (1 << 6) | (1 << 5) | 2, (1 << 5) | (2 << 3)),
-        "qs_sanitize_nv clears OOB mf_enlarge=6 and zebralvl=6 while preserving packed upper fields (center_mark, lcd_wake)",
+        ((2 << 6) | 3, (1 << 6) | (1 << 5) | 2, (1 << 5) | (2 << 3)),
+        "qs_sanitize_nv clears OOB peak_mode=3, mf_enlarge=6, & zebralvl=6 while preserving packed neighbor fields",
     );
     m.w8(s.nv_peakcol, 0);
     m.w8(s.nv_peaksens, 0);
@@ -745,10 +745,10 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
     }
     m.call(set_ring, &[0])?;
 
-    // 5. Peaking Display MF-Only (#7): AF suppressed when MF Only, active in MF and AF+MF magnify
+    // 5. Focus Peaking Mode: Always (0), MF Only (1), Zoom Only (2)
     let grid_hook = b.sym("grid_draw_hook");
     let lv_planes = b.sym("lv_planes");
-    let set_pm = b.sym("nv_set_peak_mf_only");
+    let set_pm = b.sym("nv_set_peak_mode");
     let y_plane = 0xA260_0000u32;
     let mut y_data = vec![20u8; 640 * 424];
     for row in 100..140usize {
@@ -818,11 +818,34 @@ pub(super) fn check_focusing(b: &Build, r: &mut Report) -> Result<(), String> {
         ),
     );
 
+    // Zoom Only (2): suppressed at 1x even in pure MF, active during magnified loupe (MF_SPOT_ACTIVE=1)
+    m.call(set_pm, &[2])?;
+    m.w8(s.mf_spot_active, 0);
+    m.w8(s.zoom_active, 0);
+    fmode.set(4);
+    m.call(grid_hook, &[0])?;
+    let nz_zoom_mf1x = count_argb_nz(&m);
+    fmode.set(3);
+    m.call(grid_hook, &[0])?;
+    let nz_zoom_af1x = count_argb_nz(&m);
+    fmode.set(4);
+    m.w8(s.mf_spot_active, 1);
+    m.call(grid_hook, &[0])?;
+    let nz_zoom_loupe = count_argb_nz(&m);
+    m.w8(s.mf_spot_active, 0);
+    m.call(set_pm, &[0])?;
+    r.check(
+        nz_zoom_mf1x == 0 && nz_zoom_af1x == 0 && nz_zoom_loupe > 100,
+        format!(
+            "Focus Peaking Zoom Only: 1x MF={nz_zoom_mf1x} px, 1x AF={nz_zoom_af1x} px, loupe={nz_zoom_loupe} px"
+        ),
+    );
+
     // 6. Live Numeric MF Distance & DoF HUD (widget 0x07)
     let key_hook = b.sym("focus_wid07_key_hook");
     let clr_hook = b.sym("focus_wid07_clear_hook");
     let draw_hook = b.sym("focus_wid07_draw_hook");
-    let set_dof = b.sym("nv_set_mf_dof");
+    let set_dof = b.sym("iq_set_mf_dof");
     r.eq(
         (
             b.img.u32(f.wid07_key_site),

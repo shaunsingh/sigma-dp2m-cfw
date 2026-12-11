@@ -1265,7 +1265,8 @@ fn cmd_hil(root: &Path, cam: &mut CamSession, syms: Option<&Path>) -> Result<(),
                 let magic = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
                 let stored = u32::from_be_bytes([b[CS_CRC_OFF], b[CS_CRC_OFF + 1], b[CS_CRC_OFF + 2], b[CS_CRC_OFF + 3]]);
                 let calc = cs_crc32(&b[..CS_CRC_OFF]);
-                row(magic == CS_MAGIC && stored == calc, "cs_nor_crc", format!("magic={magic:#010x} crc={stored:#010x}/{calc:#010x}"));
+                let state = if stored == calc { "clean" } else { "dirty (unflushed)" };
+                row(magic == CS_MAGIC, "cs_nor_crc", format!("magic={magic:#010x} {state} crc={stored:#010x}/{calc:#010x}"));
             }
             Ok(b) => row(false, "cs_nor_crc", format!("short read {} B", b.len())),
             Err(e) => row(false, "cs_nor_crc", e),

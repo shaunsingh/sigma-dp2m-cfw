@@ -194,9 +194,10 @@ static HUD_CTRL struct tilt read_tilt(void) {
     if (q > 2u) {
         if (q > 38u) q = 38u;
         slope = neg ? -(int32_t)q : (int32_t)q;
-        if (hud.lvl_port == portrait + 1u && hud.lvl_slope != 0) {
-            int32_t diff = slope - hud.lvl_slope;
-            if (diff >= -1 && diff <= 1) slope = hud.lvl_slope;
+        if (hud.lvl_port == portrait + 1u) {
+            int32_t prev = hud.lvl_slope;
+            int32_t diff = slope - prev;
+            if (prev == 0 ? q <= 4u : (diff >= -2 && diff <= 2)) slope = prev;
         }
     }
     hud.cached_port = (uint8_t)portrait;
@@ -598,12 +599,12 @@ static HUD_CTRL uint32_t draw_peaking(const uint8_t *Y) {
     uint32_t on = color[nv_get_peakcol()];
     uint32_t sens = nv_get_peaksens();
     if (sens == 3u) sens = (REG8(MF_SPOT_ACTIVE) || REG8(LV_ZOOM_ACTIVE)) ? 1u : 0u;
-    uint32_t hw_thr = (PEAKING_THRESH * (sens == 1u ? 10u : sens == 2u ? 22u : 15u) + 22u) / 44u;
+    uint32_t hw_thr = (PEAKING_THRESH * (sens == 1u ? 14u : sens == 2u ? 30u : 21u) + 22u) / 44u;
     if (hw_thr < 2u) hw_thr = 2u;
     else if (hw_thr > 120u) hw_thr = 120u;
     uint32_t band = draw_peaking_hw(Y, on | on << 16, hw_thr);
     if (band != PEAK_HW_FAIL) return band;
-    uint32_t thresh = sens == 1u ? 24u : sens == 2u ? 72u : PEAKING_THRESH;
+    uint32_t thresh = (PEAKING_THRESH * (sens == 1u ? 32u : sens == 2u ? 84u : 56u) + 22u) / 44u;
     return draw_peaking_arm(Y, on | on << 16, thresh);
 }
 

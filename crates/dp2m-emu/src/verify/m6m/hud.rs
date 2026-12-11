@@ -339,11 +339,11 @@ pub(super) fn check_hud(
         px(&m, 212, 211) == 0xFFFE && st.borrow().5 == 1,
         "grid 7 tilted: white horizon & grid_widget_get -> grid_draw_hook shares single I2C accel read",
     );
-    // ±1 Q6 hysteresis holds slope steady on 1-LSB jitter; exact 0 snaps immediately to green
+    // ±2 Q6 hysteresis holds tilted slope steady, exact 0 snaps green, & green holds until q > 4
     {
         let mut s = st.borrow_mut();
-        s.2 = 21;
-    } // slope 20 -> 21 (+1 Q6)
+        s.2 = 22;
+    } // slope 20 -> 22 (+2 Q6)
     bump_tick(&mut m, &mut tick_ms, 60);
     let k_hyst = m.call(wget, &[])?;
     {
@@ -358,9 +358,25 @@ pub(super) fn check_hud(
     } // exact 0 snaps immediately
     bump_tick(&mut m, &mut tick_ms, 60);
     let k_zero = m.call(wget, &[])?;
+    draw(&mut m, 7)?; // latch hud.lvl_slope == 0 (green)
+    {
+        let mut s = st.borrow_mut();
+        s.2 = 4;
+    } // q=4 stays green
+    bump_tick(&mut m, &mut tick_ms, 60);
+    let k_green_hold = m.call(wget, &[])?;
+    {
+        let mut s = st.borrow_mut();
+        s.2 = 5;
+    } // q=5 breaks out of green
+    bump_tick(&mut m, &mut tick_ms, 60);
+    let k_green_break = m.call(wget, &[])?;
     r.check(
-        k_hyst == k_base && k_zero != k_base,
-        "grid 7 tilt hysteresis: ±1 Q6 jitter holds slope while exact 0 snaps immediately",
+        k_hyst == k_base
+            && k_zero != k_base
+            && (k_green_hold & 0xFF) == (k_zero & 0xFF)
+            && (k_green_break & 0xFF) != (k_zero & 0xFF),
+        "grid 7 tilt hysteresis: ±2 Q6 tilted hold, immediate green snap, & green Schmitt exit",
     );
     {
         let mut s = st.borrow_mut();
@@ -529,12 +545,12 @@ pub(super) fn check_hud(
         m.w8(peaksens_addr, 0);
         Ok(out)
     };
-    // Edge_Out |Laplacian| of a vertical step h is 1.125h: h = 10 / 15 / 22 straddle thresholds 10 / 15 / 22
+    // Edge_Out |Laplacian| of a vertical step h is 1.125h: steps straddle High / Med / Low thresholds
     let mut soft_hw = vec![80u8; 640 * 424];
     for row in soft_hw.as_chunks_mut::<640>().0 {
-        row[160..200].fill(90);
-        row[320..360].fill(95);
-        row[480..520].fill(102);
+        row[160..200].fill(94);
+        row[320..360].fill(101);
+        row[480..520].fill(110);
     }
     m.wr(yv, &soft_hw);
     let runs0 = rec.borrow().runs;
@@ -544,7 +560,7 @@ pub(super) fn check_hud(
     r.eq(
         (got, hw_runs),
         (vec![hi, med, lo, med, hi], 5),
-        "grid 11 Im_REC0 sensitivity: High(10)/Med(15)/Low(22) on 10/15/22 steps & Auto MF-magnify boost",
+        "grid 11 Im_REC0 sensitivity: High/Med/Low step ordering & Auto MF-magnify boost",
     );
     // Magnified LV (zoom widget 0x2C): zoom_draw_hook runs HW/SW focus peaking on magnified 640x424 Y plane
     {
@@ -622,8 +638,8 @@ pub(super) fn check_hud(
     // REC0ch held by Playback/QV: stock_rec_open times out and draw_peaking_arm renders the same frame
     let mut soft_sw = vec![80u8; 640 * 424];
     for row in soft_sw.as_chunks_mut::<640>().0 {
-        row[160..200].fill(110); // step = 30
-        row[320..360].fill(136); // step = 56
+        row[160..200].fill(116); // step = 36
+        row[320..360].fill(144); // step = 64
     }
     rec.borrow_mut().busy_inject = true;
     let (o0, c0, r0) = {
@@ -648,7 +664,7 @@ pub(super) fn check_hud(
             true,
         ),
         format!(
-            "grid 11 Im_REC0 busy ({:#x}): falls back to draw_peaking_arm colors & Med(44)/High(24)/Low(72), no close on failed open",
+            "grid 11 Im_REC0 busy ({:#x}): falls back to draw_peaking_arm colors & High/Med/Low thresholds, no close on failed open",
             crate::sim::REC_E_BUSY
         ),
     );
@@ -2237,10 +2253,10 @@ pub(super) fn check_hud(
         ms.call(gdraw, &[SCRATCH])?;
         flushes.borrow_mut().clear();
         ms.w32(s.tick_fallback, 600);
-        ax.set(3); // small tilt: reach = (70*3 + 63) >> 6 = 4 -> [206, 219)
+        ax.set(5); // small tilt past green Schmitt exit: reach = (70*5 + 63) >> 6 = 6 -> [204, 221)
         ms.call(gdraw, &[SCRATCH])?;
         r.check(
-            flushes.borrow().len() == 1 && flushes.borrow()[0] == [208, 206, 432, 219],
+            flushes.borrow().len() == 1 && flushes.borrow()[0] == [208, 204, 432, 221],
             format!(
                 "Landscape level tight clear/flush band near level: got {:?}",
                 flushes.borrow()

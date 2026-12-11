@@ -187,11 +187,11 @@ Looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WAD`, `TN
 
 | Command | Use |
 | --- | --- |
-| `build [pkg.bin] [--boot-trace]` | Build M5 + M6M images & updater package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
+| `build [pkg.bin]` | Build M5 + M6M images & updater package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
 | `build-doom [--warp]` | Build `DOOM.BIN` (`--warp` starts in E1M1) |
 | `verify [out\|Firm.bin]` | Run M6M & M5 checks (`--suite m6m\|custom\|labels\|m5`) |
 | `audit [out_dir]` | Static cave budgets, top symbols, hooks, stack/ISA, & M5 SRAM audit |
-| `bench [--md <out.md>]` | Cave audit, ARM9/FR80 benchmarks, & quality metrics (`--save`/`--compare`) |
+| `bench [--md <out.md>]` | Cave audit, ARM9/FR80 benchmarks, & quality metrics |
 | `cam <subcmd>` | Live USB/PTP transfer, inspection, & EOS tethering |
 | `stage --to <card>` | Copy outputs to SD card & verify read-back |
 | `sim` | Run the browser simulator |

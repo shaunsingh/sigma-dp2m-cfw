@@ -105,12 +105,11 @@ impl CamSession {
 
     fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
         let bin = ensure_helper_bin()?;
-        // bounded retry for macOS ImageCaptureCore missing a just-reconnected device on attempt 1
-        let first_timeout = (timeout_secs * 0.5).max(1.5);
-        if let Ok(s) = Self::open_once(&bin, filter, first_timeout) {
+        // retry after a brief settle if ImageCaptureCore is still closing or reconnecting a session
+        if let Ok(s) = Self::open_once(&bin, filter, timeout_secs) {
             Ok(s)
         } else {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(1500));
             Self::open_once(&bin, filter, timeout_secs)
         }
     }
@@ -1366,7 +1365,7 @@ pub(crate) enum CamCmd {
 }
 
 pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), String> {
-    let mut cam = CamSession::open(&args.device, 6.0)?;
+    let mut cam = CamSession::open(&args.device, 20.0)?;
     match args.cmd {
         CamCmd::Info => cmd_info(&mut cam),
         CamCmd::Ls => cmd_ls(&mut cam),

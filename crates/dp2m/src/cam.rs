@@ -723,6 +723,7 @@ fn cmd_screen(cam: &mut CamSession, out_path: &Path, osd_only: bool) -> Result<(
 
 // real NAND/NOR flash safety constants
 const FW_STAGE_CHUNK: usize = 0xFC00; // <= 64 KiB stock tx buf - 512 B USB guard, never % 64
+const MENU_SCREEN: u32 = 0x1B;
 const FW_UPDATER_SCREEN: u32 = 0x3B;
 const FW_UPDATER_EVT_KIND: u32 = 4;
 const FW_UPDATER_EVT_CONFIRM: u32 = 0x12;
@@ -954,6 +955,15 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, confirm: bo
         return Ok(());
     }
 
+    // enter stock Menu first so its open handler clears ARGB_FB, stops LV & wakes LCD before 0x3B
+    let cur_screen = cam.bridge_info().map_or(info.screen_id, |c| c.screen_id);
+    if cur_screen != MENU_SCREEN && cur_screen != FW_UPDATER_SCREEN {
+        let rm = cam.send(0x9504, &[1, MENU_SCREEN, 0], &[])?;
+        if rm.code == PTP_OK {
+            let _ = wait_for_screen(cam, MENU_SCREEN, Duration::from_secs(2));
+        }
+    }
+
     let rl = cam.send(0x9504, &[1, FW_UPDATER_SCREEN, 0], &[])?;
     if rl.code != PTP_OK {
         return Err(format!("launch stock updater screen 0x3B failed: {:#06x} ({})", rl.code, ptp_resp_name(rl.code)));
@@ -963,16 +973,7 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, confirm: bo
         return Ok(());
     }
 
-    let wait_t0 = Instant::now();
-    let mut on_updater = false;
-    while wait_t0.elapsed() < Duration::from_secs(5) {
-        if let Ok(cur) = cam.bridge_info() && cur.screen_id == FW_UPDATER_SCREEN {
-            on_updater = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !on_updater {
+    if !wait_for_screen(cam, FW_UPDATER_SCREEN, Duration::from_secs(5)) {
         return Err("camera did not enter Firmware Update screen (0x3B) within 5s; NOT sending --confirm".into());
     }
     wait_for_fw_can_update(cam, meta.model)?;
@@ -987,6 +988,17 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, confirm: bo
     }
     println!("Confirmed Firmware Update on camera (screen 0x3B -> event 4/0x12) - flashing in progress; do not power off!");
     Ok(())
+}
+
+fn wait_for_screen(cam: &mut CamSession, target: u32, timeout: Duration) -> bool {
+    let t0 = Instant::now();
+    while t0.elapsed() < timeout {
+        if let Ok(cur) = cam.bridge_info() && cur.screen_id == target {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
 }
 
 fn parse_eos_transfer_events(data: &[u8]) -> Vec<(u32, u32)> {

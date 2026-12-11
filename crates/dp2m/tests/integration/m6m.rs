@@ -178,6 +178,13 @@ fn fw_updater_screen_3b_confirm_event_contract() {
     let img = common::built_dp2m();
     let mut cam = Camera::from_package(&img.pkg).expect("boot DP2M");
 
+    // 0. entering stock Menu (0x1B) from LV clears leftover ARGB_FB overlays before opening 0x3B
+    let argb_probe = dp2m_emu::stock::ARGB_FB + 640 * 212 * 4 + 320 * 4;
+    cam.cpu_mut().w32(argb_probe, 0xFFFF_FFFF);
+    cam.run_autonomous_open(0x1B, 0, MAX_STEPS, |_, _| {}).expect("open Menu 0x1B");
+    assert_eq!(cam.screen_id(), 0x1B, "screen_goto(0x1B) must land on stock Menu");
+    assert_eq!(cam.cpu().r32(argb_probe), 0, "Menu 0x1B enter must clear ARGB_FB overlays");
+
     let back_calls = Rc::new(Cell::new(0u32));
     let start_arg = Rc::new(Cell::new(0xFFFFu32));
     let start_calls = Rc::new(Cell::new(0u32));

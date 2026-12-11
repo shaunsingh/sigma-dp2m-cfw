@@ -22,10 +22,9 @@ HOOK_CALL(M_TEMP_WAKE_DIAL2_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 HOOK_CALL(M_TEMP_WAKE_S1_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 HOOK_CALL(M_TEMP_WAKE_KEY_SITE, lcd_wake_hook, M_TEMP_WAKE_OLD);
 
-// auto magnification: trigger stock mf loupe only in manual focus (focus_mode == 4)
+// auto magnification: mf only (focus_mode == 4); af+mf keeps the stock s1-held loupe
 uint32_t focus_auto_enlarge_gate(void) {
-    if (stock_get_focus_mode() != 4u) return 0u;
-    if (nv_get_mf_enlarge() != 0u) {
+    if (stock_get_focus_mode() == 4u && nv_get_mf_enlarge() != 0u) {
         focus_state.auto_enlarged = 1u;
         focus_state.idle_ticks = 0u;
         return 1u;
@@ -76,9 +75,11 @@ HOOK_WORD(M_MF_SPOT_ST2_EV2, focus_mf_spot_exit_hook, 0x00000000u);
 HOOK_WORD(M_MF_SPOT_ST2_EV4, focus_mf_spot_exit_hook, 0x00000000u);
 
 // linear focus ring: irq-safe drain-delta, pure-mf deadband bypass, linear throw with hard-stop clamp
+// zero after open: a re-open leaves a stray +-1 that stock clears next, but linear skips that clear
 uint32_t focus_ring_open_hook(void) {
+    uint32_t r = stock_mf_ring_open();
     *(volatile int32_t *)M_MF_RING_COUNT = 0;
-    return stock_mf_ring_open();
+    return r;
 }
 HOOK_CALL(M_MF_RING_OPEN_HOOK, focus_ring_open_hook, M_MF_RING_OPEN_OLD);
 

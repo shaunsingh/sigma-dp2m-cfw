@@ -284,11 +284,20 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     nor.data.borrow_mut()[0x400..0x404].fill(0xFF);
     call(&mut m, s.nv_load, &[s.nv_block])?;
     r.check(m.rd(cs, cs_sz) == cs_rom, "load: missing magic -> ROM defaults");
-    // out-of-range grid byte clamps cleanly to 0
+    // out-of-range grid byte clamps cleanly to 0 in NV_CUR & C1..C3 slots
     nor.data.borrow_mut()[0x20 + 0x77] = 15;
+    nor.data.borrow_mut()[0x20 + 0x194 + 0x3B] = 18;
+    nor.data.borrow_mut()[0x20 + 0x194 + SZ + 0x3B] = 3;
     call(&mut m, s.nv_load, &[s.nv_block])?;
-    r.eq(m.u8(s.nv_block + 0x77), 0, "load clamps out-of-range NV_GRID to 0");
+    r.check(
+        m.u8(s.nv_block + 0x77) == 0
+            && m.u8(s.nv_slots + 0x3B) == 0
+            && m.u8(s.nv_slots + SZ as u32 + 0x3B) == 3,
+        "load clamps out-of-range NV_GRID in active & C1..C3 slots while preserving valid grid",
+    );
     nor.data.borrow_mut()[0x20 + 0x77] = 2;
+    nor.data.borrow_mut()[0x20 + 0x194 + 0x3B] = 0;
+    nor.data.borrow_mut()[0x20 + 0x194 + SZ + 0x3B] = 0;
     // bad CRC-32 (torn NOR write or payload bit-flip) resets entire cs to ROM defaults
     nor.data.borrow_mut()[0x400..nor_end].copy_from_slice(&cs_test);
     nor.data.borrow_mut()[0x400 + stock::CS_CRC_OFF] ^= 0x01;

@@ -33,6 +33,11 @@ pub(super) fn check_hud(
         "AF box save call site BL -> af_box_save_hook",
     );
     r.eq(
+        b.img.bl_target(s.argb_clear_site),
+        Some(b.sym("argb_clear_hook")),
+        "stock_argb_clear fill call site BL -> argb_clear_hook",
+    );
+    r.eq(
         b.img.u32(s.zoom_draw_slot),
         b.sym("zoom_draw_hook") | 1,
         "LV zoom widget 0x2C draw slot -> zoom_draw_hook",
@@ -391,13 +396,16 @@ pub(super) fn check_hud(
         draw(&mut m, mode)?;
         let ok = if vert {
             px(&m, s - 1, 10) == alpha
+                && px(&m, s - 1, 425) == alpha
                 && px(&m, s, 10) == 0xFFFC
+                && px(&m, s, 425) == 0xFFFC
                 && px(&m, 640 - s - 1, 10) == 0xFFFC
                 && px(&m, s + 4, 10) == 0
         } else {
             px(&m, 10, s - 1) == alpha
                 && px(&m, 10, s) == 0xFFFC
-                && px(&m, 10, 424 - s - 1) == 0xFFFC
+                && px(&m, 10, 426 - s - 1) == 0xFFFC
+                && px(&m, 10, 425) == alpha
                 && px(&m, 10, s + 4) == 0
         };
         r.check(
@@ -433,6 +441,46 @@ pub(super) fn check_hud(
         skipped && redrawn,
         "aspect mask skips refill on steady-state tilt ticks and redraws after ARGB_FB wipe",
     );
+
+    // stock_argb_clear (argb_clear_hook) invalidates hud.prev_sig -> widget key flips & mask redraws even w/o probing ARGB_FB[0]
+    {
+        draw(&mut m, 8)?;
+        let k_steady = m.call(wget, &[])?;
+        let argb_clear_fn = b.sym("stock_argb_clear");
+        let af_rect_va = SCRATCH + 0x10;
+        let zero_va = SCRATCH + 0x20;
+        m.w16(af_rect_va, 0);
+        m.w16(af_rect_va + 2, 0);
+        m.w16(af_rect_va + 4, 640);
+        m.w16(af_rect_va + 6, 480);
+        m.w32(zero_va, 0);
+        m.w32(zero_va + 4, 0);
+        // simulate DMA clear leaving stale non-zero pixel in CPU view: hook still resets prev_sig & flips widget key
+        m.w16(stock::ARGB_FB + 2, 0x1234);
+        m.call(b.sym("argb_clear_hook"), &[af_rect_va, zero_va])?;
+        let k_after_clear = m.call(wget, &[])?;
+        m.w16(stock::ARGB_FB, 10); // stale cache pixel; changed==1 from prev_sig=0 must still redraw
+        m.w16(stock::ARGB_FB + 2, 0x1234);
+        m.call(gdraw, &[SCRATCH])?;
+        let k_restored = m.call(wget, &[])?;
+        let hook_ok = argb_clear_fn != 0
+            && k_after_clear != k_steady
+            && k_restored == k_steady
+            && px(&m, 1, 0) == 10
+            && px(&m, 10, 425) == 10;
+        // AF box erase repair call (rect width < FB_W) repairs punched aspect mask & border on steady-state !full_frame
+        m.w16(af_rect_va, 290);
+        m.w16(af_rect_va + 2, 70);
+        m.w16(af_rect_va + 4, 54);
+        m.w16(af_rect_va + 6, 54);
+        m.w16(stock::ARGB_FB + ((74 * 640 + 300) * 2) as u32, 0);
+        m.call(gdraw, &[af_rect_va])?;
+        let af_repair_ok = px(&m, 300, 74) == 0xFFFC && px(&m, 10, 425) == 10;
+        r.check(
+            hook_ok && af_repair_ok,
+            "argb_clear_hook forces widget redraw & AF erase repair restores punched aspect mask",
+        );
+    }
 
     m.w16(stock::ARGB_FB, 0xDEAD);
     m.w16(stock::ARGB_FB + ((423 * 640 + 10) * 2) as u32, 0xDEAD);
@@ -1767,11 +1815,11 @@ pub(super) fn check_hud(
             && st.borrow().5 == 0
             && px(&m, 0, 0) == 0xFFFC
             && px(&m, 639, 0) == 0xFFFC
-            && px(&m, 320, 212) == 0xFFFC
-            && px(&m, 0, 423) == 0xFFFC
-            && px(&m, 639, 423) == 0xFFFC
-            && px(&m, 100, 66) == 0xFFFC
-            && px(&m, 100, 67) == 0x0008
+            && px(&m, 320, 213) == 0xFFFC
+            && px(&m, 0, 425) == 0xFFFC
+            && px(&m, 639, 425) == 0xFFFC
+            && px(&m, 100, 67) == 0xFFFC
+            && px(&m, 100, 68) == 0x0008
             && px(&m, 320, 40) == 0;
         r.check(diag_ok, "grid 19 Diagonal: static widget key, white + 1px shadow corner-to-corner lines, clean interior");
     }

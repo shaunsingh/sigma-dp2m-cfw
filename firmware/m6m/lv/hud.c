@@ -4,6 +4,8 @@
 
 #define FB_W 640u
 #define LV_H 424u
+// active LV video extends past 4-row-aligned dynamic kernel height to bottom black UI bar
+#define LV_VIEW_H 426u
 #define GRID_DIAGONAL 7u
 #define GRID_LAST     7u
 
@@ -48,8 +50,9 @@ static HUD_CTRL uint32_t peak_suppressed(void) {
 }
 
 static HUD_CTRL struct hud_cfg read_hud_cfg(void) {
+    uint32_t g = stock_get_grid();
     struct hud_cfg c = {
-        .grid   = (uint8_t)stock_get_grid(),
+        .grid   = (uint8_t)(g <= GRID_LAST ? g : 0u),
         .aspect = (uint8_t)iq_get_aspect(),
         .level  = (uint8_t)iq_get_level(),
         .peak   = (uint8_t)iq_peaking_on(),
@@ -213,7 +216,8 @@ uint32_t grid_widget_get(void) {
     }
     if (!hud_is_custom(&c)) {
         lv_hud_set_pace(0u);
-        return c.cm ? ((uint32_t)c.cm << 24) | c.grid : c.grid;
+        uint32_t k = c.cm ? ((uint32_t)c.cm << 24) | c.grid : c.grid;
+        return (c.cm && !hud.prev_sig) ? (k ^ 0x10000u) : k;
     }
     uint32_t sig = hud_cfg_sig(&c);
     uint32_t pk_act = c.peak && !peak_suppressed();
@@ -234,7 +238,8 @@ uint32_t grid_widget_get(void) {
         pace = 2u;
     }
     lv_hud_set_pace(pace);
-    return ((sig ^ (sig >> 16)) << 16) ^ dyn;
+    uint32_t key = ((sig ^ (sig >> 16)) << 16) ^ dyn;
+    return hud.prev_sig == sig ? key : (key ^ 0x10000u);
 }
 HOOK_WORD(M_GRID_WIDGET_SITE, grid_widget_get, M_GET_GRID_OLD);
 
@@ -489,11 +494,11 @@ static HUD_CTRL void draw_mask_lines(uint32_t aspect) {
     const struct mask *k = &masks[aspect - 1u];
     uint32_t s = k->size, v = k->vertical;
     uint16_t bg = nv_get_outer_frame() ? 0x000Fu : k->alpha, line = RGBA4(15, 15, 15, 12);
-    uint32_t w0 = v ? s : FB_W, h0 = v ? LV_H : s;
+    uint32_t w0 = v ? s : FB_W, h0 = v ? LV_VIEW_H : s;
     fill_argb(0, 0, w0, h0, bg);
-    fill_argb(v ? FB_W - s : 0, v ? 0 : LV_H - s, w0, h0, bg);
-    fill_argb(v ? s : 0, v ? 0 : s, v ? 1u : FB_W, v ? LV_H : 1u, line);
-    fill_argb(v ? FB_W - s - 1u : 0, v ? 0 : LV_H - s - 1u, v ? 1u : FB_W, v ? LV_H : 1u, line);
+    fill_argb(v ? FB_W - s : 0, v ? 0 : LV_VIEW_H - s, w0, h0, bg);
+    fill_argb(v ? s : 0, v ? 0 : s, v ? 1u : FB_W, v ? LV_VIEW_H : 1u, line);
+    fill_argb(v ? FB_W - s - 1u : 0, v ? 0 : LV_VIEW_H - s - 1u, v ? 1u : FB_W, v ? LV_VIEW_H : 1u, line);
 }
 
 static uint32_t peak_state[6]; /* rewritten completely on every draw_peaking_arm entry */
@@ -657,10 +662,10 @@ static HUD_CTRL void draw_stock_grid_lines(uint32_t m) {
     for (uint32_t i = 1u; i <= n; i++) {
         uint32_t x = i * dx, y = i * dy;
         fill_argb(0, y, FB_W, thick, 0xFFF8u);
-        fill_argb(x, 0, thick, LV_H, 0xFFF8u);
+        fill_argb(x, 0, thick, LV_VIEW_H, 0xFFF8u);
         if (!(m & 1u)) {
             fill_argb(0, y + 2u, FB_W, 2u, 0x0008u);
-            fill_argb(x + 2u, 0, 2u, LV_H, 0x0008u);
+            fill_argb(x + 2u, 0, 2u, LV_VIEW_H, 0x0008u);
         }
     }
 }
@@ -668,9 +673,9 @@ static HUD_CTRL void draw_stock_grid_lines(uint32_t m) {
 static HUD_CTRL void draw_diagonal_lines(void) {
     const uint16_t line = RGBA4(15, 15, 15, 12), shad = RGBA4(0, 0, 0, 8);
     for (uint32_t x = 0u; x < FB_W; x++) {
-        uint32_t y0 = (x * (LV_H - 1u) + (FB_W - 1u) / 2u) / (FB_W - 1u);
-        uint32_t y1 = (LV_H - 1u) - y0;
-        if (y0 + 1u < LV_H) ARGB_FB[(y0 + 1u) * FB_W + x] = shad;
+        uint32_t y0 = (x * (LV_VIEW_H - 1u) + (FB_W - 1u) / 2u) / (FB_W - 1u);
+        uint32_t y1 = (LV_VIEW_H - 1u) - y0;
+        if (y0 + 1u < LV_VIEW_H) ARGB_FB[(y0 + 1u) * FB_W + x] = shad;
         if (y1 > 0u) ARGB_FB[(y1 - 1u) * FB_W + x] = shad;
         ARGB_FB[y0 * FB_W + x] = line;
         ARGB_FB[y1 * FB_W + x] = line;
@@ -681,6 +686,13 @@ static HUD_CTRL void draw_static_layers(const struct hud_cfg *c) {
     if (c->grid == GRID_DIAGONAL) draw_diagonal_lines();
     else if (c->grid) draw_stock_grid_lines(c->grid);
     if (c->aspect) draw_mask_lines(c->aspect);
+}
+
+// invalidate D-cache line before probing ARGB_FB[0] so DMA clears are visible to CPU
+static HUD_CTRL uint32_t static_wiped(const struct hud_cfg *c) {
+    if (!c->aspect && c->grid != GRID_DIAGONAL) return 0u;
+    hw_dcache_clean_inv_range(&ARGB_FB[0], 32u);
+    return ARGB_FB[0] == 0u;
 }
 
 static HUD_CTRL void flush_center_mark(uint32_t cm) {
@@ -696,33 +708,34 @@ static __attribute__((noinline)) void clear_dma_band(uint16_t y, uint16_t h) {
     stock_fill_rect(rect, zero);
 }
 
-static HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t changed) {
+// flags: bit0 = changed, bit1 = AF box erase repair
+static HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t flags) {
     uint32_t pk_act = c->peak && !peak_suppressed();
     uint32_t full_frame = pk_act || c->meter == METER_ZEBRA || c->meter == METER_FALSE_COLOR;
     if (!full_frame) {
-        uint32_t clear_all = changed || (c->peak && hud.ov_y0 < hud.ov_y1) ||
-                             ((c->aspect || c->grid == GRID_DIAGONAL) && ARGB_FB[0] == 0u);
+        uint32_t clear_all = (flags & 1u) || (c->peak && hud.ov_y0 < hud.ov_y1) || static_wiped(c);
+        uint32_t redraw_all = clear_all;
         if (clear_all) {
-            clear_dma(0u, 0u, FB_W, LV_H);
+            clear_dma(0u, 0u, FB_W, LV_VIEW_H);
             hud.lvl_port = 0u;
             hud.ov_y0 = 0u;
             hud.ov_y1 = 0u;
+        } else if (flags & 2u) {
+            hw_dcache_sync();
+            redraw_all = 1u;
+        } else {
+            uint32_t lvl_dirty = c->level ? draw_level(1u, 0u) : 0u;
+            if (lvl_dirty && (c->grid || c->aspect))
+                redraw_all = 1u;
+            else if (c->cm && lvl_dirty)
+                flush_center_mark(c->cm);
+        }
+        if (redraw_all) {
             draw_static_layers(c);
             if (c->level) draw_level(0u, 1u);
             if (c->cm) draw_center_mark(c->cm);
             hw_dcache_clean();
-            stock_flush_rect(0, 0, FB_W, LV_H);
-        } else {
-            uint32_t lvl_dirty = c->level ? draw_level(1u, 0u) : 0u;
-            if (lvl_dirty && (c->grid || c->aspect)) {
-                draw_static_layers(c);
-                if (c->level) draw_level(0u, 1u);
-                if (c->cm) draw_center_mark(c->cm);
-                hw_dcache_clean();
-                stock_flush_rect(0, 0, FB_W, LV_H);
-            } else if (c->cm && lvl_dirty) {
-                flush_center_mark(c->cm);
-            }
+            stock_flush_rect(0, 0, FB_W, LV_VIEW_H);
         }
         if (c->meter == METER_HIST) draw_histogram(1u);
         else if (c->meter == METER_WAVEFORM) draw_waveform(1u);
@@ -732,10 +745,9 @@ static HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t changed) {
     uint32_t y = lv_planes.y;
     if (!plane_ok(y)) return;
     const uint8_t *Yp = (const uint8_t *)y;
-    uint32_t has_static = c->grid || c->aspect;
-    if (!changed && (c->aspect || c->grid == GRID_DIAGONAL) && ARGB_FB[0] == 0u) changed = 1u;
+    uint32_t changed = flags || static_wiped(c);
     uint32_t py0 = changed ? 0u : hud.ov_y0;
-    uint32_t py1 = changed ? LV_H : hud.ov_y1;
+    uint32_t py1 = changed ? LV_VIEW_H : hud.ov_y1;
     if (c->level && py0 >= py1 && hud.lvl_port != 0u) {
         py0 = hud.lvl_port == 2u ? 108u : hud.lvl_y0;
         py1 = hud.lvl_port == 2u ? 316u : hud.lvl_y1;
@@ -748,7 +760,7 @@ static HUD_CTRL void hud_composite(const struct hud_cfg *c, uint32_t changed) {
     else if (c->meter == METER_ZEBRA) band = draw_zebras(Yp);
     if (pk_act) band = union_band(band, draw_peaking(Yp));
 
-    if (has_static && (changed || py0 < py1 || band))
+    if ((c->grid || c->aspect) && (changed || py0 < py1 || band))
         draw_static_layers(c);
     if (c->level) {
         draw_level(0u, 1u);
@@ -781,15 +793,15 @@ __attribute__((minsize)) void hud_qs_preview(void) {
     if (stock_lv_active() != 1u) return;
     struct hud_cfg c = read_hud_cfg();
     if (!hud_is_custom(&c)) {
-        clear_dma(0u, 0u, FB_W, LV_H);
+        clear_dma(0u, 0u, FB_W, LV_VIEW_H);
         if (c.grid) draw_stock_grid_lines(c.grid);
         if (c.cm) draw_center_mark(c.cm);
         hw_dcache_clean();
-        stock_flush_rect(0, 0, FB_W, LV_H);
+        stock_flush_rect(0, 0, FB_W, LV_VIEW_H);
     } else {
         hud.lvl_port = 0u;
         hud.ov_y0 = 0u;
-        hud.ov_y1 = LV_H;
+        hud.ov_y1 = LV_VIEW_H;
         hud_composite(&c, 1u);
     }
     hud.prev_sig = 0u;
@@ -798,9 +810,17 @@ __attribute__((minsize)) void hud_qs_preview(void) {
 }
 
 __attribute__((minsize)) void hud_qs_clear(void) {
-    clear_dma(0u, 0u, FB_W, LV_H);
+    clear_dma(0u, 0u, FB_W, LV_VIEW_H);
     memset(&hud, 0, sizeof hud);
 }
+
+// track stock full-screen ARGB DMA clears so LV redraws static overlays even if D-cache is stale
+__attribute__((minsize))
+void argb_clear_hook(const uint16_t *rect, const uint16_t *color) {
+    hud.prev_sig = 0u;
+    stock_fill_rect(rect, color);
+}
+HOOK_CALL(M_ARGB_CLEAR_SITE, argb_clear_hook, M_FILL_RECT_OLD);
 
 __attribute__((minsize))
 void grid_draw_hook(uint32_t arg) {
@@ -811,7 +831,7 @@ void grid_draw_hook(uint32_t arg) {
             uint32_t changed = (sig != hud.prev_sig) || hud.was_custom;
             if (changed) {
                 if (hud.was_custom) {
-                    clear_dma(0u, 0u, FB_W, LV_H);
+                    clear_dma(0u, 0u, FB_W, LV_VIEW_H);
                 } else if (c.cm != hud.prev_cm && hud.prev_cm != 0u) {
                     clear_dma(312u, 204u, 32u, 18u);
                     stock_flush_rect(312, 204, 344, 222);
@@ -820,7 +840,7 @@ void grid_draw_hook(uint32_t arg) {
                 hud.was_custom = 0u;
                 hud.lvl_port = 0u;
                 hud.ov_y0 = 0u;
-                hud.ov_y1 = LV_H;
+                hud.ov_y1 = LV_VIEW_H;
             }
             hud.prev_cm = c.cm;
             stock_grid_draw(arg);
@@ -839,9 +859,11 @@ void grid_draw_hook(uint32_t arg) {
         hud.was_custom = 1u;
         hud.lvl_port = 0u;
         hud.ov_y0 = 0u;
-        hud.ov_y1 = LV_H;
+        hud.ov_y1 = LV_VIEW_H;
     }
-    hud_composite(&c, changed);
+    uint32_t af_repair = arg >= 0xA0000000u && arg < 0xA4000000u && !(arg & 1u) &&
+                         ((uint32_t)((const uint16_t *)arg)[2] - 1u) < (FB_W - 1u);
+    hud_composite(&c, changed | (af_repair << 1));
 }
 HOOK_CALL(M_GRID_DRAW1_SITE, grid_draw_hook, M_GRID_DRAW_OLD);
 HOOK_CALL(M_GRID_DRAW2_SITE, grid_draw_hook, M_GRID_DRAW_OLD);
@@ -862,7 +884,7 @@ void zoom_draw_hook(void) {
     hud.prev_sig = 0u;
     hud.was_custom = 1u;
     hud.ov_y0 = 0u;
-    hud.ov_y1 = LV_H;
+    hud.ov_y1 = LV_VIEW_H;
     uint32_t active = iq_peaking_on() && !peak_suppressed() &&
                       stock_ui_screen_id() == SCREEN_LV &&
                       stock_lv_active() == 1u &&

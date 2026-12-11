@@ -134,7 +134,7 @@ impl ModelSpec {
     }
 }
 
-fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 99] {
+fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 100] {
     [
         ("M_NV_BLOCK", s.nv_block),
         ("M_NV_DEFAULTS", s.nv_defaults),
@@ -221,6 +221,7 @@ fn macros_from_stock(s: &StockMap) -> [(&'static str, u32); 99] {
         ("M_LCD_BRI1_SITE", s.lcd_bri_sites[0]),
         ("M_LCD_BRI2_SITE", s.lcd_bri_sites[1]),
         ("M_AF_BOX_SAVE_SITE", s.af_box_save_site),
+        ("M_ARGB_CLEAR_SITE", s.argb_clear_site),
         ("M_LABELS_BOOT_SITE", s.labels_boot_site),
         ("M_MENU_QS_SLOT0", s.menu_qs_slot0),
         ("M_QS_STATE", s.qs_state),
@@ -629,7 +630,7 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_zoom_draw", None, [0xA016_CC43, 0xA016_CA2B, 0xA016_CF8F]),
     ("stock_lcd_pwm_set", None, [0xA001_965F, 0xA001_961F, 0xA001_9767]),
     ("stock_af_box_save", Some("M_AF_BOX_SAVE_OLD"), [0xA004_C32D, 0xA004_C119, 0xA004_C625]),
-    ("stock_fill_rect", None, [0xA004_1BBB, 0xA004_19A7, 0xA004_1EB7]),
+    ("stock_fill_rect", Some("M_FILL_RECT_OLD"), [0xA004_1BBB, 0xA004_19A7, 0xA004_1EB7]),
     ("stock_flush_rect", None, [0xA004_1E8F, 0xA004_1C7B, 0xA004_218B]),
     ("stock_cur_backup", None, [0xA016_77CF, 0xA016_75B7, 0xA016_7ACF]),
     ("stock_cur_restore", None, [0xA016_77E1, 0xA016_75C9, 0xA016_7AE1]),

@@ -472,6 +472,10 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
     }
     qs_sanitize_nv(nv);
     if (n > 0x77u && nv[0x77u] >= 8u) nv[0x77u] = 0u;
+    for (uint32_t i = 0u; i < 3u; i++) {
+        uint32_t off = 0x194u + i * SLOT_SZ + 0x3Bu;
+        if (n > off && nv[off] >= 8u) nv[off] = 0u;
+    }
     if (n > 0xF4u && nv[0xF4u] > 10u) nv[0xF4u] = 5u;
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
     if (cs.magic != CS_MAGIC || cs.crc32 != cs_calc_crc()) cs_reset();

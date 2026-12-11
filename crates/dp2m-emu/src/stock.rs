@@ -662,6 +662,7 @@ define_stock_maps! {
     grid_draw_sites: [u32; 2] = [[0xA016_C920, 0xA004_C7C2], [0xA016_C708, 0xA004_C5AE], [0xA016_CC6C, 0xA004_CABA]],
     lcd_bri_sites: [u32; 2] = [[0xA016_8DD2, 0xA016_8DFE], [0xA016_8BBA, 0xA016_8BE6], [0xA016_911E, 0xA016_914A]],
     af_box_save_site: u32 = [0xA004_C816, 0xA004_C602, 0xA004_CB0E],
+    argb_clear_site: u32 = [0xA004_1C88, 0xA004_1A74, 0xA004_1F84],
     qs_key_hook: u32 = [0xA004_45BE, 0xA004_43AA, 0xA004_48BA],
     qs_close_hook: u32 = [0xA004_45D0, 0xA004_43BC, 0xA004_48CC],
     qs_draw_open: u32 = [0xA004_467C, 0xA004_4468, 0xA004_4978],

@@ -666,16 +666,39 @@ idf_kq:
     lsr     #3, r0
     and     r1, r0                      // r0 = shape
     cmp     #3, r0
-    beq.far idf_curve
+    beq     idf_linear
+    cmp     #0, r11
+    bne     idf_linear
+    ldi:8   #1, r11                     // output-space K must be positive for log2
+
+idf_linear:
+    ldi:8   #1, r7
+    cmp     #0, r10
+    beq     idf_stride
+    lsl     #1, r7
+    cmp     #1, r10
+    beq     idf_stride
+    lsl     #1, r7
+idf_stride:
+    ldi:32  #SCRATCH_DR_LUT1D, r12
+    ldi:8   #0, r4                      // i
+    ldi:8   #0, r5                      // x = i << level
+idf_linear_lp:
+    mov     r5, r13
+    ldub    @(r13, r8), r2
+    mov     r4, r13
+    stb     r2, @(r13, r12)
+    add     #1, r4
+    add     r7, r5
+    cmp     r11, r5
+    bls     idf_linear_lp
+    cmp     #3, r0
+    beq     idf_curve
 
     // output space: c -> r7, LK -> r5, Tv - LK -> r3, log2 K - 4096 * level -> r9, 2^24 / range -> r6
     lsl     #1, r0
     ldi:32  #VA_IQ_DR_TBL + 0x28, r13
-    lduh    @(r13, r0), r7              // r7 = c
-    cmp     #0, r11
-    bne     idf_k_ok
-    ldi:8   #1, r11                     // K = 0 (W <= 3) -> 1: keeps log2 K defined (VA_IQ_LOG2[0] = 0 = log2 1)
-idf_k_ok:
+    lduh    @(r13, r0), r7
     mov     r11, r13
     ldub    @(r13, r8), r5              // r5 = LK
     sub     r5, r3                      // r3 = Tv - LK
@@ -697,83 +720,45 @@ idf_k_ok:
     bge     idf_rng
     mov     r0, r2
 idf_rng:
-    mov     r7, r6                      // keep c across the divide (clobbers r2, r7, r13)
     mov     r2, r1
     ldi:32  #0x01000000, r0
     add     r1, r0
     add2    #-1, r0                     // ceil: u reaches 1.0 exactly at X
     call    idf_udiv
-    mov     r6, r7                      // r7 = c
     mov     r0, r6                      // r6 = 2^24 / range
     mov     r10, r0
     lsl     #12, r0
     sub     r0, r9                      // r9 = log2 K - 4096 * level
-    mov     r11, r1                     // r1 = K >> level (last linear index)
-    cmp     #0, r10
-    beq     idf_ik
-    lsr     #1, r1
-    cmp     #1, r10
-    beq     idf_ik
-    lsr     #1, r1
-idf_ik:
-    // loop a (linear part): r4 = i, r12 = out, r1 = K >> level; out[i] = lut[i << level]
-    ldi:32  #SCRATCH_DR_LUT1D, r12
-    ldi:8   #0, r4
-idf_a_lp:
-    cmp     r1, r4
-    bhi     idf_b
-    mov     r4, r0
-    cmp     #0, r10
-    beq     idf_a_x
-    lsl     #1, r0
-    cmp     #1, r10
-    beq     idf_a_x
-    lsl     #1, r0
-idf_a_x:
-    mov     r0, r13
-    ldub    @(r13, r8), r2
-    mov     r4, r13
-    stb     r2, @(r13, r12)
-    add     #1, r4
-    bra     idf_a_lp                    // no i < 4096 bound: K >> level <= 4095, so loop a always ends in loop b
-idf_b:
-    // loop b (shoulder): r4 = i, r12 = out, r9 = log2 K - 4096 * level, r6 = 2^24 / range, r5 = LK, r3 = Tv - LK
-    mov     r7, r10                     // r10 = c
+    mov     r7, r10                     // c
     mov     r7, r11
-    add     #1, r11                     // r11 = 1 + c
-    ldi:32  #VA_IQ_LOG2, r8             // r8 = log2 table (lut_ptr done: LK & Tv - LK live in r5 / r3)
-idf_b_lp:
-    mov     r4, r0
-    lsl     #1, r0
-    mov     r8, r13
-    lduh    @(r13, r0), r0
-    sub     r9, r0                      // log2 x - log2 K
-    cmp     #0, r0
-    bge     idf_b_nn
-    ldi:8   #0, r0
-idf_b_nn:
+    add     #1, r11                     // 1 + c
+    ldi:8   #0, r7                      // previous g
+    ldi:32  #VA_IQ_LOG2, r8
+idf_log:
+    mov     r4, r13
+    lsl     #1, r13
+    lduh    @(r13, r8), r0
+    sub     r9, r0                      // log2 x - log2 K >= 0 since x > K
     mul     r6, r0
     mov     MDL, r0
-    lsr     #8, r0                      // u (Q16): Q12 log diff * 2^24 / Q12 range = Q24 (< 2^32), >> 8
-    ldi:20  #0x10000, r1
+    lsr     #8, r0                      // u (Q16)
+    ldi:20  #65536, r1
     cmp     r1, r0
-    bls     idf_b_u
-    mov     r1, r0
-idf_b_u:
+    bhs     idf_top
     cmp     #0, r10
-    bne     idf_b_rat
-    lsr     #4, r0                      // even: g = u >> 4
-    bra     idf_b_out
-idf_b_rat:
+    bne     idf_rational
+    lsr     #4, r0                      // even
+    bra     idf_scale
+idf_rational:
     mov     r0, r2
     mul     r10, r2
     mov     MDL, r2
-    add     r2, r1                      // den = 65536 (r1, left by the u clamp) + c * u
+    add     r2, r1                      // den = 65536 + c * u
     mul     r11, r0
     mov     MDL, r0
-    lsl     #12, r0                     // (u * (1 + c)) << 12 <= 2^31
-    call    idf_udiv                    // g (Q12)
-idf_b_out:
+    lsl     #12, r0                     // n = (u * (1 + c)) << 12
+    call    idf_advance
+idf_scale:
     mul     r3, r0
     mov     MDL, r0
     ldi:20  #2048, r1
@@ -785,27 +770,27 @@ idf_b_out:
     add     #1, r4
     ldi:20  #4096, r0
     cmp     r0, r4
-    blt     idf_b_lp
-    bra.far idf_done
+    blt     idf_log
+    bra     idf_done
+idf_top:
+    add     r5, r3                      // LK + delta = Tv
+    bra     idf_fill
 
-    // follow curve (index space): A -> r6, B -> r7, R -> r5
 idf_curve:
+    mov     r7, r10                     // stride
     ldi:32  #VA_IQ_DR_TBL + 0x20, r13
     lduh    @(r13, r6), r0              // 2^-limit (Q10)
-    ldi:20  #4095, r7
-    cmp     #0, r10
-    beq     idf_c_x
-    lsl     #1, r7
-    cmp     #1, r10
-    beq     idf_c_x
-    lsl     #1, r7
-idf_c_x:
+    lsl     #12, r7
+    sub     r10, r7                     // 4095 << level
     mul     r0, r7
     mov     MDL, r7
     lsr     #10, r7
-    sub     r11, r7                     // r7 = B
+    sub     r11, r7                     // B = X - K
     mov     r9, r6
-    sub     r11, r6                     // r6 = A
+    sub     r11, r6                     // A = W - K
+    beq     idf_fill                    // W = K = 0: every y clamps to W
+    mov     r5, r3
+    sub     r11, r3                     // d = x - K
     ldi:8   #0, r5
     cmp     r6, r7
     ble     idf_c_r
@@ -814,76 +799,83 @@ idf_c_x:
     lsl2    #16, r0
     mov     r7, r1
     call    idf_udiv
-    mov     r0, r5                      // r5 = R (q16)
+    mov     r0, r5                      // R (Q16)
 idf_c_r:
-    ldi:8   #0, r3                      // r3 = previous y
-    ldi:8   #0, r4                      // r4 = i
-    ldi:32  #SCRATCH_DR_LUT1D, r12
-idf_lp:
-    mov     r4, r0
-    cmp     #0, r10
-    beq     idf_x
-    lsl     #1, r0
-    cmp     #1, r10
-    beq     idf_x
-    lsl     #1, r0
-idf_x:
-    cmp     r11, r0
-    bls     idf_clamp                   // x <= K: y = x
-    sub     r11, r0                     // d
-    mov     r0, r2
-    mul     r5, r0
-    mov     MDL, r0
-    lsr2    #16, r0
-    add     r6, r0
-    mov     r0, r1                      // den = A + ((d * R) >> 16)
-    mov     r2, r0
+    ldi:8   #0, r7                      // previous y - K
+idf_curve_lp:
+    mov     r3, r1
+    mul     r5, r1
+    mov     MDL, r1
+    lsr2    #16, r1
+    add     r6, r1                      // den = A + ((d * R) >> 16)
+    mov     r3, r0
     mul     r6, r0
     mov     MDL, r0
     mov     r1, r2
     lsr     #1, r2
-    add     r2, r0                      // d * A + den / 2
-    call    idf_udiv
-    add     r11, r0                     // y
-idf_clamp:
-    cmp     r3, r0
-    bhs     idf_ge
-    mov     r3, r0
-idf_ge:
-    cmp     r9, r0
-    bls     idf_st
-    mov     r9, r0
-idf_st:
-    mov     r0, r3
-    mov     r0, r13
+    add     r2, r0                      // n = d * A + den / 2
+    call    idf_advance
+    cmp     r6, r0
+    bhs     idf_white
+    mov     r11, r13
+    add     r0, r13
     ldub    @(r13, r8), r1
     mov     r4, r13
     stb     r1, @(r13, r12)
+    add     r10, r3
     add     #1, r4
     ldi:20  #4096, r0
     cmp     r0, r4
-    blt     idf_lp
+    blt     idf_curve_lp
+    bra     idf_done
+idf_white:
+    mov     r9, r13
+    ldub    @(r13, r8), r3
+idf_fill:
+    ldi:20  #4096, r1
+idf_fill_lp:
+    mov     r4, r13
+    stb     r3, @(r13, r12)
+    add     #1, r4
+    cmp     r1, r4
+    blt     idf_fill_lp
 idf_done:
     mov     r12, r8
     ld      @r15+, r4
     ld      @r15+, RP
     ret
 
-// r0 = n, r1 = d (> 0) -> r0 = n / d (restoring shift-subtract, 32 steps); clobbers r2, r7, r13
+// r7 = max(previous, floor(n / den)). g is monotone; Follow Curve explicitly takes
+// the running maximum. Across the whole LUT q advances at most 4096 times.
+// n and q * den are <= 2^30, so a negative remainder safely retains the old q.
+idf_advance:
+    mov     r7, r2
+    mul     r1, r2
+    mov     MDL, r2
+    sub     r2, r0
+    bra     idf_check
+idf_inc:
+    sub     r1, r0
+    add     #1, r7
+idf_check:
+    cmp     r1, r0
+    bge     idf_inc
+    ret:d
+    mov     r7, r0
+
+// Once per curve: d < 2^16 and both ceil(2^24/range) and R are <= 2^16.
 idf_udiv:
-    ldi:8   #0, r2
-    ldi:8   #32, r13
+    ldi:20  #65536, r2
+    lsl2    #16, r1
+    ldi:8   #0, r13
 idf_du_lp:
-    mov     r0, r7
-    lsr2    #31, r7
-    lsl     #1, r2
-    or      r7, r2
-    lsl     #1, r0
-    cmp     r1, r2
+    cmp     r1, r0
     blo     idf_du_nx
-    sub     r1, r2
-    add     #1, r0
+    sub     r1, r0
+    or      r2, r13
 idf_du_nx:
-    add2    #-1, r13
+    lsr     #1, r1
+    lsr     #1, r2
     bne     idf_du_lp
-    ret
+    ret:d
+    mov     r13, r0

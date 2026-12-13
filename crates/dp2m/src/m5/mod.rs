@@ -13,14 +13,14 @@ use dp2m_emu::fr80::{assemble_file, assemble_sections};
 use dp2m_emu::image::CameraModel;
 
 use crate::catalog::{
-    FILM_MODE0, MONO_FILTER_Q7, PACKED_TRUE_MONO, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
-    PACKED_NEG_FLAT0, PACKED_SD0,
+    FILM_MODE0, MONO_FILTER_Q7, PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_FP0, PACKED_MAX,
+    PACKED_MONO0, PACKED_NEG_FLAT0, PACKED_REV0, PACKED_SD0, PACKED_TRUE_MONO,
 };
 use crate::config::{BwBlackPoint, Config};
 use crate::fp::fp_profiles;
 use crate::pack::{
     build_argb_std_lut, build_flat_neg_cmcm, build_flat_neg_lut_argb, build_flat_neg_lut_srgb, build_mcas_struct,
-    build_neg_affine_q8, calibrate_lut_dp2m, resolve_bw_luts, FilmPack,
+    build_neg_affine_q8, calibrate_lut_dp2m, destaircase_stock_lut, resolve_bw_luts, FilmPack,
 };
 
 pub const S2_LEN: usize = 0x0088_4080;
@@ -33,6 +33,12 @@ const CHECKSUM_FIELD: std::ops::Range<usize> = 0x4C..0x50;
 const MCAS_STRIDE: u32 = 0x200;
 const LUT3D_STRIDE: usize = 0x1028;
 const LUT1D_PACKED_STRIDE: usize = 512;
+const STOCK_STD_LUT: u32 = 0x0054_CC94;
+const STOCK_BW_LUT: u32 = 0x0055_2C94;
+
+pub(crate) fn stock_std_lut(s2: &[u8]) -> &[u8; 4096] {
+    s2[va_off(STOCK_STD_LUT)..].first_chunk().expect("4096B Standard LUT")
+}
 
 /// pack monotone 4096-entry 1D tone LUT losslessly into 512 B: 256 x big-endian u16 value counts
 pub(crate) fn pack_lut1d_512(lut: &[u8]) -> [u8; LUT1D_PACKED_STRIDE] {
@@ -162,7 +168,7 @@ const VA_LUT3D_SRGB: u32 = 0x0062_E000;
 const VA_LUT3D_ARGB: u32 = 0x006B_4000;
 const VA_NEG_META_SUB: u32 = 0x0073_A000;
 pub(super) const VA_NEG_INV_SUB: u32 = 0x0073_A100;
-const VA_NEG_AFFINE: u32 = 0x0073_A6E0;
+const VA_NEG_AFFINE: u32 = 0x0073_A6D8;
 const VA_NEG_CMCM_TABLE: u32 = 0x0073_A700;
 const VA_NEG_LUTS_SRGB: u32 = 0x0073_AA00;
 const VA_NEG_LUTS_ARGB: u32 = 0x0073_D400;
@@ -323,19 +329,20 @@ pub(super) fn build_iq_dr_tbl() -> Vec<u16> {
 
 /// DR100+/DR200+/DR400+ (`level` 0/1/2): 12-bit index -> 8-bit out, bit-exact reference for FR80 `iq_dr_fit`
 /// (math in hooks/iq.fr80); `params` = [2:0] knee, [4:3] shape, [6:5] highlight limit
-pub(super) fn build_iq_dr_fit_lut(lut: &[u8], level: u32, params: u32) -> [u8; 4096] {
-    let tbl = build_iq_dr_tbl();
-    let log2 = &tbl[0x20..];
+fn build_iq_dr_fit_lut(lut: &[u8], level: u32, params: u32, log2: &[u16]) -> [u8; 4096] {
     let (knee, shape, limit) = (params & 7, (params >> 3) & 3, ((params >> 5) & 3) as usize);
     let tv = lut[4095];
-    let w = lut[..4096].iter().position(|&v| v == tv).unwrap_or(4095) as u32;
+    let w = lut[..4096].iter().position(|&v| v == tv).expect("white point") as u32;
     let kq = u32::from(DR_KNEE_Q10[if knee == 0 { 8 + level as usize } else { knee as usize }]);
     let k = (w * kq) >> 10;
     let mut out = [0u8; 4096];
     if shape == 3 {
         let x_top = ((4095u32 << level) * u32::from(DR_LIMIT_MUL_Q10[limit])) >> 10;
-        let (a, b) = (w as i32 - k as i32, x_top as i32 - k as i32);
-        let r = if b > a { (((b - a) as u32) << 16) / b as u32 } else { 0 };
+        if w == 0 {
+            return [tv; 4096];
+        }
+        let a = w - k;
+        let r = if x_top > w { ((x_top - w) << 16) / (x_top - k) } else { 0 };
         let mut prev = 0u32;
         for (i, slot) in out.iter_mut().enumerate() {
             let x = (i as u32) << level;
@@ -343,9 +350,8 @@ pub(super) fn build_iq_dr_fit_lut(lut: &[u8], level: u32, params: u32) -> [u8; 4
                 x
             } else {
                 let d = x - k;
-                let den = (a as u32).wrapping_add((d.wrapping_mul(r)) >> 16);
-                let n = d.wrapping_mul(a as u32).wrapping_add(den >> 1);
-                k.wrapping_add(n.checked_div(den).unwrap_or(u32::MAX))
+                let den = a + ((d * r) >> 16);
+                k + (d * a + den / 2) / den
             };
             prev = y.max(prev).min(w);
             *slot = lut[prev as usize];
@@ -368,7 +374,7 @@ pub(super) fn build_iq_dr_fit_lut(lut: &[u8], level: u32, params: u32) -> [u8; 4
             continue;
         }
         let num = (i32::from(log2[i]) - base).max(0) as u32;
-        let u = (num.wrapping_mul(inv) >> 8).min(0x10000);
+        let u = ((num * inv) >> 8).min(0x10000);
         let g = if c == 0 { u >> 4 } else { ((u * (1 + c)) << 12) / (0x10000 + c * u) };
         *slot = (lk + ((delta * g as i32 + 2048) >> 12)) as u8;
     }
@@ -444,12 +450,6 @@ fn scale_meta(mut meta: [u8; 4], cfg: &Config) -> [u8; 4] {
     meta
 }
 
-struct Mode<'a> {
-    cmcm: [i16; 9],
-    lut_s: &'a [u8],
-    lut_a: &'a [u8],
-    meta: [u8; 4],
-}
 /// kind of stock ROM patch recorded in [`M5HookSite`]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum M5HookKind {
@@ -630,7 +630,7 @@ fn bank_a_data_regions() -> Vec<M5DataRegion> {
         reg("bw_toner_40", VA_BW_TONER_40, bw_slots * 512, VA_LUT3D_SRGB),
         reg("lut3d_srgb", VA_LUT3D_SRGB, color_slots * LUT3D_STRIDE as u32, VA_LUT3D_ARGB),
         reg("lut3d_argb", VA_LUT3D_ARGB, color_slots * LUT3D_STRIDE as u32, VA_NEG_META_SUB),
-        reg("neg_affine", VA_NEG_AFFINE, 21, VA_NEG_CMCM_TABLE),
+        reg("neg_affine", VA_NEG_AFFINE, 40, VA_NEG_CMCM_TABLE),
         reg("neg_cmcm_table", VA_NEG_CMCM_TABLE, (NEG_FLAT_COUNT * 32) as u32, VA_NEG_LUTS_SRGB),
         reg("neg_luts_srgb", VA_NEG_LUTS_SRGB, (NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE) as u32, VA_NEG_LUTS_ARGB),
         reg("neg_luts_argb", VA_NEG_LUTS_ARGB, (NEG_FLAT_COUNT * LUT1D_PACKED_STRIDE) as u32, VA_STR_ALPHA_Q8),
@@ -670,16 +670,14 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
     let s = |name: &'static str, va: u32, len: u32, phases: u8| M5ScratchSlot { name, va, len, phases };
     vec![
         // 1-cycle CPU-local SRAM (dead T01 boot stack 0x0000_8F3C..0x0000_96EC)
-        s("SCRATCH_CLAMP_LUT", 0x0000_8F40, 1024, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_CLAMP_LUT", 0x0000_8F40, 1024, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST | P::NEG_INV),
         s("SCRATCH_GRAIN_SCALE", 0x0000_9340, 256, P::YCC_ENGINE | P::SCATTER_FAST),
-        s("SCRATCH_BLUR_LINE", 0x0000_9440, 256, P::YCC_ENGINE),
+        s("SCRATCH_BLUR_LINE", 0x0000_9440, 256, P::YCC_ENGINE | P::NEG_INV),
         s("SCRATCH_HDF_CB_1D", 0x0000_9540, 84, P::YCC_ENGINE),
         s("SCRATCH_HDF_CR_1D", 0x0000_9594, 84, P::YCC_ENGINE),
         s("SCRATCH_SF_CBCR_1D", 0x0000_94E4, 324, P::SCATTER_FAST),
-        s("SCRATCH_FAST_FRAME_YCC", 0x0000_95F0, 208, P::YCC_ENGINE),
+        s("SCRATCH_FAST_FRAME_YCC", 0x0000_95F8, 200, P::YCC_ENGINE | P::NEG_INV),
         s("SCRATCH_FAST_FRAME_SF", 0x0000_9638, 136, P::SCATTER_FAST),
-        s("SCRATCH_NEG_CLAMP_CB", 0x0000_9340, 256, P::NEG_INV),
-        s("SCRATCH_NEG_CLAMP_CR", 0x0000_9440, 256, P::NEG_INV),
         // on-chip Work SRAM (NOR-flasher SRAM 0x6A01_0000..0x6A01_04D8 + stage[4] 0x6A01_9D00..0x6A01_C800)
         s("SCRATCH_TONER_BUF", 0x6A01_0000, 512, P::STAGE2),
         s("SCRATCH_NEG_Y00", 0x6A01_0000, 1024, P::NEG_INV),
@@ -956,6 +954,43 @@ pub fn m5_build_manifest_in(stock_firm: &[u8], asm_dir: &Path, _cfg: &Config) ->
     Ok(manifest_from_parts(code_regions, hook_sites, equ_symbols))
 }
 
+// Form each column of the affine transform at build time. Packing by addition, not
+// bitwise OR, propagates the sign of a negative Cr increment into the high lane.
+// Intermediate sums can wrap modulo 2^32; the complete dot product must fit both lanes.
+fn write_neg_affine(s2: &mut [u8], mask: crate::config::NegMaskCfg) -> Result<(), String> {
+    let (a, b) = build_neg_affine_q8(mask.base, mask.dmax);
+    let a = a.map(i32::from);
+    let mut origin = [0; 3];
+    let mut clamp = [0; 3];
+    for (i, &[y, cb, cr]) in a.as_chunks::<3>().0.iter().enumerate() {
+        let bias = 128 - 128 * (cb + cr);
+        if i == 0 {
+            origin[i] = bias + (i32::from(b[i]) << 8);
+            continue;
+        }
+        let min = bias + 255 * (y.min(0) + cb.min(0) + cr.min(0));
+        let max = bias + 255 * (y.max(0) + cb.max(0) + cr.max(0));
+        let aligned = min & !255;
+        origin[i] = bias - aligned;
+        clamp[i] = i32::from(b[i]) + (aligned >> 8);
+        let max_acc = max - aligned;
+        let clamp_lo = clamp[i] + 384;
+        if max_acc > 65535 || !(0..=768).contains(&clamp_lo) {
+            return Err(format!("neg_mask exceeds u16 SWAR bounds (max_acc={max_acc}, clamp_lo={clamp_lo})"));
+        }
+    }
+    let pack = |cb: i32, cr: i32| (cb << 16).wrapping_add(cr);
+    let words = [
+        origin[0], pack(origin[1], origin[2]),
+        a[0], pack(a[3], a[6]),
+        a[1], pack(a[4], a[7]),
+        a[2], pack(a[5], a[8]),
+        clamp[1], clamp[2],
+    ];
+    s2[va_off(VA_NEG_AFFINE)..va_off(VA_NEG_CMCM_TABLE)].copy_from_slice(words.map(i32::to_be_bytes).as_flattened());
+    Ok(())
+}
+
 pub fn build_m5(fw_raw: &[u8], pack: &FilmPack, asm_dir: &Path, cfg: &Config) -> Result<Vec<u8>, String> {
     build_m5_with_manifest(fw_raw, pack, asm_dir, cfg).map(|(s2, _)| s2)
 }
@@ -1132,23 +1167,7 @@ pub fn build_m5_with_manifest(
     s2[va_off(VA_QUARTZ_LUT)..va_off(VA_QUARTZ_LUT) + 1024].copy_from_slice(&quartz::build_quartz_lut());
     let qz_atlas = quartz::build_quartz_atlas();
     s2[va_off(VA_QUARTZ_GLYPHS)..va_off(VA_QUARTZ_GLYPHS) + qz_atlas.len()].copy_from_slice(&qz_atlas);
-    let (aff_a, aff_b) = build_neg_affine_q8(cfg.m5.neg_mask.base, cfg.m5.neg_mask.dmax);
-    for (row, bias) in [(&aff_a[3..6], aff_b[1]), (&aff_a[6..9], aff_b[2])] {
-        let (a0, a1, a2) = (i32::from(row[0]), i32::from(row[1]), i32::from(row[2]));
-        let mn = (255 * a0).min(0) + (-128 * a1).min(127 * a1) + (-128 * a2).min(127 * a2);
-        let mx = (255 * a0).max(0) + (-128 * a1).max(127 * a1) + (-128 * a2).max(127 * a2);
-        let mn_al = (mn + 128) & !255;
-        let max_acc = (mx - mn) + ((mn + 128) - mn_al);
-        let clamp_lo = i32::from(bias) + (mn_al >> 8) + 384;
-        if max_acc > 65535 || !(0..=768).contains(&clamp_lo) {
-            return Err(format!("neg_mask exceeds u16 SWAR bounds (max_acc={max_acc}, clamp_lo={clamp_lo})"));
-        }
-    }
-    let aff_off = va_off(VA_NEG_AFFINE);
-    for (k, v) in aff_a.iter().enumerate() {
-        s2[aff_off + k * 2..aff_off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
-    }
-    s2[aff_off + 18..aff_off + 21].copy_from_slice(&aff_b);
+    write_neg_affine(&mut s2, cfg.m5.neg_mask)?;
 
     for (i, &(wr, wg, wb)) in MONO_FILTER_Q7.iter().enumerate() {
         let o = va_off(VA_MONO_TABLE + (i as u32) * 20);
@@ -1160,11 +1179,11 @@ pub fn build_m5_with_manifest(
         }
     }
 
-    let stock_std_lut = &s2_stock[va_off(0x0054_CC94)..va_off(0x0054_CC94) + 4096];
-    let stock_bw_lut = &s2_stock[va_off(0x0055_2C94)..va_off(0x0055_2C94) + 4096];
+    let std_lut = stock_std_lut(s2_stock);
+    let stock_bw_lut = &s2_stock[va_off(STOCK_BW_LUT)..][..4096];
     let stock_mcb = &s2_stock[va_off(0x0057_1368)..va_off(0x0057_1368) + 32];
     let stock_mcid = &s2_stock[va_off(0x0057_139C)..va_off(0x0057_139C) + 20];
-    let argb_std_lut = build_argb_std_lut(stock_std_lut);
+    let argb_std_lut = build_argb_std_lut(std_lut);
     for (k, &a) in EFFECT_ALPHA_Q8.iter().enumerate() {
         let ao = va_off(VA_STR_ALPHA_Q8 + (k as u32) * 2);
         s2[ao..ao + 2].copy_from_slice(&a.to_be_bytes());
@@ -1191,21 +1210,39 @@ pub fn build_m5_with_manifest(
         }
     };
 
-    let write_mode = |s2: &mut [u8], idx: usize, m: &Mode| {
-        let co = va_off(VA_CMCM_TABLE + (idx as u32) * 32);
-        for (k, v) in m.cmcm.iter().enumerate() {
-            s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+    let x_lin = destaircase_stock_lut(std_lut);
+    let calibrated = |s: &[u8; 4096], a: &[u8; 4096]| {
+        [s, a].map(|lut| pack_lut1d_512(&calibrate_lut_dp2m(lut, &x_lin)))
+    };
+    let std_luts = [pack_lut1d_512(std_lut), pack_lut1d_512(&argb_std_lut)];
+    let bw_luts = [pack_lut1d_512(stock_bw_lut); 2];
+    let mut inv_g = [1024u16; 256];
+    let mut write_mode = |s2: &mut [u8], packed: u8, cmcm: [i16; 9], luts: &[[u8; LUT1D_PACKED_STRIDE]; 2], meta| {
+        let (first, matrix, srgb, argb) = match packed {
+            PACKED_FP0.. => (PACKED_FP0, VA_FP_CMCM_TABLE, VA_FP_LUTS_SRGB, VA_FP_LUTS_ARGB),
+            PACKED_NEG_FLAT0.. => (PACKED_NEG_FLAT0, VA_NEG_CMCM_TABLE, VA_NEG_LUTS_SRGB, VA_NEG_LUTS_ARGB),
+            _ => (FILM_MODE0, VA_CMCM_TABLE, VA_LUTS_SRGB, VA_LUTS_ARGB),
+        };
+        let slot = u32::from(packed - first);
+        let co = va_off(matrix + slot * 32);
+        for (dst, v) in s2[co..co + 18].as_chunks_mut::<2>().0.iter_mut().zip(cmcm) {
+            *dst = v.to_be_bytes();
         }
-        let ls = va_off(VA_LUTS_SRGB + (idx * LUT1D_PACKED_STRIDE) as u32);
-        let la = va_off(VA_LUTS_ARGB + (idx * LUT1D_PACKED_STRIDE) as u32);
-        s2[ls..ls + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(&m.lut_s[..4096]));
-        s2[la..la + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(&m.lut_a[..4096]));
-        let mo = va_off(VA_MODE_META + (idx as u32) * 4);
-        s2[mo..mo + 4].copy_from_slice(&scale_meta(m.meta, cfg));
+        for (base, lut) in [srgb, argb].into_iter().zip(luts) {
+            let off = va_off(base) + slot as usize * LUT1D_PACKED_STRIDE;
+            s2[off..off + LUT1D_PACKED_STRIDE].copy_from_slice(lut);
+        }
+        let mo = va_off(VA_MODE_META + u32::from(packed - FILM_MODE0) * 4);
+        s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
+        if matches!(packed, FILM_MODE0..PACKED_MONO0 | PACKED_REV0..PACKED_BW0
+            | PACKED_NEG_FLAT0..PACKED_BW_FLAT0 | PACKED_FP0..PACKED_DUOTONE0)
+        {
+            inv_g[packed as usize] = cmcm_inv_gain_q10(&cmcm);
+        }
     };
 
-    let color = |cmcm, meta| Mode { cmcm, lut_s: stock_std_lut, lut_a: &argb_std_lut, meta };
-    let mono = |meta| Mode { cmcm: eye_q10, lut_s: stock_bw_lut, lut_a: stock_bw_lut, meta };
+    let color = |cmcm, meta| (cmcm, &std_luts, meta);
+    let mono = |meta| (eye_q10, &bw_luts, meta);
     let quattro = [
         color(pack.dp2q_cmcm_4[0], [24, 0, 48, 0]),
         color(pack.dp2q_cmcm_4[1], [30, 0, 72, 0]),
@@ -1219,23 +1256,22 @@ pub fn build_m5_with_manifest(
         mono([36, 2, 52, 1]),
     ];
     let teal_orange_mcas = build_mcas_struct(&pack.dp2q_to_mcas, stock_mcb, stock_mcid);
-    for (idx, m) in quattro.iter().enumerate() {
-        write_mode(&mut s2, idx, m);
+    for (idx, (cmcm, luts, meta)) in quattro.into_iter().enumerate() {
+        write_mode(&mut s2, FILM_MODE0 + idx as u8, cmcm, luts, meta);
         let record = if idx == 4 { &teal_orange_mcas } else { &ident_rec };
         write_mcas(&mut s2, idx, record, record);
     }
 
     let color_cal = par_map(&pack.color_recipes, |r| {
         (
-            calibrate_lut_dp2m(&r.lut_srgb_raw, stock_std_lut),
-            calibrate_lut_dp2m(&r.lut_argb_raw, stock_std_lut),
+            calibrated(&r.lut_srgb_raw, &r.lut_argb_raw),
             build_mcas_struct(&r.mck_srgb_q10, stock_mcb, stock_mcid),
             build_mcas_struct(&r.mck_argb_q10, stock_mcb, stock_mcid),
         )
     });
-    for ((c_i, r), (ls, la, ms, ma)) in pack.color_recipes.iter().enumerate().zip(&color_cal) {
+    for ((c_i, r), (luts, ms, ma)) in pack.color_recipes.iter().enumerate().zip(&color_cal) {
         let idx = quattro.len() + c_i;
-        write_mode(&mut s2, idx, &Mode { cmcm: r.cmcm_q10, lut_s: ls, lut_a: la, meta: r.meta });
+        write_mode(&mut s2, PACKED_REV0 + c_i as u8, r.cmcm_q10, luts, r.meta);
         write_mcas(&mut s2, idx, ms, ma);
         let so = va_off(VA_LUT3D_SRGB + (c_i * LUT3D_STRIDE) as u32);
         let ao = va_off(VA_LUT3D_ARGB + (c_i * LUT3D_STRIDE) as u32);
@@ -1248,62 +1284,30 @@ pub fn build_m5_with_manifest(
     let bw_bpc = cfg.m5.bw_black_point == BwBlackPoint::Display;
     let bw_cal = par_map(&pack.bw_recipes, |r| {
         let (s, a) = resolve_bw_luts(r, bw_bpc);
-        (calibrate_lut_dp2m(&s, stock_std_lut), calibrate_lut_dp2m(&a, stock_std_lut))
+        calibrated(&s, &a)
     });
-    for ((bw_i, r), (ls, la)) in pack.bw_recipes.iter().enumerate().zip(&bw_cal) {
-        write_mode(&mut s2, (PACKED_BW0 - FILM_MODE0) as usize + bw_i, &Mode { cmcm: r.cmcm_q10, lut_s: ls, lut_a: la, meta: r.meta });
+    for ((bw_i, r), luts) in pack.bw_recipes.iter().enumerate().zip(&bw_cal) {
+        write_mode(&mut s2, PACKED_BW0 + bw_i as u8, r.cmcm_q10, luts, r.meta);
         let to = va_off(VA_BW_TONER_40 + (bw_i * 512) as u32);
         s2[to..to + 512].copy_from_slice(&r.toner_cb_cr);
     }
 
-    let sd = Mode { cmcm: eye_q10, lut_s: stock_std_lut, lut_a: &argb_std_lut, meta: cfg.m5.sd_lut_defaults.meta() };
-    for s_i in 0..8 {
-        write_mode(&mut s2, (PACKED_SD0 - FILM_MODE0) as usize + s_i, &sd);
+    for packed in PACKED_SD0..PACKED_NEG_FLAT0 {
+        write_mode(&mut s2, packed, eye_q10, &std_luts, cfg.m5.sd_lut_defaults.meta());
     }
 
-    // paperless negative modes 199..=214 (16 color negs) and 215..=219 (5 B&W silver) in Bank A
-    let flat_lut_s = pack_lut1d_512(&calibrate_lut_dp2m(&build_flat_neg_lut_srgb(), stock_std_lut));
-    let flat_lut_a = pack_lut1d_512(&calibrate_lut_dp2m(&build_flat_neg_lut_argb(), stock_std_lut));
-    let mut write_neg_flat = |slot: usize, packed: u8, cmcm: [i16; 9], meta: [u8; 4]| {
-        let co = va_off(VA_NEG_CMCM_TABLE + (slot as u32) * 32);
-        for (k, v) in cmcm.iter().enumerate() {
-            s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
-        }
-        let ls = va_off(VA_NEG_LUTS_SRGB + (slot * LUT1D_PACKED_STRIDE) as u32);
-        let la = va_off(VA_NEG_LUTS_ARGB + (slot * LUT1D_PACKED_STRIDE) as u32);
-        s2[ls..ls + LUT1D_PACKED_STRIDE].copy_from_slice(&flat_lut_s);
-        s2[la..la + LUT1D_PACKED_STRIDE].copy_from_slice(&flat_lut_a);
-        let mo = va_off(VA_MODE_META + ((packed - FILM_MODE0) as u32) * 4);
-        s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
-    };
-    for k in 0..16usize {
-        let recs = &pack.color_recipes[4 + k * 8..4 + (k + 1) * 8];
-        let cmcm = build_flat_neg_cmcm(recs);
-        write_neg_flat(k, PACKED_NEG_FLAT0 + k as u8, cmcm, recs[0].meta);
+    let flat = calibrated(&build_flat_neg_lut_srgb(), &build_flat_neg_lut_argb());
+    for (k, recs) in pack.color_recipes[4..].as_chunks::<8>().0.iter().enumerate() {
+        write_mode(&mut s2, PACKED_NEG_FLAT0 + k as u8, build_flat_neg_cmcm(recs), &flat, recs[0].meta);
     }
-    for k in 0..5usize {
-        let r = &pack.bw_recipes[k * 8];
-        write_neg_flat(16 + k, PACKED_BW_FLAT0 + k as u8, r.cmcm_q10, r.meta);
+    for (k, r) in pack.bw_recipes.iter().step_by(8).enumerate() {
+        write_mode(&mut s2, PACKED_BW_FLAT0 + k as u8, r.cmcm_q10, &flat, r.meta);
     }
 
-    // Sigma fp & BF color looks (220..=224) and DuoTone palettes (225..=232) in Bank A
     let fp = fp_profiles();
-    let write_fp_mode = |s2: &mut [u8], slot: usize, packed: u8, cmcm: [i16; 9], lut_s: &[u8; 4096], lut_a: &[u8; 4096], meta: [u8; 4]| {
-        let co = va_off(VA_FP_CMCM_TABLE + (slot as u32) * 32);
-        for (k, v) in cmcm.iter().enumerate() {
-            s2[co + k * 2..co + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
-        }
-        let ls = va_off(VA_FP_LUTS_SRGB + (slot * LUT1D_PACKED_STRIDE) as u32);
-        let la = va_off(VA_FP_LUTS_ARGB + (slot * LUT1D_PACKED_STRIDE) as u32);
-        s2[ls..ls + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(lut_s));
-        s2[la..la + LUT1D_PACKED_STRIDE].copy_from_slice(&pack_lut1d_512(lut_a));
-        let mo = va_off(VA_MODE_META + ((packed - FILM_MODE0) as u32) * 4);
-        s2[mo..mo + 4].copy_from_slice(&scale_meta(meta, cfg));
-    };
     for (k, c) in fp.color.iter().enumerate() {
-        let ls = calibrate_lut_dp2m(&c.lut_srgb_raw, stock_std_lut);
-        let la = calibrate_lut_dp2m(&c.lut_argb_raw, stock_std_lut);
-        write_fp_mode(&mut s2, k, PACKED_FP0 + k as u8, c.cmcm_q10, &ls, &la, c.meta);
+        let luts = calibrated(&c.lut_srgb_raw, &c.lut_argb_raw);
+        write_mode(&mut s2, PACKED_FP0 + k as u8, c.cmcm_q10, &luts, c.meta);
         if let (Some(ms_q10), Some(ma_q10)) = (&c.mck_srgb_q10, &c.mck_argb_q10) {
             let ms = build_mcas_struct(ms_q10, stock_mcb, stock_mcid);
             let ma = build_mcas_struct(ma_q10, stock_mcb, stock_mcid);
@@ -1319,9 +1323,8 @@ pub fn build_m5_with_manifest(
         }
     }
     for (k, d) in fp.duotone.iter().enumerate() {
-        let ls = calibrate_lut_dp2m(&d.lut_srgb_raw, stock_std_lut);
-        let la = calibrate_lut_dp2m(&d.lut_argb_raw, stock_std_lut);
-        write_fp_mode(&mut s2, 5 + k, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &ls, &la, d.meta);
+        let luts = calibrated(&d.lut_srgb_raw, &d.lut_argb_raw);
+        write_mode(&mut s2, PACKED_DUOTONE0 + k as u8, d.cmcm_q10, &luts, d.meta);
         let to = va_off(VA_FP_TONER + (k as u32) * 512);
         s2[to..to + 512].copy_from_slice(&d.toner_cb_cr);
     }
@@ -1332,20 +1335,6 @@ pub fn build_m5_with_manifest(
     }
 
     // 256 x u16 Q10 inverse mean CMCM row gain table for gain-aligned 1D LUT strength blending
-    let mut inv_g = [1024u16; 256];
-    for (idx, m) in quattro.iter().enumerate().take(5) {
-        inv_g[FILM_MODE0 as usize + idx] = cmcm_inv_gain_q10(&m.cmcm);
-    }
-    for (c_i, r) in pack.color_recipes.iter().enumerate() {
-        inv_g[FILM_MODE0 as usize + quattro.len() + c_i] = cmcm_inv_gain_q10(&r.cmcm_q10);
-    }
-    for k in 0..16usize {
-        let recs = &pack.color_recipes[4 + k * 8..4 + (k + 1) * 8];
-        inv_g[PACKED_NEG_FLAT0 as usize + k] = cmcm_inv_gain_q10(&build_flat_neg_cmcm(recs));
-    }
-    for (k, c) in fp.color.iter().enumerate() {
-        inv_g[PACKED_FP0 as usize + k] = cmcm_inv_gain_q10(&c.cmcm_q10);
-    }
     let inv_off = va_off(VA_CMCM_INVG_Q10);
     for (k, &v) in inv_g.iter().enumerate() {
         s2[inv_off + k * 2..inv_off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());

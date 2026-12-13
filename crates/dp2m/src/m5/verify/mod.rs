@@ -312,17 +312,21 @@ fn run_driver_with_options(
     Ok(Shot { out, call, post, steps })
 }
 
+fn bind_frame(e: &mut Emulator, img: &Ycc, ctx: &[u32; 24]) {
+    let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
+    for (i, v) in planes_and_dims.into_iter().chain(ctx[7..].iter().copied()).enumerate() {
+        e.w32(EMU_CTX + 4 * i as u32, v);
+    }
+    e.r[4] = EMU_CTX;
+}
+
 /// runs a captured full-frame post-pass (`VA_NEG_INV_SUB` or `VA_STR_SEPIA_SCALE`) on `img`
 pub(super) fn run_post(s2: &[u8], post: &PostCall, img: &Ycc) -> Result<(Ycc, u64, [u64; 3]), String> {
     let (mut e, planes, si) = emu_job(s2, img);
     e.sdram[si].data.copy_from_slice(&post.scratch);
     let t01_off = (CPU_SRAM_T01_BASE - dp2m_emu::fr80::CPU_SRAM_BASE) as usize;
     e.cpu_sram[t01_off..t01_off + CPU_SRAM_T01_LEN].copy_from_slice(&post.cpu_sram_t01);
-    let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
-    for (i, v) in planes_and_dims.into_iter().chain(post.ctx[7..].iter().copied()).enumerate() {
-        e.w32(EMU_CTX + 4 * i as u32, v);
-    }
-    e.r[4] = EMU_CTX;
+    bind_frame(&mut e, img, &post.ctx);
     e.r[5] = post.arg_r5;
     let steps = e.run(post.va, EMU_STEPS)?;
     if e.r[15] != EMU_SP {
@@ -343,11 +347,7 @@ pub(super) fn run_engine(s2: &[u8], call: &EngineCall, img: &Ycc) -> Result<(Ycc
     e.work_sram[sc_off..sc_off + SCRATCH_SAK_CACHE_LEN].copy_from_slice(&call.sak_cache_sram);
     let sv_off = (SCRATCH_SAK_VERTS_SRAM - dp2m_emu::fr80::WORK_SRAM_BASE) as usize;
     e.work_sram[sv_off..sv_off + SCRATCH_SAK_VERTS_LEN].copy_from_slice(&call.sak_verts_sram);
-    let planes_and_dims = [IMG_VA[0], IMG_VA[1], IMG_VA[2], img.w, img.h, img.w, img.w / 2];
-    for (i, v) in planes_and_dims.into_iter().chain(call.ctx[7..].iter().copied()).enumerate() {
-        e.w32(EMU_CTX + 4 * i as u32, v);
-    }
-    e.r[4] = EMU_CTX;
+    bind_frame(&mut e, img, &call.ctx);
     let steps = e.run(VA_YCC_SUB, EMU_STEPS)?;
     if e.r[15] != EMU_SP {
         return Err(format!("ycc engine stack imbalance (fx={})", call.ctx[7]));
@@ -541,7 +541,7 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
 
             for no_paper in [0u32, 0x80u32] {
                 let mut e = emu_base(s2);
-                e.r[5] = 0x0054_CC94;
+                e.r[5] = STOCK_STD_LUT;
                 e.w32(EMU_FP + 16, 1);
                 e.w32(0x8000_1B88, cs_val);
                 let sentinel: [u8; 18] = core::array::from_fn(|i| (0x11 + i) as u8);
@@ -1211,11 +1211,11 @@ fn verify_color_effect_m5(s2: &[u8], img: &Ycc, sd: &[u8]) -> Result<(), String>
 
     // hook_lutsel strength blending across sRGB/ARGB color film, B&W silver, fp, DuoTone, & flat-scan bypass
     for &(cm, cs_val, base_lut_va) in &[
-        (23u32, 1u32, 0x0054_CC94u32),
+        (23u32, 1u32, STOCK_STD_LUT),
         (23u32, 2u32, VA_ARGB_STD_LUT),
-        (151u32, 1u32, 0x0055_2C94u32),
+        (151u32, 1u32, STOCK_BW_LUT),
         (u32::from(PACKED_FP0), 2u32, VA_ARGB_STD_LUT),
-        (u32::from(PACKED_DUOTONE0), 1u32, 0x0055_2C94u32),
+        (u32::from(PACKED_DUOTONE0), 1u32, STOCK_BW_LUT),
     ] {
         let src_va = if cm >= u32::from(PACKED_FP0) {
             (if cs_val == 2 { VA_FP_LUTS_ARGB } else { VA_FP_LUTS_SRGB })
@@ -1492,27 +1492,26 @@ fn verify_iq_hooks(s2: &[u8]) -> Result<(), String> {
 /// DR+ (`build_iq_dr_fit_lut` == FR80 `iq_dr_fit`): every knee/shape/limit keeps the curve below knee,
 /// stays monotonic & <= top, hits top at 4095 w/o limit, & matches FR80 output bit-for-bit
 fn verify_iq_dr_fit(s2: &[u8]) -> Result<(), String> {
-    const STOCK_STD_LUT: u32 = 0x0054_CC94;
     const LUT: u32 = 0x8008_2000;
-    let std: [u8; 4096] = s2[va_off(STOCK_STD_LUT)..][..4096].try_into().expect("4096B std lut");
+    let std = stock_std_lut(s2);
     let xor_lut: [u8; 4096] = std::array::from_fn(|i| (i ^ (i >> 4)) as u8);
     let ramp: [u8; 4096] = std::array::from_fn(|i| ((i * 255 + 2047) / 4095) as u8);
     let flat = [0x80u8; 4096];
     let tbl = build_iq_dr_tbl();
-    let rom: Vec<u16> = s2[va_off(VA_IQ_DR_TBL)..][..tbl.len() * 2]
+    let log2 = &tbl[0x20..];
+    let rom = s2[va_off(VA_IQ_DR_TBL)..][..tbl.len() * 2]
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|&b| u16::from_be_bytes(b))
-        .collect();
-    if rom != tbl || tbl[0x20 + 2] != 4096 || tbl[0x20 + 4095] != 49151 {
+        .map(|&b| u16::from_be_bytes(b));
+    if !rom.eq(tbl.iter().copied()) || log2[2] != 4096 || log2[4095] != 49151 {
         return Err("dr fit: VA_IQ_DR_TBL rom bytes or log2 table mismatch".into());
     }
     for level in 0u32..=2 {
-        for (name, lut) in [("std", &std), ("ramp", &ramp), ("flat", &flat)] {
+        for (name, lut) in [("std", std), ("ramp", &ramp), ("flat", &flat)] {
             let w = lut.iter().position(|&v| v == lut[4095]).expect("white idx") as u32;
             for params in 0..128u32 {
-                let out = build_iq_dr_fit_lut(lut, level, params);
+                let out = build_iq_dr_fit_lut(lut, level, params, log2);
                 let knee = params & 7;
                 let kq = u32::from(DR_KNEE_Q10[if knee == 0 { 8 + level as usize } else { knee as usize }]);
                 let k = (w * kq) >> 10;
@@ -1523,7 +1522,7 @@ fn verify_iq_dr_fit(s2: &[u8]) -> Result<(), String> {
                 }
             }
         }
-        let fit = build_iq_dr_fit_lut(&std, level, 0);
+        let fit = build_iq_dr_fit_lut(std, level, 0, log2);
         let white_at = fit.iter().position(|&y| y == 255).unwrap_or(4096);
         let old_white = fit[2700 >> level];
         if white_at < 3700 || old_white > 252 {
@@ -1533,18 +1532,21 @@ fn verify_iq_dr_fit(s2: &[u8]) -> Result<(), String> {
     let par = |knee: u32, shape: u32, limit: u32| (knee | (shape << 3) | (limit << 5)) << 9;
     let saved = [0x1000, 0xCAFE_0007, 0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
     for (lut, bits) in [
-        (&std, 0x100u32),
+        (std, 0x100u32),
         (&xor_lut, 0x100),
-        (&std, 0x100 | (1 << 6)),
-        (&std, 0x100 | (2 << 6)),
+        (std, 0x100 | (1 << 6)),
+        (std, 0x100 | (2 << 6)),
         (&xor_lut, 0x100 | (1 << 6)),
-        (&std, 0x100 | par(1, 1, 0)),
-        (&std, 0x100 | (1 << 6) | par(5, 2, 1)),
-        (&std, 0x100 | (2 << 6) | par(0, 3, 2)),
+        (std, 0x100 | par(1, 1, 0)),
+        (std, 0x100 | (1 << 6) | par(5, 2, 1)),
+        (std, 0x100 | (2 << 6) | par(0, 3, 2)),
+        (&flat, 0x100 | par(7, 3, 3)),
+        (&ramp, 0x100 | par(7, 3, 3)),
+        (&ramp, 0x100 | par(7, 2, 3)),
         (&xor_lut, 0x100 | par(7, 3, 3)),
         (&xor_lut, 0x100 | (2 << 6) | par(4, 1, 3)),
     ] {
-        let exp = build_iq_dr_fit_lut(lut, (bits >> 6) & 3, bits >> 9);
+        let exp = build_iq_dr_fit_lut(lut, (bits >> 6) & 3, bits >> 9, log2);
         let mut e = emu_base(s2);
         e.r[6..12].copy_from_slice(&saved);
         for (i, &b) in lut.iter().enumerate() {

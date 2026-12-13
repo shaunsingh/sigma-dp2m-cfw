@@ -11,6 +11,7 @@
 
 /* rt.S */
 void *memcpy(void *d, const void *s, size_t n);
+void *memmove_forward(void *d, const void *s, size_t n); // overlap requires d <= s
 void *memset(void *d, int c, size_t n);
 
 /* stock icon lookup result: 8bpp tile, rows of w */

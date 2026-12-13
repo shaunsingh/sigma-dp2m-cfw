@@ -83,11 +83,16 @@ memset:
     .size memset, . - memset
 
 // void *memcpy(void *d, const void *s, size_t n)
+// Loads precede stores in each forward burst. Use a separate C name for
+// overlapping moves toward lower addresses, which memcpy cannot promise.
 arm_fn memcpy, .text.memcpy
+    .globl memmove_forward
+    .type memmove_forward, %function
     .globl __aeabi_memcpy
     .globl __aeabi_memcpy4
     .type __aeabi_memcpy, %function
     .type __aeabi_memcpy4, %function
+memmove_forward:
 __aeabi_memcpy:
 __aeabi_memcpy4:
     mov     r3, r0

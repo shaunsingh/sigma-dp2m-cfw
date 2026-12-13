@@ -393,6 +393,28 @@ static __attribute__((noinline)) void eos_set_prop(void) {
     stock_ptp_send_resp(0x2001u);
 }
 
+enum { EVF_PREFIX = 12 + 8, EVF_MAX_JPG = 64800 };
+
+static inline uint8_t *evf_jpeg(uint8_t *tx) {
+    return (uint8_t *)(((uintptr_t)(tx + EVF_PREFIX) + 63u) & ~63u);
+}
+
+// The ROM builds the PTP header at tx. Move only those three words, backwards
+// for overlapping headers, so EP5 transmits Im_JPEG's aligned output in place.
+static void ptp_data_bulk_hook(uint8_t *tx, uint32_t len, uint32_t ep) {
+    if (REG16(tx + 6) == 0x5391u) { // little-endian GetViewFinderData (0x9153)
+        uint32_t *header = (uint32_t *)(evf_jpeg(tx) - EVF_PREFIX);
+        const uint32_t *src = (const uint32_t *)tx;
+        header[2] = src[2];
+        header[1] = src[1];
+        header[0] = src[0];
+        tx = (uint8_t *)header;
+        hw_dcache_clean_range(tx, EVF_PREFIX);
+    }
+    stock_usb_bulk_send(tx, len, ep);
+}
+HOOK_CALL(M_USB_PTP_SEND_DATA_FN + 0x60u, ptp_data_bulk_hook, M_USB_BULK_SEND_FN);
+
 static __attribute__((noinline)) void eos_get_viewfinder(uint8_t *tx) {
     uint32_t y, cb, cr, f;
     do {
@@ -412,8 +434,7 @@ static __attribute__((noinline)) void eos_get_viewfinder(uint8_t *tx) {
         return;
     }
 
-    enum { EVF_MAX_JPG = 64800u };
-    uint8_t *dst = (uint8_t *)(((uint32_t)(tx + 0x14u) + 63u) & ~63u);
+    uint8_t *dst = evf_jpeg(tx);
 
     uint32_t mng[0x4Cu / 4u];
     memset(mng, 0, sizeof mng);
@@ -450,18 +471,6 @@ static __attribute__((noinline)) void eos_get_viewfinder(uint8_t *tx) {
         return;
     }
 
-    uint8_t *jout = tx + 0x14u;
-    if (dst != jout) {
-        uint32_t *dw = (uint32_t *)jout;
-        const uint32_t *sw = (const uint32_t *)dst;
-        uint32_t nw = jsz >> 2;
-        for (uint32_t i = 0u; i < nw; i++) dw[i] = sw[i];
-        for (uint32_t i = nw << 2; i < jsz; i++) jout[i] = dst[i];
-    }
-
-    usb_put_le32(tx + 0x0Cu, 8u + jsz);
-    usb_put_le32(tx + 0x10u, 1u);
-
     static const uint32_t meta[24] = {
         12u, 4u, 1u,
         16u, 5u, 0u, 0u,
@@ -470,11 +479,25 @@ static __attribute__((noinline)) void eos_get_viewfinder(uint8_t *tx) {
         24u, 8u, 0u, 0u, 640u, 426u,
         16u, 0x0Eu, 640u, 426u,
     };
-    uint8_t *p = jout + jsz;
+    _Static_assert(63 + EVF_PREFIX + EVF_MAX_JPG + sizeof meta <= 65536, "EVF exceeds PTP TX buffer");
+    // The alternate transport bypasses EP5 and consumes the original buffer.
+    uint32_t alternate = REG8(M_USB_PTP_STATE + 5u);
+    if (alternate && dst != tx + EVF_PREFIX)
+        dst = memmove_forward(tx + EVF_PREFIX, dst, jsz);
+    usb_put_le32(dst - 8, 8u + jsz);
+    usb_put_le32(dst - 4, 1u);
+    uint8_t *p = dst + jsz;
     for (uint32_t i = 0u; i < 24u; i++)
         p = usb_put_le32(p, meta[i]);
 
-    ptp_tx_send_ok(tx, (uint32_t)(p - (tx + 0x0Cu)));
+    uint32_t len = (uint32_t)(p - (dst - 8));
+    if (alternate) {
+        ptp_tx_send_ok(tx, len);
+        return;
+    }
+    hw_dcache_clean_range(dst + jsz, sizeof meta);
+    stock_ptp_send_data(len);
+    stock_ptp_send_resp(0x2001u);
 }
 
 __attribute__((noinline)) uint32_t ptp_eos_dispatch(uint8_t *tx, uint16_t op, uint32_t p1) {

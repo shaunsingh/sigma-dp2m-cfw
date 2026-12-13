@@ -709,7 +709,7 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_ptp_get_object", Some("M_USB_PTP_GO_FN"), [0xA013_E437, 0xA013_E21F, 0xA013_E73F]),
     ("stock_ptp_get_partial_object", Some("M_USB_PTP_GPO_FN"), [0xA013_DF03, 0xA013_DCEB, 0xA013_E20B]),
     ("stock_ptp_send_first", None, [0xA013_CB05, 0xA013_C8ED, 0xA013_CE0D]),
-    ("stock_usb_bulk_send", None, [0xA006_92CF, 0xA006_90BB, 0xA006_95D7]),
+    ("stock_usb_bulk_send", Some("M_USB_BULK_SEND_FN"), [0xA006_92CF, 0xA006_90BB, 0xA006_95D7]),
     ("stock_usb_ep_maxpkt", None, [0xA006_8BC9, 0xA006_89B5, 0xA006_8ED1]),
     ("stock_usb_send_zlp", None, [0xA006_8ABF, 0xA006_88AB, 0xA006_8DC7]),
     ("stock_usb_rx_packet", None, [0xA006_8FAB, 0xA006_8D97, 0xA006_92B3]),

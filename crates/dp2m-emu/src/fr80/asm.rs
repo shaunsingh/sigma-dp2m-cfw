@@ -862,111 +862,50 @@ fn encode_stmt(loc: &str, line: &str, syms: &HashMap<String, i64>) -> Result<Ite
             let r = parse_reg(ops[0].trim_start_matches('@')).map_err(e)?;
             vec![0x9F, 0x10 | r]
         }
-        "ld" => {
-            let mem = parse_mem(&ops[0], syms).map_err(e)?;
-            if ops[1].eq_ignore_ascii_case("rp") {
-                match mem {
-                    MemAddr::PopSp => vec![0x07, 0x81],
-                    _ => return Err(e("ld into RP only supports @r15+".into())),
+        "ld" | "lduh" | "ldub" | "st" | "sth" | "stb" => {
+            let store = mnem.starts_with("st");
+            let (reg_op, addr_op) = if store { (&ops[0], &ops[1]) } else { (&ops[1], &ops[0]) };
+            let mem = parse_mem(addr_op, syms).map_err(e)?;
+            let dir = if store { 0x10 } else { 0 };
+            if reg_op.eq_ignore_ascii_case("rp") {
+                match (mnem.as_str(), mem) {
+                    ("ld", MemAddr::PopSp) | ("st", MemAddr::PushSp) => vec![dir | 0x07, 0x81],
+                    _ => return Err(e("RP requires ld @r15+, RP or st RP, @-r15".into())),
                 }
             } else {
-                let dst = parse_reg(&ops[1]).map_err(e)?;
+                let reg = parse_reg(reg_op).map_err(e)?;
+                let size = match mnem.as_str() {
+                    "ld" | "st" => 0,
+                    "lduh" | "sth" => 1,
+                    _ => 2,
+                };
                 match mem {
-                    MemAddr::AtReg(b) => vec![0x04, (b << 4) | dst],
+                    MemAddr::AtReg(b) => vec![dir | 4 | size, (b << 4) | reg],
                     MemAddr::IdxR13(b) => {
-                        if dst == 13 {
-                            return Err(e("avoid `ld @(r13, Rx), r13` (dst == index register)".into()));
+                        if !store && reg == 13 {
+                            return Err(e(format!("avoid `{mnem} @(r13, Rx), r13` (dst == index register)")));
                         }
-                        vec![0x00, (b << 4) | dst]
+                        vec![dir | size, (b << 4) | reg]
                     }
                     MemAddr::FpDisp(d) => {
-                        if d % 4 != 0 || !(-512..=508).contains(&d) {
-                            return Err(e(format!("fp disp {d} out of range")));
+                        // FR format B: signed 8-bit displacement in units of the transfer size.
+                        let unit = 4 >> size;
+                        if d % unit != 0 || i8::try_from(d / unit).is_err() {
+                            return Err(e(format!("fp disp {d} out of range for {mnem}")));
                         }
-                        let s8 = ((d / 4) as i8) as u8;
-                        vec![0x20 | (s8 >> 4), ((s8 & 0xF) << 4) | dst]
+                        let disp = (d / unit) as u8;
+                        vec![dir | ((size + 1) << 5) | (disp >> 4), (disp << 4) | reg]
                     }
-                    MemAddr::SpDisp(d) => {
+                    MemAddr::SpDisp(d) if size == 0 => {
                         if d % 4 != 0 || !(0..=60).contains(&d) {
                             return Err(e(format!("sp disp {d} out of range")));
                         }
-                        vec![0x03, (((d / 4) as u8) << 4) | dst]
+                        vec![dir | 3, (((d / 4) as u8) << 4) | reg]
                     }
-                    MemAddr::PopSp => vec![0x07, dst],
-                    MemAddr::PushSp => return Err(e("cannot ld from @-r15".into())),
+                    MemAddr::PopSp if mnem == "ld" => vec![0x07, reg],
+                    MemAddr::PushSp if mnem == "st" => vec![0x17, reg],
+                    _ => return Err(e(format!("unsupported {mnem} addressing mode"))),
                 }
-            }
-        }
-        "lduh" => {
-            let dst = parse_reg(&ops[1]).map_err(e)?;
-            match parse_mem(&ops[0], syms).map_err(e)? {
-                MemAddr::AtReg(b) => vec![0x05, (b << 4) | dst],
-                MemAddr::IdxR13(b) => {
-                    if dst == 13 {
-                        return Err(e("avoid `lduh @(r13, Rx), r13` (dst == index register)".into()));
-                    }
-                    vec![0x01, (b << 4) | dst]
-                }
-                _ => return Err(e("unsupported lduh addressing mode".into())),
-            }
-        }
-        "ldub" => {
-            let dst = parse_reg(&ops[1]).map_err(e)?;
-            match parse_mem(&ops[0], syms).map_err(e)? {
-                MemAddr::AtReg(b) => vec![0x06, (b << 4) | dst],
-                MemAddr::IdxR13(b) => {
-                    if dst == 13 {
-                        return Err(e("avoid `ldub @(r13, Rx), r13` (dst == index register)".into()));
-                    }
-                    vec![0x02, (b << 4) | dst]
-                }
-                _ => return Err(e("unsupported ldub addressing mode".into())),
-            }
-        }
-        "st" => {
-            let mem = parse_mem(&ops[1], syms).map_err(e)?;
-            if ops[0].eq_ignore_ascii_case("rp") {
-                match mem {
-                    MemAddr::PushSp => vec![0x17, 0x81],
-                    _ => return Err(e("st RP only supports @-r15".into())),
-                }
-            } else {
-                let src = parse_reg(&ops[0]).map_err(e)?;
-                match mem {
-                    MemAddr::AtReg(b) => vec![0x14, (b << 4) | src],
-                    MemAddr::IdxR13(b) => vec![0x10, (b << 4) | src],
-                    MemAddr::FpDisp(d) => {
-                        if d % 4 != 0 || !(-512..=508).contains(&d) {
-                            return Err(e(format!("fp disp {d} out of range")));
-                        }
-                        let s8 = ((d / 4) as i8) as u8;
-                        vec![0x30 | (s8 >> 4), ((s8 & 0xF) << 4) | src]
-                    }
-                    MemAddr::SpDisp(d) => {
-                        if d % 4 != 0 || !(0..=60).contains(&d) {
-                            return Err(e(format!("sp disp {d} out of range")));
-                        }
-                        vec![0x13, (((d / 4) as u8) << 4) | src]
-                    }
-                    MemAddr::PushSp => vec![0x17, src],
-                    MemAddr::PopSp => return Err(e("cannot st to @r15+".into())),
-                }
-            }
-        }
-        "sth" => {
-            let src = parse_reg(&ops[0]).map_err(e)?;
-            match parse_mem(&ops[1], syms).map_err(e)? {
-                MemAddr::AtReg(b) => vec![0x15, (b << 4) | src],
-                MemAddr::IdxR13(b) => vec![0x11, (b << 4) | src],
-                _ => return Err(e("unsupported sth addressing mode".into())),
-            }
-        }
-        "stb" => {
-            let src = parse_reg(&ops[0]).map_err(e)?;
-            match parse_mem(&ops[1], syms).map_err(e)? {
-                MemAddr::AtReg(b) => vec![0x16, (b << 4) | src],
-                MemAddr::IdxR13(b) => vec![0x12, (b << 4) | src],
-                _ => return Err(e("unsupported stb addressing mode".into())),
             }
         }
         _ => return Err(e(format!("unknown mnemonic '{mnem}'"))),
@@ -987,6 +926,27 @@ mod tests {
         assert_eq!(assemble_str("lsr2 #31, r1", 0, &empty).unwrap(), vec![0xB1, 0xF1]);
         assert_eq!(assemble_str("lsl2 #24, r2", 0, &empty).unwrap(), vec![0xB5, 0x82]);
         assert!(assemble_str("lsr2 #15, r0", 0, &empty).is_err());
+    }
+
+    #[test]
+    fn frame_offsets_scale_with_transfer_width() {
+        let empty = HashMap::new();
+        for (insn, op) in [
+            ("ld @(r14, #-512), r3", 0x2803u16),
+            ("st r7, @(r14, #508)", 0x37F7),
+            ("lduh @(r14, #-188), r6", 0x4A26),
+            ("sth r5, @(r14, #-256)", 0x5805),
+            ("ldub @(r14, #-128), r13", 0x680D),
+            ("stb r1, @(r14, #127)", 0x77F1),
+        ] {
+            assert_eq!(assemble_str(insn, 0, &empty).unwrap(), op.to_be_bytes(), "{insn}");
+            let dis = super::super::dis_range(&op.to_be_bytes(), 0, 2, 0);
+            let text = dis[0].split_whitespace().skip(2).collect::<Vec<_>>().join(" ");
+            assert_eq!(text, insn);
+        }
+        for insn in ["lduh @(r14, #-3), r0", "sth r1, @(r14, #256)", "ldub @(r14, #-129), r1", "stb r1, @(r14, #128)"] {
+            assert!(assemble_str(insn, 0, &empty).is_err(), "{insn}");
+        }
     }
 
     #[test]

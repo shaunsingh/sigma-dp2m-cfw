@@ -1020,6 +1020,13 @@ pub(super) fn check_hud(
             edge_lanes[r * 640 + 634 + (r % 4)] = 0x01;
         }
         let empty = vec![0u8; 640 * 212];
+        let solid = vec![0xFF; 640 * 212];
+        let mut strokes = vec![0u8; 640 * 212];
+        for (y, row) in strokes.as_chunks_mut::<640>().0.iter_mut().enumerate() {
+            for x in (y % 9..630).step_by(40) {
+                row[x..x + 6].fill(0xFF);
+            }
+        }
         let mut bad = Vec::new();
         for (name, mask) in [
             ("sparse", &sparse),
@@ -1027,16 +1034,29 @@ pub(super) fn check_hud(
             ("borders", &boundary),
             ("edge lanes", &edge_lanes),
             ("empty", &empty),
+            ("solid", &solid),
+            ("strokes", &strokes),
         ] {
             m.wr(mask_va, mask);
             m.cpu.fill_bytes(stock::ARGB_FB, 0x5A, 640 * 424 * 2);
-            let (band, _) = m.cpu.call(
+            let count_stores = matches!(name, "solid" | "strokes");
+            if count_stores { m.cpu.start_write_log(&[STACK]); }
+            let (band, steps) = m.cpu.call(
                 b.sym("peaking_blit_mask_arm"),
                 &[mask_va, stock::ARGB_FB, 0xFE1E_FE1E],
                 &[],
                 STACK.1,
                 100_000_000,
             )?;
+            if count_stores {
+                let stores = m.cpu.stop_write_log();
+                let lit = mask[640..211 * 640].as_chunks::<640>().0.iter()
+                    .map(|row| row[2..638].iter().filter(|&&v| v != 0).count()).sum::<usize>();
+                let words = stores.iter().filter(|&&(_, size)| size == 4).count();
+                r.check(words > 0 && stores.len() + words == lit * 2, format!(
+                    "Im_REC {name}: {} stores ({words} word) for {} lit pixels, {steps} ARM instructions", stores.len(), lit * 2
+                ));
+            }
             let got = m.rd(stock::ARGB_FB, 640 * 424 * 2);
             let (exp, exp_band) = blit_ref(mask, 0xFE1E, 0x5A);
             if got != exp || band != exp_band {

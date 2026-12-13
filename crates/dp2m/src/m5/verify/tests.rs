@@ -280,7 +280,7 @@ fn prop_color_effect_invariants() {
         e.w32(0x8000_1B88, cs);
         e.w32(SCRATCH_STRENGTH, strength);
         e.set_handler(0x0049_50E0, |em| {
-            em.r[4] = if em.r[5] == 2 { 0x0055_2C94 } else { 0x0054_CC94 };
+            em.r[4] = if em.r[5] == 2 { STOCK_BW_LUT } else { STOCK_STD_LUT };
             em.rp
         });
         e.run(VA_LUTSEL_HOOK, 500_000).expect("hook_lutsel run");
@@ -364,7 +364,7 @@ fn prop_color_effect_invariants() {
             s2[va_off(VA_CMCM_INVG_Q10 + cm * 2 + 1)],
         ]) as usize;
         for cs in [1u32, 2u32] {
-            let base_va = if cs == 2 { VA_ARGB_STD_LUT } else if is_bw { 0x0055_2C94 } else { 0x0054_CC94 };
+            let base_va = if cs == 2 { VA_ARGB_STD_LUT } else if is_bw { STOCK_BW_LUT } else { STOCK_STD_LUT };
             let raw_base = &s2[va_off(base_va)..va_off(base_va) + 4096];
             let base_lut: Vec<u8> = (0..4096)
                 .map(|i| raw_base[((i * inv_g + 512) >> 10).min(4095)])
@@ -470,6 +470,63 @@ fn prop_color_effect_invariants() {
     }
 }
 
+// The spatial driver skips frames smaller than 32x32; invoke the post-pass directly for strips.
+fn negative_pass(img: &Ycc, mode: u8) -> (Ycc, u64, [u64; 3]) {
+    let (mut e, planes, _) = emu_job(&FIRM, img);
+    bind_frame(&mut e, img, &[0; 24]);
+    e.r[5] = mode.into();
+    let steps = e.run(VA_NEG_INV_SUB, 2_000_000).unwrap();
+    assert_eq!((e.r[14], e.r[15]), (EMU_FP, EMU_SP));
+    (emu_out(&e, planes, img).unwrap(), steps, e.mem)
+}
+
+#[test]
+fn c41_matches_scalar_affine_on_mixed_luma_pairs() {
+    use crate::config::NegMaskCfg;
+
+    let mut img = Ycc::synth(512, 32);
+    // Sweep each byte against all endpoint combinations of the other three.
+    for i in 0..img.p[1].len() {
+        let edge = |bit: usize| if i & (1 << bit) == 0 { 0 } else { 255 };
+        let mut pair = [i as u8, edge(10), edge(11), edge(12)];
+        pair.rotate_right((i >> 8) % 4);
+        img.p[0][2 * i..2 * i + 2].copy_from_slice(&pair[..2]);
+        img.p[1][i] = pair[2];
+        img.p[2][i] = pair[3];
+    }
+    let check = |firm: &[u8], mask: NegMaskCfg| {
+        let got = run_driver(firm, PACKED_NEG_FLAT0.into(), 0x85, &img, None, true).unwrap().out.unwrap();
+        let (a, b) = build_neg_affine_q8(mask.base, mask.dmax);
+        let a = a.map(i32::from);
+        for (i, &[y0, y1]) in img.p[0].as_chunks::<2>().0.iter().enumerate() {
+            let cb = i32::from(img.p[1][i]) - 128;
+            let cr = i32::from(img.p[2][i]) - 128;
+            let channel = |c: usize, y: i32| {
+                let dot = a[3 * c] * y + a[3 * c + 1] * cb + a[3 * c + 2] * cr;
+                (i32::from(b[c]) + ((dot + 128) >> 8)).clamp(0, 255) as u8
+            };
+            let (y0, y1) = (i32::from(y0), i32::from(y1));
+            let ym = y0.midpoint(y1);
+            assert_eq!(
+                [got.p[0][2 * i], got.p[0][2 * i + 1], got.p[1][i], got.p[2][i]],
+                [channel(0, y0), channel(0, y1), channel(1, ym), channel(2, ym)],
+                "{mask:?} pair {i}"
+            );
+        }
+    };
+    check(&FIRM, NegMaskCfg::default());
+    let mut firm = FIRM.clone();
+    for mask in [
+        NegMaskCfg { base: [216, 200, 224], dmax: [31, 10, 24] },
+        NegMaskCfg { base: [255; 3], dmax: [0; 3] },
+    ] {
+        write_neg_affine(&mut firm, mask).unwrap();
+        check(&firm, mask);
+    }
+    let too_wide = NegMaskCfg { base: [255, 255, 0], dmax: [0; 3] };
+    assert!(write_neg_affine(&mut firm, too_wide).is_err());
+}
+
 #[test]
 fn prop_raw_negative_and_flat_scan_invariants() {
     let s2 = &*FIRM;
@@ -486,23 +543,6 @@ fn prop_raw_negative_and_flat_scan_invariants() {
         }
     }
 
-    // run VA_NEG_INV_SUB in FR80 on a YCbCr frame (r5 = packed_cm: 215 B&W, 199 C-41)
-    let run_neg_inv = |img: &Ycc, is_bw: bool| -> Ycc {
-        let (mut e, planes, _) = emu_job(s2, img);
-        e.w32(EMU_CTX, IMG_VA[0]);
-        e.w32(EMU_CTX + 4, IMG_VA[1]);
-        e.w32(EMU_CTX + 8, IMG_VA[2]);
-        e.w32(EMU_CTX + 12, img.w);
-        e.w32(EMU_CTX + 16, img.h);
-        e.w32(EMU_CTX + 20, img.w);
-        e.w32(EMU_CTX + 24, img.w / 2);
-        e.r[4] = EMU_CTX;
-        e.r[5] = if is_bw { u32::from(PACKED_BW_FLAT0) } else { u32::from(PACKED_NEG_FLAT0) };
-        e.run(VA_NEG_INV_SUB, 2_000_000).expect("neg_inv run");
-        assert_eq!(e.r[15], EMU_SP, "neg_inv SP unbalanced");
-        emu_out(&e, planes, img).unwrap()
-    };
-
     // 2. Neutral gray ramp 0..=255 (256x2 frame)
     let mut ramp = Ycc { w: 256, h: 2, p: [vec![0; 512], vec![128; 256], vec![128; 256]] };
     for x in 0..256 {
@@ -511,7 +551,7 @@ fn prop_raw_negative_and_flat_scan_invariants() {
     }
 
     // 2a. B&W silver negative inversion: exact lut[y] = 240 - ((y * 225 + 128) >> 8), monotone non-increasing, neutral chroma
-    let bw_out = run_neg_inv(&ramp, true);
+    let (bw_out, _, _) = negative_pass(&ramp, PACKED_BW_FLAT0);
     for x in 0..256 {
         let exp = (240 - ((x * 225 + 128) >> 8)) as u8;
         assert_eq!(bw_out.p[0][x], exp, "B&W neg ramp x={x}");
@@ -531,7 +571,7 @@ fn prop_raw_negative_and_flat_scan_invariants() {
             (yf + 1.772 * cbf).clamp(0.0, 255.0),
         ]
     };
-    let c41_out = run_neg_inv(&ramp, false);
+    let (c41_out, _, _) = negative_pass(&ramp, PACKED_NEG_FLAT0);
     let mut prev_rgb = [256.0f64; 3];
     for x in 0..256 {
         if x > 0 {
@@ -566,7 +606,7 @@ fn prop_raw_negative_and_flat_scan_invariants() {
         img.p[1][i] = cb;
         img.p[2][i] = cr;
     }
-    let neg_out = run_neg_inv(&img, false);
+    let (neg_out, _, _) = negative_pass(&img, PACKED_NEG_FLAT0);
     let mask = Config::default().m5.neg_mask;
     for (i, &[r, g, b]) in pairs.iter().enumerate() {
         let neg_rgb = ycc_to_rgb(neg_out.p[0][2 * i], neg_out.p[1][i], neg_out.p[2][i]);
@@ -1127,6 +1167,26 @@ fn sram_hot_luts_and_fast_4x2_hdf_metrics() {
 }
 
 #[test]
+fn dr_plus_matches_direct_division_for_every_setting() {
+    let table = build_iq_dr_tbl();
+    let lut = stock_std_lut(&FIRM);
+    let mut e = emu_base(&FIRM);
+    let start = (SCRATCH_DR_LUT1D - SCRATCH_BASE) as usize;
+    for level in 0..=2 {
+        for params in 0..128 {
+            e.w32(SCRATCH_IQ_ACTIVE, 0x4951_0100 | (level << 6) | (params << 9));
+            e.r[0] = level;
+            e.r[4] = COLOR_TEST_MODE;
+            e.r[8] = STOCK_STD_LUT;
+            e.run(VA_IQ_DR_FIT, 220_000).unwrap();
+            assert_eq!((e.r[4], e.r[8], e.r[15]), (COLOR_TEST_MODE, SCRATCH_DR_LUT1D, EMU_SP));
+            let expected = build_iq_dr_fit_lut(lut, level, params, &table[0x20..]);
+            assert_eq!(&e.sdram[0].data[start..start + 4096], expected, "level={level} params={params:#x}");
+        }
+    }
+}
+
+#[test]
 fn hw_iq_pipeline_hooks_end_to_end() {
     const SCRATCH_IQ_ACTIVE: u32 = 0x8010_4800;
     const SCRATCH_JOB_IQ: u32 = 0x8010_4840;
@@ -1398,6 +1458,32 @@ fn sakamoto_ref_deltas(verts: &[u8], y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
 }
 
 #[test]
+fn split_tiles_apply_independent_pair_deltas_in_both_chroma_rows() {
+    let mut img = Ycc::synth(64, 32);
+    let mut rng = StdRng::seed_from_u64(0x99AB_E502);
+    for p in &mut img.p {
+        rng.fill(p.as_mut_slice());
+    }
+    // A sharp step inside every pair forces both the 4x2 and row tests to split.
+    for pair in img.p[0].as_chunks_mut::<2>().0 {
+        pair[1] = pair[0] ^ 0x80;
+    }
+    let call = run_driver(&FIRM, COLOR_TEST_MODE, 5, &img, None, false).unwrap().call.unwrap();
+    let (out, _, mem) = run_engine(&FIRM, &call, &img).unwrap();
+    assert_eq!(mem[1], 0);
+    let apply = |v: u8, d: i32| (i32::from(v) + d).clamp(0, 255) as u8;
+    for (i, &[y0, y1]) in img.p[0].as_chunks::<2>().0.iter().enumerate() {
+        let (cb, cr) = (img.p[1][i], img.p[2][i]);
+        let (dy, db, dr) = sakamoto_ref_deltas(&call.sak_verts_sram, y0, cb, cr);
+        assert_eq!(
+            [out.p[0][2 * i], out.p[0][2 * i + 1], out.p[1][i], out.p[2][i]],
+            [apply(y0, dy), apply(y1, dy), apply(cb, db), apply(cr, dr)],
+            "pair {i}"
+        );
+    }
+}
+
+#[test]
 fn path_a_pure_3d_lut_matches_scalar_reference_bit_exact() {
     // exercises Path A (fx=1, fill=0) on coherent 4x2 tiles with non-zero dY/dCb/dCr across
     // cold misses (fa_sak_miss), 64-entry SRAM cache hits (sak_probe), and 1-entry hits (fa_apply_val)
@@ -1509,7 +1595,7 @@ fn m5_strength_preserves_neutral_gain_and_lv_parity_all_132_color_recipes() {
     // Across all 132 color recipes (packed 19..=150), M5 blended CMCM must preserve mean row gain G
     // and M5 (blended CMCM -> blended 1D LUT) on a neutral ramp must match the LV gain-normalized curve
     let s2 = &*FIRM;
-    let base_lut = &s2[va_off(0x0054_CC94)..va_off(0x0054_CC94) + 4096];
+    let base_lut = stock_std_lut(s2);
     let mut worst_diff = 0i32;
     let mut worst_case = (0u32, 0u32, 0usize, 0i32, 0i32);
 
@@ -2120,73 +2206,27 @@ fn neg_swar_sdram_per_pair_and_pareto_regression_guard() {
     let img = Ycc::synth(256, 16);
     let pairs = f64::from(img.w * img.h / 2);
 
-    // 1. Raw Neg C-41 (default neg_mask): must take 0-mul 32-bit SWAR fast path (<= 2.2 SDRAM/pair, 0.00 NOR/pair)
-    {
-        let (mut e, planes, _) = emu_job(&FIRM, &img);
-        e.w32(EMU_CTX, IMG_VA[0]);
-        e.w32(EMU_CTX + 4, IMG_VA[1]);
-        e.w32(EMU_CTX + 8, IMG_VA[2]);
-        e.w32(EMU_CTX + 12, img.w);
-        e.w32(EMU_CTX + 16, img.h);
-        e.w32(EMU_CTX + 20, img.w);
-        e.w32(EMU_CTX + 24, img.w / 2);
-        e.r[4] = EMU_CTX;
-        e.r[5] = u32::from(PACKED_NEG_FLAT0);
-        e.run(VA_NEG_INV_SUB, 2_000_000).expect("C-41 neg_inv");
-        let sdram_pp = e.mem[0] as f64 / pairs;
-        let rom_pp = e.mem[1] as f64 / pairs;
-        assert!(sdram_pp <= 2.2, "Raw Neg C-41 regressed off SWAR fast path: {sdram_pp:.2} SDRAM/pair > 2.2");
-        assert!(rom_pp < 0.2, "Raw Neg C-41 NOR reads/pair too high: {rom_pp:.2}");
-        let swar_out = emu_out(&e, planes, &img).unwrap();
+    let (swar_out, steps, mem) = negative_pass(&img, PACKED_NEG_FLAT0);
+    assert!(steps as f64 / pairs <= 72.0, "C-41: {steps} instructions for {pairs} pairs");
+    assert!(mem[0] as f64 / pairs <= 2.2, "C-41 SDRAM accesses: {}", mem[0]);
+    assert!((mem[1] as f64 / pairs) < 0.2, "C-41 NOR reads: {}", mem[1]);
 
-        // confirm 8px-aligned sub-width slice (w - 8) matches bit-exact on all shared columns
-        let sub_w = img.w - 8;
-        let sub = Ycc {
-            w: sub_w,
-            h: img.h,
-            p: [
-                (0..img.h as usize).flat_map(|y| img.p[0][y * img.w as usize..y * img.w as usize + sub_w as usize].iter().copied()).collect(),
-                (0..img.h as usize).flat_map(|y| img.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize].iter().copied()).collect(),
-                (0..img.h as usize).flat_map(|y| img.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize].iter().copied()).collect(),
-            ],
-        };
-        let (mut es, planes_s, _) = emu_job(&FIRM, &sub);
-        es.w32(EMU_CTX, IMG_VA[0]);
-        es.w32(EMU_CTX + 4, IMG_VA[1]);
-        es.w32(EMU_CTX + 8, IMG_VA[2]);
-        es.w32(EMU_CTX + 12, sub.w);
-        es.w32(EMU_CTX + 16, sub.h);
-        es.w32(EMU_CTX + 20, sub.w);
-        es.w32(EMU_CTX + 24, sub.w / 2);
-        es.r[4] = EMU_CTX;
-        es.r[5] = u32::from(PACKED_NEG_FLAT0);
-        es.run(VA_NEG_INV_SUB, 2_000_000).expect("C-41 aligned sub-width");
-        let sub_out = emu_out(&es, planes_s, &sub).unwrap();
-        for y in 0..sub.h as usize {
-            assert_eq!(&swar_out.p[0][y * img.w as usize..y * img.w as usize + sub_w as usize], &sub_out.p[0][y * sub_w as usize..(y + 1) * sub_w as usize]);
-            assert_eq!(&swar_out.p[1][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize], &sub_out.p[1][y * (sub_w / 2) as usize..(y + 1) * (sub_w / 2) as usize]);
-            assert_eq!(&swar_out.p[2][y * (img.w / 2) as usize..y * (img.w / 2) as usize + (sub_w / 2) as usize], &sub_out.p[2][y * (sub_w / 2) as usize..(y + 1) * (sub_w / 2) as usize]);
-        }
-    }
+    let sub_w = img.w - 8;
+    let crop = |src: &Ycc| {
+        let p = std::array::from_fn(|i| {
+            let scale = if i == 0 { 1 } else { 2 };
+            let stride = (img.w / scale) as usize;
+            let width = (sub_w / scale) as usize;
+            src.p[i].chunks_exact(stride).flat_map(|row| row[..width].iter().copied()).collect()
+        });
+        Ycc { w: sub_w, h: img.h, p }
+    };
+    let (sub_out, _, _) = negative_pass(&crop(&img), PACKED_NEG_FLAT0);
+    assert_eq!(sub_out.p, crop(&swar_out).p);
 
-    // 2. Raw Neg B&W: <= 1.6 SDRAM/pair
-    {
-        let (mut e, _, _) = emu_job(&FIRM, &img);
-        e.w32(EMU_CTX, IMG_VA[0]);
-        e.w32(EMU_CTX + 4, IMG_VA[1]);
-        e.w32(EMU_CTX + 8, IMG_VA[2]);
-        e.w32(EMU_CTX + 12, img.w);
-        e.w32(EMU_CTX + 16, img.h);
-        e.w32(EMU_CTX + 20, img.w);
-        e.w32(EMU_CTX + 24, img.w / 2);
-        e.r[4] = EMU_CTX;
-        e.r[5] = u32::from(PACKED_BW_FLAT0);
-        e.run(VA_NEG_INV_SUB, 2_000_000).expect("B&W neg_inv");
-        let sdram_pp = e.mem[0] as f64 / pairs;
-        assert!(sdram_pp <= 1.6, "Raw Neg B&W SDRAM/pair regressed: {sdram_pp:.2} > 1.6");
-    }
+    let (_, _, mem) = negative_pass(&img, PACKED_BW_FLAT0);
+    assert!(mem[0] as f64 / pairs <= 1.6, "B&W SDRAM accesses: {}", mem[0]);
 
-    // 3. DuoTone and B&W Silver Toner must stay 0.00 s SW pass (spatial fast_stock bypass)
     for cm in [BW_TEST_MODE, u32::from(PACKED_DUOTONE0), u32::from(PACKED_TRUE_MONO)] {
         let res = run_driver(&FIRM, cm, 1, &img, None, true).unwrap();
         assert!(res.call.is_none() && res.out.as_ref() == Some(&img), "cm={cm} must stay 0.00 s HW bypass");

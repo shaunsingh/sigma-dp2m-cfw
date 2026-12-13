@@ -718,11 +718,32 @@ itcm_fn peaking_scan_row_arm
     .size peaking_scan_row_arm_itcm, . - peaking_scan_row_arm_itcm
 
 // uint32_t peaking_blit_mask_arm(const uint8_t *mask, uint32_t *argb_fb, uint32_t on_pair)
-// Im_REC0 640x212 byte mask -> 2px-tall RGBA4444 highlight at rows 2r, 2r+1 for r = 1..210
-// 8-word OR-reject fast path with 16B half-chunk skip and shared 4px blitter; x < 2 and x >= 638 stay clear
+// Im_REC produces binary masks. Store two RGBA4444 pixels at a time on
+// solid runs; mixed words must preserve every unmarked overlay pixel.
+.macro peak_word mask, off
+    cmp     \mask, #0
+    beq     .Lpk_skip\@
+    orr     r3, r3, #0x80000000
+    cmn     \mask, #1
+    bne     .Lpk_mixed\@
+    str     r2, [r12, #\off]
+    str     r2, [r12, #\off + 4]
+    str     r2, [lr, #\off]
+    str     r2, [lr, #\off + 4]
+    b       .Lpk_skip\@
+.Lpk_mixed\@:
+    .irp lane, 0, 1, 2, 3
+    tst     \mask, #(255 << (24 - 8 * \lane))
+    strhne  r2, [r12, #\off + 2 * \lane]
+    strhne  r2, [lr, #\off + 2 * \lane]
+    .endr
+.Lpk_skip\@:
+.endm
+
+// Mask rows 1..210 map to ARGB rows 2r, 2r+1. Drop two border columns at either end.
 itcm_fn peaking_blit_mask_arm, .lv_mcas.peaking_blit_mask_arm
-    stmfd   sp!, {r4-r11, lr}       // 36 B
-    sub     sp, sp, #20             // +0 y0, +4 y1, +8 chunk_cnt, +12 row_argb (56 B total, 8B aligned)
+    stmfd   sp!, {r4-r11, lr}
+    sub     sp, sp, #12             // y0, y1, chunk count
     mov     r4, #0
     mov     r5, #0
     stmia   sp, {r4, r5}
@@ -760,90 +781,29 @@ itcm_fn peaking_blit_mask_arm, .lv_mcas.peaking_blit_mask_arm
     bne     .Lbm_row
     ldmia   sp, {r0, r1}
     orr     r0, r1, r0, lsl #16
-    add     sp, sp, #20
+    add     sp, sp, #12
     ldmfd   sp!, {r4-r11, pc}
 .Lbm_hit:
     str     lr, [sp, #8]
-    str     r1, [sp, #12]
-    cmp     lr, #(FB_W / 32)        // chunk 0 drops x = 0, 1
+    cmp     lr, #(FB_W / 32)
     biceq   r4, r4, #0xFF000000
     biceq   r4, r4, #0x00FF0000
-    cmp     lr, #1                  // chunk 19 drops x = 638, 639
+    cmp     lr, #1
     biceq   r11, r11, #0x0000FF00
     biceq   r11, r11, #0x000000FF
     rsb     r12, lr, #(FB_W / 32)
-    add     r12, r1, r12, lsl #6    // &ARGB[2r][32 * chunk]
-    add     r1, r12, #0x500         // &ARGB[2r + 1][32 * chunk]
-    orr     lr, r4, r5
-    orr     lr, lr, r6
-    orrs    lr, lr, r7
-    beq     .Lbm_hi
-    orr     r3, r3, #0x80000000
-    cmp     r4, #0
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    cmp     r5, #0
-    movne   r4, r5
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    cmp     r6, #0
-    movne   r4, r6
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    cmp     r7, #0
-    movne   r4, r7
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    b       .Lbm_hi_go
-.Lbm_hi:
-    add     r12, r12, #32
-    add     r1, r1, #32
-.Lbm_hi_go:
-    orr     lr, r8, r9
-    orr     lr, lr, r10
-    orrs    lr, lr, r11
-    beq     .Lbm_done
-    orr     r3, r3, #0x80000000
-    cmp     r8, #0
-    movne   r4, r8
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    cmp     r9, #0
-    movne   r4, r9
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    cmp     r10, #0
-    movne   r4, r10
-    blne    .Lbm_w4
-    add     r12, r12, #8
-    add     r1, r1, #8
-    cmp     r11, #0
-    movne   r4, r11
-    blne    .Lbm_w4
-.Lbm_done:
-    ldr     r1, [sp, #12]
+    add     r12, r1, r12, lsl #6
+    add     lr, r12, #0x500
+    peak_word r4, 0
+    peak_word r5, 8
+    peak_word r6, 16
+    peak_word r7, 24
+    peak_word r8, 32
+    peak_word r9, 40
+    peak_word r10, 48
+    peak_word r11, 56
     ldr     lr, [sp, #8]
     b       .Lbm_next
-.Lbm_w4:
-    tst     r4, #0xFF000000
-    strhne  r2, [r12, #0]
-    strhne  r2, [r1, #0]
-    tst     r4, #0x00FF0000
-    strhne  r2, [r12, #2]
-    strhne  r2, [r1, #2]
-    tst     r4, #0x0000FF00
-    strhne  r2, [r12, #4]
-    strhne  r2, [r1, #4]
-    tst     r4, #0x000000FF
-    strhne  r2, [r12, #6]
-    strhne  r2, [r1, #6]
-    bx      lr
     .size peaking_blit_mask_arm_itcm, . - peaking_blit_mask_arm_itcm
 
     .section .bss.zebra_stripe_buf, "aw", %nobits

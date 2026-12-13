@@ -637,112 +637,84 @@ fn usb_scsi_prevent_hook
     hook HOOK_CALL, M_USB_VBUS_BL1, usb_vbus_hook, M_USB_VBUS_FN
     hook HOOK_CALL, M_USB_VBUS_BL2, usb_vbus_hook, M_USB_VBUS_FN
 
-// fast F_USB20 packet-RAM FIFO TX/RX: replaces 23-insn/word stock PIO byte-pack + helper BL loops
-// keeps identical 32-bit word MMIO accesses for 0..(len&~3) and 8-bit tail for len&3
-    .section .x3f_text.usb_fifo_tx_fast, "ax", %progbits
-    .balign 4
-    .globl usb_fifo_tx_fast
-    .type usb_fifo_tx_fast, %function
-    .thumb_func
-usb_fifo_tx_fast:
-    push {r4, r5, r6, lr}
-    lsls r2, r2, #16
-    lsrs r2, r2, #16
-    ldr  r3, =0x84008000
-    adds r0, r0, r3
-    lsls r3, r1, #30
-    bne  .Ltx_u4
-.Ltx_a16:
-    cmp  r2, #16
-    blo  .Ltx_a4
-    ldmia r1!, {r3, r4, r5, r6}
-    str  r3, [r0, #0]
-    str  r4, [r0, #4]
-    str  r5, [r0, #8]
-    str  r6, [r0, #12]
-    adds r0, #16
-    subs r2, #16
-    b    .Ltx_a16
-.Ltx_a4:
-    cmp  r2, #4
-    blo  .Ltx_b
-    ldr  r3, [r1]
-    str  r3, [r0]
-    adds r1, #4
-    adds r0, #4
-    subs r2, #4
-    b    .Ltx_a4
-.Ltx_u4:
-    cmp  r2, #4
-    blo  .Ltx_b
-    ldrb r3, [r1, #0]
-    ldrb r4, [r1, #1]
-    lsls r3, #8
-    orrs r3, r4
-    ldrb r4, [r1, #2]
-    lsls r3, #8
-    orrs r3, r4
-    ldrb r4, [r1, #3]
-    lsls r3, #8
-    orrs r3, r4
-    str  r3, [r0]
-    adds r1, #4
-    adds r0, #4
-    subs r2, #4
-    b    .Ltx_u4
-.Ltx_b:
-    cmp  r2, #0
-    beq  .Ltx_done
-    ldrb r3, [r1]
-    strb r3, [r0]
-    adds r1, #1
-    adds r0, #1
-    subs r2, #1
-    b    .Ltx_b
-.Ltx_done:
-    pop  {r4, r5, r6, pc}
-    .ltorg
-    .size usb_fifo_tx_fast, . - usb_fifo_tx_fast
-    hook HOOK_CALL, M_USB_FIFO_TX1, usb_fifo_tx_fast, M_USB_FIFO_TX
-    hook HOOK_CALL, M_USB_FIFO_TX2, usb_fifo_tx_fast, M_USB_FIFO_TX
-    hook HOOK_CALL, M_USB_FIFO_TX3, usb_fifo_tx_fast, M_USB_FIFO_TX
+// F_USB20 packet RAM stays ordered scalar MMIO. Only SDRAM uses register-list
+// transfers; 64 bytes divides both full-speed and high-speed bulk packets.
+.macro fifo_quad tx, off
+    .if \tx
+    ldmia r1!, {r3-r6}
+    str  r3, [r0, #\off]
+    str  r4, [r0, #\off + 4]
+    str  r5, [r0, #\off + 8]
+    str  r6, [r0, #\off + 12]
+    .else
+    ldr  r3, [r0, #\off]
+    ldr  r4, [r0, #\off + 4]
+    ldr  r5, [r0, #\off + 8]
+    ldr  r6, [r0, #\off + 12]
+    stmia r1!, {r3-r6}
+    .endif
+.endm
 
-    .section .x3f_text.usb_fifo_rx_fast, "ax", %progbits
+.macro fifo_copy name, tx
+    .section .x3f_text.\name, "ax", %progbits
     .balign 4
-    .globl usb_fifo_rx_fast
-    .type usb_fifo_rx_fast, %function
+    .globl \name
+    .type \name, %function
     .thumb_func
-usb_fifo_rx_fast:
-    push {r4, r5, r6, lr}
+\name:
+    push {r4-r6, lr}
     lsls r2, r2, #16
     lsrs r2, r2, #16
     ldr  r3, =0x84008000
     adds r0, r0, r3
     lsls r3, r1, #30
-    bne  .Lrx_u4
-.Lrx_a16:
-    cmp  r2, #16
-    blo  .Lrx_a4
-    ldr  r3, [r0, #0]
-    ldr  r4, [r0, #4]
-    ldr  r5, [r0, #8]
-    ldr  r6, [r0, #12]
-    stmia r1!, {r3, r4, r5, r6}
+    bne  4f
+    subs r2, #64
+    blo  2f
+1:
+    .irp off, 0, 16, 32, 48
+    fifo_quad \tx, \off
+    .endr
+    adds r0, #64
+    subs r2, #64
+    bhs  1b
+2:
+    adds r2, #64
+    beq  9f
+    subs r2, #16
+    blo  5f
+3:
+    fifo_quad \tx, 0
     adds r0, #16
     subs r2, #16
-    b    .Lrx_a16
-.Lrx_a4:
-    cmp  r2, #4
-    blo  .Lrx_b
+    bhs  3b
+5:
+    adds r2, #12
+    blo  7f
+6:
+    .if \tx
+    ldmia r1!, {r3}
+    str  r3, [r0]
+    .else
     ldr  r3, [r0]
-    str  r3, [r1]
+    stmia r1!, {r3}
+    .endif
     adds r0, #4
-    adds r1, #4
     subs r2, #4
-    b    .Lrx_a4
-.Lrx_u4:
-    cmp  r2, #4
-    blo  .Lrx_b
+    bhs  6b
+    b    7f
+4:
+    subs r2, #4
+    blo  7f
+    .if \tx
+    ldrb r3, [r1, #0]
+    .irp off, 1, 2, 3
+    ldrb r4, [r1, #\off]
+    lsls r3, #8
+    orrs r3, r4
+    .endr
+    str  r3, [r0]
+    .else
     ldr  r3, [r0]
     lsrs r4, r3, #24
     strb r4, [r1, #0]
@@ -751,23 +723,37 @@ usb_fifo_rx_fast:
     lsrs r4, r3, #8
     strb r4, [r1, #2]
     strb r3, [r1, #3]
-    adds r0, #4
+    .endif
     adds r1, #4
-    subs r2, #4
-    b    .Lrx_u4
-.Lrx_b:
-    cmp  r2, #0
-    beq  .Lrx_done
+    adds r0, #4
+    b    4b
+7:
+    adds r2, #4
+    beq  9f
+8:
+    .if \tx
+    ldrb r3, [r1]
+    strb r3, [r0]
+    .else
     ldrb r3, [r0]
     strb r3, [r1]
+    .endif
     adds r0, #1
     adds r1, #1
     subs r2, #1
-    b    .Lrx_b
-.Lrx_done:
-    pop  {r4, r5, r6, pc}
+    bne  8b
+9:
+    pop  {r4-r6, pc}
     .ltorg
-    .size usb_fifo_rx_fast, . - usb_fifo_rx_fast
+    .size \name, . - \name
+.endm
+
+    fifo_copy usb_fifo_tx_fast, 1
+    hook HOOK_CALL, M_USB_FIFO_TX1, usb_fifo_tx_fast, M_USB_FIFO_TX
+    hook HOOK_CALL, M_USB_FIFO_TX2, usb_fifo_tx_fast, M_USB_FIFO_TX
+    hook HOOK_CALL, M_USB_FIFO_TX3, usb_fifo_tx_fast, M_USB_FIFO_TX
+
+    fifo_copy usb_fifo_rx_fast, 0
     hook HOOK_CALL, M_USB_FIFO_RX1, usb_fifo_rx_fast, M_USB_FIFO_RX
     hook HOOK_CALL, M_USB_FIFO_RX2, usb_fifo_rx_fast, M_USB_FIFO_RX
     hook HOOK_CALL, M_USB_FIFO_RX3, usb_fifo_rx_fast, M_USB_FIFO_RX

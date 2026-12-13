@@ -25,7 +25,7 @@ use crate::catalog::{
 use crate::config::{BwBlackPoint, Config};
 use crate::fp::fp_profiles;
 use crate::pack::{
-    build_flat_neg_cmcm, build_flat_neg_lut_srgb, bw_paper_tint, norm_lv_cmcm, pack_lv_18_knots,
+    build_flat_neg_cmcm, build_flat_neg_lut_srgb, bw_paper_tint, destaircase_stock_lut, norm_lv_cmcm, pack_lv_18_knots, LV_KNOT_XS,
     pack_lv_mcas_q7, resolve_bw_luts, FilmPack,
 };
 
@@ -155,7 +155,6 @@ fn write_csv<T: std::fmt::Display>(out: &mut String, xs: &[T]) {
 
 pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Result<Generated, String> {
     const DUO_KNOT_YS: [usize; 17] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
-    const STD_KNOT_XS: [usize; 18] = [0, 16, 32, 48, 64, 80, 96, 112, 128, 192, 256, 320, 384, 512, 640, 768, 896, 1023];
     let mut st = Strings(Vec::new());
     let mut menus: Vec<(u32, &'static str, Vec<Row>)> = Vec::new();
     let mut qs_icon_map: BTreeMap<(u32, u32), (&'static str, &'static str)> = BTreeMap::new();
@@ -928,7 +927,8 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let sid_qs1 = st.add("QS1");
     let _ = [st.add("QS2"), st.add("QS3"), st.add("QS4")];
 
-    let LvLooks { looks, mcas, bw_tints } = lv_looks(s3, lv_gamma_va, pack, cfg.m5.bw_black_point)?;
+    let stock_lv_g = super::read(s3, lv_gamma_va, 1024);
+    let LvLooks { looks, mcas, bw_tints } = lv_looks(stock_lv_g, pack, cfg.m5.bw_black_point)?;
     let films = film_infos(pack, cfg);
 
     let mut h = String::new();
@@ -1211,8 +1211,7 @@ void ael_set_hold(uint32_t);");
     }
     let _ = writeln!(c, "}};");
 
-    let stock_lv_g = super::read(s3, lv_gamma_va, 1024);
-    let std_knots: [u8; 18] = STD_KNOT_XS.map(|x| stock_lv_g[x]);
+    let std_knots = LV_KNOT_XS.map(|x| stock_lv_g[x]);
     c.push_str("\nconst uint8_t dp2m_lv_std_knots[18] __attribute__((section(\".hif_rodata.stdk\"))) = { ");
     write_csv(&mut c, &std_knots);
     let _ = writeln!(c, " }};");
@@ -1517,12 +1516,12 @@ const LV_MCAS: u8 = 8;
 const LV_TINT: u8 = 16;
 
 /// one look per packed mode plus quantized 12-sector MCAS & B&W paper tints
-fn lv_looks(s3: &S3, lv_gamma_va: u32, pack: &FilmPack, bw_black_point: BwBlackPoint) -> Result<LvLooks, String> {
-    let stock_lv = super::read(s3, lv_gamma_va, 1024);
+fn lv_looks(stock_lv_g: &[u8], pack: &FilmPack, bw_black_point: BwBlackPoint) -> Result<LvLooks, String> {
+    let x_lin = destaircase_stock_lut(stock_lv_g);
     let fp = fp_profiles();
     let with = |cmcm: &[i16; 9], curve: &[u8; 4096], extra_flags: u8, aux: u8| -> Look {
         let (m, g) = norm_lv_cmcm(cmcm);
-        (m, pack_lv_18_knots(curve, stock_lv, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
+        (m, pack_lv_18_knots(curve, &x_lin, g), LV_CMCM | LV_KNOTS | extra_flags, aux)
     };
     let mut out: Vec<Look> = vec![([0; 9], [0; 18], 0, 0); (PACKED_MAX - FILM_MODE0 + 1) as usize];
     let at = |p: u8| (p - FILM_MODE0) as usize;
@@ -1680,8 +1679,9 @@ mod tests {
         let s3 = &fw[model.s3_off() + super::super::S3_IN_C78..model.s3_off() + super::super::C78_LEN];
         let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("filmpack.bin");
         let lv_gamma_va = 0xA000_0000 + spec.stock().lv_lut1024_off as u32;
-        let display = lv_looks(s3, lv_gamma_va, &pack, BwBlackPoint::Display).unwrap();
-        let print = lv_looks(s3, lv_gamma_va, &pack, BwBlackPoint::Print).unwrap();
+        let stock_lv_g = super::super::read(s3, lv_gamma_va, 1024);
+        let display = lv_looks(stock_lv_g, &pack, BwBlackPoint::Display).unwrap();
+        let print = lv_looks(stock_lv_g, &pack, BwBlackPoint::Print).unwrap();
         let at = |p: u8| (p - FILM_MODE0) as usize;
         for (k, r) in pack.bw_recipes.iter().enumerate() {
             let p = PACKED_BW0 + k as u8;

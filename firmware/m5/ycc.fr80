@@ -16,7 +16,7 @@
 //   -124=sak1_val, -128=sak1_dcr, -132=fill_delta, -136=halo_val, -140=hdf_cb_d, -144=pl_r11,
 //   -148=sak_slot, -152=hdf_cr_d, -156=0x00FF00FF, -160=0x01010101, -164=0x80808080,
 //   -168=0x20202020, -172=0xFFE0FFE0, -176=0x0F0F0F0F, -180=tile_Y0, -184=tile_Y1,
-//   -188=tile_Cb01, -192=tile_Cr01, -196=strip_Cb0, -200=strip_Cb1, -204=strip_Cr0, -208=strip_Cr1
+//   -188=tile_Cb01, -192=tile_Cr01, -196=other_tile_Cb01, -200=other_tile_Cr01
 
 .macro ld_ctx off, dst
     ld      @(r14, #-4), r12
@@ -236,58 +236,60 @@ swar_word_sub:
     swar_add_word r0
     ret
 
-// load 4x2 tile Cb01 (@-188) & Cr01 (@-192) from 8x2 32-bit strip buffer; preserves r0, r3..r6, r8..r11
+// Swap the middle halfwords: AB/CD (two rows) <-> AC/BD (two tiles).
+// Keep both halves in CPU SRAM until both tiles have contributed dirty bits.
+.macro transpose_chroma
+    mov     r1, r7 ; lsl2 #16, r7 ; eor r2, r7 ; lsr2 #16, r7
+    eor     r7, r1 ; lsl2 #16, r7 ; eor r7, r2
+.endm
+
+.macro load_chroma ptr, left, right
+    ld      @\ptr, r1
+    ld      @(r13, \ptr), r2
+    transpose_chroma
+    st      r1, @(r14, #\left)
+    st      r2, @(r14, #\right)
+.endm
+
+.macro store_chroma ptr, left, right
+    ld      @(r14, #\left), r1
+    ld      @(r14, #\right), r2
+    transpose_chroma
+    st      r1, @\ptr
+    st      r2, @(r13, \ptr)
+.endm
+
 cbcr_load_tile:
     ld      @(r14, #-96), r1
     cmp     #0, r1 ; bne clt_right
     ld      @(r14, #-68), r13
-    ld      @r9, r1 ; st r1, @(r14, #-196)
-    ld      @(r13, r9), r2 ; st r2, @(r14, #-200)
-    lsr2    #16, r1 ; lsl2 #16, r1 ; lsr2 #16, r2 ; or r2, r1 ; mov r1, r7
-    ld      @r10, r1 ; st r1, @(r14, #-204)
-    ld      @(r13, r10), r2 ; st r2, @(r14, #-208)
-    lsr2    #16, r1 ; lsl2 #16, r1 ; lsr2 #16, r2 ; or r2, r1 ; mov r1, r12
-    st      r7, @(r14, #-188)
-    ret:d
-    st      r12, @(r14, #-192)
+    load_chroma r9, -188, -196
+    load_chroma r10, -192, -200
+    ret
 clt_right:
-    ld      @(r14, #-196), r7 ; lsl2 #16, r7 ; ld @(r14, #-200), r1 ; extuh r1 ; or r1, r7
-    ld      @(r14, #-204), r12 ; lsl2 #16, r12 ; ld @(r14, #-208), r1 ; extuh r1 ; or r1, r12
+    ld      @(r14, #-188), r1 ; ld @(r14, #-192), r2
+    ld      @(r14, #-196), r7 ; ld @(r14, #-200), r12
+    st      r1, @(r14, #-196) ; st r2, @(r14, #-200)
     st      r7, @(r14, #-188)
     ret:d
     st      r12, @(r14, #-192)
 
-// flush 4x2 tile Cb01 (@-188) & Cr01 (@-192) with dirty mask r2 (b1=Cb, b2=Cr); updates r9/r10; preserves r8, r11
+// r2 dirty bits: b1=Cb, b2=Cr. Defer SDRAM stores until both tiles are complete.
 cbcr_flush_tile:
     ld      @(r14, #-96), r3
     cmp     #0, r3 ; bne cft_right
-    // left half of 8x2: pack modified top halves into SRAM strip buffer, 0 SDRAM writes
-    ldi:8   #2, r0 ; and r2, r0 ; beq cft_lcr
-    ld      @(r14, #-188), r0
-    ld      @(r14, #-196), r1 ; extuh r1 ; mov r0, r4 ; lsr2 #16, r4 ; lsl2 #16, r4 ; or r4, r1 ; st r1, @(r14, #-196)
-    ld      @(r14, #-200), r1 ; extuh r1 ; lsl2 #16, r0 ; or r0, r1 ; st r1, @(r14, #-200)
-cft_lcr:
-    ldi:8   #4, r0 ; and r2, r0 ; beq cft_ldone
-    ld      @(r14, #-192), r0
-    ld      @(r14, #-204), r1 ; extuh r1 ; mov r0, r4 ; lsr2 #16, r4 ; lsl2 #16, r4 ; or r4, r1 ; st r1, @(r14, #-204)
-    ld      @(r14, #-208), r1 ; extuh r1 ; lsl2 #16, r0 ; or r0, r1 ; st r1, @(r14, #-208)
-cft_ldone:
     ldi:8   #1, r0 ; or r2, r0
     ret:d
     st      r0, @(r14, #-96)
 cft_right:
-    or      r3, r2
+    or      r2, r3
     ldi:8   #0, r0 ; st r0, @(r14, #-96)
     ld      @(r14, #-68), r13
-    ldi:8   #2, r0 ; and r2, r0 ; beq cft_rcr
-    ld      @(r14, #-188), r0
-    ld      @(r14, #-196), r1 ; lsr2 #16, r1 ; lsl2 #16, r1 ; mov r0, r4 ; lsr2 #16, r4 ; or r4, r1 ; st r1, @r9
-    ld      @(r14, #-200), r1 ; lsr2 #16, r1 ; lsl2 #16, r1 ; extuh r0 ; or r0, r1 ; st r1, @(r13, r9)
+    ldi:8   #2, r0 ; and r3, r0 ; beq cft_rcr
+    store_chroma r9, -196, -188
 cft_rcr:
-    ldi:8   #4, r0 ; and r2, r0 ; beq cft_radv
-    ld      @(r14, #-192), r0
-    ld      @(r14, #-204), r1 ; lsr2 #16, r1 ; lsl2 #16, r1 ; mov r0, r4 ; lsr2 #16, r4 ; or r4, r1 ; st r1, @r10
-    ld      @(r14, #-208), r1 ; lsr2 #16, r1 ; lsl2 #16, r1 ; extuh r0 ; or r0, r1 ; st r1, @(r13, r10)
+    ldi:8   #4, r0 ; and r3, r0 ; beq cft_radv
+    store_chroma r10, -200, -192
 cft_radv:
     add     #4, r9
     ret:d
@@ -1247,16 +1249,16 @@ edge_tile_2rows_regs:
 ed_row_load:
     cmp     #0, r11 ; bne ed_ld_r1
     ld      @(r14, #-180), r0
-    ld      @(r14, #-188), r6 ; lsr2 #16, r6
-    ld      @(r14, #-192), r7 ; lsr2 #16, r7
-    bra     ed_row_go
+    lduh    @(r14, #-188), r6
+    bra:d   ed_row_go
+    lduh    @(r14, #-192), r7
 ed_ld_r1:
     ld      @(r14, #-184), r0
-    ld      @(r14, #-188), r6 ; extuh r6
-    ld      @(r14, #-192), r7 ; extuh r7
+    lduh    @(r14, #-186), r6
+    lduh    @(r14, #-190), r7
 ed_row_go:
     st      r0, @(r14, #-28)
-    mov     r6, r1 ; lsl2 #16, r1 ; or r7, r1 ; st r1, @(r14, #-20) // (Cb_row<<16)|Cr_row
+    sth     r6, @(r14, #-20) ; sth r7, @(r14, #-18)
     mov     r0, r4 ; lsr2 #24, r4
     mov     r4, r3 ; add #8, r3 ; mov r3, r1 ; lsl2 #16, r1 ; or r1, r3
     ld      @(r14, #-156), r5
@@ -1287,74 +1289,55 @@ ed_ry_st1:
     ld      @(r14, #-64), r13 ; st r0, @(r13, r8)
 ed_ry_done:
     ldi:20  #SCRATCH_CLAMP_CENTER, r3
-    ld      @(r14, #-20), r1 ; lsr2 #16, r1 ; mov r5, r4 ; call ed_clamp_2px_reg ; mov r0, r5
-    ld      @(r14, #-20), r1 ; extuh r1     ; mov r7, r4 ; call ed_clamp_2px_reg ; mov r0, r7
+    lduh    @(r14, #-20), r1 ; mov r5, r4 ; call ed_clamp_2px_reg ; mov r0, r5
+    lduh    @(r14, #-18), r1 ; mov r7, r4 ; call ed_clamp_2px_reg ; mov r0, r7
     jmp.far ed_store_cbcr
 
-ed_row_split:
-    // pair 0: r4=Y00, r6=Cb00, r7=Cr00 already set
-    call.far sak_probe_r467 ; beq ed_sp0_rdy
-    st      r1, @r2 ; st r11, @(r14, #-36) ; call.far sak_eval_slot ; ld @(r14, #-36), r11
-ed_sp0_rdy:
+// The row lives in CPU SRAM as Y0 Y1 Y2 Y3 at -28, Cb0 Cb1 Cr0 Cr1 at -20.
+// Updating only the active bytes leaves the other pair intact across a cache miss.
+.macro edge_pair hit, y, cb, cr
+    call.far sak_probe_r467 ; beq \hit
+    st      r1, @r2
+    call.far sak_eval_slot
+\hit:
     ldi:20  #SCRATCH_CLAMP_CENTER, r3
     mov     r2, r5 ; extsh r5
     mov     r2, r6 ; lsl #8, r6 ; asr2 #24, r6 ; add r3, r6
     asr2    #24, r2
-    ld      @(r14, #-28), r1
-    mov     r1, r13 ; lsr2 #24, r13 ; ldub @(r13, r6), r0 ; lsl #8, r0
-    mov     r1, r13 ; lsr2 #16, r13 ; extub r13 ; ldub @(r13, r6), r4 ; or r4, r0 ; lsl2 #16, r0
-    st      r0, @(r14, #-36)                   // Y_out hi16; keep r11 in @(r14, #-144) (free outside pl_miss)
-    st      r11, @(r14, #-144)
-    ld      @(r14, #-20), r1
-    mov     r1, r13 ; lsr2 #24, r13 ; add r5, r13 ; ldub @(r13, r3), r5 ; lsl #8, r5
-    mov     r1, r13 ; lsr #8, r13 ; extub r13 ; add r2, r13 ; ldub @(r13, r3), r7 ; lsl #8, r7
-    // pack partial (Cb0_out<<8 -> hi16, Cr0_out<<8 -> lo16) in @(r14, #-20) while extracting pair 1 inputs
-    mov     r1, r6 ; lsr2 #16, r6 ; extub r6   // Cb01
-    mov     r1, r0 ; extub r0                  // Cr01
-    lsl2    #16, r5 ; or r7, r5 ; st r5, @(r14, #-20)
-    mov     r0, r7
-    ld      @(r14, #-28), r1 ; mov r1, r4 ; lsr #8, r4 ; extub r4 // Y02
+    ldub    @(r14, #\cb), r13 ; add r5, r13 ; ldub @(r13, r3), r5
+    ldub    @(r14, #\cr), r13 ; add r2, r13 ; ldub @(r13, r3), r7
+    stb     r5, @(r14, #\cb)
+    stb     r7, @(r14, #\cr)
+    ldub    @(r14, #\y), r13 ; ldub @(r13, r6), r0
+    ldub    @(r14, #\y + 1), r13 ; ldub @(r13, r6), r1
+    stb     r0, @(r14, #\y) ; stb r1, @(r14, #\y + 1)
+.endm
 
-    call.far sak_probe_r467 ; beq ed_sp1_rdy
-    st      r1, @r2 ; call.far sak_eval_slot
-ed_sp1_rdy:
-    ldi:20  #SCRATCH_CLAMP_CENTER, r3
-    mov     r2, r5 ; extsh r5
-    mov     r2, r6 ; lsl #8, r6 ; asr2 #24, r6 ; add r3, r6
-    asr2    #24, r2
-    ld      @(r14, #-28), r1
-    mov     r1, r13 ; lsr #8, r13 ; extub r13 ; ldub @(r13, r6), r0 ; lsl #8, r0
-    mov     r1, r13 ; extub r13 ; ldub @(r13, r6), r4 ; or r4, r0
-    ld      @(r14, #-36), r4 ; or r4, r0
-    ld      @(r14, #-144), r11
+ed_row_split:
+    st      r11, @(r14, #-36)
+    edge_pair ed_sp0_rdy, -28, -20, -18
+    ldub    @(r14, #-26), r4
+    ldub    @(r14, #-19), r6
+    ldub    @(r14, #-17), r7
+    edge_pair ed_sp1_rdy, -26, -19, -17
+    ld      @(r14, #-36), r11
+    ld      @(r14, #-28), r0
+    lduh    @(r14, #-20), r5
+    lduh    @(r14, #-18), r7
     cmp     #0, r11 ; bne ed_sp_st1
-    st      r0, @r8 ; bra ed_sp_c1
+    st      r0, @r8 ; bra ed_store_cbcr
 ed_sp_st1:
     ld      @(r14, #-64), r13 ; st r0, @(r13, r8)
-ed_sp_c1:
-    ld      @(r14, #-20), r1
-    // wait: Cb01 & Cr01 were in tile_Cb01/Cr01! Re-read from -188/-192 (1-cycle SRAM)
-    cmp     #0, r11 ; bne ed_sp_c1r1
-    ld      @(r14, #-188), r0 ; lsr2 #16, r0 ; extub r0 ; add r5, r0 ; mov r0, r13 ; ldub @(r13, r3), r5
-    ld      @(r14, #-192), r0 ; lsr2 #16, r0 ; extub r0 ; add r2, r0 ; mov r0, r13 ; ldub @(r13, r3), r7
-    bra     ed_sp_cmrg
-ed_sp_c1r1:
-    ld      @(r14, #-188), r0 ; extub r0 ; add r5, r0 ; mov r0, r13 ; ldub @(r13, r3), r5
-    ld      @(r14, #-192), r0 ; extub r0 ; add r2, r0 ; mov r0, r13 ; ldub @(r13, r3), r7
-ed_sp_cmrg:
-    mov     r1, r0 ; lsr2 #16, r0 ; or r0, r5
-    extuh   r1 ; or r1, r7
 
 ed_store_cbcr:
-    // r5 = new Cb_row (u16), r7 = new Cr_row (u16); merge into tile_Cb01 (@-188) & tile_Cr01 (@-192)
     cmp     #0, r11 ; bne ed_sc_r1
-    ld      @(r14, #-188), r0 ; extuh r0 ; lsl2 #16, r5 ; or r5, r0 ; st r0, @(r14, #-188)
-    ld      @(r14, #-192), r0 ; extuh r0 ; lsl2 #16, r7 ; or r7, r0 ; st r0, @(r14, #-192)
+    sth     r5, @(r14, #-188)
+    sth     r7, @(r14, #-192)
     ldi:8   #1, r11
     jmp.far ed_row_load
 ed_sc_r1:
-    ld      @(r14, #-188), r0 ; lsr2 #16, r0 ; lsl2 #16, r0 ; or r5, r0 ; st r0, @(r14, #-188)
-    ld      @(r14, #-192), r0 ; lsr2 #16, r0 ; lsl2 #16, r0 ; or r7, r0 ; st r0, @(r14, #-192)
+    sth     r5, @(r14, #-186)
+    sth     r7, @(r14, #-190)
     add     #4, r8
     ldi:8   #6, r2 ; call.far cbcr_flush_tile
     ld      @r15+, RP

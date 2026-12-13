@@ -688,6 +688,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                 sent_lens.borrow_mut().clear();
                 sent_resps.borrow_mut().clear();
                 pm.cpu.w16(rx_va + 0x06, op); // stock dispatcher byte-swaps rx+6 to native BE before dispatch
+                pm.cpu.w16(s.usb_ptp_state + 0x0E, op);
                 pm.cpu.w16(s.usb_ptp_state + 0x0C, params.len() as u16);
                 for (i, &p) in params.iter().enumerate() {
                     pm.cpu
@@ -1343,6 +1344,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let jpg_qual = Rc::new(RefCell::new(0u32));
             let jpg_closed = Rc::new(RefCell::new(0u32));
             let jpg_geom = Rc::new(RefCell::new((0u16, 0u16, 0u16, 0u16, 0u8, false)));
+            let jpeg = Rc::new(RefCell::new(Vec::new()));
             {
                 let orc = Rc::clone(&jpg_open_rc);
                 pm.stub_on(b.sym("stock_im_jpeg_open"), move |_| {
@@ -1356,6 +1358,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                 });
                 pm.cpu.stub(b.sym("stock_im_jpeg_set_enc"), Some(0));
                 let g = Rc::clone(&jpg_geom);
+                let bytes = Rc::clone(&jpeg);
                 pm.stub_on(b.sym("stock_im_jpeg_start_enc"), move |c| {
                     let mng = c.r[0];
                     let ys = c.r16(mng);
@@ -1365,13 +1368,10 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                     let smpl = c.r8(mng + 0x29);
                     let dst = c.r32(mng + 0x24);
                     *g.borrow_mut() = (ys, cs, w, h, smpl, dst.is_multiple_of(64));
-                    let mut jpg = vec![0xAAu8; 512];
-                    jpg[0] = 0xFF;
-                    jpg[1] = 0xD8;
-                    jpg[510] = 0xFF;
-                    jpg[511] = 0xD9;
+                    let jpg = bytes.borrow();
                     c.write_bytes(dst, &jpg);
-                    c.w32(mng + 8, 512);
+                    c.w32(mng + 8, jpg.len() as u32);
+                    c.clear_write_log();
                     Some(0)
                 });
                 let cl = Rc::clone(&jpg_closed);
@@ -1382,36 +1382,84 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             }
             let (_, r_busy) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
             *jpg_open_rc.borrow_mut() = 0;
-            let (evf_lens, r_evf) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
-            let evf_len = evf_lens[0] as usize;
-            let evf_buf: Vec<u8> = (0..evf_len)
-                .map(|i| pm.u8(tx_va + 0x0C + i as u32))
-                .collect();
-            let b1_len = u32::from_le_bytes(evf_buf[0..4].try_into().unwrap());
-            let b1_ty = u32::from_le_bytes(evf_buf[4..8].try_into().unwrap());
-            let soi = (evf_buf[8], evf_buf[9], evf_buf[8 + 510], evf_buf[8 + 511]);
-            // parse trailing TLV types after Block 1
-            let mut evf_types = Vec::new();
-            let mut off = 0usize;
-            while off + 8 <= evf_buf.len() {
-                let sz = u32::from_le_bytes(evf_buf[off..off + 4].try_into().unwrap()) as usize;
-                let ty = u32::from_le_bytes(evf_buf[off + 4..off + 8].try_into().unwrap());
-                evf_types.push(ty);
-                if sz < 8 {
-                    break;
+            // Run the ROM PTP header, endpoint selection and ZLP logic; intercept only the USB driver.
+            pm.watch(s.usb_ptp_send_data, |_| {});
+            let bulk = Rc::new(RefCell::new(Vec::new()));
+            let zlp = Rc::new(RefCell::new(Vec::new()));
+            let sends = Rc::clone(&bulk);
+            pm.stub_on(b.sym("stock_usb_bulk_send"), move |c| {
+                sends.borrow_mut().push((c.r[0], c.r[1], c.r[2]));
+                Some(c.r[1])
+            });
+            let zeros = Rc::clone(&zlp);
+            pm.stub_on(b.sym("stock_usb_send_zlp"), move |c| {
+                zeros.borrow_mut().push(c.r[0]);
+                Some(0)
+            });
+            let meta: [u32; 24] = [
+                12, 4, 1, 16, 5, 0, 0, 16, 6, 0, 0, 12, 7, 0,
+                24, 8, 0, 0, 640, 426, 16, 14, 640, 426,
+            ];
+            let mut worst = 0;
+            let mut writes = 0;
+            let mut bad = Vec::new();
+            let sizes = [128usize, 396, 511, 512, 32769, 64800];
+            let primary = (0..16u32).map(|i| (false, i, sizes[i as usize % sizes.len()]));
+            // Alternate transport: a four-byte overlapping shift and an already aligned payload.
+            for (alternate, i, n) in primary.chain([(true, 10, 32769), (true, 11, 511)]) {
+                let tx = 0xA280_0000 + i * 4;
+                let len = n as u32 + 116;
+                let txn = 0xFEDC_1000 + i;
+                let mut jpg: Vec<_> = (0..n).map(|x| (x * 37 + 19) as u8).collect();
+                jpg[..2].copy_from_slice(&[0xFF, 0xD8]);
+                jpg[n - 2..].copy_from_slice(&[0xFF, 0xD9]);
+                let mut expected: Vec<_> = [len, 0x9153_0002, txn, n as u32 + 8, 1]
+                    .into_iter().flat_map(u32::to_le_bytes).collect();
+                expected.extend_from_slice(&jpg);
+                expected.extend(meta.into_iter().flat_map(u32::to_le_bytes));
+                *jpeg.borrow_mut() = jpg;
+                pm.w32(s.usb_ptp_state + 0x18, tx);
+                pm.w32(s.usb_ptp_state + 0x54, txn);
+                pm.w8(s.usb_ptp_state + 5, u8::from(alternate));
+                pm.cpu.fill_bytes(tx, 0x5A, 65540);
+                bulk.borrow_mut().clear();
+                zlp.borrow_mut().clear();
+                pm.cpu.start_write_log(&[]);
+                let before = pm.cpu.total_steps;
+                let (_, resp) = call_dbg(&mut pm, 0x9153, &[0x0020_0000])?;
+                let stores = pm.cpu.stop_write_log();
+                let dst = (tx + 20 + 63) & !63;
+                let jpeg_stores = stores.iter().filter(|&&(a, size)| a < dst + n as u32 && a + size > dst).count();
+                if alternate {
+                    r.check(resp == [0x2001] && bulk.borrow().is_empty() && pm.rd(tx, len as usize) == expected
+                        && (dst != tx + 20 || jpeg_stores == 0),
+                        format!("alternate EVF retains the stock PTP buffer (shift {} B)", dst - tx - 20));
+                    continue;
                 }
-                off += sz;
+                worst = worst.max(pm.cpu.total_steps - before);
+                writes += jpeg_stores;
+                let sent = bulk.borrow();
+                if resp != [0x2001] || sent.as_slice() != [(dst - 20, len, 5)]
+                    || pm.rd(dst - 20, len as usize) != expected
+                    || *zlp.borrow() != if len.is_multiple_of(512) { vec![5] } else { vec![] }
+                    || pm.u32(s.usb_ptp_state + 0x18) != tx || pm.u32(tx + 65536) != 0x5A5A_5A5A
+                {
+                    bad.push((i, sent.clone(), resp, zlp.borrow().clone()));
+                }
             }
+            pm.w32(s.usb_ptp_state + 0x18, tx_va);
+            pm.w8(s.usb_ptp_state + 5, 0);
+            r.eq(writes, 0, "no CPU stores to the encoded EVF JPEG before EP5 handoff");
+            r.eq(bad, vec![], format!("EOS EVF wire bytes, TLVs, tx alignment & ZLP (max {worst} steps, {writes} JPEG stores)"));
+            let (_, storage) = call_dbg(&mut pm, 0x9101, &[])?;
+            r.check(storage == [0x2001] && bulk.borrow().as_slice() == [(tx_va, 20, 5)],
+                "non-EVF PTP data keeps the stock EP5 buffer and length");
             let (_, r51) = call_dbg(&mut pm, 0x9151, &[])?;
             let (_, r52) = call_dbg(&mut pm, 0x9152, &[])?;
             r.eq(
-                (r_uninit, r_busy, r_evf, *jpg_qual.borrow(), *jpg_closed.borrow(), *jpg_geom.borrow(), b1_len, b1_ty, soi, evf_types, r51, r52),
-                (
-                    vec![0xA102], vec![0xA102], vec![0x2001], 0x0700, 1,
-                    (640, 320, 640, 426, 2, true), 520, 1, (0xFF, 0xD8, 0xFF, 0xD9),
-                    vec![1, 4, 5, 6, 7, 8, 0x0E], vec![0x2001], vec![0x2001],
-                ),
-                "EOS 0x9153 GetViewFinderData: hardware 640x426 Im_JPEG -> EOS TLV (JPEG + Zoom/Rect/CoordSys) & 0xA102 guards",
+                (r_uninit, r_busy, *jpg_qual.borrow(), *jpg_closed.borrow(), *jpg_geom.borrow(), r51, r52),
+                (vec![0xA102], vec![0xA102], 0x0700, 18, (640, 320, 640, 426, 2, true), vec![0x2001], vec![0x2001]),
+                "EOS 0x9153 GetViewFinderData: hardware 640x426 Im_JPEG geometry, close & 0xA102 guards",
             );
             pm.call(nv_set_usb, &[1])?;
         }
@@ -1485,22 +1533,24 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
             let dst_fast = 0xA1C8_2000u32;
             let fifo_off = 0x0100u32;
             let fifo_va = 0x8400_8000u32 + fifo_off;
-            let pat: Vec<u8> = (0..600).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
+            let pat: Vec<u8> = (0..1040).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
             fm.wr(src_base, &pat);
             let (mut tx_ok, mut rx_ok) = (true, true);
+            let mut hs = (0, 0);
             for align in 0..4u32 {
-                for len in [0u32, 1, 3, 4, 15, 16, 63, 64, 512, 513] {
+                for len in (0..=68u32).chain([127, 128, 129, 511, 512, 513, 1024]) {
                     for off in 0..(len + 8) { fm.cpu.w8(fifo_va + off, 0xA5); }
                     fm.call(stock_tx | 1, &[fifo_off, src_base + align, len])?;
                     let ref_fifo: Vec<u8> = (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
                     for off in 0..(len + 8) { fm.cpu.w8(fifo_va + off, 0xA5); }
-                    fm.call(fast_tx, &[fifo_off, src_base + align, len])?;
+                    let (_, tx_steps) = fm.cpu.call(fast_tx | 1, &[fifo_off, src_base + align, len], &[], STACK.1, 100_000)?;
                     let got_fifo: Vec<u8> = (0..(len + 8)).map(|o| fm.cpu.r8(fifo_va + o)).collect();
                     if got_fifo != ref_fifo { tx_ok = false; }
 
                     for off in 0..len { fm.cpu.w8(fifo_va + off, pat[(align + off) as usize]); }
                     fm.wr(dst_fast, &vec![0x5Au8; (len + 16) as usize]);
-                    fm.call(fast_rx, &[fifo_off, dst_fast + align, len])?;
+                    let (_, rx_steps) = fm.cpu.call(fast_rx | 1, &[fifo_off, dst_fast + align, len], &[], STACK.1, 100_000)?;
+                    if align == 0 && len == 512 { hs = (tx_steps, rx_steps); }
                     let got_rx = fm.rd(dst_fast + align, len as usize);
                     if got_rx != pat[align as usize..(align + len) as usize]
                         || fm.u8(dst_fast + align + len) != 0x5A
@@ -1509,7 +1559,7 @@ pub(super) fn check_usb(b: &Build, r: &mut Report) -> Result<(), String> {
                     }
                 }
             }
-            r.check(tx_ok && rx_ok, "USB FIFO fast TX/RX bit-exact parity across boundary lengths & alignments");
+            r.check(tx_ok && rx_ok, format!("USB FIFO TX/RX parity across lengths and alignments; 512 B: {}/{} instructions", hs.0, hs.1));
         }
     }
 

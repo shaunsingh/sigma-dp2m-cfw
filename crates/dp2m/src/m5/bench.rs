@@ -4,12 +4,12 @@ use super::verify::{
     run_driver, run_driver_with_scratch, run_engine, run_post, Ycc, COLOR_TEST_MODE, SCRATCH_BASE,
     SCRATCH_LEN, SCRATCH_STRENGTH,
 };
-use super::{pack_lut1d_512, unpack_lut1d_512, va_off};
+use super::{pack_lut1d_512, stock_std_lut, unpack_lut1d_512};
 use crate::catalog::{PACKED_BW0, PACKED_BW_FLAT0, PACKED_DUOTONE0, PACKED_NEG_FLAT0};
 use crate::config::BwBlackPoint;
 use crate::fp::fp_profiles;
 use crate::pack::{
-    build_flat_neg_lut_argb, build_flat_neg_lut_srgb, calibrate_lut_dp2m, resolve_bw_luts, FilmPack,
+    build_flat_neg_lut_argb, build_flat_neg_lut_srgb, calibrate_lut_dp2m, destaircase_stock_lut, resolve_bw_luts, FilmPack,
 };
 
 /// full-res Merrill capture pairs: (4704 * 3136) / 2 = 7,375,872 pixel-pairs
@@ -52,7 +52,7 @@ pub struct M5BenchRow {
 
 /// measure exact 1D LUT quantization error of 512 B packed format vs exact 4096 B across all recipes
 pub fn measure_lut1d_packing_error(stock_s2: &[u8], pack: &FilmPack) -> Lut1dErrorStats {
-    let stock_std = &stock_s2[va_off(0x0054_CC94)..va_off(0x0054_CC94) + 4096];
+    let x_lin = destaircase_stock_lut(stock_std_lut(stock_s2));
 
     let mut lut_count = 0usize;
     let mut total_entries = 0usize;
@@ -61,8 +61,9 @@ pub fn measure_lut1d_packing_error(stock_s2: &[u8], pack: &FilmPack) -> Lut1dErr
     let mut nz_count = 0usize;
     let mut worst_name = String::new();
 
-    let mut check = |name: String, exact: &[u8]| {
-        let packed = pack_lut1d_512(exact);
+    let mut check = |name: String, raw: &[u8; 4096]| {
+        let exact = calibrate_lut_dp2m(raw, &x_lin);
+        let packed = pack_lut1d_512(&exact);
         let expanded = unpack_lut1d_512(&packed);
         lut_count += 1;
         total_entries += 4096;
@@ -80,25 +81,25 @@ pub fn measure_lut1d_packing_error(stock_s2: &[u8], pack: &FilmPack) -> Lut1dErr
     };
 
     for (i, r) in pack.color_recipes.iter().enumerate() {
-        check(format!("color_{i}_srgb"), &calibrate_lut_dp2m(&r.lut_srgb_raw, stock_std));
-        check(format!("color_{i}_argb"), &calibrate_lut_dp2m(&r.lut_argb_raw, stock_std));
+        check(format!("color_{i}_srgb"), &r.lut_srgb_raw);
+        check(format!("color_{i}_argb"), &r.lut_argb_raw);
     }
     let bw_bpc = BwBlackPoint::default() == BwBlackPoint::Display;
     for (i, r) in pack.bw_recipes.iter().enumerate() {
         let (s, a) = resolve_bw_luts(r, bw_bpc);
-        check(format!("bw_{i}_srgb"), &calibrate_lut_dp2m(&s, stock_std));
-        check(format!("bw_{i}_argb"), &calibrate_lut_dp2m(&a, stock_std));
+        check(format!("bw_{i}_srgb"), &s);
+        check(format!("bw_{i}_argb"), &a);
     }
-    check("flat_neg_srgb".into(), &calibrate_lut_dp2m(&build_flat_neg_lut_srgb(), stock_std));
-    check("flat_neg_argb".into(), &calibrate_lut_dp2m(&build_flat_neg_lut_argb(), stock_std));
+    check("flat_neg_srgb".into(), &build_flat_neg_lut_srgb());
+    check("flat_neg_argb".into(), &build_flat_neg_lut_argb());
     let fp = fp_profiles();
     for (i, c) in fp.color.iter().enumerate() {
-        check(format!("fp_color_{i}_srgb"), &calibrate_lut_dp2m(&c.lut_srgb_raw, stock_std));
-        check(format!("fp_color_{i}_argb"), &calibrate_lut_dp2m(&c.lut_argb_raw, stock_std));
+        check(format!("fp_color_{i}_srgb"), &c.lut_srgb_raw);
+        check(format!("fp_color_{i}_argb"), &c.lut_argb_raw);
     }
     for (i, d) in fp.duotone.iter().enumerate() {
-        check(format!("duotone_{i}_srgb"), &calibrate_lut_dp2m(&d.lut_srgb_raw, stock_std));
-        check(format!("duotone_{i}_argb"), &calibrate_lut_dp2m(&d.lut_argb_raw, stock_std));
+        check(format!("duotone_{i}_srgb"), &d.lut_srgb_raw);
+        check(format!("duotone_{i}_argb"), &d.lut_argb_raw);
     }
 
     Lut1dErrorStats {

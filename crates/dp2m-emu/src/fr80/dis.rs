@@ -67,11 +67,15 @@ fn dis_one(buf: &[u8], off: usize, va: u32) -> (usize, String) {
         let suf = if n3 == 0xF { ":d" } else { "" };
         return (2, format!("b{}{:<6} 0x{:06x}", CC[n2 as usize], suf, tgt));
     }
-    if n3 == 0x2 {
-        return (2, format!("ld       @(r14, #{}), r{}", s8((n2 << 4) | n1) * 4, n0));
-    }
-    if n3 == 0x3 {
-        return (2, format!("st       r{}, @(r14, #{})", n0, s8((n2 << 4) | n1) * 4));
+    if (2..=7).contains(&n3) {
+        let size = (n3 >> 1) - 1;
+        let disp = s8((n2 << 4) | n1) * (4 >> size);
+        let mnemonic = ["ld", "st", "lduh", "sth", "ldub", "stb"][(n3 - 2) as usize];
+        return if n3 & 1 == 0 {
+            (2, format!("{mnemonic:<8} @(r14, #{disp}), r{n0}"))
+        } else {
+            (2, format!("{mnemonic:<8} r{n0}, @(r14, #{disp})"))
+        };
     }
 
     let text = match hi8 {

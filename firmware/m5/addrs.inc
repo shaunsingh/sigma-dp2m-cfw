@@ -61,7 +61,7 @@
 .equ SCRATCH_HDF_CB_1D,   0x00009540  // 84 B 1D vertically blended HDF Cb row for ycc (ends 0x9594)
 .equ SCRATCH_HDF_CR_1D,   0x00009594  // 84 B 1D vertically blended HDF Cr row for ycc (ends 0x95E8)
 .equ SCRATCH_SF_CBCR_1D,  0x000094E4  // 324 B Q1 packed (cb<<16)|cr HDF row for scatter_fast (81x4, ends 0x9628)
-.equ SCRATCH_FAST_FRAME,  0x000096C0  // 1-cycle SRAM local frame (ycc -4..-208 = 0x95F0..0x96BF; fg_halo -4..-168; scatter_fast -4..-136; 44 B < T01_SP)
+.equ SCRATCH_FAST_FRAME,  0x000096C0  // 1-cycle SRAM local frame (ycc -4..-200 = 0x95F8..0x96BF; fg_halo -4..-168; scatter_fast -4..-136; 44 B < T01_SP)
 
 // Milbeaut on-chip Work SRAM: persistent NOR-flasher SRAM 0x6A010000..0x6A0104D7 (1,240 B, idle during shooting)
 .equ SCRATCH_TONER_BUF,   0x6A010000  // 512 B staged B&W / DuoTone toner LUT (ends 0x6A010200)
@@ -69,8 +69,6 @@
 .equ SCRATCH_NEG_YM,      0x6A019D00  // 1024 B (256 x u32) C-41 packed Cb:Cr ym table (ends 0x6A01A100)
 .equ SCRATCH_NEG_CB,      0x6A01A100  // 2048 B (256 x 2 x u32) C-41 Cb table (ends 0x6A01A900)
 .equ SCRATCH_NEG_CR,      0x6A01A900  // 2048 B (256 x 2 x u32) C-41 Cr table (ends 0x6A01B100)
-.equ SCRATCH_NEG_CLAMP_CB, 0x00009340 // 256 B CPU-local SRAM C-41 Cb clamp LUT (ends 0x00009440)
-.equ SCRATCH_NEG_CLAMP_CR, 0x00009440 // 256 B CPU-local SRAM C-41 Cr clamp LUT (ends 0x00009540)
 .equ SCRATCH_SF_ROW_CACHE, 0x6A010200 // 480 B (6 x 80 B) active grid-row cache for scatter_fast / ycc (ends 0x6A0103E0)
 .equ SCRATCH_C41_WORK,    0x6A010400  // 136 B (17 x 8 B) precomputed C-41 table for ycc (ends 0x6A010488)
 // ephemeral stage[4]-only Work SRAM (after MDF_W_close, T06 SP >= 0x6A01C974; 372 B margin)
@@ -125,7 +123,7 @@
 .equ VA_LUT3D_ARGB,       0x006B4000  // 132 x 0x1028 B Q1 3D LUT AdobeRGB
 .equ VA_NEG_META_SUB,     0x0073A000
 .equ VA_NEG_INV_SUB,      0x0073A100
-.equ VA_NEG_AFFINE,       0x0073A6E0
+.equ VA_NEG_AFFINE,       0x0073A6D8  // 10 words: (Y, Cb:Cr) origin & Y/Cb/Cr slopes, Cb/Cr clamp offsets
 .equ VA_NEG_CMCM_TABLE,   0x0073A700  // 21 x 32 B Q10 CMCM (199..=219)
 .equ VA_NEG_LUTS_SRGB,    0x0073AA00  // 21 x 512 B packed 1D LUT sRGB
 .equ VA_NEG_LUTS_ARGB,    0x0073D400  // 21 x 512 B packed 1D LUT AdobeRGB

@@ -166,7 +166,7 @@ pub(crate) fn argb_oetf(x: f64) -> f64 {
 }
 
 // de-staircase an 8-bit stock srgb gamma lut into a C1 monotonic linear-input curve reaching 2.0 at the top
-fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
+pub(crate) fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
     let n = stock_lut.len();
     let sat_idx = stock_lut.iter().position(|&v| v == 255);
     let end_idx = sat_idx.unwrap_or(n);
@@ -264,13 +264,8 @@ fn destaircase_stock_lut(stock_lut: &[u8]) -> Vec<f64> {
     x_lin
 }
 
-pub fn calibrate_lut_dp2m(lut4096: &[u8; 4096], stock_std_lut: &[u8]) -> [u8; 4096] {
-    let x_lin = destaircase_stock_lut(&stock_std_lut[..4096]);
-    let mut out = [0u8; 4096];
-    for i in 0..4096 {
-        out[i] = interp_4096(x_lin[i], lut4096).round_ties_even().clamp(0.0, 255.0) as u8;
-    }
-    out
+pub fn calibrate_lut_dp2m(lut4096: &[u8; 4096], x_lin: &[f64]) -> [u8; 4096] {
+    std::array::from_fn(|i| interp_4096(x_lin[i], lut4096).round_ties_even() as u8)
 }
 
 pub fn build_argb_std_lut(stock_std_lut: &[u8]) -> [u8; 4096] {
@@ -317,7 +312,7 @@ pub fn norm_lv_cmcm(mat: &[i16; 9]) -> ([i16; 9], f64) {
     (out, gain)
 }
 
-const LV_KNOT_XS: [usize; 18] = [
+pub(crate) const LV_KNOT_XS: [usize; 18] = [
     0, 16, 32, 48, 64, 80, 96, 112,
     128, 192, 256, 320,
     384, 512, 640, 768, 896, 1023,
@@ -361,14 +356,13 @@ fn sample_x_lin_scaled(x_lin: &[f64], i: usize, gain: f64) -> f64 {
     x_lin[i0] * (1.0 - frac) + x_lin[i0 + 1] * frac
 }
 
-pub fn pack_lv_18_knots(lut4096: &[u8; 4096], stock_lv_lut1024: &[u8], gain: f64) -> [u8; 18] {
+pub fn pack_lv_18_knots(lut4096: &[u8; 4096], x_lin: &[f64], gain: f64) -> [u8; 18] {
     const DP_RAD: u8 = 12;
     const CD_RAD: u8 = 16;
     const SPAN: usize = (DP_RAD as usize) * 2 + 1;
-    let x_lin = destaircase_stock_lut(&stock_lv_lut1024[..1024]);
     let mut target = [0u8; 1024];
     for (i, slot) in target.iter_mut().enumerate() {
-        *slot = interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut4096).round_ties_even().clamp(0.0, 255.0) as u8;
+        *slot = interp_4096(sample_x_lin_scaled(x_lin, i, gain), lut4096).round_ties_even() as u8;
     }
 
     let mut init = [0u8; 18];
@@ -657,8 +651,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fw = fs::read(root.join("data/DP2MV105.bin")).expect("read DP2MV105.bin");
         let pkg = Package::from_bytes(fw).expect("parse DP2MV105.bin");
-        let s2 = pkg.segment("m5");
-        let stock_std = &s2[0x0051_0D14..0x0051_0D14 + 4096];
+        let stock_std = crate::m5::stock_std_lut(pkg.segment("m5"));
         let pack = FilmPack::load(&root.join("data/filmpack.bin")).expect("load film_pack");
 
         // de-staircased x_lin is strictly non-decreasing and reaches full 2.0 domain
@@ -671,7 +664,7 @@ mod tests {
         for (i, slot) in ident_srgb.iter_mut().enumerate() {
             *slot = (srgb_oetf((i as f64) / 2048.0) * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         }
-        let cal_id = calibrate_lut_dp2m(&ident_srgb, stock_std);
+        let cal_id = calibrate_lut_dp2m(&ident_srgb, &x_lin);
         assert!(cal_id.windows(2).all(|w| w[0] <= w[1]));
         let max_id_diff = (0..2700).map(|i| cal_id[i].abs_diff(stock_std[i])).max().unwrap();
         assert!(max_id_diff <= 1, "identity diff {max_id_diff} > 1 lsb");
@@ -693,7 +686,7 @@ mod tests {
         all_luts.push(("flat_a", &flat_a));
 
         for (tag, raw) in all_luts {
-            let cal = calibrate_lut_dp2m(raw, stock_std);
+            let cal = calibrate_lut_dp2m(raw, &x_lin);
             assert!(cal.windows(2).all(|w| w[0] <= w[1]), "{tag} non-monotonic");
             let max_step = cal[256..].windows(2).map(|w| w[1] - w[0]).max().unwrap();
             assert!(max_step <= 1, "{tag} has artificial cliff {max_step} lsb for i >= 256");
@@ -702,10 +695,10 @@ mod tests {
         // highlight headroom recovered on ektachrome 100 (color 2), kodachrome 64 (3), gold 200 (46),
         // vision3 50d (81), vision3 500t (104), pro 400h (111), and flat scan
         for idx in [2usize, 3, 46, 81, 104, 111] {
-            let cal = calibrate_lut_dp2m(&pack.color_recipes[idx].lut_srgb_raw, stock_std);
+            let cal = calibrate_lut_dp2m(&pack.color_recipes[idx].lut_srgb_raw, &x_lin);
             assert_eq!(cal[4095], 255, "color_{idx} failed to reach full white headroom");
         }
-        let cal_flat = calibrate_lut_dp2m(&flat_s, stock_std);
+        let cal_flat = calibrate_lut_dp2m(&flat_s, &x_lin);
         assert!(cal_flat[4095] >= 243, "flat scan ceiling too low: {}", cal_flat[4095]);
     }
 
@@ -732,7 +725,7 @@ mod tests {
             for (i, slot) in target.iter_mut().enumerate() {
                 *slot = interp_4096(sample_x_lin_scaled(&x_lin, i, gain), lut).round_ties_even().clamp(0.0, 255.0) as u8;
             }
-            let knots = pack_lv_18_knots(lut, stock_lv, gain);
+            let knots = pack_lv_18_knots(lut, &x_lin, gain);
             assert!(knots.windows(2).all(|w| w[0] <= w[1]), "lv knots non-monotonic");
             assert_eq!(knots[0], target[0], "lv knot[0] must preserve black floor");
             assert_eq!(knots[17], target[1023], "lv knot[17] must preserve highlight ceiling");
@@ -764,15 +757,15 @@ mod tests {
 
         // Warm Gold (gain=1.1097) LV highlight knot 12 (x=384) must not clip early to 255,
         // and all 5 fp/BF/709 modes must track M5's calibrated 1D LUT within stock LV-vs-M5 shoulder delta
-        let s2 = pkg.segment("m5");
-        let stock_std = &s2[0x0051_0D14..0x0051_0D14 + 4096];
+        let stock_std = crate::m5::stock_std_lut(pkg.segment("m5"));
+        let capture_lin = destaircase_stock_lut(stock_std);
         let fp = crate::fp::fp_profiles();
         for (idx, name) in [(0, "Powder Blue"), (1, "Warm Gold"), (2, "Rich"), (3, "Calm"), (4, "709 Look")] {
             let c = &fp.color[idx];
             let (_, gain) = norm_lv_cmcm(&c.cmcm_q10);
-            let knots = pack_lv_18_knots(&c.lut_srgb_raw, stock_lv, gain);
+            let knots = pack_lv_18_knots(&c.lut_srgb_raw, &x_lin, gain);
             let lv_exp = expand_lv_knots(&knots);
-            let m5_cal = calibrate_lut_dp2m(&c.lut_srgb_raw, stock_std);
+            let m5_cal = calibrate_lut_dp2m(&c.lut_srgb_raw, &capture_lin);
             if idx == 1 {
                 assert!(knots[12] < 250, "Warm Gold LV knot 12 clipped early: {}", knots[12]);
             }

@@ -47,11 +47,28 @@ struct CaptureAddrs {
 }
 
 #[derive(Clone, Copy)]
+struct WbAddrs {
+    presets: u32,
+    boot_site: u32,
+    meas_site: u32,
+    custom_extra: u32,
+    custom_refresh: u32,
+    // stock CWB write: NOR id 0x10 read BL, link prep, M5 send, link done
+    cwb_site: u32,
+    cwb_pre: u32,
+    cwb_send: u32,
+    cwb_post: u32,
+    // ui dispatch BL to the stack unwind (half-press -> LV)
+    scr_site: u32,
+}
+
+#[derive(Clone, Copy)]
 struct ModelAddrs {
     usb_fifo_tx: u32,
     pocket_lock_site: u32,
     shutter: ShutterAddrs,
     capture: CaptureAddrs,
+    wb: WbAddrs,
 }
 
 // rom addresses absent from stock metadata and elf symbols
@@ -82,6 +99,18 @@ fn model_addrs(model: CameraModel) -> ModelAddrs {
                 ae_lock_addr: 0xA07A_DFF8,
                 ae_meter_site: 0xA000_D70C,
             },
+            wb: WbAddrs {
+                presets: 0xA07F_56C0,
+                boot_site: 0xA017_055E,
+                meas_site: 0xA001_D536,
+                custom_extra: 0xA07E_C718,
+                custom_refresh: 0xA004_BBD7,
+                cwb_site: 0xA001_D78C,
+                cwb_pre: 0xA001_DB5C,
+                cwb_send: 0xA001_E758,
+                cwb_post: 0xA001_DB6C,
+                scr_site: 0xA004_347C,
+            },
         },
         CameraModel::Dp2m => ModelAddrs {
             usb_fifo_tx: 0xA006_9E84,
@@ -108,6 +137,18 @@ fn model_addrs(model: CameraModel) -> ModelAddrs {
                 ae_lock_addr: 0xA07A_D8B0,
                 ae_meter_site: 0xA000_D720,
             },
+            wb: WbAddrs {
+                presets: 0xA07F_4F70,
+                boot_site: 0xA017_0340,
+                meas_site: 0xA001_D366,
+                custom_extra: 0xA07E_BFC8,
+                custom_refresh: 0xA004_B9C3,
+                cwb_site: 0xA001_D5BC,
+                cwb_pre: 0xA001_D98C,
+                cwb_send: 0xA001_E588,
+                cwb_post: 0xA001_D99C,
+                scr_site: 0xA004_3268,
+            },
         },
         CameraModel::Dp3m => ModelAddrs {
             usb_fifo_tx: 0xA006_A3A0,
@@ -133,6 +174,18 @@ fn model_addrs(model: CameraModel) -> ModelAddrs {
                 hw_hist_lv2: 0xA016_618A,
                 ae_lock_addr: 0xA07A_E3D8,
                 ae_meter_site: 0xA000_D708,
+            },
+            wb: WbAddrs {
+                presets: 0xA07F_5AA0,
+                boot_site: 0xA017_08AE,
+                meas_site: 0xA001_D81A,
+                custom_extra: 0xA07E_CAF8,
+                custom_refresh: 0xA004_BED3,
+                cwb_site: 0xA001_DA70,
+                cwb_pre: 0xA001_DE40,
+                cwb_send: 0xA001_EA3C,
+                cwb_post: 0xA001_DE50,
+                scr_site: 0xA004_3778,
             },
         },
     }
@@ -261,6 +314,7 @@ mod lv;
 mod menus;
 mod shutter;
 mod usb;
+mod wb;
 
 pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     core::check_invariants(b, r);
@@ -294,5 +348,6 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     menus::check_pic_settings_color_effect(b, r)?;
     menus::check_pocket_lock_and_cm_filter(b, r)?;
     menus::check_lcd_and_dial(b, r)?;
+    wb::check_custom_wb(b, r)?;
     Ok(())
 }

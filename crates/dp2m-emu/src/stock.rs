@@ -96,8 +96,9 @@ pub const CS_IQ_CUR_OFF: usize = 0x18C;
 pub const CS_PREFS_OFF: usize = 0x18E;
 pub const CS_FAV_OFF: usize = 0x19C;
 pub const CS_DRP_OFF: usize = 0x1BE;
-pub const CS_CRC_OFF: usize = 0x1C0;
-pub const CS_SIZE: usize = 0x1C4;
+pub const CS_WB_OFF: usize = 0x1C0;
+pub const CS_CRC_OFF: usize = 0x1C4;
+pub const CS_SIZE: usize = 0x1C8;
 pub const MENU_PAPER_CLS0: u32 = 0x1F0;
 pub const MENU_QS_COPY: u32 = 0x200;
 

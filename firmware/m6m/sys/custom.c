@@ -62,14 +62,16 @@ static struct {
     uint16_t ov;
     uint8_t  drp;      /* DR+ shoulder: [2:0] knee, [4:3] shape, [6:5] highlight limit */
     uint8_t  drp_pad;
+    int8_t   wb[4];    /* custom WB: Kelvin step, G/M, A/B, source (see wb.c) */
     uint32_t crc32;
 } cs;
-_Static_assert(sizeof cs == 0x1C4u, "cs layout size mismatch");
+_Static_assert(sizeof cs == 0x1C8u, "cs layout size mismatch");
 _Static_assert(NOR_REC + sizeof cs <= 0x800u, "cs record exceeds NOR bank 0");
 
-static uint32_t cs_calc_crc(void) {
-    return crc32_update(0xFFFFFFFFu, (const uint8_t *)&cs, sizeof cs - sizeof cs.crc32) ^ 0xFFFFFFFFu;
+static uint32_t cs_crc(uint32_t n) {
+    return crc32_update(0xFFFFFFFFu, (const uint8_t *)&cs, n) ^ 0xFFFFFFFFu;
 }
+#define CS_CRC_LEN (sizeof cs - sizeof cs.crc32)
 
 static __attribute__((noinline)) uint32_t cslot(uint32_t mode) {
     return mode - EXPO_C1 < 3u ? mode - EXPO_C1 : mode - EXPO_F1 < 2u ? mode - EXPO_F1 + 3u : NO_SLOT;
@@ -86,7 +88,7 @@ static void cs_reset(void) {
     cs.ael_hold = (uint16_t)AEL_HOLD_DEF;
     cs.cm_mask_lo = 0xFFFFFFFFu;
     cs.cm_mask_hi = 0xFFFFFFFFu;
-    cs.crc32 = cs_calc_crc();
+    cs.crc32 = cs_crc(CS_CRC_LEN);
 }
 
 // per-slot shooting IQ bits: chroma_nr | luma_nr | sharp
@@ -195,6 +197,8 @@ void cm_row_toggle(uint32_t idx) {
 
 const uint8_t *cm_fav_list(void) { return cs.fav; }
 uint8_t *cm_fav_buf(void) { return cs.fav; }
+
+int8_t *wb_cfg(void) { return cs.wb; }
 
 #define BOOT_KEY_AEL    (1u << 28)
 #define BOOT_KEY_QS     (1u << 27)
@@ -478,13 +482,19 @@ __attribute__((section(".data_text.nv_load"))) void nv_load_copy(void *dst, cons
     }
     if (n > 0xF4u && nv[0xF4u] > 10u) nv[0xF4u] = 5u;
     memcpy(&cs, src - 0x20 + NOR_REC, sizeof cs);
-    if (cs.magic != CS_MAGIC || cs.crc32 != cs_calc_crc()) cs_reset();
+    if (cs.magic != CS_MAGIC || cs.crc32 != cs_crc(CS_CRC_LEN)) {
+        // older records end their CRC where wb[] starts
+        uint32_t old;
+        memcpy(&old, cs.wb, 4u);
+        if (cs.magic == CS_MAGIC && old == cs_crc(offsetof(__typeof__(cs), wb))) memset(cs.wb, 0, sizeof cs.wb);
+        else cs_reset();
+    }
     df_nr_sync();
 }
 HOOK_CALL(M_NV_LOAD_SITE, nv_load_copy, M_MEMCPY_OLD);
 
 void nv_flush_write(uint32_t off, uint32_t n, uint8_t *buf) {
-    cs.crc32 = cs_calc_crc();
+    cs.crc32 = cs_crc(CS_CRC_LEN);
     memset(buf + n, 0, NOR_REC - off - n);
     memcpy(buf + NOR_REC - off, &cs, sizeof cs);
     stock_nor_write(off, NOR_REC - off + sizeof cs, buf);
@@ -495,6 +505,8 @@ void nv_reset_copy(void *dst, const void *src, uint32_t n) {
     memcpy(dst, src, n);
     cs_reset();
     df_nr_sync();
+    wb_sync();
+    wb_push();
 }
 HOOK_CALL(M_NV_RESET_SITE, nv_reset_copy, M_MEMCPY_OLD);
 

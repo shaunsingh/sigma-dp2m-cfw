@@ -473,6 +473,14 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
     let dr_limit_sids = [st.intern("0 EV"), st.intern("-0.25 EV"), st.intern("-0.5 EV"), st.intern("-1.0 EV")];
     push_seq(&mut menus, MENU_DR_LIMIT, ".rec1_rodata.menu", Fp::Sym("iq_get_dr_limit"), Fp::Sym("iq_set_dr_limit"), &dr_limit_sids);
     push_seq(&mut menus, MENU_HL_PROTECT, ".rec1_rodata.menu", Fp::Sym("iq_get_hl_protect"), Fp::Sym("iq_set_hl_protect"), &[SID_OFF, SID_ON]);
+    // custom WB screen (wbmenu.c): rows & sources read as SID + index
+    let t_wb = st.add("Custom WB");
+    let sid_wb_row0 = st.add("Measure White");
+    for s in ["White Point", "Color Temp.", "G/M Shift", "A/B Shift"] {
+        st.add(s);
+    }
+    let sid_wb_src0 = st.add("Measured");
+    st.add("Kelvin");
     let t_x3f_compat = st.add("X3F Compatibility Mode");
     push_seq(&mut menus, MENU_X3F_COMPAT, ".rec1_rodata.menu", Fp::Sym("iq_get_x3f_compat"), Fp::Sym("iq_set_x3f_compat"), &[SID_OFF, SID_ON]);
     let t_grid_lines = st.add("Grid Lines");
@@ -1009,6 +1017,9 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("SID_LI_NONE", sid_li_none),
         ("SID_LI_BUSY", sid_li_busy),
         ("SID_CM_FAV", sid_cm_fav),
+        ("SID_WB_TITLE", t_wb),
+        ("SID_WB_ROW0", sid_wb_row0),
+        ("SID_WB_SRC0", sid_wb_src0),
         ("SID_PAPER_TITLE", paper_title),
         ("SID_PAPER_AUTO", paper_auto),
         ("SID_F1", c_label[0]),

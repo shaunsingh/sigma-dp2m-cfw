@@ -202,6 +202,14 @@ void stock_iso_set(uint32_t val);
 uint32_t stock_iso_get(void);
 void stock_wb_set(uint32_t idx);
 uint32_t stock_wb_get(void);
+void stock_awb_meas_store(const void *x, const void *y);
+void stock_awb_preset_gains(void);
+void stock_awb_preset(uint32_t idx);
+uint32_t stock_nor_read(uint32_t id, uint32_t len, void *buf);
+void stock_m5_hold(void);
+void stock_m5_release(void);
+uint32_t stock_cwb_write(void);
+void stock_scr_switch(uint32_t id, uint32_t arg);
 int32_t stock_bat_mv(uint16_t *mv_out);
 int32_t stock_imager_temp(int8_t *degc_out);
 uint32_t stock_shutter_cnt(void);
@@ -400,6 +408,8 @@ static inline void hw_dcache_clean_inv_range(const void *p, uint32_t n) {
 #define SCREEN_CM_FILTER    0x29u
 #define SCREEN_LUT_IMPORT   0x2Au
 #define SCREEN_DISP_POWER   0x2Bu
+#define SCREEN_WB           0x2Cu
+#define SCREEN_WB_MEASURE   0x20u
 #define FILM_MODE0          9u
 #define CM_FAV_MAX          32u
 
@@ -603,6 +613,16 @@ uint32_t lv_settings_screen(uint32_t msg, uint32_t arg);
 uint32_t disp_power_screen_open(void);
 uint32_t disp_power_screen(uint32_t msg, uint32_t arg);
 
+/* wb.c & wbmenu.c: cs.wb[] = Kelvin / 100 - WB_K0, G/M & A/B -9..+9 (+ = magenta / blue), source (1 = Kelvin) */
+enum { WB_K, WB_GM, WB_AB, WB_SRC };
+#define WB_K0    55
+#define WB_K_MIN (27 - WB_K0)
+#define WB_K_MAX (90 - WB_K0)
+void wb_sync(void);
+void wb_push(void);
+uint32_t wb_screen_open(void);
+uint32_t wb_screen(uint32_t msg, uint32_t arg);
+
 /* lutimp.c & cmfav.c */
 void li_frame(uint32_t lang, uint32_t title, uint32_t guide);
 uint32_t lutimp_open(void);
@@ -707,6 +727,7 @@ void cm_row_toggle(uint32_t idx);
 void cm_mask_get(uint32_t *lo, uint32_t *hi);
 const uint8_t *cm_fav_list(void);
 uint8_t *cm_fav_buf(void);
+int8_t *wb_cfg(void);
 
 /* ptp.c & eos.c */
 uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t n);

@@ -27,6 +27,8 @@ SECTIONS {
     */arm/hud.o(.text .text.* .lv_mcas .lv_mcas.*)
     */lv/hud.o(.text .text.*)
     */ui/qs.o(.text .text.*)
+    KEEP(*/ui/wbmenu.o(.text.wb_screen))
+    */ui/wbmenu.o(.text .text.*)
     */lut/lutfit.o(.text .text.*)
     KEEP(*/lut/lutimp.o(.text.lutimp_screen))
     */lut/lutimp.o(.text .text.*)
@@ -43,6 +45,7 @@ SECTIONS {
   .focus : {
     */capture/tools.o(.text .text.*)
     */capture/exif.o(.text .text.* .exif_text .exif_text.*)
+    */capture/wb.o(.text .text.*)
     *(.focus.text .focus.text.*)
   } > FOCUS
 
@@ -89,6 +92,8 @@ SECTIONS {
     */lut/lutfit.o(.rodata .rodata.*)
     */lut/lutimp.o(.rodata .rodata.*)
     */ui/cmfav.o(.rodata .rodata.*)
+    */capture/wb.o(.rodata .rodata.*)
+    */ui/wbmenu.o(.rodata .rodata.*)
   } > MBCH1
 
   .mbch2a : {

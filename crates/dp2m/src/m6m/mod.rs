@@ -42,6 +42,7 @@ const SCREEN_SYMS: &[&str] = &[
     "cm_filter_screen",
     "lutimp_screen",
     "disp_power_screen",
+    "wb_screen",
 ];
 
 const HOOK_CALL: u32 = 1;

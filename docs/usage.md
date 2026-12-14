@@ -16,6 +16,9 @@ need to make a proper manual but this will suffice for now hopefully
     - command dial toggles Off / On / Favorite, Left/Right reorders favorites or pages, OK applies
     - row 0 (`Import .cube LUT`) converts `.cube` files (up to `65^3`) from the SD card root straight into `LUT1.BIN`..`LUT8.BIN`
 - Picture settings -> Filter Strength adjusts strength of color mode (`-1.0`..`+1.0`)
+- White Balance -> on `Custom`, `Right` (menu) or `DISP` (QS) opens a submenu: `Measure White` (stock), or set `Color Temp.` (`2700`..`9000K`) instead, w/ `G/M` & `A/B` shift (`-9`..`+9`) on top of either
+    - A/B is 5 mired a step, G/M 0.002 Duv; shifts only apply in Custom, a new `Measure White` resets them
+    - leaving the submenu (MENU, half-press, ...) after a change sends the point to the camera's image processor, so it stalls for ~1 s
 
 #3, film emulation settings menu
 - Print paper -> w/ color negative film, the fully analogue method of processing involves projecting light through the flim onto RA-4 paper, this simulates that process

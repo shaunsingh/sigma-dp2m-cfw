@@ -19,7 +19,7 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 
 - Support for the full Merrill lineup
 - 40+ built-in color & film modes
-  - Custom Adobe/Resolve 3D LUTs (`D:\LUT1.BIN..LUT8.BIN`, from `.cube`)
+  - Custom Adobe/Resolve 3D LUTs (`LUT1.BIN..LUT8.BIN` on the SD root, from `.cube`)
   - Kodak/Fuji/etc. Film Sims
   - Favorite modes & adjust filter strength 
   - Print/Darkroom Papers + `Flat Scan` & `Raw Negative`

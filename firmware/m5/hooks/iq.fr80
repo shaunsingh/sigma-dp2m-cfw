@@ -44,7 +44,7 @@
     lsl     #2, r13
     ldi:32  #SCRATCH_JOB_IQ, r12
     st      r2, @(r13, r12)
-    ldi:32  #SYM_IPC_SLOT_COMMIT, r12
+    ldi:32  #VA_LINK_BIND, r12
     jmp     @r12
 
 // hook @ 0x4D6EE0 (replaces 0x5419BC inside stage 2 0x4D6E50):

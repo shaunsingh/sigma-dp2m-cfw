@@ -20,6 +20,7 @@ SECTIONS {
     KEEP(*/ui/cmfav.o(.text.cm_filter_screen))
     */ui/cmfav.o(.text .text.*)
     *(.lv_text .lv_text.*)
+    */lut/lutpush.o(.text .text.*)
   } > LVCODE
 
   .lv_mcas : {

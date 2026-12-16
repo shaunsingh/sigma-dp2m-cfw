@@ -709,7 +709,7 @@ mod tests {
         let (model, stock) = m5::extract_stock_s2(&fw).unwrap();
         let report = audit_m5_image(model.unwrap().name(), &firm, stock, &manifest).unwrap();
         enforce_m5_audit(&report).unwrap();
-        assert_eq!(report.hook_sites_checked, 21);
+        assert_eq!(report.hook_sites_checked, 23);
         assert!(report.insns_checked > 4_000);
     }
 

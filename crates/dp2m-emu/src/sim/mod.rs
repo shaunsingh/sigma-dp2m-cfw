@@ -49,6 +49,8 @@ pub(crate) const LV_CR_OFF: usize = (LV_CR_VA - SDRAM_BASE) as usize;
 pub(crate) const PB_PLANE_Y_LEN: usize = LCD_W * LCD_H;
 pub(crate) const PB_PLANE_C_LEN: usize = (LCD_W / 2) * (LCD_H / 2);
 pub(crate) const CALL_SP: u32 = 0xA200_1000;
+/// link task stack for the cmd 0x20 send; the cmd pack below CALL_SP goes 0x80 deep
+const LINK_SP: u32 = CALL_SP - 0x800;
 pub(crate) const SCRATCH_VA: u32 = 0xA2B0_0000;
 // start above DP3M stock .bss end (0xA0A22020) and stay below payload .bss (0xA1C00000)
 const HEAP_LO: std::ops::Range<u32> = 0xA0A3_0000..0xA1C0_0000;
@@ -189,6 +191,11 @@ pub(crate) struct HwState {
     pub(crate) sleep_calls: usize,
     pub(crate) sleep_hook: Option<SleepHook>,
     pub(crate) sd_files: Vec<(String, Rc<[u8]>)>,
+    /// M5 SDRAM the SD LUT push keeps (link state & push id per job, 8 entries), outlives a capture like on the camera
+    pub(crate) m5_lp: [Vec<u8>; 2],
+    /// M5 job id of the next capture, cycles over the 24 job slots
+    pub(crate) m5_job: u32,
+    pub(crate) m5_link_err: Option<String>,
     pub(crate) sd_fds: [Option<OpenSdFile>; 16],
     pub(crate) sd_dirs: [Option<SdDir>; 4],
     pub(crate) rtc_date: (u16, u8, u8),
@@ -226,6 +233,9 @@ impl HwState {
             sleep_calls: 0,
             sleep_hook: None,
             sd_files: Vec::new(),
+            m5_lp: Default::default(),
+            m5_job: 0,
+            m5_link_err: None,
             sd_fds: std::array::from_fn(|_| None),
             sd_dirs: std::array::from_fn(|_| None),
             rtc_date: (2026, 4, 17),
@@ -250,8 +260,7 @@ pub struct Camera {
     pub(crate) model: CameraModel,
     pub(crate) cpu: Cpu,
     pub(crate) hw: Rc<RefCell<HwState>>,
-    pub(crate) m5_flash: Vec<u8>,
-    pub(crate) sd_luts: [Option<Rc<[u8]>>; 8],
+    pub(crate) m5_flash: Rc<[u8]>,
     pub(crate) lv_inv_lut: [u16; 256],
     pub(crate) m5_inv_lut: [u16; 256],
     pub(crate) scene_srgb: Vec<[u8; 3]>, // 640 * 424
@@ -377,7 +386,8 @@ impl Camera {
             clear_yuv420_buf(cpu.sdram_mut(), vbuf_va);
         }
 
-        install_m6m_hooks(&mut cpu, &hw, model);
+        let m5_flash: Rc<[u8]> = Rc::from(&firm[..M5_FLASH_LIMIT]);
+        install_m6m_hooks(&mut cpu, &hw, model, &m5_flash);
 
         let nv_def_off = (s.nv_defaults - SDRAM_BASE) as usize;
         cpu.write_bytes(s.nv_block, &s3[nv_def_off..nv_def_off + NV_LEN]);
@@ -389,8 +399,7 @@ impl Camera {
             model,
             cpu,
             hw,
-            m5_flash: firm[..M5_FLASH_LIMIT].to_vec(),
-            sd_luts: Default::default(),
+            m5_flash,
             lv_inv_lut,
             m5_inv_lut,
             scene_srgb,
@@ -798,14 +807,14 @@ impl Camera {
         self.call_menu_get(crate::stock::MENU_EXPOSURE_HUD)
     }
 
-    /// Mounts a 4160-byte `D2ML` binary into `D:\LUT{slot}.BIN` (`slot = 1..=8`), sets
+    /// Puts a 4160-byte `D2ML` binary on the card as `LUT{slot}.BIN` (`slot = 1..=8`), sets
     /// `NV_LUT_SLOT = slot`, enables the 3D LUT engine, and selects the `SD Custom LUT` film entry if present.
     pub fn set_sd_lut(&mut self, slot: usize, data: Vec<u8>) -> bool {
         if !(1..=8).contains(&slot) || data.len() < 0x1040 || &data[0..4] != b"D2ML" {
             return false;
         }
         let s = self.model.stock();
-        self.sd_luts[slot - 1] = Some(Rc::from(data));
+        self.mount_sd_file(&format!("LUT{slot}.BIN"), data);
         self.cpu.w8(s.nv_lut_slot, slot as u8);
         self.cpu.w8(s.nv_engine, 1); // enable 3D LUT engine
         let cmd_va = SCRATCH_VA + 0x100;
@@ -967,6 +976,30 @@ impl Camera {
         self.try_shoot().expect("Camera::shoot fault")
     }
 
+    /// ipc_hook site + the stock cmd bytes it leaves to the caller; runs on CALL_SP
+    fn pack_cmd20(&mut self, cmd_va: u32, meta_va: u32, cs_meta: u8) -> Result<u64, String> {
+        let s = self.model.stock();
+        self.cpu.w32(CALL_SP + 0x04, u32::from(cs_meta == 2));
+        self.cpu.w32(CALL_SP + 0x14, meta_va);
+        self.cpu.r[4] = cmd_va;
+        self.cpu.r[1] = 0x3F80_0000;
+        self.cpu.r[13] = CALL_SP;
+        self.cpu.branch_exchange(s.ipc_cmd20 | 1);
+        let mut n = self.cpu.run(s.ipc_cmd20_end, 500_000).map_err(|e| format!("M6M ipc_cmd20: {e}"))?;
+        // mirror stock cmd[0x0C] = (u8)caller_sp[1]
+        let cs_crop = self.cpu.r32(CALL_SP + 0x04) as u8;
+        self.cpu.w8(cmd_va + 0x0C, cs_crop);
+        // mirror stock 0xA0036154..0xA003615C (hooked by ipc_fx23_hook): packs NV_CM_EFFECT into cmd[0x23][7:4]
+        self.cpu.w8(cmd_va + 0x23, 0);
+        self.cpu.r[0] = 0;
+        self.cpu.r[6] = cmd_va + 0x20;
+        self.cpu.r[13] = CALL_SP;
+        let fx23 = s.ipc_fx23_site;
+        self.cpu.branch_exchange(fx23 | 1);
+        n += self.cpu.run(fx23 + 8, 50_000).map_err(|e| format!("M6M ipc_fx23: {e}"))?;
+        Ok(n)
+    }
+
     /// fallible capture: propagates any ARM9 or FR80 fault instead of publishing a partial frame
     pub fn try_shoot(&mut self) -> Result<u64, String> {
         let mut pre_insns = 0u64;
@@ -997,24 +1030,29 @@ impl Camera {
         self.cpu.w8(meta_va - 0x1F, rd);
         self.cpu.w8(meta_va + 0x1D, cs_meta);
         self.cpu.w8(meta_va + 0x1E, cm);
-        self.cpu.w32(CALL_SP + 0x04, u32::from(cs_meta == 2));
-        self.cpu.w32(CALL_SP + 0x14, meta_va);
-        self.cpu.r[4] = cmd_va;
-        self.cpu.r[1] = 0x3F80_0000;
-        self.cpu.r[13] = CALL_SP;
-        self.cpu.branch_exchange(s.ipc_cmd20 | 1);
-        total_insns += self.cpu.run(s.ipc_cmd20_end, 500_000).map_err(|e| format!("M6M ipc_cmd20: {e}"))?;
-        // mirror stock cmd[0x0C] = (u8)caller_sp[1]
-        let cs_crop = self.cpu.r32(CALL_SP + 0x04) as u8;
-        self.cpu.w8(cmd_va + 0x0C, cs_crop);
-        // mirror stock 0xA0036154..0xA003615C (hooked by ipc_fx23_hook): packs NV_CM_EFFECT into cmd[0x23][7:4]
-        self.cpu.w8(cmd_va + 0x23, 0);
-        self.cpu.r[0] = 0;
-        self.cpu.r[6] = cmd_va + 0x20;
-        self.cpu.r[13] = CALL_SP;
-        let fx23 = self.stock().ipc_fx23_site;
-        self.cpu.branch_exchange(fx23 | 1);
-        total_insns += self.cpu.run(fx23 + 8, 50_000).map_err(|e| format!("M6M ipc_fx23: {e}"))?;
+
+        // link task's cmd 0x20 send: an SD LUT job pushes LUTn.BIN to the M5 first (m6m lut/lutpush.c), then
+        // stock_m5_cmd20 packs the cmd on its way (ipc_hook) with the push id set, so stop at its entry and pack there
+        let job_meta = s.cap_job_tbl + 0x64;
+        let saved_meta = self.cpu.r32(job_meta);
+        self.cpu.w32(job_meta, meta_va - 0xF60);
+        self.cpu.w32(LINK_SP + 0x04, 0);
+        self.cpu.r[13] = LINK_SP;
+        self.cpu.branch_exchange(s.m5_cmd20_site | 1);
+        let sent = self.cpu.run(s.m5_cmd20, 5_000_000).map_err(|e| format!("M6M m5_cmd20: {e}")).and_then(|n| {
+            let c = &self.cpu;
+            let link = (c.r, c.n, c.z, c.c, c.v, c.q, c.thumb);
+            let packed = self.pack_cmd20(cmd_va, meta_va, cs_meta)?;
+            let c = &mut self.cpu;
+            (c.r, c.n, c.z, c.c, c.v, c.q, c.thumb) = link;
+            let rest = c.run(s.m5_cmd20_site + 6, 5_000_000).map_err(|e| format!("M6M m5_cmd20: {e}"))?;
+            Ok(n + packed + rest)
+        });
+        self.cpu.w32(job_meta, saved_meta);
+        total_insns += sent?;
+        if let Some(e) = self.hw.borrow_mut().m5_link_err.take() {
+            return Err(e);
+        }
         let raw_packed_cm = self.cpu.r8(cmd_va + 5);
         let packed_cm = if raw_packed_cm != 0 { raw_packed_cm } else { cm };
         let raw_p1d = self.cpu.r8(cmd_va + 6);

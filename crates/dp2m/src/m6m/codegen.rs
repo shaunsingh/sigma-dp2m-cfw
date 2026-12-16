@@ -19,7 +19,7 @@ use dp2m_emu::stock::{
 
 use crate::catalog::{
     self, FilmKind, Paper, FILMS, FILM_MODE0, GRIDS, GRID_MODE0, PACKED_BW0, PACKED_BW_FLAT0,
-    PACKED_DUOTONE0, PACKED_DUOTONE_END, PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0,
+    PACKED_DUOTONE0, PACKED_DUOTONE_END, PACKED_FP0, PACKED_MAX, PACKED_NEG0, PACKED_NEG_FLAT0, PACKED_SD0,
     PACKED_TRUE_MONO,
 };
 use crate::config::{BwBlackPoint, Config};
@@ -1032,6 +1032,7 @@ pub fn generate(s3: &S3, spec: &ModelSpec, pack: &FilmPack, cfg: &Config) -> Res
         ("ICON_LABEL_WIDGET", ICON_LABEL_WIDGET),
         ("ICON_LABEL_QS", ICON_LABEL_QS),
         ("PACKED_NEG0", PACKED_NEG0 as u32),
+        ("PACKED_SD0", PACKED_SD0 as u32),
         ("PACKED_BW0", PACKED_BW0 as u32),
         ("PACKED_NEG_FLAT0", PACKED_NEG_FLAT0 as u32),
         ("PACKED_BW_FLAT0", PACKED_BW_FLAT0 as u32),

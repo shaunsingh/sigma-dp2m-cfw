@@ -19,9 +19,6 @@ const BW_TEST_MODE: u32 = PACKED_BW0 as u32 + 13;
 const FULL_W: u32 = 4704;
 const FULL_H: u32 = 3136;
 
-const SYM_MDF_OPEN: u32 = 0x0048_AB80;
-const SYM_MDF_CLOSE: u32 = 0x0048_ABAA;
-const SYM_MDF_READ: u32 = 0x0048_ABD0;
 const SYM_STRIDE_DEFAULT: u32 = 0x0049_07CA;
 const SYM_GET_JOB_LDC: u32 = 0x004D_D55C;
 const SYM_HW_JPEG_RUN: u32 = 0x004D_8496;
@@ -31,6 +28,10 @@ const SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
 const SYM_GET_JOB_CM: u32 = 0x004D_D702;
 const SYM_GET_JOB_1D: u32 = 0x004D_D72A;
 const SCRATCH_SD_LUT: u32 = 0x8010_3500;
+const SCRATCH_LP_STATE: u32 = 0x8010_A000;
+const SCRATCH_LP_JOBID_END: u32 = 0x8010_A028;
+const SCRATCH_LP_ENT0: u32 = 0x8011_4000;
+const SCRATCH_LP_ENT_END: u32 = 0x8011_C280;
 const SCRATCH_CROP_MODE: u32 = 0x8010_4544;
 pub(super) const SCRATCH_STRENGTH: u32 = 0x8010_4548;
 #[cfg(test)]
@@ -52,10 +53,256 @@ const EMU_FP: u32 = 0x8008_0200;
 const EMU_SP: u32 = 0x8008_0100;
 const EMU_CTX: u32 = 0x8008_5000;
 const IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
-pub(super) const SCRATCH_LEN: usize = 0x13A00;
+pub(super) const SCRATCH_LEN: usize = 0x1C300;
 // PREVIEW_Y, THUMB_Y/CB/CR & RAW buffers that must stay untouched
 const GUARDS: [(u32, usize, u8); 3] = [(0x80FB_0580, 0x1000, 0x5A), (0x8104_6580, 0x5010, 0x6B), (0x8104_B590, 0x4000, 0xA5)];
 const EMU_STEPS: u64 = 200_000_000;
+// M6M link msg {cmd, len, sum, _, payload*}, the stock RX buffer payload & reply buffer
+const LINK_MSG: u32 = 0x8008_0600;
+const LINK_RX: u32 = 0x8001_6B06;
+const LINK_TX: u32 = 0x8001_6A04;
+const LP_SEND: [u8; 2] = [0xF0, 0x10];
+const LP_HAVE: [u8; 3] = [0xF1, 0x00, 0x0F];
+
+/// cmd 0x6C frames m6m lut/lutpush.c sends for `file` in `slot` as push `id`
+pub(super) fn lp_frames(slot: u8, file: &[u8], id: u8) -> Vec<Vec<u8>> {
+    let mut out = vec![lp_frame(&[&[slot, 0][..], &crc32fast::hash(file).to_le_bytes(), &[id]].concat())];
+    out.extend(file.chunks(240).enumerate().map(|(k, c)| lp_frame(&[&[slot, k as u8 + 1][..], c].concat())));
+    out
+}
+
+fn lp_frame(payload: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x6C, payload.len() as u8];
+    f.extend_from_slice(payload);
+    f.push(f.iter().fold(0u8, |a, &b| a.wrapping_sub(b)));
+    f
+}
+
+// a push (frames, M5 already holds it: None = don't care), the same frames w/o stopping at F1 (a retried header),
+// cmd 0x20 (job, push id it names), that job's spatial pass (job, slot, file it should load)
+enum Lp<'a> {
+    Push(&'a str, Vec<Vec<u8>>, Option<bool>),
+    Raw(Vec<Vec<u8>>),
+    Job(u32, u8),
+    Load(u32, u32, Option<usize>),
+}
+
+/// SD LUT pushed by the M6M (hooks/link.fr80): routing, entries by push id, F1 from any entry, partial/stray/repeated
+/// frames, & jobs whose cmd 0x20 the command task only gets to after later pushes
+fn verify_lut_push(s2: &[u8]) -> Result<(), String> {
+    use Lp::{Job, Load, Push, Raw};
+    const SYM_LINK_ACK: u32 = 0x004E_1BA8;
+    const SYM_LINK_REPLY: u32 = 0x004E_20EE;
+    const SYM_LINK_EXEC: u32 = 0x004E_2242;
+    for (cmd, hook, want) in [(0x6C, VA_LINK_REPLY, SYM_LINK_ACK), (0x62, VA_LINK_REPLY, SYM_LINK_REPLY), (0x62, VA_LINK_EXEC, SYM_LINK_EXEC)] {
+        let mut e = emu_base(s2);
+        let hit = Rc::new(Cell::new(0u32));
+        for va in [SYM_LINK_ACK, SYM_LINK_REPLY, SYM_LINK_EXEC] {
+            let h = Rc::clone(&hit);
+            e.set_handler(va, move |em| { h.set(va); em.rp });
+        }
+        e.w8(LINK_MSG, cmd);
+        e.r[4] = LINK_MSG;
+        e.run(hook, 100)?;
+        if hit.get() != want || e.r[4] != LINK_MSG || e.r[15] != EMU_SP {
+            return Err(format!("link cmd {cmd:#x} @ {hook:#x}: went to {:#x}, want {want:#x} with r4/sp intact", hit.get()));
+        }
+    }
+
+    let img = Ycc::synth(64, 32);
+    let lut = |seed: u8| {
+        let mut f = vec![0u8; D2ML_LEN];
+        f[..16].copy_from_slice(b"D2ML\x01\0\0\0\0push\0\0\0");
+        f[16..].iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(seed) ^ seed);
+        f
+    };
+    let files: Vec<Vec<u8>> = [3, 5, 7, 11, 13, 17, 19, 23].into_iter().map(lut).collect();
+    let mut sc = vec![0u8; SCRATCH_LEN];
+    // cold SDRAM
+    sc[(SCRATCH_LP_STATE - SCRATCH_BASE) as usize..(SCRATCH_LP_JOBID_END - SCRATCH_BASE) as usize].fill(0xA5);
+    sc[(SCRATCH_LP_ENT0 - SCRATCH_BASE) as usize..(SCRATCH_LP_ENT_END - SCRATCH_BASE) as usize].fill(0xA5);
+
+    // replies are checked as they come, loads per scenario so a replay shows every job that went wrong
+    let run = |sc: &mut Vec<u8>, what: &str, ops: Vec<Lp>| -> Result<(), String> {
+        let mut bad = Vec::new();
+        for op in ops {
+            match op {
+                Push(step, frames, held) => {
+                    let (mut e, _, si) = emu_job(s2, &img);
+                    e.sdram[si].data.copy_from_slice(sc);
+                    let replies = lp_push(&mut e, &frames, true)?;
+                    sc.copy_from_slice(&e.sdram[si].data);
+                    let have = replies == [LP_HAVE.to_vec()];
+                    let sent = replies.len() == frames.len() && replies.iter().all(|r| r[..] == LP_SEND);
+                    if !(have && held != Some(false) || sent && held != Some(true)) {
+                        return Err(format!("LUT push {what} '{step}': replies {replies:02x?}, want {held:?} (Some(true) = F1 only)"));
+                    }
+                }
+                Raw(frames) => {
+                    let (mut e, _, si) = emu_job(s2, &img);
+                    e.sdram[si].data.copy_from_slice(sc);
+                    lp_push(&mut e, &frames, false)?;
+                    sc.copy_from_slice(&e.sdram[si].data);
+                }
+                Job(job, id) => {
+                    let (mut e, _, si) = emu_job(s2, &img);
+                    e.sdram[si].data.copy_from_slice(sc);
+                    lp_bind(&mut e, job, id)?;
+                    sc.copy_from_slice(&e.sdram[si].data);
+                }
+                Load(job, slot, want) => {
+                    let got = match run_driver_with_options(s2, 190 + slot, (1 << 2) | 1, &img, None, true, Some(sc), 0, job)?.call {
+                        None => None,
+                        Some(c) => {
+                            let got = &c.scratch[(SCRATCH_SD_LUT - SCRATCH_BASE) as usize + 16..][..D2ML_LEN - 16];
+                            let idx = files.iter().position(|f| f[16..].iter().zip(got).all(|(&a, &b)| a ^ 0x80 == b));
+                            if c.ctx[9] != SCRATCH_SD_LUT + 0x10 || idx.is_none() {
+                                return Err(format!("LUT push {what}: job {job} slot {slot} loaded LUT @ {:#x} matches no pushed file", c.ctx[9]));
+                            }
+                            idx
+                        }
+                    };
+                    if got != want {
+                        bad.push(format!("job {job} (slot {slot}) loads {got:?}, want {want:?}"));
+                    }
+                }
+            }
+        }
+        if bad.is_empty() { Ok(()) } else { Err(format!("LUT push {what}: {}", bad.join("; "))) }
+    };
+    let f = |slot: u8, k: usize, id: u8| lp_frames(slot, &files[k], id);
+    // DP1M hw run that broke looking the slot up at the 3D pass: from cold 5 -> 3 -> 4 back to back, 4 again,
+    // LUT4 replaced & shot, spatial passes lagging behind
+    run(&mut sc, "queued", vec![
+        Push("slot 5", f(5, 1, 1), Some(false)), Job(0, 1),
+        Push("slot 3", f(3, 2, 2), Some(false)), Job(1, 2),
+        Push("slot 4", f(4, 3, 3), Some(false)), Job(2, 3),
+        Load(0, 5, Some(1)), Load(1, 3, Some(2)),
+        Push("slot 4 again", f(4, 3, 4), Some(true)), Job(3, 4),
+        Push("slot 4 replaced", f(4, 4, 5), Some(false)), Job(4, 5),
+        Load(2, 4, Some(3)), Load(3, 4, Some(3)), Load(4, 4, Some(4)),
+    ])?;
+    // DP1M hw run that broke binding by order, quick 1 -> 3 -> 4 -> 5 -> 1 -> 3: the command task waits out a 3D pass,
+    // so the slot 5 push came in before the slot 4 shot's cmd 0x20 got handled
+    run(&mut sc, "cmd 0x20 late", vec![
+        Push("slot 1", f(1, 0, 6), Some(false)), Job(5, 6),
+        Push("slot 3", f(3, 2, 7), Some(true)), Job(6, 7),
+        Push("slot 4", f(4, 3, 8), Some(true)),
+        Push("slot 5", f(5, 1, 9), Some(true)), Job(7, 8), Job(8, 9),
+        Push("slot 1 again", f(1, 0, 10), Some(true)), Job(9, 10),
+        Push("slot 3 again", f(3, 2, 11), Some(true)), Job(10, 11),
+        Load(5, 1, Some(0)), Load(6, 3, Some(2)), Load(7, 4, Some(3)), Load(8, 5, Some(1)), Load(9, 1, Some(0)), Load(10, 3, Some(2)),
+    ])?;
+    // one shot at a time; a failed push sends id 0
+    let half = f(6, 0, 16)[..6].to_vec();
+    let mut dup = f(7, 7, 17);
+    dup.insert(1, dup[0].clone());
+    dup.insert(3, dup[2].clone());
+    dup.push(dup[dup.len() - 1].clone());
+    run(&mut sc, "in turn", vec![
+        Raw(f(3, 0, 1)[1..].to_vec()), Job(11, 0), Load(11, 3, None),
+        Push("new file", f(3, 5, 12), Some(false)), Job(12, 12), Load(12, 3, Some(5)), Load(12, 5, None),
+        Push("same file again", f(3, 5, 13), Some(true)), Job(13, 13), Load(13, 3, Some(5)),
+        Push("same file, other slot", f(5, 5, 14), Some(false)), Job(14, 14), Load(14, 5, Some(5)),
+        Push("cmd 0x20 retried", f(3, 5, 15), Some(true)), Job(15, 15), Job(16, 15), Load(15, 3, Some(5)), Load(16, 3, Some(5)),
+        Push("half push", half, Some(false)), Job(17, 0), Load(17, 6, None),
+        Job(18, 16), Load(18, 6, None),
+        Raw(vec![f(3, 0, 1)[18].clone(), f(4, 0, 1)[2].clone()]), Job(19, 0), Load(19, 3, None),
+        Push("frames retried", dup, Some(false)), Job(20, 17), Load(20, 7, Some(7)),
+        Raw(vec![f(3, 2, 18)[0].clone(); 2]), Job(21, 18), Load(21, 3, Some(2)),
+        Push("new file, retried header", [f(2, 6, 19)[..1].to_vec(), f(2, 6, 19)].concat(), Some(false)), Job(22, 19), Load(22, 2, Some(6)),
+        Push("half push, same slot", f(3, 0, 20)[..6].to_vec(), Some(false)),
+        Push("held after it", f(3, 2, 21), Some(true)), Job(23, 21),
+        Raw(f(3, 0, 20)[6..].to_vec()), Load(23, 3, Some(2)),
+    ])?;
+    // ids wrap 120 -> 1 so id & 7 stays round robin; 8 queued is the limit: the 9th push takes the oldest's entry,
+    // which then gets none rather than a wrong LUT
+    let mix = [(3u8, 2usize), (5, 1), (4, 4), (1, 0)];
+    let ids: Vec<u8> = (116..=120).chain(1..=4).collect();
+    let mut ops = Vec::new();
+    for (i, &id) in ids.iter().enumerate() {
+        let (slot, k) = mix[i % 4];
+        ops.extend([Push("burst", f(slot, k, id), None), Job(i as u32, id)]);
+    }
+    ops.push(Load(0, 3, None));
+    for (i, _) in ids.iter().enumerate().skip(1) {
+        let (slot, k) = mix[i % 4];
+        ops.push(Load(i as u32, u32::from(slot), Some(k)));
+    }
+    run(&mut sc, "overflow", ops)
+}
+
+/// cmd 0x20 for `job` naming push `id` (cmd[0x32] [7:1]): ipc_unpack -> iq_ipc_ext -> link_bind -> slot commit;
+/// only the link push state is kept, the rest of the scratch is restored
+pub(super) fn lp_bind(e: &mut Emulator, job: u32, id: u8) -> Result<(), String> {
+    let (regs, fp8, fp16) = (e.r, e.r32(EMU_FP + 8), e.r32(EMU_FP - 16));
+    let si = e.sdram.iter().position(|r| r.base == SCRATCH_BASE).expect("scratch mapped");
+    let before = e.sdram[si].data.clone();
+    let (cmd_va, slot_va) = (0x8008_1000, 0x8008_1200);
+    for i in 0..0x40 {
+        e.w8(cmd_va + i, 0);
+    }
+    e.w8(cmd_va + 0x32, id << 1);
+    e.w32(EMU_FP + 8, cmd_va);
+    e.w32(EMU_FP - 16, 0);
+    let saved = [0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
+    e.r[8..12].copy_from_slice(&saved);
+    (e.r[4], e.r[5], e.r[14], e.r[15]) = (job, slot_va, EMU_FP, EMU_SP);
+    let commit = Rc::new(Cell::new(None));
+    let c = Rc::clone(&commit);
+    e.set_handler(0x004D_CC48, move |em| { c.set(Some((em.r[4], em.r[5], em.r[15]))); em.rp });
+    e.run(VA_IPC_UNPK_HOOK, 2_000)?;
+    if commit.get() != Some((job, slot_va, EMU_SP)) || e.r[8..12] != saved || e.r[14] != EMU_FP {
+        return Err(format!("cmd 0x20 job {job}: slot commit got {:x?}, r8..r11 {:#x?}", commit.get(), &e.r[8..12]));
+    }
+    let keep = [SCRATCH_LP_STATE..SCRATCH_LP_JOBID_END, SCRATCH_LP_ENT0..SCRATCH_LP_ENT_END];
+    let mut after = before;
+    for r in keep {
+        let r = (r.start - SCRATCH_BASE) as usize..(r.end - SCRATCH_BASE) as usize;
+        after[r.clone()].copy_from_slice(&e.sdram[si].data[r]);
+    }
+    e.sdram[si].data = after;
+    e.w32(EMU_FP + 8, fp8);
+    e.w32(EMU_FP - 16, fp16);
+    e.r = regs;
+    Ok(())
+}
+
+/// runs each frame through the link reply & exec hooks like the M5 link task; returns the replies, stops at F1 like the
+/// M6M if `stop_at_have`
+pub(super) fn lp_push(e: &mut Emulator, frames: &[Vec<u8>], stop_at_have: bool) -> Result<Vec<Vec<u8>>, String> {
+    let regs = e.r;
+    let mut replies = Vec::new();
+    for f in frames {
+        for (i, &b) in f[2..f.len() - 1].iter().enumerate() {
+            e.w8(LINK_RX + i as u32, b);
+        }
+        e.w8(LINK_MSG, f[0]);
+        e.w8(LINK_MSG + 1, f[1]);
+        e.w8(LINK_MSG + 2, f[f.len() - 1]);
+        e.w32(LINK_MSG + 4, LINK_RX);
+        for va in [VA_LINK_REPLY, VA_LINK_EXEC] {
+            e.r[4] = LINK_MSG;
+            e.r[15] = EMU_SP;
+            e.run(va, 100_000)?;
+            if e.r[15] != EMU_SP || e.r[8..12] != regs[8..12] || e.r[14] != regs[14] {
+                return Err(format!("link 0x6C @ {va:#x}: r8..r11/fp/sp not preserved ({:#x?}, fp={:#x}, sp={:#x})", &e.r[8..12], e.r[14], e.r[15]));
+            }
+            if va == VA_LINK_REPLY {
+                let r: Vec<u8> = (0..e.r[4].min(64)).map(|i| e.r8(LINK_TX + i)).collect();
+                if r.len() < 2 || r.iter().fold(0u8, |a, &b| a.wrapping_add(b)) != 0 {
+                    return Err(format!("link 0x6C: bad reply {r:02x?}"));
+                }
+                replies.push(r);
+            }
+        }
+        if stop_at_have && replies.last().is_some_and(|r| r[0] == LP_HAVE[0]) {
+            break;
+        }
+    }
+    e.r = regs;
+    Ok(replies)
+}
 
 /// 4:2:2 planar YCbCr (luma stride `w`, chroma stride `w / 2`)
 #[derive(Clone, PartialEq)]
@@ -172,9 +419,9 @@ fn emu_out(e: &Emulator, planes: [usize; 3], img: &Ycc) -> Result<Ycc, String> {
     Ok(Ycc { w: img.w, h: img.h, p: planes.map(|k| e.sdram[k].data.clone()) })
 }
 
-/// runs 0x4D7222 hook as stock stage[4] caller does; `sd` serves `D:\LUTn.BIN`, `engine = false` skips ycc pass
+/// runs 0x4D7222 hook as stock stage[4] caller does; `sd` is pushed over the link first, `engine = false` skips ycc pass
 pub(super) fn run_driver(s2: &[u8], cm: u32, p1d: u32, img: &Ycc, sd: Option<&[u8]>, engine: bool) -> Result<Shot, String> {
-    run_driver_with_options(s2, cm, p1d, img, sd, engine, None, 0)
+    run_driver_with_options(s2, cm, p1d, img, sd, engine, None, 0, 3)
 }
 
 pub(super) fn run_driver_with_scratch(
@@ -186,7 +433,7 @@ pub(super) fn run_driver_with_scratch(
     engine: bool,
     scratch: Option<&[u8]>,
 ) -> Result<Shot, String> {
-    run_driver_with_options(s2, cm, p1d, img, sd, engine, scratch, 0)
+    run_driver_with_options(s2, cm, p1d, img, sd, engine, scratch, 0, 3)
 }
 
 struct ShotTrace {
@@ -205,6 +452,7 @@ fn run_driver_with_options(
     engine: bool,
     scratch: Option<&[u8]>,
     is_wide: u32,
+    job: u32,
 ) -> Result<Shot, String> {
     let (mut e, planes, si) = emu_job(s2, img);
     if let Some(bytes) = scratch {
@@ -213,9 +461,9 @@ fn run_driver_with_options(
     for (i, va) in IMG_VA.into_iter().enumerate() {
         e.w32(EMU_FP - 168 + 4 * i as u32, va);
     }
-    e.w32(EMU_FP + 8, 3);
+    e.w32(EMU_FP + 8, job);
     e.w32(EMU_FP - 52, 1);
-    e.r[4] = 3;
+    e.r[4] = job;
     let saved = [0xCAFE_0008, 0xCAFE_0009, 0xCAFE_000A, 0xCAFE_000B];
     e.r[8..12].copy_from_slice(&saved);
     let (w, h) = (img.w, img.h);
@@ -233,22 +481,8 @@ fn run_driver_with_options(
     e.set_handler(SYM_GET_IMG_DIM, move |em| { em.r[4] = if em.r[4] == 0 { w } else { h }; em.rp });
     e.set_handler(SYM_STRIDE_DEFAULT, move |em| { em.r[4] = w; em.rp });
     if let Some(file) = sd {
-        let (file, name) = (file.to_vec(), format!("D:\\LUT{}.BIN\0", cm.wrapping_sub(190)));
-        e.set_handler(SYM_MDF_OPEN, move |em| {
-            let ok = name.bytes().enumerate().all(|(i, b)| em.r8(em.r[4] + i as u32) == b);
-            em.r[4] = if ok { 3 } else { u32::MAX };
-            em.rp
-        });
-        e.set_handler(SYM_MDF_READ, move |em| {
-            let n = (em.r[6] as usize).min(file.len());
-            for (i, &b) in file[..n].iter().enumerate() {
-                em.w8(em.r[5] + i as u32, b);
-            }
-            em.w32(em.r[7], n as u32);
-            em.r[4] = 0;
-            em.rp
-        });
-        e.set_handler(SYM_MDF_CLOSE, |em| { em.r[4] = 0; em.rp });
+        lp_push(&mut e, &lp_frames(cm.wrapping_sub(190) as u8, file, 1), true)?;
+        lp_bind(&mut e, job, 1)?;
     }
     {
         let tr = Rc::clone(&trace);
@@ -292,7 +526,7 @@ fn run_driver_with_options(
         let mut tr = trace.borrow_mut();
         (tr.ldc_arg, tr.call.take(), tr.post.take())
     };
-    if ldc_arg != Some(3) || e.r[4] != is_wide || e.r[14] != EMU_FP || e.r[15] != EMU_SP || e.r[8..12] != saved {
+    if ldc_arg != Some(job) || e.r[4] != is_wide || e.r[14] != EMU_FP || e.r[15] != EMU_SP || e.r[8..12] != saved {
         return Err(format!(
             "cm={cm} p1d={p1d:#x}: 0x4D7222 ABI mismatch (ldc={ldc_arg:?} r4={} fp={:#x} sp={:#x} r8..11={:#x?})",
             e.r[4], e.r[14], e.r[15], &e.r[8..12]
@@ -765,11 +999,11 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     // 0x4D7222 ABI: is_wide in {0, 1} across fast_stock bypass & do_work (incl. 0x0E700 wide offset)
     let img = Ycc::synth(64, 32);
     for is_wide in [0u32, 1u32] {
-        let bypass = run_driver_with_options(s2, 3, (2 << 8) | 1, &img, None, false, None, is_wide)?;
+        let bypass = run_driver_with_options(s2, 3, (2 << 8) | 1, &img, None, false, None, is_wide, 3)?;
         if bypass.call.is_some() {
             return Err(format!("fast_stock bypass ran ycc engine for is_wide={is_wide}"));
         }
-        let work = run_driver_with_options(s2, COLOR_TEST_MODE, (1 << 2) | 1, &img, None, false, None, is_wide)?;
+        let work = run_driver_with_options(s2, COLOR_TEST_MODE, (1 << 2) | 1, &img, None, false, None, is_wide, 3)?;
         let c = work.call.ok_or("0x4D7222 ABI check: expected ycc call")?;
         let (exp_y, exp_cb, exp_cr, exp_ys) = if is_wide == 1 {
             (IMG_VA[0] + 0x0E700, IMG_VA[1] + 0x07380, IMG_VA[2] + 0x07380, img.w + 32)
@@ -896,6 +1130,8 @@ pub fn verify_m5(s2: &[u8]) -> Result<(), String> {
     }) {
         runs += r?;
     }
+
+    verify_lut_push(s2)?;
 
     // adjustable grain/halation levels (Auto/Low/Med/High) + grain_amp==0 fast bypass
     let fx_lvls = &s2[va_off(VA_FX_LEVELS)..va_off(VA_FX_LEVELS) + 8];

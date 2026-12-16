@@ -73,6 +73,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | `0x00762800..0x00762D00` | gain-aligned 1D LUT strength table (`VA_CMCM_INVG_Q10`), HW RAW `SpatialGain` vignette hooks (`VA_SGAIN_BUILD_HOOK`, `VA_SGAIN_MOD_HOOK`, `VA_VIG_COEFFS`: 4 × i16 Q10 radial coeffs `0..3`, positive corner lift capped to 3-channel headroom) |
 | `0x00762D00..0x00764200` | HW `Im_AFN` radial & affine warp (`VA_AFN_HOOK` `hook_afn.fr80`, `VA_AFN_SIZES`, `VA_AFN_PROFILE` `"AFN2"` signed Q30 `k1/k2/k3/zoom/s_cb/s_cr` for Distortion & Auto-Horizon; FREE-mode MMIO `0x40160000`, clock-stop `0x5000000A`) |
 | `0x00764200..0x0076B440` | HW IQ pipeline (`hooks/iq.fr80`: `iq_ipc_ext`, `iq_hn_stage`/`iq_hn_get0`/`iq_hn_get1` job latch + DR200/DR400 HN threshold shift leaving `Im_MBch` RAW WB pre-gain unhooked, real HW B2Y YNR Luma NR @ `0x40100700` via `iq_ynr_hook`, `Im_SPR` Chroma NR, B2Y Sharpness, `iq_contrast_hook`, per-channel RGB 1D LUTs + 0.00 s B&W/DuoTone HW toners, linear DR200/DR400 shoulder remap `VA_IQ_DR_IDX` @ `0x00764D00`), Auto-Horizon rotation LUT (`VA_AFN_ROT_LUT` @ `0x00764C00`), 20 B direct Q7 top-layer Foveon photodiode matrix (`VA_BTOP_Q7` @ `0x00768D00`: `[0x0200, 0, 0, 128, 0, 0, 128, 0, 0, 128]`), `hooks/matrix.fr80` body (`VA_MATRIX_BODY` @ `0x00768E00`, jumped from 8 B stub @ `0x005D0000`), DR100+/DR200+/DR400+ output-space shoulder generator `iq_dr_fit` (`VA_IQ_DR_FIT` @ `0x00769100`), & its knee / limit / shape tables (`VA_IQ_DR_TBL` @ `0x00769400`) + `4096 × u16` Q12 `log2` table (`VA_IQ_LOG2` @ `0x00769440`) |
+| `0x0076B500..0x0076B800` | M6M link cmd `0x6C` (`hooks/link.fr80`: `link_reply` takes the header and answers `0xF0`/`0xF1`, `link_exec` stores the data frames or copies a held LUT, `link_bind` records the push id per job at cmd `0x20`) |
 
 ### 2.3 On-Chip SRAM & SDRAM Map (Audited Across `Firm.bin` DP1M/DP2M/DP3M)
 
@@ -82,7 +83,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | --- | --- | --- | --- |
 | `0x00008F40..0x000096BF` | `1,920 B` | **1 cycle** (CPU-local SRAM) | Inside permanently exited boot task `T01` stack (`0x8F3C..0x96EB`). Holds hot LUTs & frame state: `SCRATCH_CLAMP_LUT` (`0x8F40`, 1,024 B), `SCRATCH_GRAIN_SCALE` (`0x9340`, 256 B), `SCRATCH_BLUR_LINE` (`0x9440`, 256 B), `SCRATCH_HDF_CB_1D` (`0x9540`, 84 B), `SCRATCH_HDF_CR_1D` (`0x9594`, 84 B), `SCRATCH_SF_CBCR_1D` (`0x94E4`, 324 B), `SCRATCH_FAST_FRAME` (`0x95F8..0x96BF`, 200 B `ycc.fr80` / `0x9618..0x96BF`, 168 B `fg_halo_grain` / `0x9638..0x96BF`, 136 B `scatter_fast`). Not DMA-accessible |
 | `0x6A010000..0x6A0104D7` | `1,240 B` | ~2–4 cycles (Work SRAM) | Persistent idle NOR-flasher Work SRAM (safe outside firmware update; `0x6A0104D8..0x6A0107FF` IS used at runtime — do not touch). Hosts `SCRATCH_TONER_BUF` (`0x6A010000`, 512 B), `SCRATCH_SF_ROW_CACHE` (`0x6A010200`, 480 B active grid-row cache for `scatter_fast` / `ycc`), & `SCRATCH_C41_WORK` (`0x6A010400`, 136 B) |
-| `0x6A019D00..0x6A01C7FF` | `11,008 B` | ~2–4 cycles (Work SRAM) | **Ephemeral `stage[4]`-only safe window** inside `T06` stack (`0x6A019C64..0x6A01C7FF`). Hardware IRQs & `INT #0x40` syscalls switch `CCR.S=0` to SDRAM `SSP` (`0x800F4C60`); strictly after `stage[2]` (`0x540E28`, worst-case `SP = 0x6A01A858`) & `MDF_W_close` return, `ycc.fr80` keeps `T06` `SP >= 0x6A01C974` (372 B margin) and stages split Sakamoto vertices (`SCRATCH_SAK_VERTS_SRAM` `0x6A019D00`, `17×9×9×4 = 5,508 B` Y:Cb words + `SCRATCH_SAK_CR_SRAM` `0x6A01B284`, `17×9×9×1 = 1,377 B` Cr bytes) plus the `512 × 8 B` (`4,096 B`) Work-SRAM Sakamoto cache (`SCRATCH_SAK_CACHE_SRAM` `0x6A01B800..0x6A01C7FF`, `0` SDRAM vertex/cache reads) here per shot. **Never** store cross-shot state above `0x6A01A857` |
+| `0x6A019D00..0x6A01C7FF` | `11,008 B` | ~2–4 cycles (Work SRAM) | **Ephemeral `stage[4]`-only safe window** inside `T06` stack (`0x6A019C64..0x6A01C7FF`). Hardware IRQs & `INT #0x40` syscalls switch `CCR.S=0` to SDRAM `SSP` (`0x800F4C60`); strictly after `stage[2]` (`0x540E28`, worst-case `SP = 0x6A01A858`) return, `ycc.fr80` keeps `T06` `SP >= 0x6A01C974` (372 B margin) and stages split Sakamoto vertices (`SCRATCH_SAK_VERTS_SRAM` `0x6A019D00`, `17×9×9×4 = 5,508 B` Y:Cb words + `SCRATCH_SAK_CR_SRAM` `0x6A01B284`, `17×9×9×1 = 1,377 B` Cr bytes) plus the `512 × 8 B` (`4,096 B`) Work-SRAM Sakamoto cache (`SCRATCH_SAK_CACHE_SRAM` `0x6A01B800..0x6A01C7FF`, `0` SDRAM vertex/cache reads) here per shot. **Never** store cross-shot state above `0x6A01A857` |
 
 **Main SDRAM** (uncached for CPU data reads/writes because `DCHCR = 0x00`):
 
@@ -90,7 +91,8 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | --- | --- | --- |
 | `0x80000000..0x800F4C60` | ~979 KB | `.bss`, RTOS fixed pools (`0x8005AB50..0x800EDBE0`), system stack (`sp` init `0x800F4C60` @ `0x482B88`) |
 | `0x800F5000..0x8050DFFF` | ~4.1 MB | Unused after boot (`0x801A0000` @ `0x48311C` is an offline factory RAM test) |
-| `0x80100000..0x80113500` | `77.25 KiB` | **Custom SDRAM scratch**: halation grids (`0x80100000` `SCRATCH_HALO_GRID`, `0x80101100` `SCRATCH_HALO_CORE`), fill grid (`0x80102200`), SD LUT load buffer (`0x80103500..0x80104540`), SD read count (`0x80104540`), active crop mode (`0x80104544`, `SCRATCH_CROP_MODE`), active Filter Strength (`0x80104548`, `SCRATCH_STRENGTH`), packed 19-bit Quartz Date (`0x8010454C`, `SCRATCH_QUARTZ_DATE`), SD path (`0x80104550`), Sakamoto cached strength (`0x801047F4`, `SCRATCH_SAK_STR`), cache magic + cached `lut3d` VA (`0x801047F8`, `'SAK2'`), expanded split LUT vertices (`0x8010C800` `SCRATCH_SAK_VERTS` `5,508 B` Y:Cb + `0x8010DD84` `SCRATCH_SAK_CR` `1,377 B` Cr), scaled 1D LUT (`0x80110000..0x80111000`), blended matrix scratch (`0x80111200..0x80111220`), 80×53 GR HDF chroma grids (`0x80111300` `SCRATCH_HDF_CB`, `0x80112400` `SCRATCH_HDF_CR`, 4,352 B each) |
+| `0x80100000..0x80113500` | `77.25 KiB` | **Custom SDRAM scratch**: halation grids (`0x80100000` `SCRATCH_HALO_GRID`, `0x80101100` `SCRATCH_HALO_CORE`), fill grid (`0x80102200`), SD LUT working copy (`0x80103500..0x80104540`), active crop mode (`0x80104544`, `SCRATCH_CROP_MODE`), active Filter Strength (`0x80104548`, `SCRATCH_STRENGTH`), packed 19-bit Quartz Date (`0x8010454C`, `SCRATCH_QUARTZ_DATE`), Sakamoto cached strength (`0x801047F4`, `SCRATCH_SAK_STR`), cache magic + cached `lut3d` VA (`0x801047F8`, `'SAK2'`), expanded split LUT vertices (`0x8010C800` `SCRATCH_SAK_VERTS` `5,508 B` Y:Cb + `0x8010DD84` `SCRATCH_SAK_CR` `1,377 B` Cr), scaled 1D LUT (`0x80110000..0x80111000`), blended matrix scratch (`0x80111200..0x80111220`), 80×53 GR HDF chroma grids (`0x80111300` `SCRATCH_HDF_CB`, `0x80112400` `SCRATCH_HDF_CR`, 4,352 B each), SD LUT push state (`0x8010A000` `SCRATCH_LP_STATE`, `"LP02"` magic for cold boot) + push id per M5 job (`0x8010A010` `SCRATCH_LP_JOBID`, 24 B) |
+| `0x80114000..0x8011C280` | `32.6 KiB` | SD LUTs pushed by the M6M: `SCRATCH_LP_ENT0`, 8 × `{0x100 \| id when complete, crc32, slot, 0, 4160 B}` by push `id & 7` (stride `0x1050`); survive across shots |
 | `0x8050E000..0x80FB0580` | 10.63 MB | Hardware JPEG output buffer (`0x4D4DD6`) |
 | `0x80FB0580..0x81046580` | 600 KB | `PREVIEW_Y` (`0x80FB0580`), `PREVIEW_CB` (`0x80FFB580`), `PREVIEW_CR` (`0x81020D80`) (`0x4D71CC`, `0x4E9758`) |
 | `0x81046580..0x8105A580` | 80 KB | `THUMB_Y/CB/CR` (`0x4E9770..0x4E9780`) — **written concurrently by background EXIF/SD task `0x4E9714`** |
@@ -111,7 +113,7 @@ Concurrency & buffer constraints (from stock `Firm.bin` static analysis):
 | `0x004E6424` | `0x004B3546` (12-sector MCAS) | `0x005D0200` | `firmware/m5/hook_mcas.fr80` |
 | `0x004DC8F6` | `0x00497674` (set CS) | `0x005D0300` | `firmware/m5/hook_ipc_exif.fr80` |
 | `0x004D76E2` | `0x004D4FF4` (EXIF CS) | `0x005D0320` | `firmware/m5/hook_ipc_exif.fr80` |
-| `0x004E2862` | `0x004DCC48` (IPC cmd 0x20) | `0x005D0340` | `firmware/m5/hook_ipc_exif.fr80` |
+| `0x004E2862` | `0x004DCC48` (IPC cmd 0x20) | `0x005D0340` | `firmware/m5/hook_ipc_exif.fr80` (-> `iq_ipc_ext` -> `link_bind` `0x0076B780` -> `0x004DCC48`) |
 | `0x005147C4` | `0x00512E30` (JPEG EXIF CS & dim) | `0x005D4C80` | `firmware/m5/hook_ipc_exif.fr80` |
 | `0x00514680` | inline 22 B (X3F EXIF CS) | inline | `crates/dp2m/src/m5/mod.rs` |
 | `0x004D7222` | `0x004DD55C` (get job LDC) | `0x005D1500` | `firmware/m5/spatial.fr80` |
@@ -126,6 +128,9 @@ Concurrency & buffer constraints (from stock `Firm.bin` static analysis):
 | `0x004E5C42` | `0x00531CFC` (`Im_SPR_GetProfile`) | `0x00764500` | `firmware/m5/hook_iq.fr80` (`iq_spr_hook`: HW `Im_SPR` Chroma NR) |
 | `0x004E60B2` | `0x00497F24` (B2Y sharpness tail) | `0x00764600` | `firmware/m5/hook_iq.fr80` (`iq_sharp_hook`: Off / Anti-Halo / Clarity) |
 | `0x004DC884` | `0x004979A0` (`Contrast_Update`) | `0x00764800` | `firmware/m5/hook_iq.fr80` (`iq_contrast_hook`: per-channel 1D LUT dirty-latch; `iq_lut1d_commit` @ `0x00764860` / `iq_toner_lut1d` @ `0x00764980` invoked via `hook_mcas.fr80`) |
+| `0x004E14DE` | `0x004E20EE` (link reply builder) | `0x0076B500` | `firmware/m5/hooks/link.fr80` (`link_reply`: cmd `0x6C` header -> `0xF1` if held, else `0xF0` ack `0x004E1BA8`) |
+| `0x004E2A7A` | `0x004E2242` (link cmd exec) | `0x0076B680` | `firmware/m5/hooks/link.fr80` (`link_exec`: stores cmd `0x6C` SD LUT data frames, copies a held LUT after `0xF1`) |
+| — (tail of `iq_ipc_ext`) | `0x004DCC48` (job slot commit) | `0x0076B780` | `firmware/m5/hooks/link.fr80` (`link_bind`: push id from cmd `[0x32]` `[7:1]` -> `SCRATCH_LP_JOBID[job_id]`) |
 
 The two EXIF CS hooks at `0x005147C4` / `0x00514680` sit in SD15-era maker note writers (`0x513530..0x5145FA`, `0x514AD8`) w/ no static references; the M6M writes the file metadata (3.5)
 
@@ -135,7 +140,7 @@ Additional verified stock M5Slave addresses:
 - `0x80012E46`: 18-byte SDRAM shadow of the live sRGB/AdobeRGB primary matrix (maintained by `0x4B20A6`). Copy from `0x80012E46` rather than MMIO `0x40100500` (byte-read hazard on MMIO)
 - `0x0054CC94` / `0x00552C94`: stock 4096-byte Standard / Monochrome 1D tone LUTs (used to invert DP2M's native linear exposure scale)
 - `0x00571368` (32 B `MCB`) / `0x0057139C` (20 B `MCID`): stock MCAS sector boundary & ID tables (`0x1AE`-byte MCAS struct committed via `0x004B2088(1, buf)`)
-- `0x0048AB80` (`MDF_W_open`), `0x0048ABAA` (`MDF_W_close`), `0x0048ABD0` (`MDF_W_read`): native FAT32 SD I/O wrappers used to hot-load `D:\LUT1.BIN..D:\LUT8.BIN`
+- `0x0048AB80` (`MDF_W_open`), `0x0048ABAA` (`MDF_W_close`), `0x0048ABD0` (`MDF_W_read`): FAT32 wrappers left over from the SD-slot models, useless here. The card hangs off the M6M; on Merrill the M5 never registers a device (table `*0x80006054` stays empty) so every open fails with `-601` (checked on a DP1M w/ a diag build). SD LUTs come over the link instead (2.5)
 - `0x004DD702(job_id)` / `0x004DD72A(job_id)`: per-job `packed_cm` (`slot+0x150`) & `packed_1d` (`slot+0x14C`) getters. Stock modes `1..8` translate to native M5Slave enum (`3=Standard, 1=Sepia, 2=Mono`), so `ipc_unpack` only overrides `slot+0x150` when `cmd[5] >= 9`
 
 ### 2.5 Color Pipeline, RAW Bit Depth & `D2ML` SD-Card 3D LUT Format
@@ -154,6 +159,11 @@ Additional verified stock M5Slave addresses:
   - `0x0008` (1 B): `halo_tint` (`0=Crimson, 1=Neutral B&W, 2=Warm Amber`)
   - `0x0009` (7 B): ASCII tag (zero-padded)
   - `0x0010` (4,131 B): `17×9×9×3` Q1 `i8` residual LUT, zero-padded to `0x1040`
+- **Getting `LUTn.BIN` to the M5** (`firmware/m6m/lut/lutpush.c`, `firmware/m5/hooks/link.fr80`): the M5 can't read the card, so the M6M link task (DP1M `0xA001DA18`) sends it right before an SD LUT shot's cmd `0x20` (`M_M5_CMD20_SITE`, after the stock hold `0xA001D5EE`). It reads `I:\LUTn.BIN` on a 6 KB heap stack (`lp_call_on`; the link task has 4 KB & the stock FAT open, DP1M `0xA00B81D8`, alone pushes 8 regs + a `0x338` B frame; ~10.4 KB malloc'd per shot, freed before cmd `0x20`), then sends link frames `[0x6C, len, payload, -(sum)]` through `stock_m5_xfer` (DP1M `0xA001DEC0`, which takes the hold itself and tries a frame up to 6 times, 15 ms apart, so the M5 may see any frame twice) under link sem `0x17`, like the stock senders:
+  - header `[slot, 0, crc32 LE, id]`, then `[slot, k, 240 B]` for `k = 1..18` (245 B frames fit the M5's 256 B RX buffer `0x80016B04`). `id` is `1..120`, so `id & 7` keeps going round across the wrap; no file, a short one or a refused frame just ends the push
+  - the M5 handles the header in its reply builder: if any complete entry has the same crc + slot the reply is `[0xF1, 0, 0x0F]` (`len` 0, `-(sum)`) and the M6M stops after 1 frame instead of 19; otherwise `0xF0`. Data frames get `0xF0` and are stored by `link_exec` after the reply; an unknown cmd would get `0xF8`
+  - each push goes into entry `id & 7` as it arrives (new data straight in, an `F1` hit copied over by `link_exec`) and gets tag `0x100 | id` once complete; the 8 entries are also what `F1` looks up
+  - jobs queue up (cmd `0x20` goes out at the shutter; on a DP1M a 3D LUT job takes ~12 s and a burst puts at most 8 jobs on the M5: 7 back to back, 1 more ~3 s later, the 9th only once the 1st file is written), and the M5 link task only ACKs cmd `0x20` (reply `0x4E1BA8`): `0x4E1808` wakes the command task (`0x4E2C4C`, recv `0x4E1768`), which allocates the job (`0x4DDB70`, round-robin `0..23`) and runs `ipc_unpack` later, after a running 3D pass. So the next shot's push can come in first & nothing can go by order (DP1M photos: looking the slot up at the 3D pass gave a queued slot 5 shot no LUT & two slot 4 shots the LUT4 imported after them; binding the latest push at cmd `0x20` lost two shots of a quick 1 -> 3 -> 4 -> 5). The M6M puts the push id into the shot's own cmd `0x20` (`lp_job_id` -> `ipc_pack`, cmd `[0x32]` `[7:1]`, 0 when the push failed), `link_bind` stores it per `job_id`, and `spatial.fr80` takes the job's id, checks tag & slot of entry `id & 7`, copies it into `SCRATCH_SD_LUT` and checks the tag again. A 9th push while a job still waits would take its entry, and that job gets no LUT rather than a wrong one
 - **Stock 8.53 s capture pipeline clock & wait audit** (ROM-verified across DP1M/DP2M/DP3M):
   - **M5Slave clocks (`0x00482C58`, `0x50000004..0x5000000A`, `0x0488..0x048A = 0x0F`)**: already at 100% hardware-minimum dividers — **FR80 CPU `132.0 MHz`**, **Bus / Image / DSP / Periph `66.0 MHz`**, **SD `49.5 MHz`**, **ADC `18.86 MHz`**.
   - **Wait-state & RTOS delay audit**: `0` `dly_tsk` calls in M5 `T06` stages `0..4` (100% HW-IRQ driven by `B2Y`, `RAW_COMP`, `JPEG`, `RCH/XCH`); `0` bogus `OS_dly_tsk` calls in M6M capture, SLBus, FS, or SDIO (`DMA=ON`, `CO_SD_WAIT_POLL=1`). Dark frame (`StillCap_GetDFrameType @ 0xA003BAA2`) already skips dark exposure on normal daylight shots `< 45°C`. M6M SDIO UHS-I is enabled at boot (`gSD0_UHS_Enable=1`), while board clock setter `0xA011738A` caps SDR50 at `72 MHz` rather than `100 MHz`.
@@ -233,7 +243,7 @@ The M6M payload is C & assembly in `firmware/m6m/`, compiled w/ `clang --target=
 | `REC1` | `0xA00AC868..0xA00AD83C` | 4,052 B | `.rec1_rodata*` (data only) | `hud`/`arm/hud`/`catalog` rodata (`DP1M 0xA00ACA7C`, `DP3M 0xA00ACD84`) |
 | `MENU` | `0xA07EC9CC..0xA07EDC0C` | 4,672 B | `.menu` (incl. `dp2m_zh_pool`) | factory service menus 0x18..0x22 |
 | `APPLET` | `0xA002A834..0xA002B5E0` | 3,500 B | `.applet` | zero-xref orphaned S3 code |
-| `LVCODE` | `0xA0140CB0..0xA01415B0` | 2,304 B | `.lv_text` | zero-xref orphaned S3 code |
+| `LVCODE` | `0xA0140CB0..0xA01415B0` | 2,304 B | `.lv_text`, `cmfav/lutpush` `.text` | zero-xref orphaned S3 code |
 | `MCAS` | `0xA0109240..0xA010E038` | 19,960 B | `.lv_mcas` (`lv/hud/arm/hud/qs/lutfit/lutimp`), `.cqs_text` | uncalled `fj_gpio_*_ex` / HAL fns |
 | `QSMENU` | `0xA07EFD8C..0xA07F0C8C` | 3,840 B | `.qsmenu` (data only) | superseded stock QS slot tables 0xE5..0xEC |
 | `FOCUS` | `0xA0107BD8..0xA0108E14` | 4,668 B | `focus.o`, `dp2m_string_off`, `.focus.text*`, `.focus.rodata*`, `.focus.menu*` | orphaned `CODE_107` zero-xref `fj_gpio` HAL fns |
@@ -258,7 +268,7 @@ Every patch to stock code is a 16-byte record `{kind, site, target, expect}` (BE
 | `HOOK_HALF` (4) | write a 16-bit value | stock halfword |
 | `HOOK_ARM_CALL` (5) | retarget ARM 32-bit `BL` (`0xEBxxxxxx`) at 4B-aligned `site` to ARM `target` | original ARM callee |
 
-Thumb BL reaches ±4 MB. Sources under `firmware/m6m/`: `ui/{ui,qs,submenu,cmfav,labels}.c` (settings, IPC, QS, submenus, integrated Color Mode screen, runtime label icons), `lv/{lv,hud}.c` + `arm/{hud,labels}.S` (LV color, composable overlays, ARMv5TE DSP/SWAR kernels), `capture/{shutter,longexp,expcomp,focus,tools,exif}.c` (electronic shutter, native-dial long exposure & Cached DFS, `±5.0 EV`, focusing, interval/bracketing/highlight-protect, JPEG EXIF), `lut/{lutfit,lutimp}.c` (on-camera `.cube` -> D2ML solver & SD importer), `sys/{nvram,custom,applet}.c` (NVRAM sanitization, `D2M2` + CRC-32 NOR record, D2AP v1 SD applet loader), `usb/{ptp,eos}.c` (PTP & Canon EOS transport), `hooks.S` (register-exact trampolines & Region 2 MPU patches), & `rt.S` (ARM946E-S burst `memcpy`/`memset`, `clz` `__aeabi_uidivmod`). Standalone `DOOM.BIN` lives in `firmware/doom/` & links outside `C78FRM.bin` via `dp2m build-doom`
+Thumb BL reaches ±4 MB. Sources under `firmware/m6m/`: `ui/{ui,qs,submenu,cmfav,labels}.c` (settings, IPC, QS, submenus, integrated Color Mode screen, runtime label icons), `lv/{lv,hud}.c` + `arm/{hud,labels}.S` (LV color, composable overlays, ARMv5TE DSP/SWAR kernels), `capture/{shutter,longexp,expcomp,focus,tools,exif}.c` (electronic shutter, native-dial long exposure & Cached DFS, `±5.0 EV`, focusing, interval/bracketing/highlight-protect, JPEG EXIF), `lut/{lutfit,lutimp,lutpush}.c` (on-camera `.cube` -> D2ML solver, SD importer & LUT push to the M5), `sys/{nvram,custom,applet}.c` (NVRAM sanitization, `D2M2` + CRC-32 NOR record, D2AP v1 SD applet loader), `usb/{ptp,eos}.c` (PTP & Canon EOS transport), `hooks.S` (register-exact trampolines & Region 2 MPU patches), & `rt.S` (ARM946E-S burst `memcpy`/`memset`, `clz` `__aeabi_uidivmod`). Standalone `DOOM.BIN` lives in `firmware/doom/` & links outside `C78FRM.bin` via `dp2m build-doom`
 
 ### 3.4 NVRAM
 
@@ -364,7 +374,7 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - `19..22`: 4 reversal films
   - `23..150`: `23 + neg_idx * 8 + paper_idx` (16 negative films × 8 print papers)
   - `151..190`: `151 + bw_idx * 8 + paper_idx` (5 B&W stocks × 8 darkroom papers/toners)
-  - `191..198`: SD-card custom 3D LUTs (`D:\LUT1.BIN..D:\LUT8.BIN`)
+  - `191..198`: SD-card custom 3D LUTs (`LUT1.BIN..LUT8.BIN` on the card root, pushed by the M6M before each shot)
   - `199..214`: 16 paperless color negative stocks (`Flat Scan` / `Raw Negative`, Bank A CMCM & packed `512 B` 1D LUTs)
   - `215..219`: 5 paperless B&W negative stocks (`Flat Scan` / `Raw Negative`, Bank A CMCM & packed `512 B` 1D LUTs)
   - `220..224`: Sigma fp/BF color looks (`Powder Blue`, `Warm Gold`, `Rich`, `Calm`, `709 Look`)
@@ -374,7 +384,7 @@ Stock `0xA0035FCE` remaps `meta[+0x1E]` into the low nibble of `cmd[8]` (table `
   - bit 0: when `no_paper == 0`, 3D LUT engine (`19..150` film LUTs, `191..198` SD LUTs; ignored by other modes); when `no_paper == 1`, `raw_neg` (`0` = Flat Scan positive, `1` = Raw Negative post-pass inversion via `VA_NEG_INV_SUB` after fill, halation & grain)
   - bit 1: film grain (skipped by `VA_NEG_META_SUB` when effective `grain_amp == 0`)
   - bit 2: halation (needs effective `halo_gain > 0`)
-  - Grain & halation also run on the HW color path (bit 0 clear). B&W toners (`151..190`) & X3 Fill always apply. SD-LUT modes load `D:\LUTn.BIN` whenever any `fx` bit is set (its header supplies grain/halation params). The hook leaves the stock HW JPEG path untouched if no stage is active
+  - Grain & halation also run on the HW color path (bit 0 clear). B&W toners (`151..190`) & X3 Fill always apply. SD-LUT modes use the pushed `LUTn.BIN` whenever any `fx` bit is set (its header supplies grain/halation params). The hook leaves the stock HW JPEG path untouched if no stage is active
 - `cmd[0x0C]` (staged at caller `sp+0x04`): `(halo_lvl << 6) | (grain_lvl << 4) | (crop << 1) | adobe_bit`:
   - bit 0: stock ColorSpace bit
   - bits `[3:1]`: active aspect crop enum (`0` none, `1=21:9`, `2=16:9`, `3=1:1`, `4=7:6`, `5=4:3`, `6=√2:1`) when `NV_SAVED_CROP == 1` & the active LV grid is an aspect mask (`8, 9, 10, 15, 16, 18`)

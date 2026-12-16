@@ -11,7 +11,7 @@ use super::{
 };
 use crate::stock::{ADC_IDLE, PB_VBUF_DEFAULT_VA, PB_VBUFS, StockMap, UITRON};
 
-pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model: CameraModel) {
+pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model: CameraModel, m5_flash: &Rc<[u8]>) {
     let sm = model.stock();
     cpu.stub_range(UITRON.0, 0xA00B_8000, Some(0));
     install_im_rec(cpu, &im_rec_fns(model));
@@ -50,6 +50,34 @@ pub(crate) fn install_m6m_hooks(cpu: &mut Cpu, hw: &Rc<RefCell<HwState>>, model:
     }
 
     install_dma_hooks(cpu, sm);
+
+    // M5 link cmd 0x6C (SD LUT push): the M5's own link code runs now and its reply goes back
+    {
+        let st = Rc::clone(hw);
+        let m5 = Rc::clone(m5_flash);
+        cpu.add_hook(sm.m5_xfer, move |c| {
+            let (tx, len, rx) = (c.r[0], c.r[1] as usize, c.r[2]);
+            if c.r8(tx) != 0x6C || len > 256 {
+                return HookAction::Continue;
+            }
+            let mut f = vec![0u8; len];
+            c.read_bytes(tx, &mut f);
+            let mut lp = std::mem::take(&mut st.borrow_mut().m5_lp);
+            let reply = match super::m5::m5_link_frame(&m5, &mut lp, &f) {
+                Ok(r) => r,
+                Err(e) => {
+                    st.borrow_mut().m5_link_err.get_or_insert(e);
+                    vec![0xF8, 0x08]
+                }
+            };
+            st.borrow_mut().m5_lp = lp;
+            for (i, &b) in reply.iter().enumerate() {
+                c.w8(rx + i as u32, b);
+            }
+            HookAction::Return(Some(0))
+        });
+    }
+    cpu.stub(sm.m5_cmd20, Some(2));
 
     cpu.stub(sm.rec_counter_set, None);
     cpu.stub(sm.rec_counter_get, Some(0));
@@ -655,7 +683,7 @@ fn read_cstr_sdram(c: &Cpu, va: u32, max_len: usize) -> Option<String> {
 }
 
 /// SD file by exact key, else by the 8.3 alias of a name in the same directory
-fn sd_lookup(files: &[(String, Rc<[u8]>)], key: &str) -> Option<Rc<[u8]>> {
+pub(crate) fn sd_lookup(files: &[(String, Rc<[u8]>)], key: &str) -> Option<Rc<[u8]>> {
     let (dir, leaf) = key.rsplit_once('\\').unwrap_or(("", key));
     files
         .iter()

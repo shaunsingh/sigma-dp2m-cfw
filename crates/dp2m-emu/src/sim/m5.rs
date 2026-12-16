@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::fr80::Emulator as Fr80Emu;
@@ -33,9 +33,6 @@ const M5_SYM_SET_GMACTL: u32 = 0x004B_2BC6;
 const M5_SYM_ORIG_MCAS: u32 = 0x004B_3546;
 const M5_SYM_MEMCPY: u32 = 0x004A_201C;
 const M5_SYM_COMMIT_MCAS: u32 = 0x004B_2088;
-const M5_SYM_MDF_OPEN: u32 = 0x0048_AB80;
-const M5_SYM_MDF_CLOSE: u32 = 0x0048_ABAA;
-const M5_SYM_MDF_READ: u32 = 0x0048_ABD0;
 const M5_SYM_STRIDE_DEFAULT: u32 = 0x0049_07CA;
 const M5_SYM_GET_IMG_DIM: u32 = 0x004D_4E56;
 const M5_RAM_CC_ACTIVE: u32 = 0x8000_CC44;
@@ -43,7 +40,16 @@ const M5_RAM_CS_FLAG: u32 = 0x8000_1B88;
 const M5_SCRATCH_BASE: u32 = 0x8010_0000;
 const M5_SCRATCH_STRENGTH: u32 = 0x8010_4548;
 const M5_SCRATCH_QUARTZ_DATE: u32 = 0x8010_454C;
-const M5_SCRATCH_LEN: usize = 0x13A00;
+const M5_SCRATCH_LEN: usize = 0x1C300;
+// SD LUT push (hooks/link.fr80): link task reply & exec call sites, {state + push id per job, 8 entries by push id},
+// msg, RX payload, reply buffer
+const M5_LINK_REPLY_SITE: u32 = 0x004E_14DE;
+const M5_LINK_EXEC_SITE: u32 = 0x004E_2A7A;
+const M5_SYM_LINK_REPLY: u32 = 0x004E_20EE;
+const M5_LP_RAM: [(u32, usize); 2] = [(0x8010_A000, 0x28), (0x8011_4000, 0x8280)];
+const M5_LINK_MSG: u32 = 0x8008_0600;
+const M5_LINK_RX: u32 = 0x8001_6B06;
+const M5_LINK_TX: u32 = 0x8001_6A04;
 const M5_IMG_VA: [u32; 3] = [0x8200_0000, 0x8300_0000, 0x8380_0000];
 
 struct M5HookState {
@@ -53,6 +59,56 @@ struct M5HookState {
     b2y_lut_va: [u32; 4],
 }
 type M5CaptureOut = (Vec<u8>, (u16, u16), u64);
+
+fn m5_lp_load(e: &mut Fr80Emu, lp: &[Vec<u8>; 2]) {
+    for (&(va, len), d) in M5_LP_RAM.iter().zip(lp) {
+        if d.len() == len {
+            for (i, &b) in d.iter().enumerate() {
+                e.w8(va + i as u32, b);
+            }
+        }
+    }
+}
+
+fn m5_lp_save(e: &Fr80Emu, lp: &mut [Vec<u8>; 2]) {
+    for (&(va, len), d) in M5_LP_RAM.iter().zip(lp) {
+        *d = (0..len as u32).map(|i| e.r8(va + i)).collect();
+    }
+}
+
+/// one M6M -> M5 link frame through the M5 link task's reply & exec calls; `lp` is the M5's LP RAM between frames
+pub(crate) fn m5_link_frame(flash: &[u8], lp: &mut [Vec<u8>; 2], f: &[u8]) -> Result<Vec<u8>, String> {
+    const NAK: [u8; 2] = [0xF8, 0x08];
+    let mut e = Fr80Emu::new(flash, M5_DELTA);
+    let reply_va = e.r32(M5_LINK_REPLY_SITE + 2);
+    // stock M5 doesn't know 0x6C; a bad sum turns the cmd into 1
+    if reply_va == M5_SYM_LINK_REPLY || f.len() < 3 || f.len() != usize::from(f[1]) + 3 || f.iter().fold(0u8, |a, &b| a.wrapping_add(b)) != 0 {
+        return Ok(NAK.to_vec());
+    }
+    for (va, len) in M5_LP_RAM {
+        e.map_sdram(va, len);
+    }
+    m5_lp_load(&mut e, lp);
+    for (i, &b) in f[2..f.len() - 1].iter().enumerate() {
+        e.w8(M5_LINK_RX + i as u32, b);
+    }
+    e.w8(M5_LINK_MSG, f[0]);
+    e.w8(M5_LINK_MSG + 1, f[1]);
+    e.w8(M5_LINK_MSG + 2, f[f.len() - 1]);
+    e.w32(M5_LINK_MSG + 4, M5_LINK_RX);
+    e.r[14] = 0x8008_0200;
+    let mut reply = Vec::new();
+    for va in [reply_va, e.r32(M5_LINK_EXEC_SITE + 2)] {
+        e.r[4] = M5_LINK_MSG;
+        e.r[15] = 0x8008_0100;
+        e.run(va, 200_000).map_err(|err| format!("M5 link 0x{:02X} @ {va:#x}: {err}", f[0]))?;
+        if reply.is_empty() {
+            reply = (0..e.r[4].min(64)).map(|i| e.r8(M5_LINK_TX + i)).collect();
+        }
+    }
+    m5_lp_save(&e, lp);
+    Ok(reply)
+}
 
 #[expect(clippy::too_many_arguments, reason = "M5 capture passes full camera ISP exposure and tone state")]
 pub(crate) fn run_m5_capture(
@@ -71,6 +127,15 @@ pub(crate) fn run_m5_capture(
     let has_m5_hooks = emu.r16(M5_MATRIX_HOOK) != 0;
 
     emu.map_sdram(M5_SCRATCH_BASE, M5_SCRATCH_LEN);
+    let job = {
+        let mut hw = cam.hw.borrow_mut();
+        let job = hw.m5_job;
+        hw.m5_job = (job + 1) % 24;
+        if has_m5_hooks {
+            m5_lp_load(&mut emu, &hw.m5_lp);
+        }
+        job
+    };
 
     // M5 job slot: +0x150 is color mode, +0x14C is p1d
     let ipc_va: u32 = 0x8008_1000;
@@ -90,10 +155,11 @@ pub(crate) fn run_m5_capture(
         emu.r[15] = 0x8008_0400;
         emu.w32(0x8008_0800 + 8, ipc_va);
         emu.w32(0x8008_0800 - 16, 0);
-        emu.r[4] = 5;
+        emu.r[4] = job;
         emu.r[5] = slot_va;
         emu.set_handler(M5_SYM_ORIG_IPC, |e| e.rp);
-        m5_insns += emu.run(M5_IPC_UNPK_HOOK, 2_000).map_err(|e| format!("M5 ipc_unpk: {e}"))?;
+        m5_insns += emu.run(M5_IPC_UNPK_HOOK, 200_000).map_err(|e| format!("M5 ipc_unpk: {e}"))?;
+        m5_lp_save(&emu, &mut cam.hw.borrow_mut().m5_lp);
     }
     let job_cm = emu.r32(slot_va + 0x150);
     let job_p1d = emu.r32(slot_va + 0x14C);
@@ -322,9 +388,9 @@ pub(crate) fn run_m5_capture(
     }
     drv.r[14] = emu_fp;
     drv.r[15] = emu_sp;
-    drv.w32(emu_fp + 8, 3);
+    drv.w32(emu_fp + 8, job);
     drv.w32(emu_fp - 52, 1);
-    drv.r[4] = 3;
+    drv.r[4] = job;
 
     drv.set_handler(M5_SYM_GET_JOB_LDC, |e| {
         e.r[4] = 0;
@@ -347,47 +413,10 @@ pub(crate) fn run_m5_capture(
         e.rp
     });
 
-    let sd_files = cam.sd_luts.clone();
-    let open_slot = Rc::new(Cell::new(None));
-    {
-        let os = Rc::clone(&open_slot);
-        let mounted = sd_files.each_ref().map(Option::is_some);
-        drv.set_handler(M5_SYM_MDF_OPEN, move |e| {
-            let digit = e.r8(e.r[4] + 6);
-            let idx = digit.wrapping_sub(b'1') as usize;
-            if idx < 8 && mounted[idx] {
-                os.set(Some(idx));
-                e.r[4] = 3;
-            } else {
-                os.set(None);
-                e.r[4] = u32::MAX;
-            }
-            e.rp
-        });
+    // LUTs the M6M pushed over the link (m5_link_frame) & the push id per job
+    if has_m5_hooks {
+        m5_lp_load(&mut drv, &cam.hw.borrow().m5_lp);
     }
-    {
-        let os = Rc::clone(&open_slot);
-        drv.set_handler(M5_SYM_MDF_READ, move |e| {
-            if let Some(idx) = os.get()
-                && let Some(data) = &sd_files[idx]
-            {
-                let n = (e.r[6] as usize).min(data.len());
-                for (i, &b) in data[..n].iter().enumerate() {
-                    e.w8(e.r[5] + i as u32, b);
-                }
-                e.w32(e.r[7], n as u32);
-                e.r[4] = 0;
-                return e.rp;
-            }
-            e.w32(e.r[7], 0);
-            e.r[4] = u32::MAX;
-            e.rp
-        });
-    }
-    drv.set_handler(M5_SYM_MDF_CLOSE, |e| {
-        e.r[4] = 0;
-        e.rp
-    });
 
     let spatial_drv_va = if drv.r16(M5_SPATIAL_DRV_SITE) == 0x9F8C {
         drv.r32(M5_SPATIAL_DRV_SITE + 2)

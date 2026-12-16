@@ -158,6 +158,21 @@ fn menu_hook
     .ltorg
     hook HOOK_BL, M_MENU_HOOK_SITE, menu_hook, M_MENU_HOOK_EXPECT
 
+// fn(arg) with sp = sp_top; lets the 4 KB M5 link task run FAT reads on a borrowed stack
+    .section .lv_text.lp_call_on, "ax", %progbits
+    .globl lp_call_on
+    .type lp_call_on, %function
+    .thumb_func
+lp_call_on:
+    push {r4, lr}
+    mov  r4, sp
+    mov  sp, r2
+    movs r3, r0
+    movs r0, r1
+    blx  r3
+    mov  sp, r4
+    pop  {r4, pc}
+
 // capture IPC cmd 0x20: r4 cmd, meta at caller sp+0x14, cmd[0x0C] staging slot at caller sp+0x04, live r1 = 1.0f
 fn ipc_hook
     push {r1, r2, r3, lr}

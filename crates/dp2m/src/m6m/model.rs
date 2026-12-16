@@ -625,6 +625,7 @@ const MACROS: &[(&str, [u32; 3])] = &[
     ("M_WB_CUSTOM_EXTRA_OLD", [0xA004_2E19, 0xA004_2C05, 0xA004_3115]),
     ("M_WB_CUSTOM_FN", [0xA04F_2C5C, 0xA04F_25FC, 0xA04F_303C]),
     ("M_WB_CWB_READ_SITE", [0xA001_D78C, 0xA001_D5BC, 0xA001_DA70]),
+    ("M_M5_CMD20_SITE", [0xA001_DA64, 0xA001_D894, 0xA001_DD48]),
     ("M_SCR_STACK", [0xA07D_F270, 0xA07D_EB20, 0xA07D_F650]),
     ("M_SCR_SWITCH_SITE", [0xA004_347C, 0xA004_3268, 0xA004_3778]),
 ];
@@ -739,6 +740,10 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_m5_hold", None, [0xA001_D5EF, 0xA001_D41F, 0xA001_D8D3]),
     ("stock_m5_release", None, [0xA001_D57D, 0xA001_D3AD, 0xA001_D861]),
     ("stock_cwb_write", None, [0xA001_D783, 0xA001_D5B3, 0xA001_DA67]),
+    ("stock_m5_xfer", None, [0xA001_DEC1, 0xA001_DCF1, 0xA001_E1A5]),
+    ("stock_m5_csum", None, [0xA001_DBC1, 0xA001_D9F1, 0xA001_DEA5]),
+    ("stock_m5_cmd20", Some("M_M5_CMD20_OLD"), [0xA001_E13D, 0xA001_DF6D, 0xA001_E421]),
+    ("stock_cap_job_base", None, [0xA003_5FD3, 0xA003_5D9F, 0xA003_62B7]),
     ("stock_scr_switch", Some("M_SCR_SWITCH_OLD"), [0xA004_33C9, 0xA004_31B5, 0xA004_36C5]),
     ("stock_bat_mv", None, [0xA001_0839, 0xA001_07FD, 0xA001_0835]),
     ("stock_boot_early_init", Some("M_BOOT_POCKET_OLD"), [0xA000_BDFD, 0xA000_BE0B, 0xA000_BE01]),

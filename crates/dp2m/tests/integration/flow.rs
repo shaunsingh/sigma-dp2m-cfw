@@ -147,16 +147,30 @@ fn scenario_shooting_film_fx_hud_and_playback() {
     assert!((mono[0] - mono[1]).abs() <= 2.0 && (mono[1] - mono[2]).abs() <= 2.0, "True Mono not neutral: {mono:?}");
     cam.press(Key::Play);
 
-    // custom SD D2ML binary in LUT slot 1 produces distinct capture
+    // SD Custom LUT has to read LUT1.BIN off the card: +4 LSB luma residual vs an empty slot
     let mut d2ml = vec![0u8; 0x1040];
     d2ml[0..4].copy_from_slice(b"D2ML");
     d2ml[4..9].copy_from_slice(&[1, 24, 1, 80, 0]);
-    d2ml[0x10..0x10 + 4131].fill(8);
+    d2ml[0x10..0x10 + 4131].as_chunks_mut::<3>().0.iter_mut().for_each(|v| v[0] = 8);
     assert!(cam.set_sd_lut(1, d2ml));
     cam.press(Key::Shutter);
     let sd_cap = cam.last_capture().expect("SD LUT capture");
     assert_eq!((sd_cap.packed_cm, sd_cap.tag59.as_str()), (191, "SD Custom LUT"));
-    assert_ne!(sd_cap.rgba, cap.rgba);
+    cam.press(Key::Play);
+    let nv_slot = cam.stock().nv_lut_slot;
+    cam.write_u8(nv_slot, 8);
+    cam.press(Key::Shutter);
+    let no_file = cam.last_capture().expect("empty slot capture");
+    assert_eq!(no_file.packed_cm, 198);
+    let (lit, bare) = (mean_lv_rgb(&sd_cap.rgba), mean_lv_rgb(&no_file.rgba));
+    let gain: Vec<f64> = (0..3).map(|c| lit[c] - bare[c]).collect();
+    assert!(gain.iter().all(|&d| (2.0..6.0).contains(&d)), "SD LUT not applied: {lit:?} vs {bare:?}");
+    // slot 1 again: the M5 still holds it (F1, no data frames) and it still applies
+    cam.press(Key::Play);
+    cam.write_u8(nv_slot, 1);
+    cam.press(Key::Shutter);
+    let again = mean_lv_rgb(&cam.last_capture().expect("cached SD LUT capture").rgba);
+    assert!((0..3).all(|c| (again[c] - lit[c]).abs() < 1.0), "cached SD LUT: {again:?} vs {lit:?}");
     assert!(cam.cpu().last_error.is_none(), "{:?}", cam.cpu().last_error);
 }
 

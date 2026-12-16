@@ -209,6 +209,11 @@ uint32_t stock_nor_read(uint32_t id, uint32_t len, void *buf);
 void stock_m5_hold(void);
 void stock_m5_release(void);
 uint32_t stock_cwb_write(void);
+uint32_t stock_m5_xfer(const uint8_t *tx, uint32_t len, uint8_t *rx); /* hold, send, wait reply (6 tries); 0 ok */
+uint32_t stock_m5_csum(const uint8_t *p, uint32_t n);                /* -(sum) & 0xFF */
+uint32_t stock_m5_cmd20(uint32_t job);
+uint8_t *stock_cap_job_base(uint32_t job);                            /* meta at +0xF60 */
+extern uint8_t lp_job_id;                                             /* lut/lutpush.c: push id for cmd 0x20 */
 void stock_scr_switch(uint32_t id, uint32_t arg);
 int32_t stock_bat_mv(uint16_t *mv_out);
 int32_t stock_imager_temp(int8_t *degc_out);

@@ -346,6 +346,10 @@ define_stock_maps! {
     bkt_step_tbl: u32 = [0xA017_7144, 0xA017_6F14, 0xA017_74D4],
     autoiso_a: u32 = [0xA000_D82E, 0xA000_D83E, 0xA000_D826],
     ipc_cmd20: u32 = [0xA003_62D6, 0xA003_60A2, 0xA003_65BA],
+    m5_cmd20_site: u32 = [0xA001_DA62, 0xA001_D892, 0xA001_DD46], // link task: ldr r0,[sp,#4]; bl m5_cmd20
+    m5_cmd20: u32 = [0xA001_E13C, 0xA001_DF6C, 0xA001_E420],
+    m5_xfer: u32 = [0xA001_DEC0, 0xA001_DCF0, 0xA001_E1A4],
+    cap_job_tbl: u32 = [0xA07B_1088, 0xA07B_0938, 0xA07B_1468], // 0x6C per job, +0x64 = meta - 0xF60
     lv_ycap: u32 = [0xA003_414E, 0xA003_3F1A, 0xA003_4432],
     lv_refresh_dirty: u32 = [0xA003_A494, 0xA003_A260, 0xA003_A778],
     lv_gamma_site: u32 = [0xA003_9AC4, 0xA003_9890, 0xA003_9DA8],

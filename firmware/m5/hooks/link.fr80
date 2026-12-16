@@ -1,0 +1,152 @@
+// M6M link cmd 0x6C: SD Custom LUT pushed by the M6M before each SD LUT capture
+// (M5 never mounts the card: DP1M diag showed the MDF device table empty, open = -601)
+// payload [slot, 0, crc32 LE, id] header, then [slot, k, <=240 B] for k = 1..18
+// each push lands in entry id & 7 right away, and the shot's cmd 0x20 names the id (cmd[0x32] [7:1]):
+// cmd 0x20 only gets handled later in the command task (after a running 3D pass), so it can't go by order.
+// 8 entries: DP1M bursts put at most 8 jobs on the M5 (7 buffered, 1 more ~3 s later, the 9th after the 1st file)
+// they're also the cache: a header w/ a crc + slot we hold gets F1 and the M6M skips the data.
+// the stock sender retries a frame up to 6x, so every frame may come twice
+
+.include "../addrs.inc"
+
+.equ LP_CMD,  0x6C
+.equ LP_LEN,  0x1040
+.equ LP_DATA, 16
+.equ LINK_TX, 0x80016A04   // stock reply buffer
+
+// r4 = &msg {cmd, len, sum, _, payload*} -> r4 = reply length
+.section link_reply
+    ldub    @r4, r0
+    ldi:8   #LP_CMD, r1
+    cmp     r1, r0
+    beq     lr_rx
+    ldi:32  #SYM_LINK_REPLY, r12
+    jmp     @r12
+lr_rx:
+    ldi:8   #1, r13 ; ldub @(r13, r4), r6           // len
+    ldi:8   #4, r13 ; ld @(r13, r4), r5             // payload
+    ldi:8   #2, r0 ; cmp r0, r6 ; blt.far lr_ack
+    ldi:8   #1, r13 ; ldub @(r13, r5), r0
+    cmp     #0, r0 ; bne.far lr_ack                 // data: link_exec stores it
+    ldi:32  #SCRATCH_LP_STATE, r7
+    // cold boot: nothing is complete
+    ld      @r7, r0 ; ldi:32 #LP_MAGIC, r3 ; cmp r3, r0 ; beq lr_live
+    st      r3, @r7
+    ldi:32  #SCRATCH_LP_ENT0, r1
+    ldi:8   #8, r2 ; ldi:8 #0, r0
+lr_cold:
+    st      r0, @r1
+    ldi:20  #LP_STRIDE, r3 ; add r3, r1
+    add2    #-1, r2 ; cmp #0, r2 ; bgt lr_cold
+lr_live:
+    // a header ends whatever push came before
+    ldi:8   #0xFF, r0
+    ldi:8   #4, r13 ; st r0, @(r13, r7)
+    ldi:8   #8, r13 ; st r0, @(r13, r7)
+    ldi:8   #7, r0 ; cmp r0, r6 ; blt.far lr_ack
+    ldi:8   #6, r13 ; ldub @(r13, r5), r4           // id
+    cmp     #0, r4 ; beq.far lr_ack
+    ldi:20  #0x100, r0 ; or r0, r4                  // tag
+    ldi:8   #12, r13 ; st r4, @(r13, r7)
+    ldi:8   #5, r13 ; ldub @(r13, r5), r3
+    ldi:8   #4, r13 ; ldub @(r13, r5), r0 ; lsl #8, r3 ; or r0, r3
+    ldi:8   #3, r13 ; ldub @(r13, r5), r0 ; lsl #8, r3 ; or r0, r3
+    ldi:8   #2, r13 ; ldub @(r13, r5), r0 ; lsl #8, r3 ; or r0, r3
+    ldub    @r5, r5                                 // slot
+    ldi:8   #7, r6 ; and r4, r6                     // target
+    ldi:32  #SCRATCH_LP_ENT0, r1
+    ldi:8   #0, r2
+lr_find:
+    ld      @r1, r0 ; ldi:20 #0x100, r12 ; and r12, r0 ; beq lr_next
+    ldi:8   #4, r13 ; ld @(r13, r1), r0 ; cmp r3, r0 ; bne lr_next
+    ldi:8   #8, r13 ; ld @(r13, r1), r0 ; cmp r5, r0 ; bne lr_next
+    // held: F1, link_exec copies it over unless it's the target already
+    cmp     r6, r2 ; bne lr_copy
+    st      r4, @r1
+    bra     lr_have
+lr_copy:
+    ldi:8   #8, r13 ; st r2, @(r13, r7)
+    ldi:20  #LP_STRIDE, r1 ; mul r6, r1 ; mov MDL, r1
+    ldi:32  #SCRATCH_LP_ENT0, r0 ; add r0, r1
+    ldi:8   #0, r0 ; st r0, @r1
+lr_have:
+    ldi:32  #LINK_TX, r12
+    ldi:20  #0xF100, r0 ; sth r0, @r12              // F1, len 0, sum 0F
+    ldi:8   #0x0F, r0 ; ldi:8 #2, r13 ; stb r0, @(r13, r12)
+    ldi:8   #3, r4
+    ret
+lr_next:
+    ldi:20  #LP_STRIDE, r0 ; add r0, r1
+    add     #1, r2 ; cmp #8, r2 ; blt lr_find
+    // new: the data goes into the target
+    ldi:20  #LP_STRIDE, r1 ; mul r6, r1 ; mov MDL, r1
+    ldi:32  #SCRATCH_LP_ENT0, r0 ; add r0, r1
+    ldi:8   #0, r0 ; st r0, @r1
+    ldi:8   #4, r13 ; st r3, @(r13, r1)
+    ldi:8   #8, r13 ; st r5, @(r13, r1)
+    ldi:8   #4, r13 ; st r6, @(r13, r7)             // being written
+lr_ack:
+    ldi:32  #SYM_LINK_ACK, r12
+    jmp     @r12
+
+// after the reply went out: data frames, or the copy an F1 header left
+.section link_exec
+    ldub    @r4, r0
+    ldi:8   #LP_CMD, r1
+    cmp     r1, r0
+    beq     lx_rx
+    ldi:32  #SYM_LINK_EXEC, r12
+    jmp     @r12
+lx_rx:
+    ldi:8   #1, r13 ; ldub @(r13, r4), r6           // len
+    ldi:8   #4, r13 ; ld @(r13, r4), r5             // payload
+    ldi:8   #2, r0 ; cmp r0, r6 ; blt.far lx_ret
+    ldi:32  #SCRATCH_LP_STATE, r7
+    ld      @r7, r0 ; ldi:32 #LP_MAGIC, r1 ; cmp r1, r0 ; bne.far lx_ret
+    ldi:8   #12, r13 ; ld @(r13, r7), r1 ; ldi:8 #7, r0 ; and r0, r1
+    ldi:20  #LP_STRIDE, r0 ; mul r0, r1 ; mov MDL, r1
+    ldi:32  #SCRATCH_LP_ENT0, r0 ; add r0, r1       // this push's entry
+    ldi:8   #1, r13 ; ldub @(r13, r5), r3           // k
+    cmp     #0, r3 ; bne lx_data
+    ldi:8   #8, r13 ; ld @(r13, r7), r2 ; cmp #7, r2 ; bhi.far lx_ret
+    ldi:8   #0xFF, r0 ; st r0, @(r13, r7)
+    ldi:20  #LP_STRIDE, r5 ; mul r2, r5 ; mov MDL, r5
+    ldi:32  #SCRATCH_LP_ENT0 + 4, r0 ; add r0, r5
+    ldi:8   #4, r4 ; add r1, r4
+    ldi:20  #LP_LEN + 12, r6                        // crc, slot, 0 & the LUT
+    bra     lx_copy
+lx_data:
+    ldi:8   #3, r0 ; cmp r0, r6 ; blt.far lx_ret
+    ldi:8   #4, r13 ; ld @(r13, r7), r2 ; cmp #7, r2 ; bhi.far lx_ret
+    ldub    @r5, r0 ; ldi:8 #8, r13 ; ld @(r13, r1), r2 ; cmp r2, r0 ; bne lx_drop
+    // off = (k - 1) * 240, n = len - 2, r2 = end
+    add2    #-1, r3 ; ldi:8 #240, r0 ; mul r0, r3 ; mov MDL, r3
+    add2    #-2, r6
+    mov     r3, r2 ; add r6, r2
+    ldi:20  #LP_LEN, r0 ; cmp r0, r2 ; bhi lx_drop
+    ldi:8   #LP_DATA, r4 ; add r1, r4 ; add r3, r4
+    add     #2, r5
+    ldi:20  #LP_LEN, r0 ; cmp r0, r2 ; bne lx_part
+lx_copy:
+    st      RP, @-r15
+    ldi:32  #SYM_SPR_MEMCPY, r12 ; call @r12        // clobbers r0, r13
+    ld      @r15+, RP
+    ldi:8   #12, r13 ; ld @(r13, r7), r0 ; st r0, @r1   // complete
+lx_drop:
+    ldi:8   #0xFF, r0 ; ldi:8 #4, r13 ; st r0, @(r13, r7)
+lx_ret:
+    ret
+lx_part:
+    ldi:32  #SYM_SPR_MEMCPY, r12 ; jmp @r12
+
+// tail-jumped from iq_ipc_ext in the cmd 0x20 handler (r4 = job_id, r5 = slot copy, both kept for the commit):
+// the push id this shot's LUT went out under goes to its job for the spatial pass
+.section link_bind
+    ld      @(r14, #8), r0
+    ldi:8   #0x32, r13 ; ldub @(r13, r0), r1 ; lsr #1, r1
+    ldi:8   #23, r0 ; cmp r0, r4 ; bhi lb_out
+    mov     r4, r13 ; ldi:32 #SCRATCH_LP_JOBID, r0
+    stb     r1, @(r13, r0)
+lb_out:
+    ldi:32  #SYM_IPC_SLOT_COMMIT, r12
+    jmp     @r12

@@ -310,6 +310,7 @@ mod focus;
 mod hooks;
 mod hud;
 mod iq;
+mod lut;
 mod lv;
 mod menus;
 mod shutter;
@@ -349,5 +350,6 @@ pub fn run(b: &Build, r: &mut Report) -> Result<(), String> {
     menus::check_pocket_lock_and_cm_filter(b, r)?;
     menus::check_lcd_and_dial(b, r)?;
     wb::check_custom_wb(b, r)?;
+    lut::check_lut_push(b, r, addrs["lut_slot"])?;
     Ok(())
 }

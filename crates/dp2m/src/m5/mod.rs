@@ -116,7 +116,6 @@ const VA_GRAIN_ENVS: u32 = 0x005D_2100;
 const VA_MODE_META: u32 = 0x005D_2400;
 const VA_MONO_TABLE: u32 = 0x005D_2800;
 const VA_MCAS_IDENT: u32 = 0x005D_2900;
-const VA_SD_PATH_TMPL: u32 = 0x005D_2B00;
 const VA_FX_LEVELS: u32 = 0x005D_2B10;
 const VA_CLAMP_LUT: u32 = 0x005D_2C00;
 const VA_CMCM_TABLE: u32 = 0x005D_3000;
@@ -236,10 +235,14 @@ const VA_IQ_DR_FIT_END: u32 = 0x0076_9400;
 pub(super) const VA_IQ_DR_TBL: u32 = 0x0076_9400;
 pub(super) const VA_IQ_LOG2: u32 = VA_IQ_DR_TBL + 0x40;
 const VA_IQ_DR_TBL_END: u32 = VA_IQ_LOG2 + 4096 * 2;
+pub(super) const VA_LINK_REPLY: u32 = 0x0076_B500;
+pub(super) const VA_LINK_EXEC: u32 = 0x0076_B680;
+pub(super) const VA_LINK_BIND: u32 = 0x0076_B780;
+const VA_LINK_END: u32 = 0x0076_B800;
 const VA_NOR_END: u32 = 0x0080_0000;
 const NEG_FLAT_COUNT: usize = 21; // 16 color negatives (199..=214) + 5 B&W (215..=219)
 const FP_MODE_COUNT: usize = 13; // 5 FP/BF color (220..=224) + 8 DuoTone palettes (225..=232)
-const VA_BANK_A_USED_END: u32 = VA_IQ_DR_TBL_END;
+const VA_BANK_A_USED_END: u32 = VA_LINK_END;
 
 pub(super) const AFN_SIZES: [(u32, u32); 4] = [(4704, 3136), (3264, 2176), (2336, 1568), (1632, 1088)];
 
@@ -553,6 +556,8 @@ fn hook_sites_spec() -> Vec<M5HookSite> {
         ("iq_spr", 0x004E_5C42, [0x9F, 0x8C, 0x00, 0x53, 0x1C, 0xFC], VA_IQ_SPR_HOOK),
         ("iq_sharp", 0x004E_60B2, [0x9F, 0x8C, 0x00, 0x49, 0x7F, 0x24], VA_IQ_SHARP_HOOK),
         ("iq_contrast", 0x004D_C884, [0x9F, 0x8C, 0x00, 0x49, 0x79, 0xA0], VA_IQ_CONTRAST_HOOK),
+        ("link_reply", 0x004E_14DE, [0x9F, 0x8C, 0x00, 0x4E, 0x20, 0xEE], VA_LINK_REPLY),
+        ("link_exec", 0x004E_2A7A, [0x9F, 0x8C, 0x00, 0x4E, 0x22, 0x42], VA_LINK_EXEC),
     ];
     let mut out = Vec::with_capacity(ldi_sites.len() + 3);
     for &(name, site_va, expected, dst) in ldi_sites {
@@ -615,8 +620,7 @@ fn bank_a_data_regions() -> Vec<M5DataRegion> {
         reg("grain_envs", VA_GRAIN_ENVS, 768, VA_MODE_META),
         reg("mode_meta", VA_MODE_META, meta_modes * 4, VA_MONO_TABLE),
         reg("mono_table", VA_MONO_TABLE, (MONO_FILTER_Q7.len() * 20) as u32, VA_MCAS_IDENT),
-        reg("mcas_ident", VA_MCAS_IDENT, 0x1AE, VA_SD_PATH_TMPL),
-        reg("sd_path_tmpl", VA_SD_PATH_TMPL, 12, VA_FX_LEVELS),
+        reg("mcas_ident", VA_MCAS_IDENT, 0x1AE, VA_FX_LEVELS),
         reg("fx_levels", VA_FX_LEVELS, 8, VA_CLAMP_LUT),
         reg("clamp_lut", VA_CLAMP_LUT, 1024, VA_CMCM_TABLE),
         reg("cmcm_table", VA_CMCM_TABLE, total_modes * 32, VA_CROP_SIZES),
@@ -693,12 +697,10 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
         s("SCRATCH_HALO_GRID", 0x8010_0000, 0x1100, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
         s("SCRATCH_HALO_CORE", 0x8010_1100, 0x1100, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
         s("SCRATCH_FILL_GRID", 0x8010_2200, 0x1100, P::SPATIAL_DRIVER | P::YCC_ENGINE),
-        s("SCRATCH_SD_LUT", 0x8010_3500, 0x1028, P::SPATIAL_DRIVER),
-        s("SCRATCH_SD_NREAD", 0x8010_4540, 4, P::SPATIAL_DRIVER),
+        s("SCRATCH_SD_LUT", 0x8010_3500, 0x1040, P::SPATIAL_DRIVER),
         s("SCRATCH_CROP_MODE", 0x8010_4544, 4, P::SPATIAL_DRIVER),
         s("SCRATCH_STRENGTH", 0x8010_4548, 4, P::IPC | P::STAGE2 | P::SPATIAL_DRIVER | P::YCC_ENGINE),
         s("SCRATCH_QUARTZ_DATE", 0x8010_454C, 4, P::IPC | P::SPATIAL_DRIVER),
-        s("SCRATCH_SD_PATH", 0x8010_4550, 16, P::SPATIAL_DRIVER),
         s("SCRATCH_VIG_MAGIC", 0x8010_47E4, 4, P::STAGE2),
         s("SCRATCH_VIG_CACHED", 0x8010_47E8, 4, P::STAGE2),
         s("SCRATCH_VIG_EFF", 0x8010_47EC, 4, P::STAGE2),
@@ -711,12 +713,16 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
         s("SCRATCH_RGB_LUT_B", 0x8010_7000, 4096, P::STAGE2),
         s("SCRATCH_TONER_RGB", 0x8010_8000, 768, P::STAGE2),
         s("SCRATCH_DR_LUT1D", 0x8010_9000, 4096, P::STAGE2),
+        // link LUT push: entries written by the link task, push id per job set at cmd 0x20, read by the spatial driver
+        s("SCRATCH_LP_STATE", 0x8010_A000, 16, P::IPC),
+        s("SCRATCH_LP_JOBID", 0x8010_A010, 24, P::IPC | P::SPATIAL_DRIVER),
         s("SCRATCH_SAK_VERTS", 0x8010_C800, 5508, P::SPATIAL_DRIVER | P::YCC_ENGINE),
         s("SCRATCH_SAK_CR", 0x8010_DD84, 1377, P::SPATIAL_DRIVER | P::YCC_ENGINE),
         s("SCRATCH_LUT1D_BUF", 0x8011_0000, 4096, P::STAGE2),
         s("SCRATCH_MAT_TMP", 0x8011_1200, 32, P::STAGE2),
         s("SCRATCH_HDF_CB", 0x8011_1300, 4352, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
         s("SCRATCH_HDF_CR", 0x8011_2400, 4352, P::SPATIAL_DRIVER | P::YCC_ENGINE | P::SCATTER_FAST),
+        s("SCRATCH_LP_ENT0", 0x8011_4000, 8 * 0x1050, P::IPC | P::SPATIAL_DRIVER),
         s("SCRATCH_AFN_CACHE", 0x8012_0000, 64, P::STAGE4_AFN),
         s("SCRATCH_AFN_DESC", 0x8012_0040, 5550 * 64, P::STAGE4_AFN),
     ]
@@ -831,6 +837,13 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
     ]);
     let mut iq_code = assemble_sections(&asm_dir.join("hooks/iq.fr80"), &iq_vas, &empty)
         .map_err(|e| format!("hooks/iq.fr80: {e}"))?;
+    let link_vas = HashMap::from([
+        ("link_reply".into(), VA_LINK_REPLY),
+        ("link_exec".into(), VA_LINK_EXEC),
+        ("link_bind".into(), VA_LINK_BIND),
+    ]);
+    let mut link = assemble_sections(&asm_dir.join("hooks/link.fr80"), &link_vas, &empty)
+        .map_err(|e| format!("hooks/link.fr80: {e}"))?;
 
     let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
         map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
@@ -881,6 +894,9 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
         ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, take(&mut iq_code, "hooks/iq.fr80", "iq_lut1d_commit")?),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, take(&mut iq_code, "hooks/iq.fr80", "iq_toner_lut1d")?),
         ("iq_dr_fit", VA_IQ_DR_FIT, VA_IQ_DR_FIT_END, take(&mut iq_code, "hooks/iq.fr80", "iq_dr_fit")?),
+        ("link_reply", VA_LINK_REPLY, VA_LINK_EXEC, take(&mut link, "hooks/link.fr80", "link_reply")?),
+        ("link_exec", VA_LINK_EXEC, VA_LINK_BIND, take(&mut link, "hooks/link.fr80", "link_exec")?),
+        ("link_bind", VA_LINK_BIND, VA_LINK_END, take(&mut link, "hooks/link.fr80", "link_bind")?),
     ];
     let mut sections = Vec::with_capacity(raw.len());
     for (name, va, limit, code) in raw {
@@ -1111,7 +1127,6 @@ pub fn build_m5_with_manifest(
     s2[va_off(VA_CLAMP_LUT)..va_off(VA_CLAMP_LUT) + 1024].copy_from_slice(&clamp_tbl);
     s2[va_off(VA_HALO_OPT_LUT)..va_off(VA_HALO_OPT_LUT) + 256].copy_from_slice(&pack.rom_halo_lut);
     s2[va_off(VA_GRAIN_ENVS)..va_off(VA_GRAIN_ENVS) + 768].copy_from_slice(&pack.rom_grain_envs);
-    s2[va_off(VA_SD_PATH_TMPL)..va_off(VA_SD_PATH_TMPL) + 12].copy_from_slice(b"D:\\LUT1.BIN\0");
     let fx_levels = [
         0u8,
         cfg.m5.grain_levels[0].clamp(1, 64),

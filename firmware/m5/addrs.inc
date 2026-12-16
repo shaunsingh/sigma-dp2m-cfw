@@ -9,9 +9,9 @@
 .equ PACKED_BTOP,         233
 .equ LUT3D_STRIDE,        0x1028
 
-.equ SYM_MDF_OPEN,        0x0048AB80
-.equ SYM_MDF_CLOSE,       0x0048ABAA
-.equ SYM_MDF_READ,        0x0048ABD0
+.equ SYM_LINK_REPLY,      0x004E20EE  // M6M link: per-cmd reply builder (unknown cmd -> 0xF8)
+.equ SYM_LINK_ACK,        0x004E1BA8  // M6M link: 0xF0 ack, returns reply length
+.equ SYM_LINK_EXEC,       0x004E2242  // M6M link: per-cmd handler, after the reply
 
 .equ SYM_CC_MATRIX_Q7,    0x8000CC44
 .equ SYM_COLORSPACE_RAM,  0x80001B88
@@ -81,16 +81,20 @@
 .equ SCRATCH_HALO_CORE,   0x80101100
 .equ SCRATCH_FILL_GRID,   0x80102200
 .equ SCRATCH_SD_LUT,      0x80103500
-.equ SCRATCH_SD_NREAD,    0x80104540
 .equ SCRATCH_CROP_MODE,   0x80104544  // active crop enum (0..6) passed from spatial -> crop_enc
 .equ SCRATCH_STRENGTH,    0x80104548  // active color effect strength enum (0..10) passed from cs_set -> pipeline
 .equ SCRATCH_QUARTZ_DATE, 0x8010454C  // packed 19-bit quartz date (fmt[2:0], yy_off[6:0], mm[3:0], dd[4:0]), 0=Off
-.equ SCRATCH_SD_PATH,     0x80104550
 .equ SCRATCH_VIG_MAGIC,   0x801047E4  // "VIG1" (0x56494731) guarding unzeroed SDRAM on cold boot
 .equ SCRATCH_VIG_CACHED,  0x801047E8  // last vignette mode baked into hardware SpatialGain LUT
 .equ SCRATCH_VIG_EFF,     0x801047EC  // headroom-capped Q10 radial lift coeff shared across ch0/ch1/ch2
 .equ SCRATCH_SAK_STR,     0x801047F4  // cached strength for SCRATCH_SAK_VERTS
 .equ SCRATCH_SAK_MAGIC,   0x801047F8  // +0 magic 'SAK2', +4 cached lut3d VA
+.equ SCRATCH_LP_STATE,    0x8010A000  // link LUT push: +0 magic, +4 entry being written, +8 entry to copy at exec, +12 push tag
+.equ SCRATCH_LP_JOBID,    0x8010A010  // 24 B: push id per M5 job_id (0 = none), set at cmd 0x20
+.equ SCRATCH_LP_ENT0,     0x80114000  // 8 x {0x100 | id when complete, crc32, slot, 0} + 4160 B LUTn.BIN by id & 7 (ends 0x8011C280)
+.equ LP_STRIDE,           0x1050
+.equ LP_MAGIC,            0x4C503032  // "LP02" guarding unzeroed SDRAM on cold boot
+.equ VA_LINK_BIND,        0x0076B780
 .equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 x 4 B Y:Cb words (5,508 B, ends 0x8010DD84)
 .equ SCRATCH_SAK_CR,      0x8010DD84  // 17 x 9 x 9 x 1 B Cr bytes (1,377 B, ends 0x8010E2E5)
 .equ SCRATCH_LUT1D_BUF,   0x80110000  // 4096 B blended 1D tone LUT
@@ -105,7 +109,6 @@
 .equ VA_MODE_META,        0x005D2400
 .equ VA_MONO_TABLE,       0x005D2800
 .equ VA_MCAS_IDENT,       0x005D2900
-.equ VA_SD_PATH_TMPL,     0x005D2B00
 .equ VA_FX_LEVELS,        0x005D2B10  // 8 B: [0, g_low, g_med, g_high, 0, h_low, h_med, h_high]
 .equ VA_CLAMP_LUT,        0x005D2C00
 .equ VA_CLAMP_CENTER,     0x005D2D80  // 0x5D2C00 + 384: saturating LUT for [-384..+639] -> [0..255]

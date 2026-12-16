@@ -113,6 +113,12 @@ pub(super) fn check_long_exp_and_btop(b: &Build, r: &mut Report) -> Result<(), S
         }
     }
     r.eq(ipc_bad, vec![], "ipc_pack zeroes cmd[0x32]");
+    m.w8(b.sym("lp_job_id"), 0x5A);
+    m.wr(cmd_va, &[0u8; 0x40]);
+    m.call(b.sym("ipc_pack"), &[cmd_va, meta_base + 0xF60, cs_slot_va])?;
+    let c32 = m.u8(cmd_va + 0x32);
+    m.w8(b.sym("lp_job_id"), 0);
+    r.eq(c32, 0x5A << 1, "ipc_pack puts the SD LUT push id in cmd[0x32] [7:1]");
 
     // BTOP standalone Color Mode (packed 233) emits direct Q7 [0, 0, 128]
     if let Some(btop) = b.catalog.films.iter().find(|f| f.packed == 233) {

@@ -27,7 +27,7 @@ jobs:
           target: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y clang lld mold
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: data/ref
           key: stock-merrill-fw-88e756cc49e0-03a69e7c995f

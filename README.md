@@ -125,7 +125,7 @@ As this is a full fennel program you can use it interactively if you so prefer e
 
 ## Install
 
-1. Copy `DP1MV200.bin` / `DP2MV200.bin` / `DP3MV200.bin` to the SD card root
+1. Copy `DP1MV200.bin` / `DP2MV200.bin` / `DP3MV200.bin` to the SD card root (release V1.0 is firmware 1.00; the package file is named `V200` and the update screen shows 2.00, because the package version has to be at or above the stock firmware)
 2. **Setup > Firmware Update**, confirm, & don't pull power until both processors finish flashing & the camera reboots
 
 (this may take a while! don't fret!)

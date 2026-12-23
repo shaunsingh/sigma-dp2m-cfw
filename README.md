@@ -62,6 +62,8 @@ Custom firmware for Merrill series Sigma cameras (DP1M / DP2M / DP3M)
 
 See `dp2m.example.fnl` for build configuration and [docs/usage.md](docs/usage.md) for further documentation
 
+User's manual (unofficial, covers V1.0 & later nightly builds): [PDF](docs/DP%20Merrill%20CFW%201.00%20Manual.pdf) / [EPUB](docs/DP%20Merrill%20CFW%201.00%20Manual.epub)
+
 ## Requirements
 
 If you want prebuilt binaries you can find them at https://github.com/shaunsingh/sigma-dp2m-cfw/releases & skip to Install

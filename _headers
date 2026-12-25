@@ -1,0 +1,10 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
+/index.html
+  Cache-Control: public, max-age=300, must-revalidate
+
+/dp2m_web.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=3600, must-revalidate

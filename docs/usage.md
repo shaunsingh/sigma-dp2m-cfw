@@ -1,5 +1,7 @@
 # Usage
 
+User's manual (unofficial, covers V1.0 & later nightly builds): [PDF](DP%20Merrill%20CFW%201.00%20Manual.pdf) / [EPUB](DP%20Merrill%20CFW%201.00%20Manual.epub)
+
 need to make a proper manual but this will suffice for now hopefully
 
 ## Menus

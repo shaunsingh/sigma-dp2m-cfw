@@ -10,6 +10,7 @@ ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 
 | 1-2 green LED blinks, then power-off even w/ `AEL` held | Battery voltage sag during early `BootMain` battery check (`r5 == 0`, 2 s delay, PMIC off) | Step 2 (fresh battery, no SD) |
 | Green LED on / lens extends, dark LCD | `LCD Off` w/ `0 sec.` wake, or corrupt display/UI state | Step 2 (`DISP`/`MENU`), Step 3 (Safe Mode), Step 4 (`MENU + RIGHT` USB) |
 | Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
+| Menus & live view work, capture hangs after a failed update | M5 NOR erased or half written | [Step 7](#step-7-dead-m5-nor-erased-or-half-written) |
 | No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
 
 Merrill NVRAM lives in **NAND flash** (FTL Bank 0, block `0x46`), not battery-backed RAM. Pulling the battery or discharging the RTC backup capacitor resets the clock only; it does not clear settings or Pocket Lock.
@@ -98,3 +99,17 @@ If NAND Block 0 IPL is corrupted or M6M cannot reach `BootMain`, software button
 - M6M boots from a TSOP-48 8-bit SLC NAND (ROM ID table supports Hynix `0xAD 0xF1`, Micron `0x2C 0xCA`/`0xDA`, Toshiba `0x98 0xA1`).
 - **Dump the full NAND before writing anything.** FTL Bank 1 (`AdjustData`) & Bank 2 (`Camfile`) hold unique per-body sensor/lens/AF factory calibration.
 - M6M UART console code is compiled out in retail ROMs; external NAND reprogramming or Sigma service is the only path past a corrupted IPL.
+
+## Step 7: Dead M5 (NOR erased or half written)
+
+The M6M works (menus & live view), capture hangs. The flasher runs on the M5 itself, so no update from the card can fix this; the NOR has to be written w/ an external programmer. A plain firmware image isn't enough: the NOR also holds the camfile & AdjustData of that one camera, & the camfile inside every firmware package belongs to a different body. The M6M keeps copies of both in its NAND.
+
+**Status: on a DP1M w/ a working M5 the image built from the NAND matches the camera's own NOR byte for byte, except the custom WB. DP2M & DP3M are emulator-tested only, & nobody has written a chip this way yet.**
+
+1. Get the menus back w/ a raw `C7xFRM.bin` from a dp2m build (Step 5). The stock image can't start the applet.
+2. `cargo run --release -- rescue applet --out out/rescue`, copy `out/rescue/DOOM.BIN` to the card (it replaces the game), `Setup > DOOM`, `OK`. It writes `M6MCAL.BIN` & reads it back. NAND & NOR are only read. On a dead M5 leave w/ `MENU` after that.
+3. `cargo run --release -- rescue image DPxMVxxx.bin --nand M6MCAL.BIN --out out/rescue`. Keep `M6MCAL.BIN` somewhere safe.
+4. Whoever writes the chip: dump it first, then write `m5nor-be.bin` or `m5nor-le.bin` (8 MB each, chip address order). The right one shows the words `4643 4d62` at word address `080002` in the programmer. Part number & package are unknown, the driver says 64 Mbit x16, AMD command set, bottom boot.
+5. Once photos save again, run the normal update w/ the same `DPxMVxxx.bin` so both chips match, & set the custom WB again (it only lives in the NOR).
+
+On a camera w/ a working M5 the applet can also copy the NOR to `M5NOR.BIN`. That is a full backup, & `rescue image ... --nor M5NOR.BIN` shows if the rebuilt image matches it.

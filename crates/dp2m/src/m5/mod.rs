@@ -605,6 +605,17 @@ fn hook_sites_spec() -> Vec<M5HookSite> {
         target_va: None,
         kind: M5HookKind::InlineCode,
     });
+    // stock NOR flasher, pass 2 of 3: source is the old-NOR backup (0x86000000 = VA 0x40000) + the new image's 0x4080
+    // header skip, so a retry writes the old firmware shifted by 0x4080 & then verifies fine against it.
+    // use the new image like passes 1 & 3. runs from the installed NOR, so this only helps the *next* update
+    out.push(M5HookSite {
+        name: "nor_retry_src",
+        site_va: 0x0057_149A,
+        expect_bytes: vec![0x9f, 0x80, 0x86, 0x00, 0x40, 0x80], // ldi:32 #0x86004080, r0
+        patch_bytes: vec![0x9f, 0x80, 0x88, 0x00, 0x40, 0x80],
+        target_va: None,
+        kind: M5HookKind::InlineCode,
+    });
     out
 }
 

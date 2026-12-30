@@ -130,7 +130,7 @@ pub fn run(root: &Path, a: BenchArgs) -> Result<(), String> {
 
     let firm = m5::build_m5(&fw, &pack, &root.join("firmware/m5"), &cfg)?;
     let c78 = m6m::build_m6m(&fw, &pack, &root.join("firmware/m6m"), &work, &cfg)?;
-    let pkg = package::build(&fw, &firm, &c78, &cfg)?;
+    let pkg = package::build(&fw, &fw[0x80..CameraModel::Dp2m.s2_off()], &firm, &c78, &cfg)?;
     let arm_rows = bench_arm9_hooks(&pkg, &work.join("m6m.syms"))?;
     let _ = fs::remove_dir_all(&work);
 

@@ -14,21 +14,20 @@ pub fn file_name(model: CameraModel, cfg: &Config) -> Result<String, String> {
     Ok(format!("{}{major}{minor:02}.bin", model.pkg_prefix()))
 }
 
-pub fn build(stock: &[u8], firm: &[u8], c78: &[u8], cfg: &Config) -> Result<Vec<u8>, String> {
+pub fn build(stock: &[u8], bridge: &[u8], firm: &[u8], c78: &[u8], cfg: &Config) -> Result<Vec<u8>, String> {
     let model = CameraModel::from_pkg_bytes(stock)
         .ok_or_else(|| "stock package is not a Merrill (DP1M/DP2M/DP3M) updater image".to_owned())?;
     let s3_off = model.s3_off();
-    let s2_off = model.s2_off();
     if stock.len() != s3_off + C78_LEN {
         return Err(format!("stock {} package size {} != expected {}", model.name(), stock.len(), s3_off + C78_LEN));
     }
     if u32::from_le_bytes(stock[0x64..0x68].try_into().expect("4-byte offset")) as usize != s3_off || stock[0x70] & 0x31 != 0x31 {
         return Err(format!("unexpected {} package layout (segment offset / stage flags)", model.name()));
     }
-    if firm.len() != S2_LEN || c78.len() != C78_LEN {
+    if bridge.len() != model.s1_len() || firm.len() != S2_LEN || c78.len() != C78_LEN {
         return Err("image sizes do not match the package segments".into());
     }
-    if &stock[..8] != b"SIGMA.CO" || &stock[0x80..0x88] != b"FUJITSU!" || &c78[..8] != b"FUJITSU!" {
+    if &stock[..8] != b"SIGMA.CO" || &bridge[..8] != b"FUJITSU!" || &c78[..8] != b"FUJITSU!" {
         return Err("package segment header magic mismatch".into());
     }
     let (stored, computed) = (crate::m5::stored_checksum(firm), crate::m5::m5_checksum(firm));
@@ -36,7 +35,8 @@ pub fn build(stock: &[u8], firm: &[u8], c78: &[u8], cfg: &Config) -> Result<Vec<
         return Err(format!("refusing to pack M5 checksum mismatch ({stored:#010x} != {computed:#010x})"));
     }
     let mut pkg = Vec::with_capacity(stock.len());
-    pkg.extend_from_slice(&stock[..s2_off]);
+    pkg.extend_from_slice(&stock[..0x80]);
+    pkg.extend_from_slice(bridge);
     pkg.extend_from_slice(firm);
     pkg.extend_from_slice(c78);
 
@@ -90,15 +90,17 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
         let stock = std::fs::read(root.join("data/DP2MV105.bin")).expect("stock DP2MV105.bin");
         let model = dp2m_emu::image::CameraModel::from_pkg_bytes(&stock).expect("DP2M");
+        let bridge = &stock[0x80..model.s2_off()];
         let firm = stock[model.s2_off()..model.s2_off() + crate::m5::S2_LEN].to_vec();
         let c78 = stock[model.s3_off()..model.s3_off() + crate::m6m::C78_LEN].to_vec();
         let cfg = crate::config::Config::default();
-        assert!(super::build(&stock, &firm, &c78, &cfg).is_ok());
+        assert!(super::build(&stock, bridge, &firm, &c78, &cfg).is_ok());
         let mut bad_firm = firm.clone();
         bad_firm[0x1000] ^= 1;
-        assert!(super::build(&stock, &bad_firm, &c78, &cfg).is_err());
+        assert!(super::build(&stock, bridge, &bad_firm, &c78, &cfg).is_err());
         let mut bad_c78 = c78;
         bad_c78[0] ^= 0xFF;
-        assert!(super::build(&stock, &firm, &bad_c78, &cfg).is_err());
+        assert!(super::build(&stock, bridge, &firm, &bad_c78, &cfg).is_err());
+        assert!(super::build(&stock, &bridge[..bridge.len() - 1], &firm, &stock[model.s3_off()..], &cfg).is_err());
     }
 }

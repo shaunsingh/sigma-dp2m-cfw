@@ -71,7 +71,7 @@ fn be32(s3: &S3, va: u32) -> u32 {
     read_u32s::<1>(s3, va)[0]
 }
 
-fn thumb_bl(src: u32, dst: u32) -> Result<[u8; 4], String> {
+pub(crate) fn thumb_bl(src: u32, dst: u32) -> Result<[u8; 4], String> {
     let d = dst as i64 - (src as i64 + 4);
     if !(-(1 << 22)..(1 << 22)).contains(&d) || d & 1 != 0 {
         return Err(format!("BL {src:#x} -> {dst:#x} out of range or unaligned"));
@@ -80,7 +80,7 @@ fn thumb_bl(src: u32, dst: u32) -> Result<[u8; 4], String> {
 }
 
 /// callee of a Thumb BL/BLX pair (BLX targets are word-aligned ARM)
-fn thumb_call_target(src: u32, w: u32) -> Option<u32> {
+pub(crate) fn thumb_call_target(src: u32, w: u32) -> Option<u32> {
     let (hi, lo) = (w >> 16, w & 0xFFFF);
     if hi & 0xF800 != 0xF000 || !matches!(lo & 0xF800, 0xF800 | 0xE800) {
         return None;
@@ -149,13 +149,13 @@ pub(crate) fn run_parallel<T: Send>(
         .collect()
 }
 
-struct Toolchain<'a> {
-    src: &'a Path,
-    work: &'a Path,
+pub(crate) struct Toolchain<'a> {
+    pub(crate) src: &'a Path,
+    pub(crate) work: &'a Path,
 }
 
 impl Toolchain<'_> {
-    fn compile(&self, file: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn compile(&self, file: &Path) -> Result<PathBuf, String> {
         let rel = file
             .strip_prefix(self.src)
             .unwrap_or_else(|_| Path::new(file.file_name().expect("source filename")));

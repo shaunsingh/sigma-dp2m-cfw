@@ -987,6 +987,8 @@ fn cmd_flash(cam: &mut CamSession, fw_path: &Path, stage_only: bool, confirm: bo
         return Err(format!("camera exited Firmware Update screen (0x3B -> {:#04x}): stock pre-flight refused update", after.screen_id));
     }
     println!("Confirmed Firmware Update on camera (screen 0x3B -> event 4/0x12) - flashing in progress; do not power off!");
+    println!("  USB drops now & nothing is monitored from here. 2/2 can take 10+ min; the camera turns itself off when done.");
+    println!("  Don't remove the battery on 2/2, or for 10 min after error 0002 / 0006 (the M5 may still be writing).");
     Ok(())
 }
 

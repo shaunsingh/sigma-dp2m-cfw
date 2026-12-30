@@ -10,3 +10,5 @@ mod ipc;
 mod m6m;
 #[path = "integration/pbt.rs"]
 mod pbt;
+#[path = "integration/updater.rs"]
+mod updater;

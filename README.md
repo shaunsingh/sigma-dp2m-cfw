@@ -128,9 +128,12 @@ As this is a full fennel program you can use it interactively if you so prefer e
 ## Install
 
 1. Copy `DP1MV200.bin` / `DP2MV200.bin` / `DP3MV200.bin` to the SD card root (release V1.0 is firmware 1.00; the package file is named `V200` and the update screen shows 2.00, because the package version has to be at or above the stock firmware)
-2. **Setup > Firmware Update**, confirm, & don't pull power until both processors finish flashing & the camera reboots
+2. Charge the battery fully & keep only this one update file on the card (no `Firm.bin` / `C7xFRM.bin`)
+3. **Setup > Firmware Update**, confirm, & leave it alone until the camera turns itself off. **Don't pull the battery on "Now loading... 2/2"**; still there after 20 min? see [recovery.md](docs/recovery.md)
 
-(this may take a while! don't fret!)
+(this may take a while! 2/2 took ~2.5 min on a DP1M & ~10 min on another camera. don't fret!)
+
+If it says "Firmware update has failed." w/ `0002` or `0006`, wait another 10 min before you remove the battery. The other codes are in [hardware.md](docs/hardware.md#1-firmware-package--updater)
 
 Accepts any version from stock onward (`1.04+` DP1M, `1.05+` DP2M, `1.02+` DP3M). `Firm.bin` & `C77FRM.bin`/`C78FRM.bin`/`C79FRM.bin` are single-CPU debug images
 

@@ -1,6 +1,7 @@
 //! dp2m dual-chip fw toolkit (m6m arm946e-s BE + m5slave fr80 BE)
 
 mod bench;
+mod bridge;
 mod cam;
 mod catalog;
 mod config;
@@ -335,7 +336,8 @@ fn build(
         let firm = m5_job.join().expect("m5 builder thread panicked")?;
         Ok((firm, c78))
     })?;
-    let pkg = package::build(&fw, &firm, &c78, &cfg)?;
+    let bridge = bridge::build_bridge(&fw, &root.join("firmware/bridge"), &out.join("bridge"))?;
+    let pkg = package::build(&fw, &bridge, &firm, &c78, &cfg)?;
 
     let pkg_name = package::file_name(model, &cfg)?;
     let m6m_name = model.m6m_filename();

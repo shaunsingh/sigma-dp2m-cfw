@@ -14,7 +14,7 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | Offset | Length | Contents |
 | --- | --- | --- |
 | `0x00000000` | `0x80` | header: magic `SIGMA.CODP2M`, version strings at `0x10` / `0x30` / `0x40`, date `0x50`, LE u32 final-M6M offset `0x64`, stage flags `0x70` |
-| `0x00000080` | `0x00820000` | bridge M6M image (kept stock) |
+| `0x00000080` | `0x00820000` | bridge M6M image (`0x00920000` on DP1M; stock + the updater fixes below) |
 | `0x00820080` | `0x00884080` | M5Slave (`Firm.bin`, magic `SIGMA.CODSLRSD15`, `VA = file_off + 0x3BF80`) |
 | `0x010A4100` | `0x00820000` | M6M (`C78FRM.bin`, magic `FUJITSU!`: `0x20000` IPL + `0x800000` S3 mapped at `0xA0000000`) |
 
@@ -22,7 +22,22 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 - The version at `0x10` is parsed as `major.minor` & must be at least 1.05. The update screen prints the new version from the header & "Current version" from immediates in the running M6M (`0xA005F87C`)
 - dp2m writes `DP2MV<major><minor>.bin` (default `DP2MV200.bin`) & patches the "Current version" immediates & the debug banners (`0xA005FC3C`, `0xA005FC5C`, `0xA005FC7C`) in its own M6M
 - `Firm.bin`, `C78FRM.bin` (& the stock name `C78_M6M5.bin`) in the card root are debug updates: no version check, the screen shows a banner & the file timestamp
-- Error **`0002`**: `Firm.bin` has non-stock bytes at `VA >= 0x00800000` (outside the 8 MB NOR) or the checksum at `Firm.bin[0x4C..0x50]` does not equal `sum(Firm.bin[0x80..0x800080])`. If the screen locks, remove the battery; the camera boots its previous image
+- Stage 2 failures show "Firmware update has failed." & a code, & the camera stays on. Codes from stock & (`0004`+) from dp2m's bridge:
+
+| Code | Meaning | Battery |
+| --- | --- | --- |
+| `0001` | final M6M NAND write failed | safe to remove |
+| `0002` | M5 refused the upload & erased nothing: non-stock bytes at `VA >= 0x00800000` (outside the 8 MB NOR), or `Firm.bin[0x4C..0x50]` != `sum(Firm.bin[0x80..0x800080])`, or no link | safe w/ dp2m's bridge. **With a stock package this is also the M5 timeout (`0006`)** |
+| `0003` | package could not be opened | safe to remove |
+| `0004` | no update package on the card, nothing written | safe to remove |
+| `0005` | battery below 3.4 V, or below 3.65 V w/ less than 50 % charge; nothing written | charge & power on again, stage 2 restarts |
+| `0006` | M5 took the erase command & did not report back within ~8 min | **wait 10 more min**, it may still be writing |
+
+- Stock bridge problems & what `crates/dp2m/src/bridge.rs` + `firmware/bridge/upd.c` do about them (380 of 400 B in the bridge's dead `Ram_Check` code; from disassembly & emulator tests. On a DP1M w/ a live M5 the bridge boots, passes the battery check, flashes a lone `C77FRM.bin`, shows `0004` on an empty card & takes a full package (2/2 took ~2 min 30 s in total); the M5 timeouts & `0005` / `0006` are not tested on a camera):
+  - The wait for the M5 ready line (`0xA001BB8E`) has no limit. With a dead M5 the screen stays on 2/2 & the red LED blinks forever -> 10 s per try, then `0002`
+  - It gives the M5 ~2 min (121 x 1 s) to flash, but the M5 may take up to 3 passes -> ~8 min (241 x 2 s)
+  - The only battery check is 3.2 V at power on; the 60 % check is in stage 1 -> `0005` before the M5 is touched
+  - Only a card w/ exactly one kind of update file works. No package, or a package next to `C7xFRM.bin` / `Firm.bin`, reports "Firmware update is complete." w/o writing anything -> `0004`, or the package wins
 
 ---
 
@@ -44,6 +59,11 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 
 - Physical NOR flash holds `VA < 0x00800000` (`file_off < 0x7C4080`). `s2[0x7C4080..]` must remain bit-exact stock
 - **Stock M5 updater constraint (`0x0049580A`, `"Overwrite Normal Camfile"`)**: on physical cameras, the 1-step stock updater unconditionally preserves `VA 0x00100000..0x00480000` (Bank B) from the previous NOR image before flashing, so Bank B is **never** written in a stock update. All custom M5Slave code & tables live strictly in **Bank A** (`0x005D0000..0x00800000`), and `crates/dp2m/src/m5/mod.rs` enforces at build time that `VA 0x00100000..0x00480000` is bit-exact stock (`0 B` modified in Bank B)
+- **Stock NOR flasher (`0x00571438`, runs from SRAM `0x6A010000`)**: chip erase, then 4 M halfwords from `VA 0x00040000`, up to 3 passes. Pass 2 reads from `0x86004080`, the old-NOR backup (`0x86000000` = `VA 0x00040000`) plus the new image's `0x4080` header skip, so it writes the old firmware shifted by `0x4080`, verifies against the same address & reports success. dp2m patches the source to `0x88004080` like passes 1 & 3 (`nor_retry_src` @ `0x0057149A`). The *installed* flasher does the work, so the fix only counts from the update after the one that installs it
+- **No way into the M5 w/o its own firmware is known**: the reset code (`0x00482B88`) sets up clocks & RAM & goes straight to the kernel, there is no boot block that survives the erase & no SD loader like the one in Pentax's K-5 II / K10D boot block. The NOR copies of the per-body data (camfile `0x00100000`, custom WB `0x00804000`, AdjustData `0x00806000..0x00808000`) only live in RAM during the flash, so a power cut loses them too
+- **The M6M NAND should still have them**: stock writes the camfile to FTL bank 2 & M5 `0x00100000` from the same buffer (DP2M `0xA004002E`, `[u32 len][FCMb...]`), & AdjustData (`0x2000` B) to FTL bank 1 & M5 `0x00806000` (`0xA003FF6C`). Compared on a DP1M: both NAND copies & the NOR hold the same bytes, also after a full update. The camfile in the firmware package is another body's
+- **NOR chip** (from the driver at `0x005CDC10`): 64 Mbit x16, AMD command set, 8 KB sectors at `VA 0x00800000..0x0080FFFF` & 64 KB elsewhere, i.e. a bottom boot part w/ chip address = `VA & 0x7FFFFF`. For an external programmer: chip `0x000000..0x03FFFF` = `Firm.bin[0x7C4080..0x804080]`, chip `0x040000..0x7FFFFF` = `Firm.bin[0x4080..0x7C4080]`, big endian halfwords. Part number & package unknown, never tried
+- Stock can also dump the whole NOR of a live M5 to `I:\SLVFROM.bin` (DP2M `0xA001D80C`, stock screen `0x21`, which dp2m reuses for DOOM)
 - Checksum invariant: `u32_be(s2[0x4C..0x50]) == sum(s2[0x80..]) == sum(s2[0x80..0x800080])` (mod `2^32`)
 - **Bank A**: `0x005D0000..0x00800000` (`2,293,760` B) — 100% of custom M5Slave code & tables (`1,684,544` B used, `609,216` B / `594 KiB` free). All `372` 1D tone LUTs use a lossless `512 B` run-length layout (`256 × u16` run counts for monotonic 8-bit outputs: `0 LSB` max error / `0.0000` RMS across all `1,523,712` entries, expanded on-the-fly into `SCRATCH_LUT1D_BUF` at `0x80110000` by `VA_STR_BLEND_LUT1D`)
 - Bank A layout (`crates/dp2m/src/m5/mod.rs` & `firmware/m5/addrs.inc`):

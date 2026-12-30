@@ -9,6 +9,8 @@ ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 
 | 2 quick green LED blinks, then immediate power-off | Pocket Lock active (on older builds, `PLAY`-only wake did not bypass Pocket Lock) | Step 1 (`AEL + Power`) |
 | 1-2 green LED blinks, then power-off even w/ `AEL` held | Battery voltage sag during early `BootMain` battery check (`r5 == 0`, 2 s delay, PMIC off) | Step 2 (fresh battery, no SD) |
 | Green LED on / lens extends, dark LCD | `LCD Off` w/ `0 sec.` wake, or corrupt display/UI state | Step 2 (`DISP`/`MENU`), Step 3 (Safe Mode), Step 4 (`MENU + RIGHT` USB) |
+| Stuck on "Now loading... 2/2", red LED blinking fast | M5 not answering, its NOR is probably erased or half written (no update from the card can fix that) | Leave it on for 20 min first, then [Step 5, stuck in the updater](#stuck-in-the-updater-22) to get menus & live view back; capture needs the M5 |
+| "Firmware update has failed." + code | see the code table in [hardware.md](hardware.md#1-firmware-package--updater) | `0002` w/ a stock package or `0006`: wait 10 min before removing the battery |
 | Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
 | No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
 
@@ -86,6 +88,16 @@ wc -c C79FRM.bin       # must print: 8519680
 4. Release after ~2 s & **wait 45 seconds untouched** (no LCD/LED feedback & no auto-reboot).
 5. Remove the battery, **delete `C7xFRM.bin` from the SD card**, reinsert the battery, & power on.
 6. After booting stock M6M, run a normal stock firmware update (`DP1MV104.bin` / `DP2MV105.bin` / `DP3MV102.bin` or `Firm.bin`) if custom M5Slave was also installed.
+
+### Stuck in the updater (2/2)
+
+A camera that keeps coming back to "Now loading... 2/2" runs the bridge M6M, which has no `QS + MODE` check. It doesn't need one: if the raw `C7xFRM.bin` from above is the **only** update file on the card, it flashes that on a normal power-on, w/o talking to the M5.
+
+1. Same file, same checks & same brick hazard as above. No `DPxMVxxx.bin`, `C7x_M6M5.bin` or `Firm.bin` on the card.
+2. Fully charged battery, power on, wait for "Firmware update is complete." & the power-off.
+3. Delete `C7xFRM.bin` from the card & power on.
+
+The bridge ignores the result of this write: if it comes back to the updater, the file was missing or rejected. Menus & live view work after that, but capture hangs on "Processing" until the M5 is flashed again. One DP2M got back to the menus this way ([#26](https://github.com/shaunsingh/sigma-dp2m-cfw/issues/26), w/ `QS + MODE` held, which the bridge doesn't read). Flashing w/o any keys works on a DP1M w/ a live M5 & dp2m's bridge; w/ a dead M5 or the stock bridge it's from disassembly.
 
 ### Headless M5Slave + M6M recovery via Bridge M6M (ROM-derived, not hardware-tested)
 

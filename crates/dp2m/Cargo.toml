@@ -10,11 +10,11 @@ crc32fast = "1"
 dp2m-emu = { path = "../dp2m-emu" }
 hex = "0.4"
 mlua = { version = "0.12", features = ["luajit", "vendored", "serde"] }
-object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }
+object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-rand = "0.9"
+rand = "0.10"
 
 [lints]
 workspace = true

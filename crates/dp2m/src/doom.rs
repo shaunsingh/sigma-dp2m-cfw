@@ -108,47 +108,58 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
         Ok(obj.clone())
     })?;
 
-    let elf_path = work.join("doom.elf");
-    let mut link = Command::new("ld.lld");
-    link.arg("-T")
-        .arg(doom_src.join("doom.ld"))
-        .args(["--gc-sections", "--no-undefined", "-Map"])
-        .arg(work.join("doom.map"))
-        .arg("-o")
-        .arg(&elf_path)
-        .args(&objs);
-    run_cmd(&mut link, "ld.lld DOOM.BIN")?;
-
-    let elf_bytes = fs::read(&elf_path).map_err(|e| format!("read {}: {e}", elf_path.display()))?;
-    let elf = Elf::parse(&elf_bytes)?;
-    let image_end = elf.symbol("__image_end").ok_or("doom.elf missing __image_end")?.value;
-    let bss_end = elf.symbol("__bss_end").ok_or("doom.elf missing __bss_end")?.value;
-    if image_end <= APP_LOAD_VA || bss_end < image_end || bss_end > APP_LIMIT_VA {
-        return Err(format!("DOOM.BIN layout out of arena: load={APP_LOAD_VA:#x} image_end={image_end:#x} bss_end={bss_end:#x}"));
-    }
-
-    let img_len = (image_end - APP_LOAD_VA) as usize;
-    if img_len < 32 {
-        return Err(format!("DOOM.BIN image too small for D2AP header: {img_len} B"));
-    }
-    let mut bin = vec![0u8; img_len];
-    for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.kind != elf::SHT_NOBITS && s.size > 0) {
-        if sec.addr < APP_LOAD_VA || sec.addr.saturating_add(sec.size) > image_end {
-            return Err(format!("section {} @ {:#x} outside DOOM.BIN image", sec.name, sec.addr));
-        }
-        let off = (sec.addr - APP_LOAD_VA) as usize;
-        bin[off..off + sec.data.len()].copy_from_slice(sec.data);
-    }
-
+    let (mut bin, bss_end) = link_app(&work, &doom_src.join("doom.ld"), "doom", "DOOM.BIN", &objs)?;
     if warp_e1m1 {
         let old_flags = u32::from_be_bytes(bin[24..28].try_into().expect("4-byte flags"));
         bin[24..28].copy_from_slice(&(old_flags | 1).to_be_bytes());
     }
 
     let entry_va = u32::from_be_bytes(bin[12..16].try_into().expect("4-byte entry"));
+    let out_bin = write_app(out_dir, "DOOM.BIN", &bin, bss_end)?;
+    println!("  Entry : {entry_va:#010x}{}", if warp_e1m1 { " (flags=warp E1M1)" } else { "" });
+    Ok(out_bin)
+}
+
+fn link_app(work: &Path, ld: &Path, stem: &str, name: &str, objs: &[PathBuf]) -> Result<(Vec<u8>, u32), String> {
+    let elf_path = work.join(format!("{stem}.elf"));
+    let mut link = Command::new("ld.lld");
+    link.arg("-T")
+        .arg(ld)
+        .args(["--gc-sections", "--no-undefined", "-Map"])
+        .arg(work.join(format!("{stem}.map")))
+        .arg("-o")
+        .arg(&elf_path)
+        .args(objs);
+    run_cmd(&mut link, &format!("ld.lld {name}"))?;
+
+    let elf_bytes = fs::read(&elf_path).map_err(|e| format!("read {}: {e}", elf_path.display()))?;
+    let elf = Elf::parse(&elf_bytes)?;
+    let image_end = elf.symbol("__image_end").ok_or_else(|| format!("{stem}.elf missing __image_end"))?.value;
+    let bss_end = elf.symbol("__bss_end").ok_or_else(|| format!("{stem}.elf missing __bss_end"))?.value;
+    if image_end <= APP_LOAD_VA || bss_end < image_end || bss_end > APP_LIMIT_VA {
+        return Err(format!("{name} layout out of arena: load={APP_LOAD_VA:#x} image_end={image_end:#x} bss_end={bss_end:#x}"));
+    }
+
+    let img_len = (image_end - APP_LOAD_VA) as usize;
+    if img_len < 32 {
+        return Err(format!("{name} image too small for D2AP header: {img_len} B"));
+    }
+    let mut bin = vec![0u8; img_len];
+    for sec in elf.sections.iter().filter(|s| s.flags & elf::SHF_ALLOC != 0 && s.kind != elf::SHT_NOBITS && s.size > 0) {
+        if sec.addr < APP_LOAD_VA || sec.addr.saturating_add(sec.size) > image_end {
+            return Err(format!("section {} @ {:#x} outside {name} image", sec.name, sec.addr));
+        }
+        let off = (sec.addr - APP_LOAD_VA) as usize;
+        bin[off..off + sec.data.len()].copy_from_slice(sec.data);
+    }
+    Ok((bin, bss_end))
+}
+
+fn write_app(out_dir: &Path, name: &str, bin: &[u8], bss_end: u32) -> Result<PathBuf, String> {
+    let image_end = APP_LOAD_VA + bin.len() as u32;
     fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
-    let out_bin = out_dir.join("DOOM.BIN");
-    fs::write(&out_bin, &bin).map_err(|e| format!("write {}: {e}", out_bin.display()))?;
+    let out_bin = out_dir.join(name);
+    fs::write(&out_bin, bin).map_err(|e| format!("write {}: {e}", out_bin.display()))?;
 
     println!("Built {} ({} B):", out_bin.display(), bin.len());
     println!(
@@ -157,6 +168,28 @@ pub fn build_doom(root: &Path, dg_dir: &Path, out_dir: &Path, warp_e1m1: bool) -
         (bss_end - image_end) as f64 / 1024.0,
         (APP_LIMIT_VA - bss_end) as f64 / 1024.0,
     );
-    println!("  Entry : {entry_va:#010x}{}", if warp_e1m1 { " (flags=warp E1M1)" } else { "" });
     Ok(out_bin)
+}
+
+/// calibration dump applet (`firmware/rescue`). the camera only looks for `DOOM.BIN`, so it takes that name
+pub fn build_rescue(root: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let work = out_dir.join("rescue");
+    fs::create_dir_all(&work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
+    let (src, obj) = (root.join("firmware/rescue/rescue.c"), work.join("rescue.o"));
+    let mut cmd = Command::new("clang");
+    cmd.args([
+        "--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mfloat-abi=soft", "-mno-unaligned-access", "-mthumb", "-Os",
+        "-std=gnu11", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-common", "-nostdlibinc",
+        "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror", "-I",
+    ])
+    .arg(root.join("firmware/doom"))
+    .arg("-I")
+    .arg(root.join("include"))
+    .arg("-c")
+    .arg(&src)
+    .arg("-o")
+    .arg(&obj);
+    run_cmd(&mut cmd, &format!("clang {}", src.display()))?;
+    let (bin, bss_end) = link_app(&work, &root.join("firmware/rescue/rescue.ld"), "rescue", "rescue applet", &[obj])?;
+    write_app(out_dir, "DOOM.BIN", &bin, bss_end)
 }

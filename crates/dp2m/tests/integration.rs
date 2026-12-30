@@ -8,6 +8,8 @@ mod flow;
 mod ipc;
 #[path = "integration/m6m.rs"]
 mod m6m;
+#[path = "integration/rescue.rs"]
+mod rescue;
 #[path = "integration/pbt.rs"]
 mod pbt;
 #[path = "integration/updater.rs"]

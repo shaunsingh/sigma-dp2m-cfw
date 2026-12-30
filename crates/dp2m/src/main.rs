@@ -13,6 +13,7 @@ mod m5;
 mod m6m;
 mod pack;
 mod package;
+mod rescue;
 
 use std::env;
 use std::fs;
@@ -54,6 +55,27 @@ impl VerifySuite {
 }
 
 #[derive(Subcommand)]
+enum RescueCmd {
+    /// build the read-only dump applet (`DOOM.BIN` -> `M6MCAL.BIN`, `M5NOR.BIN`)
+    Applet {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// firmware + `M6MCAL.BIN` -> 8 MB image for an external programmer
+    Image {
+        /// `DPxMVxxx.bin` or `Firm.bin`
+        firmware: PathBuf,
+        #[arg(long)]
+        nand: PathBuf,
+        /// compare w/ `M5NOR.BIN` from the same camera
+        #[arg(long)]
+        nor: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// build M5Slave + M6M firmware images & updater package
     Build {
@@ -78,6 +100,9 @@ enum Cmd {
         #[arg(long)]
         warp: bool,
     },
+    /// back up a camera's calibration & build its M5 NOR image (docs/recovery.md)
+    #[command(subcommand)]
+    Rescue(RescueCmd),
     /// run emulated firmware verification suites
     Verify {
         target: Option<PathBuf>,
@@ -942,6 +967,8 @@ fn run() -> Result<(), String> {
             let dg = doom::resolve_doomgeneric_dir(&root, doomgeneric.as_deref())?;
             doom::build_doom(&root, &dg, &out, warp).map(|_| ())
         }
+        Cmd::Rescue(RescueCmd::Applet { out }) => doom::build_rescue(&root, &out).map(|_| ()),
+        Cmd::Rescue(RescueCmd::Image { firmware, nand, nor, out }) => rescue::run(&firmware, &nand, nor.as_deref(), &out),
         Cmd::Verify { target, fw, suite, quiet } => verify_cmd(&root, target, fw, &suite, quiet),
         Cmd::Re(a) => re_cmd(&root, a),
         Cmd::X3f { file, dump, all } => x3f_cmd(&file, dump, all),

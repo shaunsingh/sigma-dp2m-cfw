@@ -12,6 +12,7 @@ ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 
 | Stuck on "Now loading... 2/2", red LED blinking fast | M5 not answering, its NOR is probably erased or half written (no update from the card can fix that) | Leave it on for 20 min first, then [Step 5, stuck in the updater](#stuck-in-the-updater-22) to get menus & live view back; capture needs the M5 |
 | "Firmware update has failed." + code | see the code table in [hardware.md](hardware.md#1-firmware-package--updater) | `0002` w/ a stock package or `0006`: wait 10 min before removing the battery |
 | Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
+| Menus & live view work, capture hangs after an interrupted `dp2m cam m5 flash` | Bank A of the M5 half written, the M5 itself is fine | Take the battery out for a moment, run `dp2m cam m5 flash <pkg>` again before the next shot, or do a normal update |
 | Menus & live view work, capture hangs after a failed update | M5 NOR erased or half written | [Step 7](#step-7-dead-m5-nor-erased-or-half-written) |
 | No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
 
@@ -46,7 +47,7 @@ Inside `nv_load_copy` (before custom state & Pocket Lock run):
 Hold **`MENU` + `RIGHT`** while pressing **`Power`** (combine w/ **`AEL`** if Pocket Lock may be active on an older build, since Pocket Lock runs earlier in `BootMain`).
 
 - Stock `BootMain` (DP3M `0xA0165FAE`) sets the non-persistent runtime USB mode flag to `2` (standalone PTP), overriding any NVRAM `MSC` setting for that boot.
-- On CFW, `usb_mode_hook` preserves stock mode `2` & exposes the `0x9501..0x9506` HIL bridge even w/ a dark LCD.
+- On CFW, `usb_mode_hook` preserves stock mode `2` & exposes the `0x9501..0x9507` HIL bridge even w/ a dark LCD.
 - Connect USB & inspect/reflash from a host:
 
 ```sh

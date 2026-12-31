@@ -8,6 +8,10 @@ mod flasher;
 mod flow;
 #[path = "integration/ipc.rs"]
 mod ipc;
+#[path = "integration/m5rescue.rs"]
+mod m5rescue;
+#[path = "integration/m5svc.rs"]
+mod m5svc;
 #[path = "integration/m6m.rs"]
 mod m6m;
 #[path = "integration/rescue.rs"]
@@ -16,3 +20,5 @@ mod rescue;
 mod pbt;
 #[path = "integration/updater.rs"]
 mod updater;
+#[path = "integration/usbip.rs"]
+mod usbip;

@@ -1,0 +1,270 @@
+// M5 rescue program: link to the M6M & NOR writer in one, w/ nothing else from the chip once it runs. so it can
+// rewrite the core as well, sector by sector over USB, & a write that went wrong can be done again.
+// sector 0x80000, blank in stock. for now only the service starts it (service.fr80 command 4: checks & copies it to
+// RSC_SRAM). ends when the M5 is switched off.
+//
+// commands & replies are the service's, version 0x81. Bank A always, the core (0x04-0x0E, 0x48-0x5C) only if the
+// reset vector points here: w/o that a cut in there is the end. never itself, the vectors & the calibration.
+//
+// the port is set up from scratch for each block, w/ the stock driver's register writes in the stock driver's order.
+// polled. assembled for RSC_SRAM. r8 = frame, r10 = state, r14 = frame length, r11 = command
+
+.include "addrs.inc"
+
+.equ RESET,      0xFFFFC      // reset vector, 0x0008.... = here
+.equ SIO,        0x70         // multi-function serial 1: SCR SMR SSR ESCR _ RDR/TDR BGR.h, +C FCR.h FBYTE2 FBYTE1
+.equ PIN_GATE,   0x542        // bit 3: up while the transmitter gets set up
+.equ WAIT_FRAME, 0x00040000   // some 10 ms, then the ready line goes up again: the M6M waits for the edge, & if it
+                              // sent a block for nothing there's only this one. it gives up after 150 ms
+.equ WAIT_BLOCK, 0x00010000   // some ms
+
+.macro sio reg, val
+    ldi:8   #\val, r0 ; ldi:8 #SIO + \reg, r1 ; stb r0, @r1
+.endm
+.macro sioh reg, val
+    ldi:20  #\val, r0 ; ldi:8 #SIO + \reg, r1 ; sth r0, @r1
+.endm
+.macro link_setup dir1, dir2, dir3, fifo1, fifo2, clr, fifo3, dir4
+    sio     0, 0
+    sio     1, 0
+    sio     3, 0
+    sio     1, 0x40
+    sio     0, 0
+    sio     1, 0x40
+    sio     0, 0x40
+    sio     1, 0x40
+    sio     0, \dir1
+    sio     0, \dir2
+    sio     0, \dir3
+    sio     1, 0x44
+    sio     3, 0
+    sioh    6, 2
+    sioh    0xC, 0
+    sioh    0xE, 0
+    sioh    0xE, 0x100
+    sioh    0xC, 0xC
+    sioh    0xC, 0
+    sioh    0xC, 3
+    sioh    0xC, 3
+    sioh    0xC, \fifo1
+    sioh    0xC, \fifo2
+    sio     0, \clr
+    sioh    0xC, \fifo3
+    sio     0, \dir4
+.endm
+
+// r4 = seq of the frame that started it
+rescue:
+    .hword  0x83EF                                  // andccr #0xEF
+    nop
+    ldi:32  #RSC_STACK, r15
+    ldi:32  #RSC_FRAME, r8
+    ldi:32  #RSC_STATE, r10
+    lsl     #8, r4
+    ldi:32  #RSC_VERSION + 0x10000, r0 ; or r4, r0 ; st r0, @r10
+    ldi:8   #0, r0 ; ldi:8 #4, r13 ; st r0, @(r13, r10)
+rs_idle:
+    ldi:20  #PDR_LINK, r1 ; ldub @r1, r0 ; ldi:8 #0xDF, r2 ; and r2, r0 ; stb r0, @r1
+
+rs_frame:
+    mov     r8, r4 ; ldi:8 #0x40, r5
+    ldi:32  #WAIT_FRAME, r12 ; call rs_rx ; bne rs_frame
+    ldub    @r8, r11
+    ldi:8   #2, r14                                 // {cmd, sum}
+    ldi:8   #0x80, r0 ; cmp r0, r11 ; bhs rs_len
+    ldi:8   #1, r13 ; ldub @(r13, r8), r14 ; add #3, r14
+rs_len:
+    ldi:8   #0x40, r9                               // got
+rs_more:
+    cmp     r14, r9 ; bhs rs_whole
+    mov     r14, r0 ; sub r9, r0
+    mov     r8, r4 ; add r9, r4
+    ldi:8   #0x40, r5 ; cmp r5, r0 ; bls rs_part
+    ldi:8   #0x80, r5
+rs_part:
+    add     r5, r9
+    ldi:32  #WAIT_BLOCK, r12 ; call rs_rx ; bne rs_frame
+    bra     rs_more
+
+rs_whole:
+    ldi:8   #0, r1 ; ldi:8 #0, r13
+rs_sum:
+    ldub    @(r13, r8), r0 ; add r0, r1
+    add     #1, r13 ; cmp r14, r13 ; blo rs_sum
+    ldi:8   #0xFF, r0 ; and r0, r1 ; beq rs_reply
+    ldi:8   #1, r11                                 // like stock: gets the reply for an unknown command
+rs_reply:
+    ldi:32  #RSC_TX, r9
+    ldi:8   #SVC_CMD, r0 ; cmp r0, r11 ; bne rs_unknown
+    ldi:8   #2, r13 ; ldub @(r13, r8), r0 ; cmp #0, r0 ; beq rs_status
+    ldi:32  #0xF0100000, r0 ; st r0, @r9
+    bra     rs_send
+rs_unknown:
+    ldi:32  #0xF8010000, r0
+    ldi:20  #0x107, r1 ; sub r11, r1                // -(0xF9 + cmd)
+    ldi:8   #0xFF, r2 ; and r2, r1 ; or r1, r0
+    mov     r11, r1 ; lsl #8, r1 ; or r1, r0
+    st      r0, @r9
+    bra     rs_send
+rs_status:
+    ldi:20  #0xF108, r0 ; sth r0, @r9
+    ldi:8   #7, r2                                  // -0xF9
+    ldi:8   #0, r13
+    mov     r9, r4 ; add #2, r4
+rs_copy:
+    ldub    @(r13, r10), r0 ; stb r0, @(r13, r4) ; sub r0, r2
+    add     #1, r13 ; cmp #8, r13 ; blo rs_copy
+    stb     r2, @(r13, r4)
+rs_send:
+    call    rs_tx ; bne.far rs_frame                    // the M6M didn't get it & sends the frame again
+    ldi:8   #SVC_CMD, r0 ; cmp r0, r11 ; bne.far rs_frame
+    ldi:8   #6, r0 ; cmp r0, r14 ; blo.far rs_frame     // 3 B or more
+    mov     r8, r9 ; add #2, r9                     // payload
+    ldub    @r9, r11 ; cmp #1, r11 ; bne rs_job
+
+    // off = k * 240, n = frame - 9
+    ldi:8   #2, r13 ; lduh @(r13, r9), r1
+    ldi:8   #240, r0 ; mul r0, r1 ; mov MDL, r1
+    mov     r14, r2 ; add2 #-9, r2 ; ble.far rs_frame
+    mov     r1, r3 ; add r2, r3
+    ldi:20  #0x10000, r0 ; cmp r0, r3 ; bhi.far rs_frame
+    ldi:32  #SCRATCH_SVC_BUF, r4 ; add r1, r4
+    add     #6, r9
+    ldi:8   #0, r13
+rs_data:
+    ldub    @(r13, r9), r0 ; stb r0, @(r13, r4)
+    add     #1, r13 ; cmp r2, r13 ; blo rs_data
+    bra     rs_frame
+
+rs_job:
+    ldi:8   #1, r13 ; ldub @(r13, r9), r3           // seq
+    ldi:8   #2, r13 ; ldub @(r13, r10), r1 ; cmp r1, r3 ; beq.far rs_frame
+    ldi:20  #PDR_LINK, r1 ; ldub @r1, r0 ; ldi:8 #0x20, r2 ; or r2, r0 ; stb r0, @r1
+    ldub    @(r13, r9), r7                          // sector
+    lsl     #8, r3 ; or r7, r3
+    ldi:32  #RSC_VERSION, r0 ; or r3, r0 ; st r0, @r10
+    cmp     #4, r11 ; beq rs_ok                     // been here all along
+    ldi:8   #SEC_FIRST, r0 ; cmp r0, r7 ; blo rs_no
+    ldi:8   #SEC_LAST, r0 ; cmp r0, r7 ; bhi rs_no
+    cmp     #2, r11 ; beq rs_crc
+    cmp     #3, r11 ; bne rs_no
+    ldi:8   #11, r0 ; cmp r0, r14 ; blo rs_no
+    ldi:8   #SEC_BANK_A, r0 ; cmp r0, r7 ; bhs rs_write
+    ldi:20  #RESET, r1 ; lduh @r1, r0 ; cmp #8, r0 ; bne rs_no
+    cmp     r0, r7 ; beq rs_no
+    ldi:8   #0x48, r0 ; cmp r0, r7 ; bhs rs_write
+    ldi:8   #0x0E, r0 ; cmp r0, r7 ; bls rs_write
+rs_no:
+    ldi:8   #SVC_REFUSED, r7 ; bra rs_done
+rs_ok:
+    ldi:8   #SVC_OK, r7 ; bra rs_done
+rs_write:
+    mov     r7, r11 ; lsl2 #16, r11
+    ldi:32  #SCRATCH_SVC_BUF, r4 ; call crc_64k
+    ldi:8   #4, r13 ; lduh @(r13, r9), r1
+    ldi:8   #6, r13 ; lduh @(r13, r9), r0
+    lsl2    #16, r1 ; or r0, r1
+    cmp     r4, r1 ; beq rs_good
+    ldi:8   #SVC_BAD_CRC, r7 ; bra rs_done
+rs_good:
+    ldi:32  #SCRATCH_SVC_BUF, r4 ; mov r11, r5 ; call nor_sector
+    mov     r4, r7
+    mov     r11, r4
+    bra     rs_crc_of
+rs_crc:
+    mov     r7, r4 ; lsl2 #16, r4
+    ldi:8   #SVC_OK, r7
+rs_crc_of:
+    call    crc_64k
+    ldi:8   #4, r13 ; st r4, @(r13, r10)
+rs_done:
+    ldi:8   #1, r13 ; stb r7, @(r13, r10)
+    bra.far rs_idle
+
+// r5 B (0x40, 0x80) -> @r4, waits r12 loops for the first & some ms from there. NE: didn't come
+rs_rx:
+    st      RP, @-r15
+    link_setup 0x40, 0x40, 0x50, 0x0803, 0x0803, 0xD0, 3, 0x50
+    sio     1, 0x44
+    sio     0, 0x50
+    sio     0, 0x52
+    mov     r5, r0 ; lsl #8, r0 ; ldi:8 #SIO + 0xE, r1 ; sth r0, @r1
+    sio     0, 0x52
+    call    rs_ready
+rx_wait:
+    ldi:8   #SIO + 2, r1 ; ldub @r1, r0 ; ldi:8 #4, r2 ; and r2, r0 ; bne rx_there     // RDRF: r5 B in the FIFO
+    ldi:8   #SIO + 0xE, r1 ; ldub @r1, r0 ; cmp #0, r0 ; beq rx_none
+    ldi:32  #WAIT_BLOCK, r0 ; cmp r0, r12 ; bls rx_none
+    mov     r0, r12
+rx_none:
+    add2    #-1, r12 ; bne rx_wait
+    bra     rs_abort
+rx_there:
+    ldi:8   #SIO + 5, r1
+    ldi:8   #0, r13
+rx_byte:
+    ldub    @r1, r0 ; stb r0, @(r13, r4)
+    add     #1, r13 ; cmp r5, r13 ; bne rx_byte
+rs_quiet:
+    ldi:20  #PDR_LINK, r1 ; ldub @r1, r0 ; ldi:8 #0xEF, r2 ; and r2, r0 ; stb r0, @r1
+    cmp     r0, r0
+    ld      @r15+, RP
+    ret
+
+// port reset as in stock
+rs_abort:
+    sio     0, 0x80
+    sio     1, 0
+    sio     2, 0x80
+    sio     3, 0
+    sioh    6, 0
+    sioh    0xC, 0xC
+    sioh    0xE, 0
+    sioh    0xE, 0
+    ldi:20  #PDR_LINK, r1 ; ldub @r1, r0 ; ldi:8 #0xEF, r2 ; and r2, r0 ; stb r0, @r1
+    ldi:8   #1, r0 ; cmp #0, r0
+    ld      @r15+, RP
+    ret
+
+// 64 B @ r9. NE: nobody took them
+rs_tx:
+    st      RP, @-r15
+    ldi:20  #PIN_GATE, r1 ; lduh @r1, r0 ; ldi:8 #8, r2 ; or r2, r0 ; sth r0, @r1
+    link_setup 0x44, 0x4C, 0x4C, 3, 0x0203, 0xCC, 0x0203, 0x48
+    sio     0, 0x48
+    sio     0, 0x49
+    sio     1, 0x45
+    ldi:8   #SIO + 5, r1
+    ldi:8   #0, r13
+tx_byte:
+    ldub    @(r13, r9), r0 ; stb r0, @r1
+    add     #1, r13 ; ldi:8 #0x40, r0 ; cmp r0, r13 ; bne tx_byte
+    sioh    0xC, 0x0203
+    call    rs_ready
+    ldi:32  #WAIT_BLOCK, r12
+tx_wait:
+    ldi:8   #SIO + 0xF, r1 ; ldub @r1, r0 ; cmp #0, r0 ; bne tx_more                  // still in the FIFO
+    ldi:8   #SIO + 2, r1 ; ldub @r1, r0 ; ldi:8 #2, r2 ; and r2, r0 ; bne tx_last     // TDRE
+tx_more:
+    add2    #-1, r12 ; bne tx_wait
+    bra.far rs_abort
+tx_last:
+    // that's when stock lowers the line. the last byte may still be on its way: TBI, but don't count on it
+    ldi:20  #0x1000, r12
+tx_bus:
+    ldub    @r1, r0 ; ldi:8 #1, r2 ; and r2, r0 ; bne tx_idle
+    add2    #-1, r12 ; bne tx_bus
+tx_idle:
+    bra.far rs_quiet
+
+// armed: tell the M6M. not right after the last block, it has to notice the edge
+rs_ready:
+    ldi:20  #0x400, r0
+ry_wait:
+    add2    #-1, r0 ; bne ry_wait
+    ldi:20  #PIN_GATE, r1 ; lduh @r1, r0 ; ldi:20 #0xFFF7, r2 ; and r2, r0 ; sth r0, @r1
+    ldi:20  #PDR_LINK, r1 ; ldub @r1, r0 ; ldi:8 #0x10, r2 ; or r2, r0 ; stb r0, @r1
+    ret
+
+.include "crc.inc"
+.include "nor.inc"

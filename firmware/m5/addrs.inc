@@ -94,6 +94,8 @@
 .equ SCRATCH_LP_ENT0,     0x80114000  // 8 x {0x100 | id when complete, crc32, slot, 0} + 4160 B LUTn.BIN by id & 7 (ends 0x8011C280)
 .equ LP_STRIDE,           0x1050
 .equ LP_MAGIC,            0x4C503032  // "LP02" guarding unzeroed SDRAM on cold boot
+.equ VA_LINK_REPLY,       0x0076B500
+.equ VA_LINK_EXEC,        0x0076B680
 .equ VA_LINK_BIND,        0x0076B780
 .equ SCRATCH_SAK_VERTS,   0x8010C800  // 17 x 9 x 9 x 4 B Y:Cb words (5,508 B, ends 0x8010DD84)
 .equ SCRATCH_SAK_CR,      0x8010DD84  // 17 x 9 x 9 x 1 B Cr bytes (1,377 B, ends 0x8010E2E5)
@@ -187,9 +189,9 @@
 .equ VA_IQ_HN_STAGE,      0x00764280
 .equ VA_IQ_HN_GET0,       0x007642C0
 .equ VA_IQ_HN_GET1,       0x00764320
-.equ VA_IQ_YNR_HOOK,      0x00764400
+.equ VA_IQ_YNR_HOOK,      0x00050A00
 .equ VA_IQ_SPR_HOOK,      0x00764500
-.equ VA_IQ_SHARP_HOOK,    0x00764600
+.equ VA_IQ_SHARP_HOOK,    0x00050B00
 .equ VA_IQ_CONTRAST_HOOK, 0x00764800
 .equ VA_IQ_LUT1D_COMMIT,  0x00764860
 .equ VA_IQ_TONER_LUT1D,   0x00764980  // 0.00 s HW per-channel RGB 1D LUT engine for B&W Toners (151..190) & DuoTone (225..232)
@@ -203,3 +205,35 @@
                                       // [0]/[11] unused), +0x18 limit log2 q12 x4, +0x20 limit 2^-x q10 x4,
                                       // +0x28 shape c x4 ([3] unused: follow curve)
 .equ VA_IQ_LOG2,          0x00769440  // 4096 x u16 be round(log2(i) * 4096), [0] = 0 (ends 0x0076B440)
+
+// NOR service (service.fr80) & the hooks the M5 runs into while it starts: own sector, not Bank A
+.equ VA_SVC_REPLY,        0x00050000
+.equ VA_SVC_EXEC,         0x00050200
+.equ VA_SVC_NOR,          0x00050600  // runs from SVC_SRAM
+.equ SVC_NOR_LEN,         0x400
+.equ SVC_SRAM,            0x6A010000  // like the stock flasher
+.equ SVC_MAGIC,           0x53564331  // "SVC1"
+.equ SVC_VERSION,         0x01000000
+.equ SCRATCH_SVC_STATE,   0x8010A030  // 12 B: +0 magic, +4 {version, result, seq, sector}, +8 crc32
+.equ SCRATCH_SVC_BUF,     0x80180000  // 64 KB sector on its way to the NOR (ends 0x80190000)
+.equ SVC_CMD,             0x6E        // link command
+.equ SVC_OK,              1
+.equ SVC_REFUSED,         2
+.equ SVC_BAD_CRC,         3
+.equ SVC_ERASE,           4
+.equ SVC_PROGRAM,         5
+.equ SVC_VERIFY,          6
+.equ SEC_FIRST,           0x04
+.equ SEC_BANK_A,          0x5D
+.equ SEC_LAST,            0x7F
+.equ PDR_LINK,            0x5A7       // bit 4 ready: goes up, the M6M sends 1 block. bit 5 busy: it waits & keeps the power on
+
+// rescue program (rescue.fr80): own sector, own SRAM, runs on after the rest of the M5 is gone
+.equ VA_RESCUE,           0x00080000
+.equ RSC_LEN,             0x800       // sum of the words = 0
+.equ RSC_VERSION,         0x81000000
+.equ RSC_SRAM,            0x6A011000
+.equ RSC_FRAME,           0x6A011800  // 320 B
+.equ RSC_TX,              0x6A011940  // 64 B
+.equ RSC_STATE,           0x6A011980  // 8 B: {version, result, seq, sector}, crc32
+.equ RSC_STACK,           0x6A011C00

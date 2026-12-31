@@ -741,6 +741,7 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_m5_release", None, [0xA001_D57D, 0xA001_D3AD, 0xA001_D861]),
     ("stock_cwb_write", None, [0xA001_D783, 0xA001_D5B3, 0xA001_DA67]),
     ("stock_m5_xfer", None, [0xA001_DEC1, 0xA001_DCF1, 0xA001_E1A5]),
+    ("stock_m5_busy", None, [0xA001_D705, 0xA001_D535, 0xA001_D9E9]),
     ("stock_m5_csum", None, [0xA001_DBC1, 0xA001_D9F1, 0xA001_DEA5]),
     ("stock_m5_cmd20", Some("M_M5_CMD20_OLD"), [0xA001_E13D, 0xA001_DF6D, 0xA001_E421]),
     ("stock_cap_job_base", None, [0xA003_5FD3, 0xA003_5D9F, 0xA003_62B7]),

@@ -128,9 +128,16 @@ Yellow #4
 ## USB & CLI
 
 - `EOS` (default) -> identifies over USB as "Canon EOS 5D Mark II" so standard Canon EOS tethering / Live View / remote-capture apps (& `dp2m cam`) work out of the box
-- `PTP` -> native iOS/macOS photo import + `dp2m cam` CLI w/o EOS emulation (`info`, `ls`, `pull`, `screen`, `snap`, `peek`/`poke`, `nvram`, `raw`, `act`, `fpga`, `imager`, `hil`, `flash <pkg> [--stage-only|--confirm]`)
+- `PTP` -> native iOS/macOS photo import + `dp2m cam` CLI w/o EOS emulation (`info`, `ls`, `pull`, `screen`, `snap`, `peek`/`poke`, `nvram`, `raw`, `act`, `fpga`, `imager`, `hil`, `flash <pkg> [--stage-only|--confirm]`, `m5 diff|flash|test`)
 - `MSC` -> mounts the SD card as a regular USB mass-storage drive
 - `dp2m cam` host side -> macOS goes through ImageCaptureCore (Swift helper, built on first run); Linux opens the camera's PTP interface directly (no extra packages)
     - access -> add `/etc/udev/rules.d/70-dp2m.rules` w/ `SUBSYSTEM=="usb", ATTR{idVendor}=="1003", MODE="0666"` (`PTP`) & `SUBSYSTEM=="usb", ATTR{idVendor}=="04a9", ATTR{idProduct}=="3199", MODE="0666"` (`EOS`), `sudo udevadm control --reload` & replug (or run it w/ `sudo`)
     - WSL2 -> attach from Windows w/ [usbipd-win](https://github.com/dorssel/usbipd-win): `usbipd list`, `usbipd bind --busid <id>` once (admin), then `usbipd attach --wsl --busid <id> --auto-attach` (re-attaches after the camera reboots, e.g. after `flash`)
+    - no camera at hand -> `crates/dp2m/tests/integration/usbip.rs` is an emulated DP1M on USB/IP, to try the Linux / WSL side alone
     - desktop Linux -> quit gvfs / gphoto2 if they grab the camera first
+- `dp2m cam m5` -> writes the image processor's (M5) films, LUTs & effects over USB w/o card & updater, only the 64 KB sectors that differ (a few seconds each)
+    - `m5 diff <pkg>` only compares, `m5 flash <pkg>` writes, `m5 test` tries it on a sector nothing uses
+    - full battery, `Auto Power Off` off, no shots until it's done (the shutter is blocked), then switch the camera off & on
+    - interrupted? the camera still starts: run it again before you shoot. or use the SD updater
+    - `--rescue` does the same through the M5's rescue program, which doesn't need the rest of the M5. try it once w/ `m5 test --rescue`. no shots after that until the camera has been switched off
+    - M5 only, the rest of the camera's firmware (M6M) isn't touched. a package w/ changes in the M5's core gets refused & needs the SD updater, & so does the 1st build w/ this in it

@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use dp2m_emu::fr80::emu::is_illegal_delay_slot_op;
 
 use crate::m5::{
-    self, CHECKSUM_START, DELTA, M5BuildManifest, M5HookKind, NOR_END_OFF, S2_LEN, VA_BANK_A_START,
-    VA_FLASHER, VA_FLASHER_END, VA_NOR_END,
+    self, CHECKSUM_START, DELTA, M5BuildManifest, M5HookKind, NOR_END_OFF, RSC_LEN, RSC_SRAM, S2_LEN, SVC_SRAM, VA_BANK_A_START, VA_FLASHER,
+    VA_FLASHER_END, VA_LINK_EXEC, VA_LINK_REPLY, VA_NOR_END, VA_RESCUE, VA_SVC_NOR, VA_SVC_SECTOR_END, VA_SVC_START,
 };
 use crate::m6m::audit::CaveStat;
 
@@ -17,6 +17,8 @@ pub const M5_WORK_SRAM_NOR_MIN: u32 = 0x6A01_0000;
 pub const M5_WORK_SRAM_NOR_MAX: u32 = 0x6A01_04D7;
 pub const M5_WORK_SRAM_T06_MIN: u32 = 0x6A01_9C64;
 pub const M5_WORK_SRAM_T06_MAX: u32 = 0x6A01_C807;
+/// rescue.fr80, its buffers & stack. in the hole, but there's no ISP & no task left when it runs
+pub const M5_WORK_SRAM_RESCUE: std::ops::RangeInclusive<u32> = 0x6A01_1000..=0x6A01_1C00;
 /// forbidden FR80 D-cache control register (enabling D-cache breaks M5 DMA coherency)
 pub const M5_DCHCR_ADDR: u32 = 0x03E3;
 /// stock M5Slave updater "Overwrite Normal Camfile" (0x0049_580A) preserves VA 0x0010_0000..0x0048_0000
@@ -28,8 +30,12 @@ pub const M5_BANK_B_END: u32 = 0x0048_0000;
 const STOCK_START: u32 = 0x0048_0000;
 const BANK_A_START: u32 = VA_BANK_A_START;
 const NOR_END: u32 = VA_NOR_END;
+const SVC_SECTOR: std::ops::Range<u32> = VA_SVC_START..VA_SVC_SECTOR_END;
 /// ours, but in the middle of stock code
 const FLASHER: std::ops::Range<u32> = VA_FLASHER..VA_FLASHER_END;
+const RESCUE: std::ops::Range<u32> = VA_RESCUE..VA_RESCUE + RSC_LEN;
+/// the M5 runs into these while it starts or just talks to the M6M, so they can't depend on Bank A
+const STARTUP_HOOKS: [&str; 4] = ["iq_ynr", "iq_sharp", "link_reply", "link_exec"];
 
 #[derive(Clone, Debug)]
 pub struct M5FlashStats {
@@ -92,7 +98,7 @@ fn audit_m5_equ_symbol(name: &str, val: u32, loc: &str) -> Result<(), String> {
         }
     } else if in_cpu_sram_space && !(M5_CPU_SRAM_MIN..=M5_CPU_SRAM_MAX).contains(&val) {
         return Err(format!("{loc}: {name} = {val:#010x} outside verified CPU SRAM {M5_CPU_SRAM_MIN:#010x}..={M5_CPU_SRAM_MAX:#010x}"));
-    } else if in_work_sram_space && !in_verified_work_sram(val) {
+    } else if in_work_sram_space && !in_verified_work_sram(val) && !(name.starts_with("RSC_") && M5_WORK_SRAM_RESCUE.contains(&val)) {
         return Err(format!("{loc}: {name} = {val:#010x} outside verified Work SRAM"));
     }
     Ok(())
@@ -286,6 +292,15 @@ fn is_stock(va: u32) -> bool {
     (STOCK_START..BANK_A_START).contains(&va) && !FLASHER.contains(&va)
 }
 
+/// SRAM copy -> where it's in the NOR
+fn unrelocate(va: u32) -> u32 {
+    match va {
+        SVC_SRAM => VA_SVC_NOR,
+        _ if (RSC_SRAM..RSC_SRAM + RSC_LEN).contains(&va) => va - RSC_SRAM + VA_RESCUE,
+        _ => va,
+    }
+}
+
 struct Section {
     name: &'static str,
     place: Place,
@@ -335,7 +350,7 @@ impl Graph {
                     let prev = i.checked_sub(1).map(|p| s.insns[p]);
                     let targets = if let Some(imm) = prev.filter(|p| p.len == 6 && p.ri() == reg).and_then(|p| p.imm) {
                         transfer_loads.push((s.name, insn.va));
-                        vec![imm]
+                        vec![unrelocate(imm)]
                     } else {
                         Vec::new()
                     };
@@ -465,6 +480,8 @@ impl Stack {
             0xA300..=0xA3FF => self.delta += i64::from(op.signed_lo()) * 4,
             0x8C00..=0x8D7F => self.delta += i64::from((op.op as u8).count_ones()) * 4,
             0x8E00..=0x8FFF => self.delta -= i64::from((op.op as u8).count_ones()) * 4,
+            // rescue.fr80 leaves the kernel's stack for good
+            0x9F8F if op.imm.is_some_and(|v| M5_WORK_SRAM_RESCUE.contains(&v)) => *self = Self::default(),
             _ if register_dest(op) == Some(15) => return Err("unmodeled write to r15"),
             _ => {}
         }
@@ -573,7 +590,10 @@ fn check_literals(sections: &[Section], r: &mut M5AuditReport) {
             let Some(value) = insn.imm else { continue };
             let reason = if value == M5_DCHCR_ADDR {
                 "forbidden DCHCR"
-            } else if (0x6A00_0000..0x6A04_0000).contains(&value) && !in_verified_work_sram(value) {
+            } else if (0x6A00_0000..0x6A04_0000).contains(&value)
+                && !in_verified_work_sram(value)
+                && !(["rescue", "svc_exec"].contains(&s.name) && M5_WORK_SRAM_RESCUE.contains(&value))
+            {
                 "outside verified Work SRAM"
             } else if (0x8800..0x9800).contains(&value) && !(M5_CPU_SRAM_MIN..=M5_CPU_SRAM_MAX + 1).contains(&value) {
                 "outside verified CPU SRAM"
@@ -581,6 +601,39 @@ fn check_literals(sections: &[Section], r: &mut M5AuditReport) {
                 continue;
             };
             r.dchcr_and_sram_errors.push(format!("{}: {reason}, immediate {value:#010x} at {:#08x}", s.name, insn.va));
+        }
+    }
+}
+
+/// w/ any Bank A sector half written the M5 still has to start, answer the M6M & run the service
+fn check_service(sections: &[Section], manifest: &M5BuildManifest, r: &mut M5AuditReport) {
+    for h in manifest.hook_sites.iter().filter(|h| STARTUP_HOOKS.contains(&h.name)) {
+        if !h.target_va.is_some_and(|va| SVC_SECTOR.contains(&va)) {
+            r.hook_errors.push(format!("{}: start-up hook outside the service sector", h.name));
+        }
+    }
+    for s in sections.iter().filter(|s| SVC_SECTOR.contains(&s.range.start)) {
+        // 0x6C is only sent for a shot
+        let lut = match s.name {
+            "svc_reply" => Some(VA_LINK_REPLY),
+            "svc_exec" => Some(VA_LINK_EXEC),
+            _ => None,
+        };
+        for insn in &s.insns {
+            if insn.imm.is_some_and(|v| (BANK_A_START..NOR_END).contains(&v) && Some(v) != lut) {
+                r.target_errors.push(format!("{}: depends on Bank A at {:#08x}", s.name, insn.va));
+            }
+        }
+    }
+    // these run from Work SRAM w/ the chip busy
+    for s in sections.iter().filter(|s| ["svc_nor", "nor_flasher", "rescue"].contains(&s.name)) {
+        for (i, insn) in s.insns.iter().enumerate() {
+            // far jumps are ldi:32 #SRAM copy, r12 ; jmp @r12
+            let far = i.checked_sub(1).and_then(|p| s.insns[p].imm).filter(|&v| unrelocate(v) != v).map(unrelocate);
+            let dst = if insn.indirect_reg().is_some() { Some(far.unwrap_or(0)) } else { insn.direct_target() };
+            if dst.is_some_and(|dst| !s.range.contains(&dst)) {
+                r.target_errors.push(format!("{}: leaves the SRAM copy at {:#08x}", s.name, insn.va));
+            }
         }
     }
 }
@@ -625,9 +678,11 @@ pub fn audit_m5_image(
             r.overlap_errors.push(format!("{name}: section end overflows"));
             continue;
         };
+        let in_svc = is_code && va >= SVC_SECTOR.start && limit <= SVC_SECTOR.end;
         let in_bank_a = va >= manifest.bank_a_start && limit <= manifest.nor_end && end <= manifest.bank_a_used_end;
         let is_flasher = is_code && va == FLASHER.start && limit == FLASHER.end;
-        if !(in_bank_a || is_flasher) || end > limit || len == 0 {
+        let is_rescue = is_code && va == RESCUE.start && limit <= RESCUE.end;
+        if !(in_svc || in_bank_a || is_flasher || is_rescue) || end > limit || len == 0 {
             r.overlap_errors.push(format!("{name}: invalid placement {va:#08x}..{end:#08x} (limit {limit:#08x})"));
         }
         bank_a.push((name, va, end));
@@ -696,6 +751,7 @@ pub fn audit_m5_image(
     }
     let graph = Graph::build(&sections, manifest, &mut r);
     check_literals(&sections, &mut r);
+    check_service(&sections, manifest, &mut r);
     check_stack(&sections, &graph, &manifest.entry_points, &mut r);
     find_unreachable(&sections, &graph, manifest, &mut r);
     Ok(r)

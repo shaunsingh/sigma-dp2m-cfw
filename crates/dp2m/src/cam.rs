@@ -12,6 +12,7 @@ use dp2m_emu::stock::{cs_crc32, StockMap, CS_CRC_OFF, CS_MAGIC, CS_SIZE};
 
 use crate::{parse_hex, parse_u32_auto, read, write};
 
+mod m5;
 mod usb;
 
 fn le32(b: &[u8], off: usize) -> u32 {
@@ -1380,6 +1381,11 @@ pub(crate) enum CamCmd {
         #[arg(long)]
         confirm: bool,
     },
+    /// compare / write the M5's Bank A over USB, no SD card or updater
+    M5 {
+        #[command(subcommand)]
+        cmd: m5::M5Cmd,
+    },
     /// read-only live hardware diagnostics (clocks, MMIO, FPGA/F20, dark-cache, cs CRC)
     Hil {
         #[arg(long)]
@@ -1451,6 +1457,7 @@ pub(crate) fn run(root: &Path, args: CamArgs) -> Result<(), String> {
         CamCmd::Nvram { out, diff } => cmd_nvram(&mut cam, out.as_deref(), diff.as_deref()),
         CamCmd::Screen { out, osd_only } => cmd_screen(&mut cam, &out, osd_only),
         CamCmd::Flash { fw, stage_only, confirm } => cmd_flash(&mut cam, &fw, stage_only, confirm),
+        CamCmd::M5 { cmd } => m5::cmd(&mut cam, cmd),
         CamCmd::Hil { syms } => cmd_hil(root, &mut cam, syms.as_deref()),
         CamCmd::Raw { opcode, params, out } => {
             let op = u16::try_from(parse_hex(&opcode)?).map_err(|_| format!("opcode '{opcode}' out of u16 range"))?;

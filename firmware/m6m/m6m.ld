@@ -138,7 +138,7 @@ SECTIONS {
     *(.data .data.*)
   } > DATA
 
-  /* boot-only code (menus_unpack, nv_load_copy) runs from DATA to save CODE space; DATA is within BL reach of CODE */
+  /* boot-only code (menus_unpack, nv_load_copy) & usb/m5svc.c run from DATA to save CODE space; DATA is within BL reach of CODE */
   .data_text : {
     *(.data_text .data_text.*)
   } > DATA

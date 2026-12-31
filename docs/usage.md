@@ -130,3 +130,7 @@ Yellow #4
 - `EOS` (default) -> identifies over USB as "Canon EOS 5D Mark II" so standard Canon EOS tethering / Live View / remote-capture apps (& `dp2m cam`) work out of the box
 - `PTP` -> native iOS/macOS photo import + `dp2m cam` CLI w/o EOS emulation (`info`, `ls`, `pull`, `screen`, `snap`, `peek`/`poke`, `nvram`, `raw`, `act`, `fpga`, `imager`, `hil`, `flash <pkg> [--stage-only|--confirm]`)
 - `MSC` -> mounts the SD card as a regular USB mass-storage drive
+- `dp2m cam` host side -> macOS goes through ImageCaptureCore (Swift helper, built on first run); Linux opens the camera's PTP interface directly (no extra packages)
+    - access -> add `/etc/udev/rules.d/70-dp2m.rules` w/ `SUBSYSTEM=="usb", ATTR{idVendor}=="1003", MODE="0666"` (`PTP`) & `SUBSYSTEM=="usb", ATTR{idVendor}=="04a9", ATTR{idProduct}=="3199", MODE="0666"` (`EOS`), `sudo udevadm control --reload` & replug (or run it w/ `sudo`)
+    - WSL2 -> attach from Windows w/ [usbipd-win](https://github.com/dorssel/usbipd-win): `usbipd list`, `usbipd bind --busid <id>` once (admin), then `usbipd attach --wsl --busid <id> --auto-attach` (re-attaches after the camera reboots, e.g. after `flash`)
+    - desktop Linux -> quit gvfs / gphoto2 if they grab the camera first

@@ -12,6 +12,8 @@ use dp2m_emu::stock::{cs_crc32, StockMap, CS_CRC_OFF, CS_MAGIC, CS_SIZE};
 
 use crate::{parse_hex, parse_u32_auto, read, write};
 
+mod usb;
+
 fn le32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(b[off..off + 4].try_into().expect("4-byte LE"))
 }
@@ -69,10 +71,14 @@ struct PtpReply {
     data: Vec<u8>,
 }
 
+/// macOS: ImageCaptureCore helper process; elsewhere: native USB (nusb)
+enum Link {
+    Helper { child: Child, stdin: Option<ChildStdin>, stdout: ChildStdout },
+    Usb(usb::UsbPtp),
+}
+
 struct CamSession {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    link: Link,
     device_name: String,
 }
 
@@ -100,10 +106,14 @@ impl CamSession {
             return Err(format!("read device name: {e}"));
         }
         let device_name = String::from_utf8_lossy(&name_buf).into_owned();
-        Ok(Self { child, stdin: Some(stdin), stdout, device_name })
+        Ok(Self { link: Link::Helper { child, stdin: Some(stdin), stdout }, device_name })
     }
 
     fn open(filter: &str, timeout_secs: f64) -> Result<Self, String> {
+        if !cfg!(target_os = "macos") {
+            let u = usb::UsbPtp::open(filter, Duration::from_secs_f64(timeout_secs))?;
+            return Ok(Self { device_name: u.name.clone(), link: Link::Usb(u) });
+        }
         let bin = ensure_helper_bin()?;
         // retry after a brief settle if ImageCaptureCore is still closing or reconnecting a session
         if let Ok(s) = Self::open_once(&bin, filter, timeout_secs) {
@@ -115,7 +125,10 @@ impl CamSession {
     }
 
     fn send(&mut self, opcode: u16, params: &[u32], out_data: &[u8]) -> Result<PtpReply, String> {
-        let stdin = self.stdin.as_mut().ok_or("PTP session closed")?;
+        let (stdin, stdout) = match &mut self.link {
+            Link::Usb(u) => return u.send(opcode, params, out_data),
+            Link::Helper { stdin, stdout, .. } => (stdin.as_mut().ok_or("PTP session closed")?, stdout),
+        };
         let mut req = Vec::with_capacity(7 + params.len() * 4 + out_data.len());
         req.extend_from_slice(&opcode.to_le_bytes());
         req.push(params.len() as u8);
@@ -128,20 +141,20 @@ impl CamSession {
         stdin.flush().map_err(|e| format!("flush PTP cmd {opcode:#06x}: {e}"))?;
 
         let mut hdr = [0u8; 3];
-        self.stdout
+        stdout
             .read_exact(&mut hdr)
             .map_err(|e| format!("read PTP reply {opcode:#06x}: {e}"))?;
         let code = u16::from_le_bytes([hdr[0], hdr[1]]);
         let nr = usize::from(hdr[2]);
         let mut rest = vec![0u8; nr * 4 + 4];
-        self.stdout
+        stdout
             .read_exact(&mut rest)
             .map_err(|e| format!("read PTP params {opcode:#06x}: {e}"))?;
         let rparams = (0..nr).map(|i| le32(&rest, i * 4)).collect();
         let dlen = le32(&rest, nr * 4) as usize;
         let mut data = vec![0u8; dlen];
         if dlen > 0 {
-            self.stdout
+            stdout
                 .read_exact(&mut data)
                 .map_err(|e| format!("read PTP payload {opcode:#06x} ({dlen} B): {e}"))?;
         }
@@ -211,8 +224,10 @@ impl CamSession {
 
 impl Drop for CamSession {
     fn drop(&mut self) {
-        self.stdin.take();
-        let _ = self.child.wait();
+        if let Link::Helper { child, stdin, .. } = &mut self.link {
+            stdin.take();
+            let _ = child.wait();
+        }
     }
 }
 

@@ -19,6 +19,7 @@ const RESCUE: u32 = 0x0008_0000;
 const SRAM: u32 = 0x6A01_1000;
 const LEN: u32 = 0x800;
 const RESET: u32 = 0x000F_FFFC;
+const LOG: u32 = 0x0009_0000;
 const SECTOR: usize = 0x1_0000;
 const TICK: u64 = 500;
 
@@ -40,7 +41,7 @@ fn sector(img: &[u8], sec: u8) -> &[u8] {
 }
 
 /// frame as the M6M sends it
-fn frame(cmd: u8, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn frame(cmd: u8, payload: &[u8]) -> Vec<u8> {
     let mut f = if cmd < 0x80 { vec![cmd, payload.len() as u8] } else { vec![cmd] };
     f.extend_from_slice(payload);
     f.push(f.iter().fold(0u8, |a, &b| a.wrapping_sub(b)));
@@ -69,16 +70,18 @@ pub(crate) struct Rescue {
     seq: u8,
     glitches: Vec<Glitch>,
     tries: usize,
+    /// the power went away
+    pub(crate) cut: bool,
 }
 
 impl Rescue {
     /// `e` runs it already
     pub(crate) fn on(e: Emulator<'static>, speed: u64) -> Self {
         assert!(runs(&e), "{:#x}", e.pc);
-        Self { e, speed, seen: 0, seq: 0, glitches: Vec::new(), tries: 0 }
+        Self { e, speed, seen: 0, seq: 0, glitches: Vec::new(), tries: 0, cut: false }
     }
 
-    fn new(nor: Nor, speed: u64) -> Self {
+    pub(crate) fn new(nor: Nor, speed: u64) -> Self {
         let mut e = Emulator::new(&[], 0);
         for i in 0..LEN {
             e.w8(SRAM + i, nor.data()[(RESCUE + i - NOR_VA) as usize]);
@@ -94,17 +97,21 @@ impl Rescue {
         Self { seq: 0x33, ..Self::on(e, speed) }
     }
 
-    fn sio(&mut self) -> &mut Sio {
+    pub(crate) fn sio(&mut self) -> &mut Sio {
         self.e.sio.as_mut().unwrap()
     }
 
-    fn nor(&self) -> &Nor {
+    pub(crate) fn nor(&self) -> &Nor {
         self.e.nor.as_ref().unwrap()
     }
 
-    fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
+        if self.cut {
+            return;
+        }
         let err = self.e.resume(TICK).unwrap_err();
-        assert!(Emulator::at_step_limit(&err), "{err}");
+        self.cut = err == "power cut";
+        assert!(self.cut || Emulator::at_step_limit(&err), "{err}");
     }
 
     pub(crate) fn sleep(&mut self, ms: u64) {
@@ -119,7 +126,7 @@ impl Rescue {
     }
 
     /// flag 0x35 is set by the edge & cleared before each block
-    fn edge(&mut self) -> Option<()> {
+    pub(crate) fn edge(&mut self) -> Option<()> {
         for _ in 0..10 * self.speed / TICK {
             if self.sio().edges != self.seen {
                 self.seen = self.sio().edges;
@@ -348,7 +355,7 @@ fn rescue_needs_nothing_in_the_chip() {
         let mut m = Rescue::new(nor, 100_000);
         let mut want = img.to_vec();
         want[(0xF_0000 - NOR_VA) as usize..][..SECTOR].copy_from_slice(&vectors);
-        let writable: Vec<u8> = (0x04..=0x0E).chain(0x48..=0x7F).filter(|&s| s != 8).collect();
+        let writable: Vec<u8> = (0x04..=0x0E).chain(0x48..=0x7F).filter(|&s| s != 8 && s != 9).collect();
         for s in &writable {
             m.e.nor.as_mut().unwrap().patch(u32::from(*s) << 16, &vec![0xA5; SECTOR]);
         }
@@ -357,7 +364,7 @@ fn rescue_needs_nothing_in_the_chip() {
         // each kind of sector, all of them would take a while
         let mut left = Vec::new();
         for &s in &writable {
-            if [0x04, 0x05, 0x07, 0x09, 0x0E, 0x48, 0x49, 0x5C, 0x5D, 0x7F].contains(&s) {
+            if [0x04, 0x05, 0x07, 0x0A, 0x0E, 0x48, 0x49, 0x5C, 0x5D, 0x7F].contains(&s) {
                 let d = sector(img, s);
                 assert_eq!(m.write(s, d), (OK, crc32fast::hash(d)), "{model:?} {s:#x}");
             } else {
@@ -367,6 +374,8 @@ fn rescue_needs_nothing_in_the_chip() {
         for s in left {
             want[((u32::from(s) << 16) - NOR_VA) as usize..][..SECTOR].fill(0xA5);
         }
+        // began once, & isn't through
+        want[(LOG - NOR_VA) as usize..][..2].fill(0);
         assert!(m.nor().data() == want);
     });
 }
@@ -393,7 +402,7 @@ fn rescue_keeps_out_of_the_core_until_its_armed() {
         // armed: still never itself, the vectors, the calibration
         m.e.nor.as_mut().unwrap().patch(RESET, &[0, 8]);
         let n = m.nor().ops.len();
-        for s in (0..4).chain([8]).chain(0x0F..=0x47).chain(0x80..=0xFF) {
+        for s in (0..4).chain([8, 9]).chain(0x0F..=0x47).chain(0x80..=0xFF) {
             assert_eq!(m.job(3, s, crc).0, REFUSED, "{s:#x}");
         }
         assert_eq!(m.nor().ops.len(), n);

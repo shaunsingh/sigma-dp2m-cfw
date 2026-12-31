@@ -13,6 +13,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use super::common::{self, BuiltModel};
+use super::m5boot::{self, Start, digest};
 use super::m5rescue::{self, Rescue};
 
 const M5_DELTA: u32 = 0x0003_BF80;
@@ -60,8 +61,10 @@ impl M5 {
                 self.nor = e.nor;
             }
         } else if self.e.is_none() && self.rescue.is_none() {
-            let mut nor = self.nor.take().unwrap();
-            nor.power_on();
+            let nor = match m5boot::power_on(self.nor.take().unwrap(), self.rng.random()) {
+                Start::Core(nor) => nor,
+                Start::Rescue(r) => return self.rescue = Some(*r),
+            };
             let mut e = Emulator::new(&[], 0);
             e.nor = Some(nor);
             e.sio = Some(Sio::default());
@@ -88,10 +91,12 @@ impl M5 {
     }
 
     fn xfer(&mut self, f: &[u8]) -> Option<Vec<u8>> {
-        assert_eq!(self.sem, 1, "link semaphore");
+        // the link task asks for the version before anybody else is there
+        let version = f == [0x86, 0x7A];
+        assert!(self.sem == 1 || version || f == [0x6E, 1, 0, 0x91], "link semaphore");
         assert_eq!(self.busy, 0, "the stock sender would hang here for as long as the line is up");
         assert!(f.len() <= 251, "{} B: M5 RX buffer", f.len());
-        assert_eq!(f.len(), f[1] as usize + 3);
+        assert!(version || f.len() == f[1] as usize + 3);
         assert_eq!(f.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0, "checksum");
         self.frames += 1;
         if let Some(n) = &mut self.fail_in {
@@ -104,6 +109,9 @@ impl M5 {
         self.power(true);
         if let Some(r) = &mut self.rescue {
             return r.xfer(f);
+        }
+        if version {
+            return Some(vec![0xF1, 8, 0, 1, 2, 3, 4, 5, 6, 7, 0]);
         }
         let again = self.rng.random_ratio(1, 8);
         let e = self.e.as_mut().unwrap();
@@ -308,8 +316,13 @@ impl<'a> Camera<'a> {
 
     /// result, crc after the write
     fn write(&mut self, sec: u32, crc: u32) -> (u32, u32) {
-        let (code, p, _) = self.op([4, sec, crc], &[]);
+        self.job([4, sec, crc])
+    }
+
+    fn job(&mut self, params: [u32; 3]) -> (u32, u32) {
+        let (code, p, _) = self.op(params, &[]);
         assert_eq!((code, p.len()), (OK, 1));
+        let sec = if params[0] == 4 { params[1] } else { 0 };
         for _ in 0..1000 {
             let s = self.state();
             if s[0] == 0 {
@@ -318,6 +331,23 @@ impl<'a> Camera<'a> {
             }
         }
         panic!("busy forever");
+    }
+
+    /// camera on: the link task's first word w/ the M5
+    fn start(&mut self) {
+        let f = (self.b.build.sym("stock_m5_xfer") & !1) - 0xA001_DEC0 + 0xA001_D674;
+        self.m.call(f | 1, &[]).unwrap();
+        assert_eq!(self.m5.borrow().holds, 0);
+    }
+
+    fn crcs(&mut self) -> Vec<u32> {
+        let mut all = vec![0; 4];
+        for lo in (4..0x80).step_by(8) {
+            let (code, _, d) = self.op([2, lo, 8.min(0x80 - lo)], &[]);
+            assert_eq!(code, OK);
+            all.extend(d.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)));
+        }
+        all
     }
 
     fn shutter_ready(&mut self) -> bool {
@@ -343,6 +373,8 @@ fn run(model: CameraModel, b: &'static BuiltModel) {
     let image = &b.firm[(NOR_VA - M5_DELTA) as usize..][..NOR_LEN];
     let mut rng = StdRng::seed_from_u64(9);
     let mut c = Camera::new(b, 9);
+    c.start();
+    assert!(c.shutter_ready());
 
     // what's in there
     assert_eq!(c.state(), [0, 1, 0, 0, 0, 0], "{model:?}");
@@ -381,9 +413,16 @@ fn run(model: CameraModel, b: &'static BuiltModel) {
     assert_eq!(c.m5.borrow().holds, 0);
     assert!(c.m5.borrow().nor().data() == want);
 
+    // the M5 itself says no to these
+    for p in [[4, 0x5C, 0], [4, 0x50, 0], [4, 8, 0], [7, 0, digest(image)], [8, 0, crc32fast::hash(sector(image, 8))]] {
+        assert_eq!(c.job(p).0, 2, "{p:x?}");
+    }
+    assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+    c.state();
+
     // nonsense never gets to the M5
     let sent = c.m5.borrow().frames;
-    for p in [[0, 0, 0], [7, 0, 0], [2, 4, 0], [2, 4, 9], [2, 0x7C, 5], [2, u32::MAX, 4], [4, 0x5C, 0], [4, 0x80, 0], [4, 0x50, 0], [4, 0x15D, 0]] {
+    for p in [[0, 0, 0], [9, 0, 0], [2, 4, 0], [2, 4, 9], [2, 0x7C, 5], [2, u32::MAX, 4], [4, 3, 0], [4, 0x80, 0], [4, 0x15D, 0], [u32::MAX, 0, 0]] {
         assert_eq!(c.op(p, &[]).0, BAD_PARAM, "{p:x?}");
     }
     for (off, n) in [(1, 240), (0xFFF0, 240), (0x1_0000, 1), (0xFFFF_FF00, 240), (0x7080, 0xB400)] {
@@ -457,4 +496,80 @@ fn run_rescue(model: CameraModel, b: &'static BuiltModel) {
         assert_eq!(c.state()[1..3], [1, 2]);
         assert!(c.shutter_ready());
     }
+}
+
+/// the core got cut: the M5 starts w/ the rescue program, the camera sees it, & a PC puts everything back
+#[test]
+fn m5_core_over_usb() {
+    std::thread::scope(|s| {
+        for model in CameraModel::ALL {
+            if let Some(b) = common::built_model(model) {
+                s.spawn(move || run_core(model, b));
+            }
+        }
+    });
+}
+
+fn run_core(model: CameraModel, b: &'static BuiltModel) {
+    let plain = &b.firm[(NOR_VA - M5_DELTA) as usize..][..NOR_LEN];
+    let at = |sec: u32| ((sec << 16) - NOR_VA) as usize;
+
+    // armed over USB
+    let mut c = Camera::new(b, 17);
+    assert_eq!(c.op([6, 0, 0], &[]).0, OK, "{model:?}");
+    assert_eq!(c.job([7, 0, digest(plain)]).0, 1);
+    assert_eq!(c.job([8, 0, crc32fast::hash(sector(plain, 8))]).0, 1);
+    assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+    assert_eq!(c.state()[1], 1, "starts as usual");
+    assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+    let image = m5boot::armed(plain);
+    // the log's got an entry, begun & ended
+    let same = |c: &Camera| {
+        let m5 = c.m5.borrow();
+        let is = m5.nor().data();
+        is[..at(9)] == image[..at(9)] && is[at(10)..] == image[at(10)..]
+    };
+    assert!(same(&c));
+
+    let mut broken = image.clone();
+    broken[at(0x48)..][..SECTOR].fill(0xFF);
+    broken[at(0x5C) + 0x4000..][..0xC000].fill(0xFF);
+    broken[at(0x60)..][..0x100].fill(0);
+    broken[at(9)..][..2].fill(0);
+    let mut c = Camera::new(b, 18);
+    c.set_nor(&broken);
+    c.start();
+    assert!(!c.shutter_ready(), "a shot would never be done");
+    // one that was on its way before: still in the table, for good
+    *c.jobs.borrow_mut() = (1, 1);
+    assert_eq!(c.state()[..2], [0, 0x81]);
+    let want: Vec<u32> = (0..0x80).map(|s| if s < 4 { 0 } else { crc32fast::hash(sector(&image, s)) }).collect();
+    let differ = |c: &mut Camera| {
+        let is = c.crcs();
+        (4..0x80).filter(|&s| s != 9 && is[s] != want[s]).collect::<Vec<_>>()
+    };
+    assert_eq!(differ(&mut c), [0x48, 0x5C, 0x60]);
+    assert_eq!(c.job([7, 0, digest(&image)]).0, 3);
+    for (k, s) in [0x60, 0x48, 0x5C].into_iter().enumerate() {
+        assert_eq!(c.upload(sector(&image, s)), OK);
+        assert_eq!(c.write(s, want[s as usize]), (1, want[s as usize]), "{s:#x}");
+        // off & on in between
+        if k == 1 {
+            assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+            assert_eq!(c.state()[1], 0x81);
+        }
+    }
+    assert_eq!(differ(&mut c), []);
+    for s in [8, 9, 0xF, 0x10, 0x47] {
+        assert_eq!(c.write(s, want[0x5C]).0, 2, "{s:#x}");
+    }
+    assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+    assert_eq!(c.state()[1], 0x81, "nobody has said that it's whole");
+    assert_eq!(c.job([7, 0, digest(&image)]).0, 1);
+    assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+    assert!(!c.shutter_ready(), "the M6M wasn't off yet");
+    c.start();
+    assert!(same(&c));
+    *c.jobs.borrow_mut() = (0, 0);
+    assert_eq!(c.state()[1], 1, "stock's start & the service again");
 }

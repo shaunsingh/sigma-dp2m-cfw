@@ -8,6 +8,10 @@ mod flasher;
 mod flow;
 #[path = "integration/ipc.rs"]
 mod ipc;
+#[path = "integration/m5boot.rs"]
+mod m5boot;
+#[path = "integration/m5link.rs"]
+mod m5link;
 #[path = "integration/m5rescue.rs"]
 mod m5rescue;
 #[path = "integration/m5svc.rs"]

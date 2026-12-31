@@ -1,0 +1,40 @@
+// M5 start-up check: is the core whole? the first thing after a reset once the reset vector points here (0xFFFFC:
+// 0x00482B88 -> 0x00082B88, 1 bit less, so it's one halfword & no erase). until then nothing runs into it.
+//
+// log @ VA_LOG: LOG_LEN / 4 entries {begin.h, end.h}, 0xFFFF = erased, 0 = done. whoever writes to the core (flasher.fr80,
+// rescue.fr80) marks begin in a fresh entry before the 1st erase & end after all of it compared equal. the last entry
+// that has begun counts:
+//   end missing  -> rescue program, w/ stock's hardware set-up from the copy the builder puts @ BOOT_INIT
+//   else         -> stock start, as if this hadn't been here. an erased log & a sector of 0 (older builds) as well
+// half a mark: begin may read as anything, the core hasn't been touched yet. end the same, the core is complete. so
+// at worst that's the rescue program w/ nothing to do
+//
+// no stack, no RAM, no clock set-up yet
+
+.include "addrs.inc"
+
+.section boot
+    ldi:20  #VA_LOG + LOG_LEN, r1
+    ldi:20  #VA_LOG, r2
+bt_find:
+    add2    #-4, r1
+    lduh    @r1, r0 ; cmp #0, r0 ; beq bt_last
+    cmp     r2, r1 ; bne bt_find
+bt_core:
+    ldi:32  #STOCK_START, r12 ; jmp @r12
+bt_last:
+    add     #2, r1
+    lduh    @r1, r0 ; cmp #0, r0 ; beq bt_core
+    ldi:32  #BOOT_INIT, r12 ; jmp @r12
+
+// right behind the stock code
+.section boot_tail
+    ldi:32  #VA_RESCUE, r5 ; ldi:32 #RSC_SRAM, r6 ; ldi:20 #RSC_LEN, r13
+bt_copy:
+    add2    #-4, r13 ; ld @(r13, r5), r0 ; st r0, @(r13, r6) ; cmp #0, r13 ; bne bt_copy
+    // I cache as in stock 0x483050
+    ldi:20  #0x3E0, r1 ; ldi:8 #0x47, r0 ; stb r0, @r1
+    ldi:20  #0x3E7, r1 ; ldi:8 #2, r0 ; stb r0, @r1
+    ldi:8   #1, r0 ; stb r0, @r1
+    ldi:8   #0xA0, r4                               // seq
+    ldi:32  #RSC_SRAM, r12 ; jmp @r12

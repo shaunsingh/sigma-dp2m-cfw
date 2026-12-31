@@ -1,7 +1,8 @@
 // USB op 0x9507 <-> the M5's NOR service (firmware/m5/service.fr80, link cmd 0x6E) for `dp2m cam m5`:
 // 1 state, 2 CRC of sectors, 3 data for the M5's buffer, 4 buffer -> one Bank A sector, 5 end,
-// 6 switch over to the M5's rescue program (rescue.fr80), does 1-5 as well
-// 4 only starts the write, the host asks for the state until it's done
+// 6 switch over to the M5's rescue program (rescue.fr80), does 1-5 as well & the core sectors if it's what boots,
+// 7 end of a core write, 8 reset vector -> start-up check (boot.fr80). the M5 decides if it does these
+// 4, 7 & 8 only start it, the host asks for the state until it's done
 #include "dp2m.h"
 
 #pragma clang section text=".data_text"  /* CODE & X3F are full */
@@ -11,7 +12,6 @@
 #define SV_CHUNK    240u      /* like lut/lutpush.c: 249 B frame, 256 B M5 RX buffer */
 #define SV_DATA_MAX 0xB400u   /* 192 chunks. the rest of the 64 KB tx buffer holds struct sv */
 #define SV_CRC_MAX  8u
-#define SV_BANK_A   0x5Du
 #define SV_RESCUE   0x81u     /* version, service is 1 */
 #define SV_MAGIC    0x52534355u
 
@@ -22,7 +22,7 @@ struct sv {
 
 // held: the M6M switches the M5 off as soon as nobody wants it, & its SDRAM has the buffer.
 // wrote: Bank A may be half done, no shots until the host is through
-// rescue: the M5 can't do shots any more, until the camera is off
+// rescue: the M5 can't do shots, until the camera is off
 static struct {
     uint8_t held, wrote, rescue;
 } m5svc;
@@ -58,6 +58,19 @@ static uint32_t sv_state(struct sv *v) {
     v->tx[2] = 0u;
     return sv_send(v, 1u) == 0xF1u && v->rx[1] == 8u && (v->rx[2] & 0x7Fu) == 1u && (stock_m5_csum(v->rx, 11u) & 0xFFu) == 0u;
 }
+
+// link task, once when the camera starts. an M5 that booted into its rescue program: a shot would never be done, &
+// the service waits for those
+uint32_t m5svc_version(void *ver) {
+    uint8_t f[4] = {SV_CMD, 1u, 0u, 0u}, rx[64];
+    uint32_t r = stock_m5_version(ver);
+    if (r) {
+        f[3] = (uint8_t)stock_m5_csum(f, 3u);
+        m5svc.rescue = stock_m5_xfer(f, 4u, rx) == 0u && rx[0] == 0xF1u && rx[2] == SV_RESCUE;
+    }
+    return r;
+}
+HOOK_CALL(M_M5_VERSION_SITE, m5svc_version, M_M5_VERSION_OLD);
 
 static uint32_t sv_be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
@@ -112,8 +125,8 @@ void ptp_m5_service(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
     uint32_t bad = got <= 0 ? 0x2007u : 0u;
     if (sub == 2u) bad = p3 - 1u >= SV_CRC_MAX || p2 > 0x80u - p3 ? 0x201Du : 0u;
     else if (sub == 3u && !bad) bad = p2 % SV_CHUNK != 0u || p2 + (uint32_t)got > 0x10000u || p2 > 0x10000u ? 0x201Du : 0u;
-    else if (sub == 4u) bad = p2 < SV_BANK_A || p2 > 0x7Fu ? 0x201Du : 0u;
-    else if (sub - 1u > 5u) bad = 0x201Du;
+    else if (sub == 4u) bad = p2 < 4u || p2 > 0x7Fu ? 0x201Du : 0u;
+    else if (sub - 1u > 7u) bad = 0x201Du;
     if (bad) {
         stock_ptp_send_resp(bad);
         return;
@@ -124,7 +137,7 @@ void ptp_m5_service(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
         stock_ptp_send_resp(0x2001u);
         return;
     }
-    if (stock_m5_jobs_cnt() != 0u || stock_cap_pending_any() != 0u) {
+    if (!m5svc.rescue && (stock_m5_jobs_cnt() != 0u || stock_cap_pending_any() != 0u)) {
         stock_ptp_send_resp(0x2019u);
         return;
     }
@@ -149,9 +162,9 @@ void ptp_m5_service(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3) {
         stock_ptp_send_resp(0x2001u);
         return;
     }
-    if (sub == 4u) {
-        m5svc.wrote = 1u;
-        uint32_t seq = sv_start(v, 3u, p2, p3);
+    if (sub == 4u || sub >= 7u) {
+        if (sub == 4u) m5svc.wrote = 1u;
+        uint32_t seq = sv_start(v, sub == 4u ? 3u : sub - 2u, sub == 4u ? p2 : 0u, p3);
         if (seq) {
             stock_ptp_send_resp_ex(1u, 0x2001u, seq, 0u, 0u, 0u, 0u);
             return;

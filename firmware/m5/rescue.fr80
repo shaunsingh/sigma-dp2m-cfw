@@ -1,17 +1,23 @@
 // M5 rescue program: link to the M6M & NOR writer in one, w/ nothing else from the chip once it runs. so it can
 // rewrite the core as well, sector by sector over USB, & a write that went wrong can be done again.
-// sector 0x80000, blank in stock. for now only the service starts it (service.fr80 command 4: checks & copies it to
-// RSC_SRAM). ends when the M5 is switched off.
+// sector 0x80000, blank in stock. the service starts it (service.fr80 command 4: checks & copies it to RSC_SRAM) or
+// boot.fr80. ends when the M5 is switched off.
 //
 // commands & replies are the service's, version 0x81. Bank A always, the core (0x04-0x0E, 0x48-0x5C) only if the
-// reset vector points here: w/o that a cut in there is the end. never itself, the vectors & the calibration.
+// reset vector points to boot.fr80: w/o that a cut in there is the end. the 1st core sector opens a log entry, see
+// there. never itself, the log, the vectors & the calibration. & 2 more, same frame as a write:
+//   [5, seq, 0, 0, sum BE]            the core is complete: ends the log entry if it adds up (rs_close). SVC_VERIFY:
+//                                     crc32 in the status is the address of a cell that can't make up its mind
+//   [6, seq, 0, 0, crc32 BE]          reset vector -> boot.fr80, if this sector has the right crc & the log is ended.
+//                                     no way back but the stock flasher, that one erases the whole chip
 //
 // the port is set up from scratch for each block, w/ the stock driver's register writes in the stock driver's order.
 // polled. assembled for RSC_SRAM. r8 = frame, r10 = state, r14 = frame length, r11 = command
 
 .include "addrs.inc"
 
-.equ RESET,      0xFFFFC      // reset vector, 0x0008.... = here
+.equ RESET,      0xFFFFC      // reset vector, 0x0008.... = boot.fr80
+.equ VA_BANK_A,  0x5D0000
 .equ SIO,        0x70         // multi-function serial 1: SCR SMR SSR ESCR _ RDR/TDR BGR.h, +C FCR.h FBYTE2 FBYTE1
 .equ PIN_GATE,   0x542        // bit 3: up while the transmitter gets set up
 .equ WAIT_FRAME, 0x00040000   // some 10 ms, then the ready line goes up again: the M6M waits for the edge, & if it
@@ -63,6 +69,7 @@ rescue:
     lsl     #8, r4
     ldi:32  #RSC_VERSION + 0x10000, r0 ; or r4, r0 ; st r0, @r10
     ldi:8   #0, r0 ; ldi:8 #4, r13 ; st r0, @(r13, r10)
+    ldi:8   #8, r13 ; st r0, @(r13, r10)            // this run's log entry
 rs_idle:
     ldi:20  #PDR_LINK, r1 ; ldub @r1, r0 ; ldi:8 #0xDF, r2 ; and r2, r0 ; stb r0, @r1
 
@@ -144,6 +151,7 @@ rs_job:
     lsl     #8, r3 ; or r7, r3
     ldi:32  #RSC_VERSION, r0 ; or r3, r0 ; st r0, @r10
     cmp     #4, r11 ; beq rs_ok                     // been here all along
+    cmp     #5, r11 ; bhs.far rs_whole_core
     ldi:8   #SEC_FIRST, r0 ; cmp r0, r7 ; blo rs_no
     ldi:8   #SEC_LAST, r0 ; cmp r0, r7 ; bhi rs_no
     cmp     #2, r11 ; beq rs_crc
@@ -152,6 +160,7 @@ rs_job:
     ldi:8   #SEC_BANK_A, r0 ; cmp r0, r7 ; bhs rs_write
     ldi:20  #RESET, r1 ; lduh @r1, r0 ; cmp #8, r0 ; bne rs_no
     cmp     r0, r7 ; beq rs_no
+    cmp     #9, r7 ; beq rs_no
     ldi:8   #0x48, r0 ; cmp r0, r7 ; bhs rs_write
     ldi:8   #0x0E, r0 ; cmp r0, r7 ; bls rs_write
 rs_no:
@@ -161,12 +170,14 @@ rs_ok:
 rs_write:
     mov     r7, r11 ; lsl2 #16, r11
     ldi:32  #SCRATCH_SVC_BUF, r4 ; call crc_64k
-    ldi:8   #4, r13 ; lduh @(r13, r9), r1
-    ldi:8   #6, r13 ; lduh @(r13, r9), r0
-    lsl2    #16, r1 ; or r0, r1
+    call    rs_want
     cmp     r4, r1 ; beq rs_good
+rs_bad:
     ldi:8   #SVC_BAD_CRC, r7 ; bra rs_done
 rs_good:
+    ldi:32  #VA_BANK_A, r0 ; cmp r0, r11 ; bhs rs_put
+    call    rs_open ; bne rs_no
+rs_put:
     ldi:32  #SCRATCH_SVC_BUF, r4 ; mov r11, r5 ; call nor_sector
     mov     r4, r7
     mov     r11, r4
@@ -180,6 +191,154 @@ rs_crc_of:
 rs_done:
     ldi:8   #1, r13 ; stb r7, @(r13, r10)
     bra.far rs_idle
+
+// crc in the frame -> r1
+rs_want:
+    ldi:8   #4, r13 ; lduh @(r13, r9), r1
+    ldi:8   #6, r13 ; lduh @(r13, r9), r0
+    lsl2    #16, r1 ; or r0, r1
+    ret
+
+rs_whole_core:
+    ldi:8   #11, r0 ; cmp r0, r14 ; blo.far rs_no
+    cmp     #6, r11 ; beq rs_arm
+    bhi.far rs_no
+// sum = sum * 33 + crc32 over the core sectors but this one & the log
+rs_close:
+    ldi:8   #0, r5
+    ldi:8   #SEC_FIRST, r11
+rc_next:
+    mov     r11, r4 ; lsl2 #16, r4
+    // the last halfword before a cut may read as anything. if it's always the same: once more, that value
+    ldi:20  #0x10000, r2 ; add r4, r2
+    ldi:20  #0xFFFF, r0
+rc_last:
+    add2    #-2, r2 ; lduh @r2, r12
+    cmp     r0, r12 ; bne rc_again
+    cmp     r4, r2 ; bne rc_last
+    bra     rc_crc
+rc_again:
+    ldi:8   #64, r3
+rc_look:
+    lduh    @r2, r0 ; cmp r12, r0 ; bne rc_weak
+    add2    #-1, r3 ; bne rc_look
+    call    rs_prog ; bne rs_failed
+    // or it was the next one & just looked erased
+    add     #2, r2
+    ldi:20  #0xFFFF, r1 ; mov r2, r0 ; and r1, r0 ; beq rc_crc
+    ldi:8   #64, r3
+rc_look2:
+    lduh    @r2, r0 ; cmp r1, r0 ; bne rc_weak
+    add2    #-1, r3 ; bne rc_look2
+rc_crc:
+    call    crc_64k
+    mov     r5, r0 ; lsl #5, r0 ; add r0, r5 ; add r4, r5
+rc_skip:
+    add     #1, r11
+    cmp     #8, r11 ; beq rc_skip
+    cmp     #9, r11 ; beq rc_skip
+    cmp     #0xF, r11 ; bne rc_more
+    ldi:8   #0x48, r11
+rc_more:
+    ldi:8   #SEC_BANK_A, r0 ; cmp r0, r11 ; blo rc_next
+    call    rs_want ; cmp r1, r5 ; bne.far rs_bad
+    // an entry of this run's own, its end hasn't been tried yet. past the middle: start over, the core is whole now
+    call    rs_open ; bne rc_new
+    ldi:8   #8, r13 ; ld @(r13, r10), r2
+    ldi:20  #VA_LOG + LOG_HALF, r0 ; cmp r0, r2 ; bhs rc_new
+    add     #2, r2
+    ldi:8   #0, r12 ; call rs_prog ; bne rs_failed
+rc_ended:
+    ldi:8   #0, r0 ; ldi:8 #8, r13 ; st r0, @(r13, r10)
+    bra.far rs_ok
+rc_new:
+    call    rs_blank ; beq rc_ended
+rs_failed:
+    ldi:8   #SVC_PROGRAM, r7 ; bra.far rs_done
+rc_weak:
+    ldi:8   #4, r13 ; st r2, @(r13, r10)
+    ldi:8   #SVC_VERIFY, r7 ; bra.far rs_done
+
+rs_arm:
+    ldi:32  #VA_RESCUE, r4 ; call crc_64k
+    call    rs_want ; cmp r4, r1 ; bne.far rs_bad
+    call    rs_begun ; bne ra_vector
+    add     #2, r2
+    lduh    @r2, r0 ; cmp #0, r0 ; bne.far rs_no
+ra_vector:
+    ldi:20  #RESET, r2
+    ld      @r2, r0 ; ldi:32 #VA_BOOT, r1 ; cmp r1, r0 ; beq ra_go
+    ldi:32  #STOCK_START, r1 ; cmp r1, r0 ; bne.far rs_no
+ra_go:
+    ldi:8   #8, r12 ; call rs_prog ; bne rs_failed
+    bra.far rs_ok
+
+// last log entry that has begun -> r2, like boot.fr80. NE: none
+rs_begun:
+    ldi:20  #VA_LOG + LOG_LEN, r2
+    ldi:20  #VA_LOG, r3
+rb_find:
+    add2    #-4, r2
+    lduh    @r2, r0 ; cmp #0, r0 ; beq rb_ret
+    cmp     r3, r2 ; bne rb_find
+    cmp     #0, r0
+rb_ret:
+    ret
+
+// erased log, r2 = first entry. NE: timeout
+rs_blank:
+    st      RP, @-r15
+    ldi:20  #VA_LOG, r2
+    ldi:8   #0x80, r3 ; call sn_cmd
+    ldi:8   #0xAA, r1 ; sth r1, @r6
+    ldi:8   #0x55, r1 ; sth r1, @r7
+    ldi:8   #0x30, r1 ; sth r1, @r2
+    ldi:20  #0xFFFF, r3
+    call    sn_wait
+    ld      @r15+, RP
+    ret
+
+// log entry of this run @(8, r10), one nobody has used: a cut may have left half a mark in the others.
+// NE: it won't program
+rs_open:
+    st      RP, @-r15
+    ldi:8   #8, r13 ; ld @(r13, r10), r0 ; cmp #0, r0 ; bne ro_there
+    ldi:20  #VA_LOG + LOG_LEN, r2
+    ldi:32  #0xFFFFFFFF, r1
+ro_find:
+    add2    #-4, r2
+    ld      @r2, r0 ; cmp r1, r0 ; bne ro_used
+    ldi:20  #VA_LOG, r0 ; cmp r0, r2 ; bne ro_find
+    add2    #-4, r2
+ro_used:
+    add     #4, r2
+    ldi:20  #VA_LOG + LOG_LEN, r0 ; cmp r0, r2 ; blo ro_begin
+    // none left. never happens w/ whole entries, rs_close & the flasher start over before that. if the last one's still
+    // open it'll do, else the core is whole
+    call    rs_begun ; bne ro_new
+    ldi:8   #2, r13 ; lduh @(r13, r2), r0
+    ldi:8   #8, r13
+    ldi:20  #0xFFFF, r1 ; cmp r1, r0 ; beq ro_own
+ro_new:
+    call    rs_blank ; bne ro_ret
+ro_begin:
+    ldi:8   #0, r12 ; call rs_prog ; bne ro_ret
+ro_own:
+    st      r2, @(r13, r10)
+ro_there:
+    cmp     r0, r0
+ro_ret:
+    ld      @r15+, RP
+    ret
+
+// r12.h -> @r2. NE: timeout
+rs_prog:
+    st      RP, @-r15
+    ldi:8   #0xA0, r3 ; call sn_cmd
+    mov     r12, r3 ; sth r3, @r2
+    call    sn_wait
+    ld      @r15+, RP
+    ret
 
 // r5 B (0x40, 0x80) -> @r4, waits r12 loops for the first & some ms from there. NE: didn't come
 rs_rx:

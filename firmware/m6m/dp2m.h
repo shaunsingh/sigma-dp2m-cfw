@@ -211,6 +211,7 @@ void stock_m5_release(void);
 uint32_t stock_cwb_write(void);
 uint32_t stock_m5_xfer(const uint8_t *tx, uint32_t len, uint8_t *rx); /* hold, send, wait reply (6 tries); 0 ok */
 uint32_t stock_m5_csum(const uint8_t *p, uint32_t n);                /* -(sum) & 0xFF */
+uint32_t stock_m5_version(void *ver);                                 /* 2 x u32; 0 ok */
 uint32_t stock_m5_busy(void);                                        /* line from the M5, 1 = busy */
 uint32_t stock_m5_cmd20(uint32_t job);
 uint8_t *stock_cap_job_base(uint32_t job);                            /* meta at +0xF60 */
@@ -752,6 +753,7 @@ void ptp_tx_send_ok(uint8_t *tx, uint32_t len);
 int32_t ptp_recv_into(uint8_t *buf, uint32_t max_len);
 void ptp_m5_service(uint8_t *tx, uint32_t sub, uint32_t p2, uint32_t p3);
 uint32_t m5svc_no_shots(void);
+uint32_t m5svc_version(void *ver);
 uint32_t usb_get_le32(const uint8_t *p);
 uint8_t *usb_put_le32(uint8_t *p, uint32_t v);
 

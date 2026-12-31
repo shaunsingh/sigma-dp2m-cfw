@@ -12,28 +12,28 @@ const M5_GPIO: u32 = 0x9000_1000;
 const SP: u32 = 0xA1FF_0000;
 const ERASING_OFF: u32 = 0x18;
 
-struct Bridge {
-    m5_wait: [u32; 3],
+pub(crate) struct Bridge {
+    pub(crate) m5_wait: [u32; 3],
     launch: u32,
-    run: u32,
+    pub(crate) run: u32,
     err: u32,
     cave: u32,
     ram_check: u32,
     sio_busy: u32,
     dly: u32,
-    scan: u32,
-    pkg: u32,
-    upd_run: u32,
-    bat_mv: u32,
-    bat_soc: u32,
-    pwr_hold: u32,
-    pwr_release: u32,
-    boot_mv: u32,
+    pub(crate) scan: u32,
+    pub(crate) pkg: u32,
+    pub(crate) upd_run: u32,
+    pub(crate) bat_mv: u32,
+    pub(crate) bat_soc: u32,
+    pub(crate) pwr_hold: u32,
+    pub(crate) pwr_release: u32,
+    pub(crate) boot_mv: u32,
     ui_lang: u32,
     draw_text: u32,
 }
 
-const fn addrs(model: CameraModel) -> Bridge {
+pub(crate) const fn addrs(model: CameraModel) -> Bridge {
     match model {
         CameraModel::Dp1m => Bridge {
             m5_wait: [0xA001_BBE4, 0xA001_BE00, 0xA001_BE38],
@@ -102,7 +102,7 @@ const fn addrs(model: CameraModel) -> Bridge {
 const M5_UPDATE_BACK: u32 = 0x6A;
 const M5_UPLOAD_BACK: u32 = 0x6E;
 
-fn bl_target(s3: &[u8], va: u32) -> u32 {
+pub(crate) fn bl_target(s3: &[u8], va: u32) -> u32 {
     let o = (va - 0xA000_0000) as usize;
     let w = u32::from_be_bytes(s3[o..o + 4].try_into().unwrap());
     let off = ((((w >> 16) & 0x7FF) << 12) | ((w & 0x7FF) << 1)) as i32;
@@ -110,7 +110,7 @@ fn bl_target(s3: &[u8], va: u32) -> u32 {
     if w & 0x1800 == 0x0800 { t & !3 } else { t | 1 }
 }
 
-fn slice(pkg: &[u8], model: CameraModel) -> &[u8] {
+pub(crate) fn slice(pkg: &[u8], model: CameraModel) -> &[u8] {
     &pkg[0x80 + IPL_LEN..model.s2_off()]
 }
 

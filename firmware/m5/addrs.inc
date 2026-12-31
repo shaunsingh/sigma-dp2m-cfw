@@ -235,5 +235,13 @@
 .equ RSC_SRAM,            0x6A011000
 .equ RSC_FRAME,           0x6A011800  // 320 B
 .equ RSC_TX,              0x6A011940  // 64 B
-.equ RSC_STATE,           0x6A011980  // 8 B: {version, result, seq, sector}, crc32
+.equ RSC_STATE,           0x6A011980  // {version, result, seq, sector}, crc32, own log entry
 .equ RSC_STACK,           0x6A011C00
+
+// start-up check (boot.fr80), behind the rescue program
+.equ STOCK_START,         0x00482B88  // what the reset vector points to
+.equ VA_BOOT,             0x00082B88  // same w/ bit 22 off
+.equ BOOT_INIT,           0x00082C00  // stock 0x482B88..0x482FEA: buses, clocks, SDRAM, ports. boot_tail follows
+.equ VA_LOG,              0x00090000  // sector of its own
+.equ LOG_LEN,             0x400
+.equ LOG_HALF,            0x200

@@ -178,6 +178,17 @@ pub(super) const VA_RESCUE: u32 = 0x0008_0000;
 const VA_RESCUE_SECTOR_END: u32 = 0x0009_0000;
 pub(super) const RSC_LEN: u32 = 0x800;
 pub(super) const RSC_SRAM: u32 = 0x6A01_1000;
+/// boot.fr80: same sector, where the reset vector points w/ one bit cleared
+pub(super) const VA_BOOT: u32 = 0x0008_2B88;
+/// stock's hardware set-up, straight-line code: what boot.fr80 needs when it can't count on the core. same on all models
+pub(super) const START_INIT: std::ops::Range<u32> = 0x0048_2B88..0x0048_2FEA;
+const START_INIT_CRC: u32 = 0x8488_9CFC;
+pub(super) const VA_BOOT_INIT: u32 = 0x0008_2C00;
+pub(super) const VA_BOOT_TAIL: u32 = VA_BOOT_INIT + (START_INIT.end - START_INIT.start);
+/// core write log, a sector that starts out erased
+pub(super) const VA_LOG: u32 = 0x0009_0000;
+const VA_LOG_SECTOR_END: u32 = 0x000A_0000;
+pub(super) const VA_RESET: u32 = 0x000F_FFFC;
 const VA_MCAS_ARGB: u32 = 0x005E_7000;
 const VA_LUTS_SRGB: u32 = 0x005F_9000;
 const VA_LUTS_ARGB: u32 = 0x0061_1000;
@@ -882,6 +893,9 @@ fn assemble_code(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, String>
     let flasher = assemble_file(&asm_dir.join("flasher.fr80"), VA_FLASHER, &empty).map_err(|e| format!("flasher.fr80: {e}"))?;
     let rescue = assemble_file(&asm_dir.join("rescue.fr80"), RSC_SRAM, &empty).map_err(|e| format!("rescue.fr80: {e}"))?;
 
+    let boot_vas = HashMap::from([("boot".into(), VA_BOOT), ("boot_tail".into(), VA_BOOT_TAIL)]);
+    let mut boot = assemble_sections(&asm_dir.join("boot.fr80"), &boot_vas, &empty).map_err(|e| format!("boot.fr80: {e}"))?;
+
     let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
         map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
     };
@@ -939,11 +953,13 @@ fn assemble_code(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, String>
         ("svc_nor", VA_SVC_NOR, VA_IQ_YNR_HOOK, take(&mut svc, "service.fr80", "svc_nor")?),
         ("nor_flasher", VA_FLASHER, VA_FLASHER_END, flasher),
         ("rescue", VA_RESCUE, VA_RESCUE + RSC_LEN - 4, rescue),
+        ("boot", VA_BOOT, VA_BOOT_INIT, take(&mut boot, "boot.fr80", "boot")?),
+        ("boot_tail", VA_BOOT_TAIL, VA_RESCUE_SECTOR_END, take(&mut boot, "boot.fr80", "boot_tail")?),
     ];
     let mut sections = Vec::with_capacity(raw.len());
     for (name, va, limit, code) in raw {
         let in_svc = va >= VA_SVC_START && limit <= VA_SVC_SECTOR_END;
-        if !in_svc && ![VA_FLASHER, VA_RESCUE].contains(&va) && (va < VA_BANK_A_START || limit > VA_NOR_END) {
+        if !in_svc && ![VA_FLASHER, VA_RESCUE, VA_BOOT, VA_BOOT_TAIL].contains(&va) && (va < VA_BANK_A_START || limit > VA_NOR_END) {
             return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A & the service sector"));
         }
         if code.len() > (limit - va) as usize {
@@ -984,13 +1000,15 @@ fn manifest_from_parts(
             entry_points.push(dst);
         }
     }
-    entry_points.extend([VA_FLASHER, VA_RESCUE]);
+    entry_points.extend([VA_FLASHER, VA_RESCUE, VA_BOOT, VA_BOOT_TAIL]);
+    let mut data_regions = bank_a_data_regions();
+    data_regions.push(M5DataRegion { name: "boot_init", va: VA_BOOT_INIT, limit: VA_BOOT_TAIL, len: VA_BOOT_TAIL - VA_BOOT_INIT });
     M5BuildManifest {
         bank_a_start: VA_BANK_A_START,
         bank_a_used_end: VA_BANK_A_USED_END,
         nor_end: VA_NOR_END,
         code_regions,
-        data_regions: bank_a_data_regions(),
+        data_regions,
         hook_sites,
         entry_points,
         scratch_slots: scratch_slots_spec(),
@@ -1065,7 +1083,7 @@ pub fn build_m5_with_manifest(
     let model = model.ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
     let mut s2 = s2_stock.to_vec();
 
-    for (lo, hi) in [(VA_BANK_A_START, VA_NOR_END), (VA_SVC_START, VA_SVC_SECTOR_END), (VA_RESCUE, VA_RESCUE_SECTOR_END)] {
+    for (lo, hi) in [(VA_BANK_A_START, VA_NOR_END), (VA_SVC_START, VA_SVC_SECTOR_END), (VA_RESCUE, VA_RESCUE_SECTOR_END), (VA_LOG, VA_LOG_SECTOR_END)] {
         if s2[va_off(lo)..va_off(hi)].iter().any(|&b| b != 0) {
             return Err(format!("M5Slave free flash ({lo:#08x}..{hi:#08x}) is not zero"));
         }
@@ -1129,6 +1147,12 @@ pub fn build_m5_with_manifest(
     let block = &mut s2[va_off(VA_RESCUE)..][..RSC_LEN as usize];
     let sum = block.as_chunks::<4>().0.iter().fold(0u32, |a, w| a.wrapping_add(u32::from_be_bytes(*w)));
     block[RSC_LEN as usize - 4..].copy_from_slice(&sum.wrapping_neg().to_be_bytes());
+    s2.copy_within(va_off(START_INIT.start)..va_off(START_INIT.end), va_off(VA_BOOT_INIT));
+    let crc = crc32fast::hash(&s2[va_off(VA_BOOT_INIT)..va_off(VA_BOOT_TAIL)]);
+    if crc != START_INIT_CRC || s2[va_off(VA_RESET)..][..4] != START_INIT.start.to_be_bytes() {
+        return Err(format!("M5 start-up code differs ({crc:#010x})"));
+    }
+    s2[va_off(VA_LOG)..va_off(VA_LOG_SECTOR_END)].fill(0xFF);
     let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
     let manifest = manifest_from_parts(code_regions, hook_sites, equ_symbols);
     println!(
@@ -1145,7 +1169,7 @@ pub fn build_m5_with_manifest(
     }
     for r in &manifest.data_regions {
         let end = r.va.checked_add(r.len).ok_or_else(|| format!("M5 table {} overflows u32", r.name))?;
-        if r.va < VA_BANK_A_START || r.limit > VA_NOR_END || end > r.limit {
+        if (r.va < VA_BANK_A_START && r.va != VA_BOOT_INIT) || r.limit > VA_NOR_END || end > r.limit {
             return Err(format!("M5 table {} ({:#08x}..{end:#08x}) exceeds limit {:#08x}", r.name, r.va, r.limit));
         }
     }

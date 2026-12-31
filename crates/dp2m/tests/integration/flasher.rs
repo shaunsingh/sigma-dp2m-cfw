@@ -19,9 +19,10 @@ const IMAGE: u32 = 0x8800_4080;
 const READY: u32 = 0x5A7;
 const VECTORS: u32 = 0xF_0000;
 const RESCUE: u32 = 0x8_0000;
+const LOG: u32 = 0x9_0000;
 const RESET: u32 = 0xF_FFFC;
 
-fn sectors() -> impl Iterator<Item = (u32, u32)> {
+pub(crate) fn sectors() -> impl Iterator<Item = (u32, u32)> {
     let mut va = NOR_VA;
     std::iter::from_fn(move || {
         let s = (va < NOR_VA + NOR_LEN as u32).then(|| sector(va))?;
@@ -30,11 +31,11 @@ fn sectors() -> impl Iterator<Item = (u32, u32)> {
     })
 }
 
-fn at(img: &[u8], (va, len): (u32, u32)) -> &[u8] {
+pub(crate) fn at(img: &[u8], (va, len): (u32, u32)) -> &[u8] {
     &img[(va - NOR_VA) as usize..][..len as usize]
 }
 
-fn put(img: &mut [u8], va: u32, v: &[u8]) {
+pub(crate) fn put(img: &mut [u8], va: u32, v: &[u8]) {
     img[(va - NOR_VA) as usize..][..v.len()].copy_from_slice(v);
 }
 
@@ -48,7 +49,7 @@ fn bank_a(va: u32) -> bool {
 }
 
 /// the installed firmware's flasher w/ `new` uploaded, chip timeout & the pause at the end cut short. false: power cut
-fn update(mut nor: Nor, new: &[u8]) -> (Nor, bool) {
+pub(crate) fn update(mut nor: Nor, new: &[u8]) -> (Nor, bool) {
     nor.power_on();
     let mut code = at(nor.data(), FLASHER).to_vec();
     for (old, new) in [([0x9F, 0x8C, 8, 0, 0, 0], [0x9F, 0x8C, 0, 0, 0x10, 0]), ([0x9F, 0x80, 1, 0, 0, 0], [0x9F, 0x80, 0, 0, 0, 1])] {
@@ -85,20 +86,31 @@ fn erased(nor: &Nor) -> Vec<u32> {
 }
 
 fn assert_installed(nor: &Nor, new: &[u8], what: &str) {
-    for s in sectors().filter(|s| s.0 != VECTORS) {
+    assert!(ended(nor), "{what}: log");
+    for s in sectors().filter(|s| ![VECTORS, LOG].contains(&s.0)) {
         assert!(at(nor.data(), s) == at(new, s), "{what}: sector {:#08x} isn't the new image's", s.0);
         assert_eq!(nor.weak_in(s.0, s.1), 0, "{what}: half written cells in {:#08x}", s.0);
     }
 }
 
-struct Images {
-    built: Vec<u8>,
-    /// a later build: a few bytes here & there
-    next: Vec<u8>,
-    stock: Vec<u8>,
+/// core write log, see boot.fr80: {begin, end}, the last one that has begun counts
+pub(crate) fn log(nor: &Nor) -> Vec<(u16, u16)> {
+    let h = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]);
+    at(nor.data(), (LOG, 0x400)).chunks(4).map(|e| (h(e), h(&e[2..]))).collect()
 }
 
-fn images(model: CameraModel) -> Option<Images> {
+pub(crate) fn ended(nor: &Nor) -> bool {
+    log(nor).iter().rfind(|e| e.0 == 0).is_none_or(|e| e.1 == 0)
+}
+
+pub(crate) struct Images {
+    pub(crate) built: Vec<u8>,
+    /// a later build: a few bytes here & there
+    pub(crate) next: Vec<u8>,
+    pub(crate) stock: Vec<u8>,
+}
+
+pub(crate) fn images(model: CameraModel) -> Option<Images> {
     let b = common::built_model(model)?;
     let nor = |s2: &[u8]| s2[0x4080..0x4080 + NOR_LEN].to_vec();
     let (built, stock) = (nor(&b.firm), nor(&b.stock[model.s2_off()..]));
@@ -131,7 +143,7 @@ fn m5_update_writes_what_differs() {
             let (nor, done) = update(Nor::new(&i.built, 7), new);
             assert!(done);
             assert_installed(&nor, new, &name);
-            let want: Vec<u32> = sectors().filter(|&s| at(&i.built, s) != at(new, s)).map(|s| s.0).collect();
+            let want: Vec<u32> = sectors().filter(|&s| s.0 != LOG && at(&i.built, s) != at(new, s)).map(|s| s.0).collect();
             let got = erased(&nor);
             println!("{name}: {} sectors, {} of the core", got.len(), got.iter().filter(|&&s| core(s)).count());
             assert_eq!(got.len(), want.len(), "{name}: once each");
@@ -139,8 +151,20 @@ fn m5_update_writes_what_differs() {
             // Bank A first, core last
             let class = |va: u32| if bank_a(va) { 0 } else { 1 + u32::from(core(va)) };
             assert!(got.is_sorted_by_key(|&va| class(va)), "{name}: {got:x?}");
+            // marked right before the first core sector & after the last
+            let marks: Vec<usize> = (0..nor.ops.len()).filter(|&i| matches!(nor.ops[i], NorOp::Program(va, _) if sector(va).0 == LOG)).collect();
+            if got.iter().any(|&s| core(s)) {
+                let first = nor.ops.iter().position(|o| matches!(*o, NorOp::Erase(va) if core(va))).unwrap();
+                assert_eq!(marks, [first - 1, nor.ops.len() - 1], "{name}");
+                assert_eq!((nor.ops[marks[0]], nor.ops[marks[1]]), (NorOp::Program(LOG, 0), NorOp::Program(LOG + 2, 0)));
+            } else {
+                assert!(marks.is_empty(), "{name}");
+            }
             for op in &nor.ops {
                 let NorOp::Program(va, _) = *op else { continue };
+                if sector(va).0 == LOG {
+                    continue;
+                }
                 assert!(class(va) != 1 || got.contains(&sector(va).0), "{name}: calibration @ {va:#x}");
                 assert_ne!(sector(va).0, VECTORS);
             }
@@ -148,7 +172,7 @@ fn m5_update_writes_what_differs() {
     });
 }
 
-/// the way back in stays once the reset vector points at it. nothing makes it do that yet
+/// the way back in stays once the reset vector points at it
 #[test]
 fn m5_update_keeps_the_rescue_program_that_boots() {
     let i = images(CameraModel::Dp2m).unwrap();
@@ -193,8 +217,8 @@ fn cut(i: &Images, ops: &[NorOp], seed: u64) {
     let mut nor = Nor::new(&i.built, rng.random());
     nor.replay_cut(ops);
     let (NorOp::Program(at_va, _) | NorOp::Erase(at_va)) = *ops.last().unwrap();
-    if !core(at_va) {
-        for s in sectors().filter(|s| core(s.0)) {
+    if !core(at_va) || at_va >> 16 == LOG >> 16 && ops.iter().rposition(|o| matches!(*o, NorOp::Erase(va) if core(va))).is_none() {
+        for s in sectors().filter(|s| core(s.0) && s.0 != LOG) {
             assert!(at(nor.data(), s) == at(&i.built, s) && nor.weak_in(s.0, s.1) == 0, "{what}: core sector {:#x}", s.0);
         }
     }

@@ -4,7 +4,8 @@ use dp2m_emu::fr80::emu::is_illegal_delay_slot_op;
 
 use crate::m5::{
     self, CHECKSUM_START, DELTA, M5BuildManifest, M5HookKind, NOR_END_OFF, RSC_LEN, RSC_SRAM, S2_LEN, SVC_SRAM, VA_BANK_A_START, VA_FLASHER,
-    VA_FLASHER_END, VA_LINK_EXEC, VA_LINK_REPLY, VA_NOR_END, VA_RESCUE, VA_SVC_NOR, VA_SVC_SECTOR_END, VA_SVC_START,
+    VA_BOOT, VA_BOOT_INIT, VA_BOOT_TAIL, VA_FLASHER_END, VA_LINK_EXEC, VA_LINK_REPLY, VA_NOR_END, VA_RESCUE, VA_SVC_NOR, VA_SVC_SECTOR_END,
+    VA_SVC_START,
 };
 use crate::m6m::audit::CaveStat;
 
@@ -387,7 +388,8 @@ impl Graph {
         if self.slots.contains(&dst) {
             r.delay_slot_errors.push(format!("{}: transfer at {from:#08x} targets delay slot {dst:#08x}", s.name));
         }
-        let valid = self.sites.get(&dst).is_some_and(|&(si, _)| sections[si].place != Place::Hook)
+        let valid = (s.name == "boot" && dst == VA_BOOT_INIT)
+            || self.sites.get(&dst).is_some_and(|&(si, _)| sections[si].place != Place::Hook)
             || (dst & 1 == 0 && is_stock(dst)
                 && (!sections.iter().any(|s| s.range.contains(&dst)) || self.sites.contains_key(&dst)));
         if !valid {
@@ -592,7 +594,7 @@ fn check_literals(sections: &[Section], r: &mut M5AuditReport) {
                 "forbidden DCHCR"
             } else if (0x6A00_0000..0x6A04_0000).contains(&value)
                 && !in_verified_work_sram(value)
-                && !(["rescue", "svc_exec"].contains(&s.name) && M5_WORK_SRAM_RESCUE.contains(&value))
+                && !(["rescue", "svc_exec", "boot_tail"].contains(&s.name) && M5_WORK_SRAM_RESCUE.contains(&value))
             {
                 "outside verified Work SRAM"
             } else if (0x8800..0x9800).contains(&value) && !(M5_CPU_SRAM_MIN..=M5_CPU_SRAM_MAX + 1).contains(&value) {
@@ -682,7 +684,8 @@ pub fn audit_m5_image(
         let in_bank_a = va >= manifest.bank_a_start && limit <= manifest.nor_end && end <= manifest.bank_a_used_end;
         let is_flasher = is_code && va == FLASHER.start && limit == FLASHER.end;
         let is_rescue = is_code && va == RESCUE.start && limit <= RESCUE.end;
-        if !(in_svc || in_bank_a || is_flasher || is_rescue) || end > limit || len == 0 {
+        let is_boot = is_code == [VA_BOOT, VA_BOOT_TAIL].contains(&va) && [VA_BOOT, VA_BOOT_INIT, VA_BOOT_TAIL].contains(&va);
+        if !(in_svc || in_bank_a || is_flasher || is_rescue || is_boot) || end > limit || len == 0 {
             r.overlap_errors.push(format!("{name}: invalid placement {va:#08x}..{end:#08x} (limit {limit:#08x})"));
         }
         bank_a.push((name, va, end));

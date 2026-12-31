@@ -4,13 +4,18 @@
 //
 // stock erases the whole chip & programs 8 MB: 2 min w/o a reset vector. this one only writes sectors that differ,
 // Bank A first: the M5 starts w/o it, so a cut there just means update again. the core (code, .data) goes last &
-// rarely changes, a cut in there still kills the M5
+// rarely changes. a cut in there kills the M5, unless the reset vector points to boot.fr80: that one starts the rescue
+// program as long as the log says a core write has begun & hasn't ended
 //   0x0F0000  vectors, the same in all firmwares: never written
-//   0x080000  rescue.fr80: not once the reset vector points there
+//   0x080000  boot.fr80 & rescue.fr80: not once the reset vector points there
+//   0x090000  the log, see boot.fr80: never written as a sector
 
 .equ IMG,      0x87FC4080  // the image: VA + this
 .equ LOW,      0x40000
 .equ RESCUE,   0x80000
+.equ LOG,      0x90000
+.equ LOG_LEN,  0x400       // {begin.h, end.h}. erased = never used
+.equ LOG_HALF, 0x200
 .equ BOOT,     0xF0000
 .equ RESET,    0xFFFFC     // 0x0048.... = stock
 .equ CAMFILE,  0x100000
@@ -37,11 +42,19 @@
 nor_update:
     .hword  0x83EF                          // andccr #0xEF
     nop
+    ldi:8   #0, r10                         // 1: at the core
+    ldi:8   #0, r11                         // this update's log entry
     update  BANK_A, SMALL
     update  CAMFILE, CORE
     update  SMALL, NOR_END
+    ldi:8   #1, r10
     update  LOW, BOOT
     update  CORE, BANK_A
+    cmp     #0, r11 ; beq nu_done
+nu_end:
+    mov     r11, r2 ; add #2, r2
+    call    nf_mark ; bne nu_end
+nu_done:
 
     // same goodbye as stock: LED, bus back to read only, ready line low
     ldi:20  #LED, r1 ; ldub @r1, r0 ; ldi:8 #0x80, r2 ; or r2, r0 ; stb r0, @r1
@@ -75,6 +88,7 @@ nr_data:
 nr_code:
     ldi:32  #CORE, r0 ; cmp r0, r8 ; bhs nr_firm
     ldi:32  #CAMFILE, r0 ; cmp r0, r8 ; bhs nr_data
+    ldi:20  #LOG, r0 ; cmp r0, r8 ; beq nr_skip
     ldi:20  #RESCUE, r0 ; cmp r0, r8 ; bne nr_firm
     ldi:20  #RESET, r1 ; lduh @r1, r0
     ldi:8   #0x48, r1 ; cmp r1, r0 ; bne nr_skip
@@ -94,13 +108,58 @@ nr_again:
     sth     r3, @r2
     call    nf_poll ; beq nr_skip
 nr_write:
+    cmp     #0, r10 ; beq nr_erase
+nr_begin:
+    call    nf_begin ; bne nr_begin
+nr_erase:
     // no way out but a right one: w/ Bank A the M5 is still fine when somebody pulls the battery, w/ the core it isn't
-    call    nf_erase ; bne nr_write
-    call    nf_prog ; bne nr_write
-    call    nf_same ; bne nr_write
+    call    nf_erase ; bne nr_erase
+    call    nf_prog ; bne nr_erase
+    call    nf_same ; bne nr_erase
 nr_skip:
     add     r6, r8
     cmp     r9, r8 ; blo nr_next
+    ld      @r15+, RP
+    ret
+
+// before the first core sector: log entry r11. always one that's never been used, a cut may have left half a mark in
+// the others. NE: timeout
+nf_begin:
+    cmp     #0, r11 ; bne nb_there
+    st      RP, @-r15
+    ldi:20  #LOG + LOG_LEN, r2
+    ldi:32  #0xFFFFFFFF, r1
+nb_find:
+    add2    #-4, r2
+    ld      @r2, r0 ; cmp r1, r0 ; bne nb_used
+    ldi:20  #LOG, r0 ; cmp r0, r2 ; bne nb_find
+    add2    #-4, r2
+nb_used:
+    add     #4, r2
+    // the 2nd half is the rescue program's. the core is still whole here, so the M5 starts w/ whatever a cut leaves
+    ldi:20  #LOG + LOG_HALF, r0 ; cmp r0, r2 ; blo nb_mark
+    st      r5, @-r15
+    ldi:20  #LOG, r5 ; call nf_erase
+    ld      @r15+, r5
+    bne     nb_ret
+    ldi:20  #LOG, r2
+nb_mark:
+    call    nf_mark ; bne nb_ret
+    mov     r2, r11
+nb_ret:
+    ld      @r15+, RP
+    ret
+nb_there:
+    cmp     r0, r0
+    ret
+
+// 0 -> @r2. NE: timeout
+nf_mark:
+    st      RP, @-r15
+    ldi:8   #0, r3
+    nor_cmd 0xA0
+    sth     r3, @r2
+    call    nf_poll
     ld      @r15+, RP
     ret
 

@@ -1,6 +1,8 @@
 //! M5 NOR over USB (PTP op 0x9507 -> m6m usb/m5svc.c -> m5 service.fr80): 64 KB sectors, only Bank A can be written,
 //! so the M5 always starts, answers & can be written again. anything else in the M5 needs the SD updater.
-//! `--rescue`: the same through the M5's rescue program (rescue.fr80), which needs nothing else in there
+//! `--rescue`: the same through the M5's rescue program (rescue.fr80), which needs nothing else in there. once the reset
+//! vector points to the start-up check (boot.fr80, `arm`), that's also what the M5 starts w/ after a cut in the core, &
+//! then the core can be written like this as well
 
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -19,6 +21,10 @@ const CRC_MAX: u32 = 8;
 /// code & start-up data the service & the start need: 0x10..=0x47 in between is the camera's own calibration
 const CORE: [RangeInclusive<u8>; 2] = [0x04..=0x0F, 0x48..=0x5C];
 const BANK_A: RangeInclusive<u8> = 0x5D..=0x7F;
+/// in the core, but not from the package once it's armed: start-up check & rescue program, log of core writes, vectors
+const BOOT: u8 = 0x08;
+const LOG: u8 = 0x09;
+const VECTORS: u8 = 0x0F;
 const TRIES: usize = 3;
 /// version the rescue program answers w/
 const RESCUE: u8 = 0x81;
@@ -55,6 +61,23 @@ fn result_name(r: u8) -> &'static str {
     }
 }
 
+/// vector sector w/ the reset vector on the start-up check
+fn armed_vectors(firm: &[u8]) -> Vec<u8> {
+    let mut v = sector(firm, VECTORS).to_vec();
+    v[0xFFFC..0xFFFE].copy_from_slice(&[0, 8]);
+    v
+}
+
+/// what the log guards
+fn guarded(sec: u8) -> bool {
+    CORE.iter().any(|r| r.contains(&sec)) && ![BOOT, LOG, VECTORS].contains(&sec)
+}
+
+/// the rescue program ends a core write only if the core adds up to this
+fn core_sum(firm: &[u8]) -> u32 {
+    (0..=0x7F).filter(|&s| guarded(s)).fold(0, |a: u32, s| a.wrapping_mul(33).wrapping_add(crc32fast::hash(sector(firm, s))))
+}
+
 fn sector(firm: &[u8], sec: u8) -> &[u8] {
     &firm[((usize::from(sec) << 16) - m5::DELTA as usize)..][..SECTOR]
 }
@@ -62,8 +85,19 @@ fn sector(firm: &[u8], sec: u8) -> &[u8] {
 struct Svc<'a, T: M5Link> {
     cam: &'a mut T,
     poll: Duration,
-    /// Bank A isn't complete
+    /// something isn't complete
     half: bool,
+}
+
+/// what a package means for the M5 in the camera
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Plan {
+    bank_a: Vec<u8>,
+    /// goes last. only w/ the rescue program & the start-up check
+    core: Vec<u8>,
+    armed: bool,
+    /// start-up check & rescue program of another build. fine, they stay
+    other_boot: bool,
 }
 
 impl<T: M5Link> Svc<'_, T> {
@@ -119,26 +153,56 @@ impl<T: M5Link> Svc<'_, T> {
         for (off, c) in (0u32..).step_by(DATA_MAX).zip(data.chunks(DATA_MAX)) {
             self.op("data", [3, off, 0], c)?;
         }
-        let r = self.op("write", [4, u32::from(sec), crc], &[])?;
-        let seq = *r.params.first().ok_or("M5 write: no sequence number")?;
-        // the M5 gives up by itself after 2 tries of ~10 s
-        let t0 = Instant::now();
-        loop {
-            std::thread::sleep(self.poll);
-            let s = self.state();
-            if t0.elapsed() > Duration::from_secs(60) {
-                return Err(format!("M5 write: no result ({s:?})"));
-            }
-            let Ok(Some(s)) = s else { continue };
-            if u32::from(s.seq) != seq || s.sector != sec {
-                return Err(format!("M5 write: lost it on the way ({s:?})"));
-            }
-            return match (s.result, s.crc == crc) {
-                (1, true) => Ok(()),
-                (0, _) => continue,
-                (r, _) => Err(format!("M5 write: {}", result_name(r))),
-            };
+        match self.job("write", [4, u32::from(sec), crc])? {
+            s if s.result == 1 && s.crc == crc => Ok(()),
+            s => Err(format!("M5 write: {}", result_name(s.result))),
         }
+    }
+
+    /// a command that takes the M5 a while
+    fn job(&mut self, what: &str, params: [u32; 3]) -> Result<State, String> {
+        let r = self.op(what, params, &[])?;
+        let seq = *r.params.first().ok_or_else(|| format!("M5 {what}: no sequence number"))?;
+        // the M5 gives up by itself after 2 tries of ~10 s. 60 s, less if USB is gone
+        let (t0, mut last) = (Instant::now(), None);
+        for _ in 0..600 {
+            std::thread::sleep(self.poll);
+            last = Some(self.state());
+            if t0.elapsed() > Duration::from_secs(60) {
+                break;
+            }
+            let Some(Ok(Some(s))) = last else { continue };
+            if u32::from(s.seq) != seq || u32::from(s.sector) != if params[0] == 4 { params[1] } else { 0 } {
+                return Err(format!("M5 {what}: lost it on the way ({s:?})"));
+            }
+            if s.result != 0 {
+                return Ok(s);
+            }
+        }
+        Err(format!("M5 {what}: no result ({last:?})"))
+    }
+
+    /// the core is `firm`'s: from here on the M5 starts w/ it again
+    fn end_core(&mut self, firm: &[u8]) -> Result<(), String> {
+        for _ in 0..TRIES {
+            let s = self.job("end of the core", [7, 0, core_sum(firm)])?;
+            let weak = (s.crc >> 16) as u8;
+            match s.result {
+                1 => return Ok(()),
+                // half written by a cut, reads right now & then
+                6 if guarded(weak) => {
+                    println!("  {weak:#04x} again");
+                    self.write(weak, sector(firm, weak))?;
+                }
+                3 => {
+                    for w in plan(self, firm, false)?.core {
+                        self.write(w, sector(firm, w))?;
+                    }
+                }
+                r => return Err(format!("M5 end of the core: {}", result_name(r))),
+            }
+        }
+        Err("M5 end of the core: doesn't add up".into())
     }
 
     fn write(&mut self, sec: u8, data: &[u8]) -> Result<(), String> {
@@ -173,41 +237,91 @@ fn list(secs: &[u8]) -> String {
     secs.iter().map(|s| format!("{s:#04x}")).collect::<Vec<_>>().join(" ")
 }
 
-/// Bank A sectors to write. Err: `firm` needs another core
-fn plan<T: M5Link>(svc: &mut Svc<T>, firm: &[u8], all: bool) -> Result<Vec<u8>, String> {
-    let mut core = Vec::new();
+/// what to write. Err: `firm` needs another core & there's no safe way to write it from here
+fn plan<T: M5Link>(svc: &mut Svc<T>, firm: &[u8], all: bool) -> Result<Plan, String> {
+    let mut p = Plan::default();
     for r in CORE {
-        core.extend(svc.differ(firm, r)?);
+        for (s, crc) in svc.crcs(r)? {
+            if s == LOG || crc == crc32fast::hash(sector(firm, s)) {
+                continue;
+            }
+            if s == VECTORS && crc == crc32fast::hash(&armed_vectors(firm)) {
+                p.armed = true;
+            } else {
+                p.core.push(s);
+            }
+        }
     }
-    if !core.is_empty() {
-        return Err(format!("M5 core differs ({}): this one needs the SD updater", list(&core)));
+    // stays the way it is, the M5 can't start w/o it
+    if p.armed {
+        p.other_boot = p.core.contains(&BOOT);
+        p.core.retain(|&s| s != BOOT);
     }
-    let mut out = svc.differ(firm, BANK_A)?;
+    if !p.core.is_empty() {
+        let how = match (p.armed, svc.state()?.is_some_and(|s| s.rescue)) {
+            _ if p.core.contains(&VECTORS) => "this one needs the SD updater",
+            (true, true) => "",
+            (true, false) => "this one needs --rescue or the SD updater",
+            _ => "this one needs the SD updater",
+        };
+        if !how.is_empty() {
+            return Err(format!("M5 core differs ({}): {how}", list(&p.core)));
+        }
+    }
+    p.bank_a = svc.differ(firm, BANK_A)?;
     if all {
-        out = BANK_A.filter(|s| out.contains(s) || sector(firm, *s).iter().any(|&b| b != 0)).collect();
+        p.bank_a = BANK_A.filter(|s| p.bank_a.contains(s) || sector(firm, *s).iter().any(|&b| b != 0)).collect();
     }
-    Ok(out)
+    Ok(p)
 }
 
-fn write_all<T: M5Link>(svc: &mut Svc<T>, firm: &[u8], secs: &[u8]) -> Result<(), String> {
+fn write_all<T: M5Link>(svc: &mut Svc<T>, firm: &[u8], p: &Plan) -> Result<(), String> {
     svc.half = true;
-    for (i, &s) in secs.iter().enumerate() {
+    let n = p.bank_a.len() + p.core.len();
+    for (i, &s) in p.bank_a.iter().chain(&p.core).enumerate() {
         let t0 = Instant::now();
         svc.write(s, sector(firm, s)).map_err(|e| {
-            format!(
-                "{e}\nBank A is only partly written ({}/{} sectors). the camera still starts, but don't shoot: run this \
-                 again or use the SD updater",
-                i,
-                secs.len()
-            )
+            let what = if p.core.is_empty() {
+                "Bank A is only partly written. the camera still starts, but don't shoot: run this again or use the SD updater"
+            } else {
+                "the M5 is only partly written & starts w/ its rescue program: run this again w/ --rescue"
+            };
+            format!("{e}\n{i}/{n} sectors: {what}")
         })?;
-        println!("  {s:#04x} ok, {:.1} s ({}/{})", t0.elapsed().as_secs_f64(), i + 1, secs.len());
+        println!("  {s:#04x} ok, {:.1} s ({}/{n})", t0.elapsed().as_secs_f64(), i + 1);
     }
-    let left = svc.differ(firm, BANK_A)?;
-    if !left.is_empty() {
-        return Err(format!("still different: {}", list(&left)));
+    let left = plan(svc, firm, false)?;
+    if !left.bank_a.is_empty() || !left.core.is_empty() {
+        return Err(format!("still different: {} {}", list(&left.bank_a), list(&left.core)));
+    }
+    if p.armed && svc.state()?.is_some_and(|s| s.rescue) {
+        svc.end_core(firm).map_err(|e| format!("{e}\nuntil that's through the M5 starts w/ its rescue program: run this again w/ --rescue"))?;
     }
     svc.half = false;
+    Ok(())
+}
+
+/// reset vector -> start-up check. for good, only the stock updater takes it back
+fn arm<T: M5Link>(svc: &mut Svc<T>, firm: &[u8]) -> Result<(), String> {
+    let p = plan(svc, firm, false)?;
+    if !p.bank_a.is_empty() || !p.core.is_empty() {
+        return Err(format!("the M5 has another firmware in it ({} {}), install this one first", list(&p.bank_a), list(&p.core)));
+    }
+    // a build w/o it has 0 there, & a program that's all 0 has the right CRC as well
+    if sector(firm, BOOT)[0x2B88..0x2B8C] == [0; 4] {
+        return Err("this firmware has no start-up check".into());
+    }
+    if svc.crcs(BOOT..=BOOT)?[0].1 != crc32fast::hash(sector(firm, BOOT)) {
+        return Err("the start-up check in the camera is another one".into());
+    }
+    svc.end_core(firm)?;
+    let s = svc.job("reset vector", [8, 0, crc32fast::hash(sector(firm, BOOT))])?;
+    if s.result != 1 {
+        return Err(format!("M5 reset vector: {}", result_name(s.result)));
+    }
+    if svc.crcs(VECTORS..=VECTORS)?[0].1 != crc32fast::hash(&armed_vectors(firm)) {
+        return Err("reset vector: reads wrong. don't switch the camera off, run this again".into());
+    }
     Ok(())
 }
 
@@ -246,7 +360,8 @@ pub(crate) enum M5Cmd {
         #[command(flatten)]
         via: Via,
     },
-    /// write the Bank A sectors that differ. M5 only, the M6M in the package stays out of it
+    /// write the Bank A sectors that differ (w/ --rescue the core's too, if `arm` was there before). M5 only, the M6M in
+    /// the package stays out of it
     Flash {
         fw: std::path::PathBuf,
         /// sectors that already match too
@@ -255,6 +370,9 @@ pub(crate) enum M5Cmd {
         #[command(flatten)]
         via: Via,
     },
+    /// let the M5 check its core when it starts: after a cut in an update it comes up w/ its rescue program instead of
+    /// not at all. fw = what's in the camera. changes the reset vector, only the stock updater takes that back
+    Arm { fw: std::path::PathBuf },
     /// write noise to the last sector (nothing uses it), read it back & blank it again
     Test {
         #[command(flatten)]
@@ -303,11 +421,14 @@ pub(super) fn cmd(cam: &mut CamSession, cmd: M5Cmd) -> Result<(), String> {
     match cmd {
         M5Cmd::Diff { fw, via } => {
             let (firm, name) = load(cam, &fw)?;
-            let secs = with_svc(cam, via, |svc| plan(svc, &firm, false))?;
-            if secs.is_empty() {
+            let p = with_svc(cam, via, |svc| plan(svc, &firm, false))?;
+            if p.bank_a.is_empty() && p.core.is_empty() {
                 println!("M5 matches {name}");
             } else {
-                println!("M5 differs from {name} in {} Bank A sectors: {}", secs.len(), list(&secs));
+                println!("M5 differs from {name}: Bank A [{}], core [{}]", list(&p.bank_a), list(&p.core));
+            }
+            if p.armed {
+                println!("it checks its core when it starts{}", if p.other_boot { ", w/ the check of another build" } else { "" });
             }
             if via.rescue {
                 println!("switch the camera off & on before the next shot");
@@ -317,12 +438,16 @@ pub(super) fn cmd(cam: &mut CamSession, cmd: M5Cmd) -> Result<(), String> {
             let (firm, name) = load(cam, &fw)?;
             check_battery(cam)?;
             let n = with_svc(cam, via, |svc| {
-                let secs = plan(svc, &firm, all)?;
-                if !secs.is_empty() {
-                    println!("{name}: writing {} Bank A sectors, keep it switched on & don't shoot", secs.len());
-                    write_all(svc, &firm, &secs)?;
+                let p = plan(svc, &firm, all)?;
+                let n = p.bank_a.len() + p.core.len();
+                if n != 0 {
+                    println!("{name}: writing {} Bank A & {} core sectors, keep it switched on & don't shoot", p.bank_a.len(), p.core.len());
                 }
-                Ok(secs.len())
+                // w/ nothing to write the last run may still have been cut right before its end
+                if n != 0 || via.rescue && p.armed {
+                    write_all(svc, &firm, &p)?;
+                }
+                Ok(n)
             })?;
             if n == 0 {
                 println!("M5 matches {name}, nothing to write");
@@ -330,6 +455,12 @@ pub(super) fn cmd(cam: &mut CamSession, cmd: M5Cmd) -> Result<(), String> {
             if n != 0 || via.rescue {
                 println!("done. switch the camera off & on before the next shot (M6M unchanged)");
             }
+        }
+        M5Cmd::Arm { fw } => {
+            let (firm, name) = load(cam, &fw)?;
+            check_battery(cam)?;
+            with_svc(cam, Via { rescue: true }, |svc| arm(svc, &firm))?;
+            println!("{name}: the M5 checks its core from now on. switch the camera off & on");
         }
         M5Cmd::Test { via } => {
             check_battery(cam)?;
@@ -363,12 +494,19 @@ mod tests {
         ended: usize,
         no_rescue: bool,
         code: u16,
+        /// a core write that isn't through
+        open: bool,
+        /// sector w/ a half-written cell
+        weak: Option<u8>,
     }
 
     impl Fake {
         fn new() -> Self {
+            let mut nor = vec![0; 0x80_0000 - m5::DELTA as usize];
+            nor[at(VECTORS, 0xFFFC)..][..4].copy_from_slice(&[0, 0x48, 0x2B, 0x88]);
+            nor[at(BOOT, 0x2B88)..][..4].fill(0x9F);
             Self {
-                nor: vec![0; 0x80_0000 - m5::DELTA as usize],
+                nor,
                 buf: vec![0; SECTOR],
                 state: [1, 0, 0, 0],
                 crc: 0,
@@ -379,8 +517,32 @@ mod tests {
                 ended: 0,
                 no_rescue: false,
                 code: PTP_OK,
+                open: false,
+                weak: None,
             }
         }
+
+        /// started by the check w/ the core cut
+        fn cut(firm: &[u8]) -> Self {
+            let mut c = Self { nor: firm.to_vec(), state: [RESCUE, 0, 0, 0], open: true, ..Self::new() };
+            c.nor[at(VECTORS, 0xFFFC)..][..2].copy_from_slice(&[0, 8]);
+            c
+        }
+
+        fn armed(&self) -> bool {
+            self.nor[at(VECTORS, 0xFFFC)..][..2] == [0, 8]
+        }
+
+        fn done(&mut self, result: u8, sec: u8, crc: u32) -> Vec<u32> {
+            self.state = [self.state[0], result, self.state[2] + 1, sec];
+            self.crc = crc;
+            self.busy = 3;
+            vec![self.state[2].into()]
+        }
+    }
+
+    fn at(sec: u8, off: usize) -> usize {
+        (usize::from(sec) << 16) - m5::DELTA as usize + off
     }
 
     impl M5Link for Fake {
@@ -408,16 +570,32 @@ mod tests {
                     self.buf[p[1] as usize..][..out.len()].copy_from_slice(out);
                 }
                 4 => {
-                    assert!(BANK_A.contains(&(p[1] as u8)));
+                    let sec = p[1] as u8;
                     assert_eq!(p[2], crc32fast::hash(&self.buf));
-                    self.writes.push(p[1] as u8);
-                    self.state = [self.state[0], self.fail.pop().unwrap_or(1), self.state[2] + 1, p[1] as u8];
-                    if self.state[1] == 1 {
-                        self.nor[((p[1] as usize) << 16) - m5::DELTA as usize..][..SECTOR].copy_from_slice(&self.buf);
+                    self.writes.push(sec);
+                    let core = self.state[0] == RESCUE && self.armed() && guarded(sec);
+                    let r1 = if BANK_A.contains(&sec) || core { self.fail.pop().unwrap_or(1) } else { 2 };
+                    if r1 == 1 {
+                        self.nor[at(sec, 0)..][..SECTOR].copy_from_slice(&self.buf);
+                        self.open |= core;
+                        self.weak = self.weak.filter(|&w| w != sec);
                     }
-                    self.crc = crc32fast::hash(sector(&self.nor, p[1] as u8));
-                    self.busy = 3;
-                    r.params = vec![self.state[2].into()];
+                    let crc = crc32fast::hash(sector(&self.nor, sec));
+                    r.params = self.done(r1, sec, crc);
+                }
+                7 | 8 if self.state[0] != RESCUE => r.params = self.done(2, 0, 0),
+                7 => {
+                    let ok = p[2] == core_sum(&self.nor);
+                    let weak = self.weak.filter(|_| ok);
+                    self.open &= !ok || weak.is_some();
+                    r.params = self.done(if weak.is_some() { 6 } else if ok { 1 } else { 3 }, 0, weak.map_or(0, |w| (u32::from(w) << 16) + 0xFFFE));
+                }
+                8 => {
+                    let ok = p[2] == crc32fast::hash(sector(&self.nor, BOOT)) && !self.open;
+                    if ok {
+                        self.nor[at(VECTORS, 0xFFFC)..][..2].copy_from_slice(&[0, 8]);
+                    }
+                    r.params = self.done(if ok { 1 } else { 3 }, 0, 0);
                 }
                 5 => self.ended += 1,
                 6 if self.no_rescue => r.code = 0x2002,
@@ -433,7 +611,11 @@ mod tests {
     }
 
     fn put(firm: &mut [u8], sec: u8, v: u8) {
-        firm[((usize::from(sec) << 16) - m5::DELTA as usize) + 0x1234] = v;
+        firm[at(sec, 0x1234)] = v;
+    }
+
+    fn bank_a(secs: &[u8]) -> Plan {
+        Plan { bank_a: secs.to_vec(), ..Plan::default() }
     }
 
     #[test]
@@ -443,25 +625,117 @@ mod tests {
         // the camera's own calibration & custom WB are nobody's business
         put(&mut firm, 0x10, 1);
         put(&mut firm, 0x47, 1);
-        assert_eq!(plan(&mut svc(&mut cam), &firm, false), Ok(vec![]));
+        // so is the log
+        put(&mut firm, LOG, 1);
+        assert_eq!(plan(&mut svc(&mut cam), &firm, false), Ok(Plan::default()));
         for s in [0x5D, 0x63, 0x7F] {
             put(&mut firm, s, 7);
         }
         put(&mut cam.nor, 0x70, 9);
         let secs = plan(&mut svc(&mut cam), &firm, false).unwrap();
-        assert_eq!(secs, [0x5D, 0x63, 0x70, 0x7F]);
+        assert_eq!(secs, bank_a(&[0x5D, 0x63, 0x70, 0x7F]));
         assert_eq!(cam.writes, []);
         cam.fail = vec![3, 6, 1];
         write_all(&mut svc(&mut cam), &firm, &secs).unwrap();
         assert_eq!(cam.writes, [0x5D, 0x63, 0x63, 0x63, 0x70, 0x7F]);
-        assert_eq!(plan(&mut svc(&mut cam), &firm, false), Ok(vec![]));
-        assert_eq!(plan(&mut svc(&mut cam), &firm, true), Ok(vec![0x5D, 0x63, 0x7F]));
+        assert_eq!(plan(&mut svc(&mut cam), &firm, false), Ok(Plan::default()));
+        assert_eq!(plan(&mut svc(&mut cam), &firm, true), Ok(bank_a(&[0x5D, 0x63, 0x7F])));
 
-        for s in [0x04, 0x05, 0x0C, 0x0F, 0x48, 0x5C] {
+        // no start-up check: not from here, w/ the rescue program neither
+        for rescue in [1, RESCUE] {
+            cam.state[0] = rescue;
+            for s in [0x04, 0x05, 0x08, 0x0C, 0x0F, 0x48, 0x5C] {
+                let mut other = firm.clone();
+                put(&mut other, s, 1);
+                assert!(plan(&mut svc(&mut cam), &other, false).unwrap_err().contains("this one needs the SD updater"), "{s:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn m5_flash_writes_the_core_if_a_cut_there_is_harmless() {
+        let mut firm = Fake::new().nor;
+        put(&mut firm, 0x04, 1);
+        put(&mut firm, 0x5C, 2);
+        put(&mut firm, 0x7F, 3);
+        let mut cam = Fake::cut(&firm);
+        put(&mut cam.nor, LOG, 9);
+        put(&mut cam.nor, 0x48, 9);
+        put(&mut cam.nor, 0x5C, 9);
+        put(&mut cam.nor, 0x60, 9);
+        // rescue program of another build
+        put(&mut cam.nor, BOOT, 9);
+        let p = plan(&mut svc(&mut cam), &firm, false).unwrap();
+        assert_eq!(p, Plan { bank_a: vec![0x60], core: vec![0x48, 0x5C], armed: true, other_boot: true });
+
+        // the service is part of what would be erased
+        cam.state[0] = 1;
+        assert!(plan(&mut svc(&mut cam), &firm, false).unwrap_err().contains("needs --rescue"));
+        cam.state[0] = RESCUE;
+        // vectors: neither ours nor the package's
+        let v = sector(&cam.nor, VECTORS).to_vec();
+        put(&mut cam.nor, VECTORS, 9);
+        assert!(plan(&mut svc(&mut cam), &firm, false).unwrap_err().contains("this one needs the SD updater"));
+        cam.nor[at(VECTORS, 0)..][..SECTOR].copy_from_slice(&v);
+
+        // unplugged at some point: always "again w/ --rescue", & the next run gets it done
+        for n in 0..200 {
+            let nor = cam.nor.clone();
+            let mut c = Fake { nor, cable: n, ..Fake::cut(&firm) };
+            let r = write_all(&mut svc(&mut c), &firm, &p);
+            // done & the answer got lost: that's an error as well
+            assert!(r.is_err() || !c.open, "{n}: {r:?}");
+            if r.is_ok() {
+                assert!(n > 20);
+                break;
+            }
+            c.cable = usize::MAX;
+            c.busy = 0;
+            let left = plan(&mut svc(&mut c), &firm, false).unwrap();
+            assert!(left.armed);
+            write_all(&mut svc(&mut c), &firm, &left).unwrap();
+            assert!(!c.open && c.ended == 0 && n < 199);
+            assert_eq!(plan(&mut svc(&mut c), &firm, false), Ok(Plan { armed: true, other_boot: true, ..Plan::default() }));
+        }
+
+        // a cell the cut left in between, that sector once more
+        cam.weak = Some(0x4A);
+        write_all(&mut svc(&mut cam), &firm, &p).unwrap();
+        assert_eq!(cam.writes, [0x60, 0x48, 0x5C, 0x4A]);
+        assert!(!cam.open);
+        assert_eq!((sector(&cam.nor, BOOT)[0x1234], sector(&cam.nor, LOG)[0x1234]), (9, 9));
+    }
+
+    #[test]
+    fn m5_arm_needs_a_whole_m5() {
+        let mut cam = Fake::new();
+        let firm = cam.nor.clone();
+        let start = |cam: &mut Fake| {
+            cam.busy = 0;
+            svc(cam).rescue().unwrap();
+        };
+        for s in [0x04, BOOT, VECTORS, 0x5C, 0x5D] {
             let mut other = firm.clone();
             put(&mut other, s, 1);
-            assert!(plan(&mut svc(&mut cam), &other, false).unwrap_err().contains("SD updater"), "{s:#x}");
+            start(&mut cam);
+            arm(&mut svc(&mut cam), &other).unwrap_err();
+            assert!(cam.nor == firm, "{s:#x}");
         }
+        // older build
+        let mut cam = Fake::new();
+        cam.nor[at(BOOT, 0)..][..SECTOR].fill(0);
+        start(&mut cam);
+        let old = cam.nor.clone();
+        assert!(arm(&mut svc(&mut cam), &old).unwrap_err().contains("no start-up check"));
+
+        let mut cam = Fake::new();
+        assert!(arm(&mut svc(&mut cam), &firm).is_err(), "w/o the rescue program");
+        start(&mut cam);
+        arm(&mut svc(&mut cam), &firm).unwrap();
+        assert!(cam.armed() && cam.writes.is_empty());
+        cam.busy = 0;
+        arm(&mut svc(&mut cam), &firm).unwrap();
+        assert_eq!(plan(&mut svc(&mut cam), &firm, false), Ok(Plan { armed: true, ..Plan::default() }));
     }
 
     #[test]
@@ -471,12 +745,12 @@ mod tests {
         put(&mut firm, 0x5D, 7);
         put(&mut firm, 0x5E, 7);
         cam.fail = vec![4; 3];
-        let e = write_all(&mut svc(&mut cam), &firm, &[0x5D, 0x5E]).unwrap_err();
+        let e = write_all(&mut svc(&mut cam), &firm, &bank_a(&[0x5D, 0x5E])).unwrap_err();
         assert!(e.contains("erase failed") && e.contains("0/2"), "{e}");
         assert_eq!(cam.writes, [0x5D; 3]);
         // unplugged in the middle, then again from the start
         cam.cable = 9;
-        assert!(write_all(&mut svc(&mut cam), &firm, &[0x5D, 0x5E]).unwrap_err().contains("unplugged"));
+        assert!(write_all(&mut svc(&mut cam), &firm, &bank_a(&[0x5D, 0x5E])).unwrap_err().contains("unplugged"));
         assert_eq!(cam.ended, 0, "shots stay off");
         cam.cable = usize::MAX;
         cam.busy = 0;
@@ -513,7 +787,7 @@ mod tests {
         let mut cam = Fake::new();
         self_test(&mut svc(&mut cam), 0x7F, 5).unwrap();
         assert_eq!(cam.writes, [0x7F, 0x7F]);
-        assert!(cam.nor.iter().all(|&b| b == 0));
+        assert!(cam.nor == Fake::new().nor);
         put(&mut cam.nor, 0x7F, 1);
         assert!(self_test(&mut svc(&mut cam), 0x7F, 5).unwrap_err().contains("isn't blank"));
         assert_eq!(cam.writes.len(), 2);

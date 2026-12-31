@@ -159,6 +159,9 @@ pub(crate) const fn crop_rect(w: u16, h: u16, mode: u32) -> Option<[u16; 4]> {
     }
 }
 const VA_BANK_A_START: u32 = 0x005D_0000;
+/// flasher.fr80 in the stock flasher's slot: the updater copies 0x800 B from 0x571438 & calls + 0x44
+const VA_FLASHER: u32 = 0x0057_147C;
+const VA_FLASHER_END: u32 = 0x0057_1C38;
 const VA_MCAS_ARGB: u32 = 0x005E_7000;
 const VA_LUTS_SRGB: u32 = 0x005F_9000;
 const VA_LUTS_ARGB: u32 = 0x0061_1000;
@@ -433,6 +436,10 @@ fn check_stock_instructions(buf: &[u8]) -> Result<(), String> {
         (0x0048_00AC, &[0x00, 0x4D, 0x7C, 0x00, 0x6A, 0x01, 0xCC, 0x64]),
         // FR80 cache init (CARR=0x47, ICHCR=0x02->0x01, DCHCR=0x00) & REALOS TMR0 init (0x9E34 -> 0x0048, 0x1B -> 0x004E)
         (0x0048_3050, &[0x9B, 0x00, 0x03, 0xE0, 0xC4, 0x71, 0x16, 0x01, 0x9B, 0x00, 0x03, 0xE7, 0xC0, 0x21, 0x16, 0x01, 0xC0, 0x11, 0x16, 0x01, 0x9B, 0x00, 0x03, 0xE3, 0xC0, 0x01]),
+        // updater -> NOR flasher: copies 0x800 B from 0x571438 to 0x6A010000 & calls + 0x44 (flasher.fr80)
+        (0x0049_5634, &[0x9F, 0x84, 0x6A, 0x01, 0x00, 0x00, 0x9F, 0x85, 0x00, 0x57, 0x14, 0x38, 0x9B, 0x06, 0x08, 0x00]),
+        (0x0049_565E, &[0x9F, 0x8C, 0x6A, 0x01, 0x00, 0x44, 0x97, 0x1C]),
+        (0x0057_147C, &[0x17, 0x81, 0x0F, 0x06, 0xC0, 0x00, 0x5F, 0xF0]),
         (0x0048_307E, &[0x9B, 0x0D, 0x9E, 0x34, 0x19, 0x24, 0xC1, 0xBD, 0x19, 0x27]),
     ];
     for &(va, expected) in checks {
@@ -602,17 +609,6 @@ fn hook_sites_spec() -> Vec<M5HookSite> {
         site_va: 0x0051_4680,
         expect_bytes: x3f_orig.to_vec(),
         patch_bytes: x3f_patch.to_vec(),
-        target_va: None,
-        kind: M5HookKind::InlineCode,
-    });
-    // stock NOR flasher, pass 2 of 3: source is the old-NOR backup (0x86000000 = VA 0x40000) + the new image's 0x4080
-    // header skip, so a retry writes the old firmware shifted by 0x4080 & then verifies fine against it.
-    // use the new image like passes 1 & 3. runs from the installed NOR, so this only helps the *next* update
-    out.push(M5HookSite {
-        name: "nor_retry_src",
-        site_va: 0x0057_149A,
-        expect_bytes: vec![0x9f, 0x80, 0x86, 0x00, 0x40, 0x80], // ldi:32 #0x86004080, r0
-        patch_bytes: vec![0x9f, 0x80, 0x88, 0x00, 0x40, 0x80],
         target_va: None,
         kind: M5HookKind::InlineCode,
     });
@@ -856,6 +852,8 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
     let mut link = assemble_sections(&asm_dir.join("hooks/link.fr80"), &link_vas, &empty)
         .map_err(|e| format!("hooks/link.fr80: {e}"))?;
 
+    let flasher = assemble_file(&asm_dir.join("flasher.fr80"), VA_FLASHER, &empty).map_err(|e| format!("flasher.fr80: {e}"))?;
+
     let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
         map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
     };
@@ -908,10 +906,11 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
         ("link_reply", VA_LINK_REPLY, VA_LINK_EXEC, take(&mut link, "hooks/link.fr80", "link_reply")?),
         ("link_exec", VA_LINK_EXEC, VA_LINK_BIND, take(&mut link, "hooks/link.fr80", "link_exec")?),
         ("link_bind", VA_LINK_BIND, VA_LINK_END, take(&mut link, "hooks/link.fr80", "link_bind")?),
+        ("nor_flasher", VA_FLASHER, VA_FLASHER_END, flasher),
     ];
     let mut sections = Vec::with_capacity(raw.len());
     for (name, va, limit, code) in raw {
-        if va < VA_BANK_A_START || limit > VA_NOR_END {
+        if va != VA_FLASHER && (va < VA_BANK_A_START || limit > VA_NOR_END) {
             return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A"));
         }
         if code.len() > (limit - va) as usize {
@@ -952,6 +951,7 @@ fn manifest_from_parts(
             entry_points.push(dst);
         }
     }
+    entry_points.push(VA_FLASHER);
     M5BuildManifest {
         bank_a_start: VA_BANK_A_START,
         bank_a_used_end: VA_BANK_A_USED_END,

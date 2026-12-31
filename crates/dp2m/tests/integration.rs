@@ -2,6 +2,8 @@
 mod common;
 #[path = "integration/doom.rs"]
 mod doom;
+#[path = "integration/flasher.rs"]
+mod flasher;
 #[path = "integration/flow.rs"]
 mod flow;
 #[path = "integration/ipc.rs"]

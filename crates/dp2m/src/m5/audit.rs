@@ -4,7 +4,7 @@ use dp2m_emu::fr80::emu::is_illegal_delay_slot_op;
 
 use crate::m5::{
     self, CHECKSUM_START, DELTA, M5BuildManifest, M5HookKind, NOR_END_OFF, S2_LEN, VA_BANK_A_START,
-    VA_NOR_END,
+    VA_FLASHER, VA_FLASHER_END, VA_NOR_END,
 };
 use crate::m6m::audit::CaveStat;
 
@@ -28,6 +28,8 @@ pub const M5_BANK_B_END: u32 = 0x0048_0000;
 const STOCK_START: u32 = 0x0048_0000;
 const BANK_A_START: u32 = VA_BANK_A_START;
 const NOR_END: u32 = VA_NOR_END;
+/// ours, but in the middle of stock code
+const FLASHER: std::ops::Range<u32> = VA_FLASHER..VA_FLASHER_END;
 
 #[derive(Clone, Debug)]
 pub struct M5FlashStats {
@@ -280,6 +282,10 @@ enum Place {
     Hook,
 }
 
+fn is_stock(va: u32) -> bool {
+    (STOCK_START..BANK_A_START).contains(&va) && !FLASHER.contains(&va)
+}
+
 struct Section {
     name: &'static str,
     place: Place,
@@ -367,7 +373,7 @@ impl Graph {
             r.delay_slot_errors.push(format!("{}: transfer at {from:#08x} targets delay slot {dst:#08x}", s.name));
         }
         let valid = self.sites.get(&dst).is_some_and(|&(si, _)| sections[si].place != Place::Hook)
-            || (dst & 1 == 0 && (STOCK_START..BANK_A_START).contains(&dst)
+            || (dst & 1 == 0 && is_stock(dst)
                 && (!sections.iter().any(|s| s.range.contains(&dst)) || self.sites.contains_key(&dst)));
         if !valid {
             r.target_errors.push(format!("{}: invalid transfer at {from:#08x} to {dst:#010x}", s.name));
@@ -517,7 +523,7 @@ fn check_stack(sections: &[Section], g: &Graph, entries: &[u32], r: &mut M5Audit
         }
         if matches!(insn.flow(), Flow::Jump | Flow::Cond) {
             for &dst in g.targets(va) {
-                if (STOCK_START..BANK_A_START).contains(&dst) {
+                if is_stock(dst) {
                     if state.delta != 0 {
                         r.stack_balance_errors.push(format!("{}: stock tail transfer at {va:#08x} with r15 delta {}", s.name, state.delta));
                     }
@@ -540,7 +546,7 @@ fn check_stack(sections: &[Section], g: &Graph, entries: &[u32], r: &mut M5Audit
                 continue;
             }
             let stock_tail = matches!(insn.flow(), Flow::Jump | Flow::Cond)
-                && g.targets(insn.va).iter().any(|dst| (STOCK_START..BANK_A_START).contains(dst));
+                && g.targets(insn.va).iter().any(|&dst| is_stock(dst));
             let falls_off = Graph::fallthrough(s, i).is_some_and(|next| next >= s.range.end && !g.sites.contains_key(&next));
             if insn.flow() == Flow::Return || stock_tail || falls_off {
                 r.stack_balance_errors.push(format!("{}: no r15 state for exit at {:#08x}", s.name, insn.va));
@@ -619,7 +625,9 @@ pub fn audit_m5_image(
             r.overlap_errors.push(format!("{name}: section end overflows"));
             continue;
         };
-        if va < manifest.bank_a_start || limit > manifest.nor_end || end > limit || len == 0 || end > manifest.bank_a_used_end {
+        let in_bank_a = va >= manifest.bank_a_start && limit <= manifest.nor_end && end <= manifest.bank_a_used_end;
+        let is_flasher = is_code && va == FLASHER.start && limit == FLASHER.end;
+        if !(in_bank_a || is_flasher) || end > limit || len == 0 {
             r.overlap_errors.push(format!("{name}: invalid placement {va:#08x}..{end:#08x} (limit {limit:#08x})"));
         }
         bank_a.push((name, va, end));
@@ -709,7 +717,7 @@ mod tests {
         let (model, stock) = m5::extract_stock_s2(&fw).unwrap();
         let report = audit_m5_image(model.unwrap().name(), &firm, stock, &manifest).unwrap();
         enforce_m5_audit(&report).unwrap();
-        assert_eq!(report.hook_sites_checked, 24);
+        assert_eq!(report.hook_sites_checked, 23);
         assert!(report.insns_checked > 4_000);
     }
 

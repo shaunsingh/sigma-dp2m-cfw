@@ -40,6 +40,8 @@ struct M5 {
     sems: HashMap<u32, i32>,
     /// commands that got through
     cmds: Vec<u8>,
+    /// somebody woke the link task up
+    wakes: u32,
 }
 
 impl M5 {
@@ -99,6 +101,11 @@ impl M6m {
         let l = Rc::clone(&m.m5);
         m.hook(0xA001_D66E, move |c| {
             *l.borrow_mut().sems.entry(c.r[0]).or_default() -= 1;
+            HookAction::Return(Some(0))
+        });
+        let l = Rc::clone(&m.m5);
+        m.hook(0xA001_D668, move |c| {
+            l.borrow_mut().wakes += u32::from(c.r[0] == 8);
             HookAction::Return(Some(0))
         });
         let l = Rc::clone(&m.m5);
@@ -265,7 +272,8 @@ fn each(f: &(impl Fn(&str, M6m) + Sync)) {
     });
 }
 
-/// the task that owns the link: asks for the version when the camera starts & switches the M5 off again
+/// the task that owns the link: asks for the version when the camera starts & switches the M5 off again. later on it
+/// doesn't
 #[test]
 fn camera_starts_w_a_rescue_only_m5() {
     each(&|name, mut m| {
@@ -277,13 +285,18 @@ fn camera_starts_w_a_rescue_only_m5() {
         // somebody wants the M5: polls it a few times & sleeps, still there for the next one
         m.call(HOLD, &[]);
         assert!(m.on());
+        // switching it on is what wakes the task up
+        assert_eq!((m.m5.borrow().starts, m.m5.borrow().wakes), (2, 2), "{name}");
         let ms = m.task(false);
         assert!(ms < 1000, "{name}: {ms} ms");
         assert_eq!((m.on(), m.users()), (true, 1));
         assert!(m.m5.borrow().cmds[1..].iter().all(|&c| c == 0x83) && m.m5.borrow().cmds.len() == 12, "{name}: {:x?}", m.m5.borrow().cmds);
+        // seen on a DP1M: nobody wakes it up any more, so the M5 stays on until the camera is off
         m.call(RELEASE, &[]);
-        m.task(false);
-        assert_eq!((m.on(), m.users()), (false, 0), "{name}");
+        assert_eq!((m.on(), m.users(), m.m5.borrow().wakes), (true, 0, 2), "{name}");
+        m.call(HOLD, &[]);
+        m.call(RELEASE, &[]);
+        assert_eq!((m.on(), m.users(), m.m5.borrow().wakes, m.m5.borrow().starts), (true, 0, 2, 2), "{name}");
     });
 }
 

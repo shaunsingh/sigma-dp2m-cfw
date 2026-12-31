@@ -72,7 +72,9 @@ pub(crate) fn power_on(mut nor: Nor, seed: u64) -> Start {
     e.sdram[0].data.fill(rng.random());
     e.work_sram.fill(rng.random());
     e.r.fill_with(|| rng.random());
-    // set by the controller
+    // SDRAM controller, ready for its set-up. on a DP1M only after a reset: once it's set up this never comes back & the
+    // start hangs, stock's too. so it's no use to start over from a running M5 w/o 0x50000000. chip select 0 isn't in
+    // here either, what a reset leaves in there is unknown
     e.w16(0x4007_000A, 0x2000);
     let stock = Rc::new(Cell::new(false));
     let s = Rc::clone(&stock);

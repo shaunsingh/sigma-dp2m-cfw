@@ -46,6 +46,42 @@ sn_out:
     ld      @r15+, RP
     ret
 
+// SEC_KEY gets erased: a reset vector that still goes there -> stock's, any other stays. 64 looks, a cut may have left
+// that bit undecided. NE: timeout
+nor_leave_key:
+    ldi:20  #RESET, r2
+    ldi:8   #0x48, r12
+    ldi:8   #SEC_KEY, r3
+    ldi:8   #64, r1
+nl_look:
+    lduh    @r2, r0 ; cmp r3, r0 ; beq nor_vector
+    add2    #-1, r1 ; bne nl_look
+    ret
+
+// r12.h -> reset vector. the other half first: a cut in the 1st install may have left bits in there that read as
+// anything. NE: timeout
+nor_vector:
+    st      RP, @-r15
+    st      r12, @-r15
+    ldi:20  #RESET + 2, r2
+    ldi:20  #0x2B88, r12 ; call nor_half
+    ld      @r15+, r12
+    bne     nv_out
+    add2    #-2, r2
+    call    nor_half
+nv_out:
+    ld      @r15+, RP
+    ret
+
+// r12.h -> @r2. NE: timeout
+nor_half:
+    st      RP, @-r15
+    ldi:8   #0xA0, r3 ; call sn_cmd
+    mov     r12, r3 ; sth r3, @r2
+    call    sn_wait
+    ld      @r15+, RP
+    ret
+
 // unlock & command r3. r6, r7 = unlock addresses
 sn_cmd:
     ldi:20  #0x40AAA, r6 ; ldi:8 #0xAA, r1 ; sth r1, @r6

@@ -39,7 +39,7 @@ fn sec(img: &[u8], s: u8) -> &[u8] {
     at(img, (u32::from(s) << 16, SECTOR))
 }
 
-fn same_core(nor: &Nor, img: &[u8]) -> bool {
+pub(crate) fn same_core(nor: &Nor, img: &[u8]) -> bool {
     core().all(|s| sec(nor.data(), s) == sec(img, s) && nor.weak_in(u32::from(s) << 16, SECTOR) == 0)
 }
 
@@ -154,7 +154,7 @@ fn repair(m: &mut Rescue, img: &[u8]) -> Option<()> {
 type LogCase = (usize, &'static [(u16, u16)], bool);
 
 /// several times, half written cells read as anything. returns how many starts ended in the rescue program
-fn starts(nor: &Nor, ok: &[&[u8]], rng: &mut StdRng, what: &str) -> usize {
+pub(crate) fn starts(nor: &Nor, ok: &[&[u8]], rng: &mut StdRng, what: &str) -> usize {
     let mut n = 0;
     for _ in 0..3 {
         match power_on(nor.clone(), rng.random()) {
@@ -207,7 +207,7 @@ fn each(f: &(impl Fn(CameraModel, &Images) + Sync)) {
 }
 
 /// `points` side by side
-fn cuts(points: &[(usize, u64)], f: &(impl Fn(usize, u64) + Sync)) {
+pub(crate) fn cuts(points: &[(usize, u64)], f: &(impl Fn(usize, u64) + Sync)) {
     let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get).min(8);
     std::thread::scope(|s| {
         for t in 0..threads {
@@ -216,7 +216,7 @@ fn cuts(points: &[(usize, u64)], f: &(impl Fn(usize, u64) + Sync)) {
     });
 }
 
-fn n_cuts(default: usize) -> usize {
+pub(crate) fn n_cuts(default: usize) -> usize {
     std::env::var("DP2M_NOR_CUTS").map_or(default, |s| s.parse().expect("DP2M_NOR_CUTS"))
 }
 
@@ -525,19 +525,20 @@ fn arming() {
         assert_eq!(job(&mut m, 4, 6, 0, own), Some(OK), "twice");
         assert!(matches!(power_on(m.e.nor.take().unwrap(), 1), Start::Core(_)));
         let mut nor = Nor::new(&i.built, 1);
-        nor.patch(RESET + 2, &[0x2B, 0x8A]);
+        nor.patch(RESET + 2, &[0x2B, 0x80]);
         assert_eq!(job(&mut Rescue::new(nor, 100_000), 1, 6, 0, own), Some(REFUSED));
+        assert_eq!(job(&mut Rescue::new(Nor::new(&i.built, 1), 100_000), 1, 6, 0x68, crc32fast::hash(sec(&i.built, 0x68))), Some(REFUSED), "not back");
 
         // cut: the old vector or the new one, both start
         let mut rng = common::seeded_rng(0xB007_3000 + model as u64);
         let mut seen = [0; 2];
         for _ in 0..40 {
             let mut m = Rescue::new(Nor::new(&i.built, rng.random()), 100_000);
-            m.e.nor.as_mut().unwrap().cut_at = Some(0);
+            m.e.nor.as_mut().unwrap().cut_at = Some(1);
             assert_eq!(job(&mut m, 1, 6, 0, own), None);
             let mut nor = m.e.nor.take().unwrap();
             nor.cut_at = None;
-            assert_eq!(nor.ops, [NorOp::Program(RESET, 8)]);
+            assert_eq!(nor.ops, [NorOp::Program(RESET + 2, 0x2B88), NorOp::Program(RESET, 8)]);
             nor.power_on();
             assert_eq!(starts(&nor, &[&i.built], &mut rng, "arming"), 0);
             seen[usize::from(at(nor.data(), (RESET, 2))[1] == 8)] += 1;
@@ -547,6 +548,57 @@ fn arming() {
             assert_eq!((vector(&m), m.nor().weak_in(RESET, 4)), (vec![0, 8, 0x2B, 0x88], 0));
         }
         assert!(seen[0] > 2 && seen[1] > 2, "{seen:?}");
+    });
+}
+
+/// 1st install: 0x78 -> 0x68 -> 0x48, a bit at a time. the core only in the middle, never the way in itself
+#[test]
+fn ways_in() {
+    each(&|_, i| {
+        let mut img = i.built.clone();
+        for s in [0x68_0000, 0x78_0000] {
+            put(&mut img, s + 0x2B88, &[0x9B, 0x8C, 0x2B, 0x88, 0x97, 0x0C]);
+        }
+        put(&mut img, RESET, &[0, 0x78]);
+        put(&mut img, LOG, &[0, 0]);
+        let key = |s: u8| crc32fast::hash(sec(&img, s));
+        let Start::Rescue(mut m) = power_on(Nor::new(&img, 1), 1) else { panic!() };
+        let mut seq = 0;
+        let mut go = |m: &mut Rescue, what, s, crc| {
+            seq += 1;
+            job(m, seq, what, s, crc).unwrap()
+        };
+        let put_sec = |m: &mut Rescue, s: u8| {
+            for (a, w) in (BUF..).step_by(4).zip(sec(&img, s).as_chunks::<4>().0) {
+                m.e.w32(a, u32::from_be_bytes(*w));
+            }
+            (3, s, key(s))
+        };
+        let vector = |m: &Rescue| at(m.nor().data(), (RESET, 4)).to_vec();
+        for (s, want) in [(0x78, REFUSED), (0x4B, REFUSED), (0x68, OK)] {
+            let (what, s, crc) = put_sec(&mut m, s);
+            assert_eq!(go(&mut m, what, s, crc), want, "0x78: {s:#x}");
+        }
+        for (s, crc, want) in [(0x48, key(0x48), REFUSED), (0, key(8), REFUSED), (0x78, key(0x78), REFUSED), (0x68, key(0x68) ^ 1, BAD_CRC)] {
+            assert_eq!(go(&mut m, 6, s, crc), want, "0x78 -> {s:#x}");
+        }
+        assert_eq!(vector(&m), [0, 0x78, 0x2B, 0x88]);
+        assert_eq!((go(&mut m, 6, 0x68, key(0x68)), go(&mut m, 6, 0x68, key(0x68))), (OK, OK));
+        assert_eq!(vector(&m), [0, 0x68, 0x2B, 0x88]);
+        for (s, want) in [(0x68, REFUSED), (0x78, OK), (0x4B, OK)] {
+            let (what, s, crc) = put_sec(&mut m, s);
+            assert_eq!(go(&mut m, what, s, crc), want, "0x68: {s:#x}");
+        }
+        assert_eq!(go(&mut m, 6, 0x48, key(0x48)), REFUSED, "open log");
+        assert_eq!(go(&mut m, 5, 0, digest(&img)), OK);
+        assert_eq!(go(&mut m, 6, 0, key(8)), REFUSED, "2 bits");
+        assert_eq!((go(&mut m, 6, 0x48, key(0x48)), go(&mut m, 6, 0x48, key(0x48))), (OK, OK));
+        assert_eq!(vector(&m), [0, 0x48, 0x2B, 0x88]);
+        for (s, want) in [(0x68, OK), (0x78, OK), (0x4B, REFUSED)] {
+            let (what, s, crc) = put_sec(&mut m, s);
+            assert_eq!(go(&mut m, what, s, crc), want, "0x48: {s:#x}");
+        }
+        assert!(matches!(power_on(m.e.nor.take().unwrap(), 1), Start::Core(nor) if same_core(&nor, &img)));
     });
 }
 

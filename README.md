@@ -135,7 +135,7 @@ Stock's updater erases the whole flash of the M5 (the camera's 2nd CPU) before i
 
 Done once so far, on a DP1M w/ the battery pulled halfway through on purpose. **DP2M & DP3M: emulator only**, nobody has done it on a camera yet
 
-You need the build requirements above & a package: your own (w/ `:doom true`, the default), or one from the releases that's newer than `nightly-20261231` (older ones get refused)
+You need the build requirements above & a package: your own (w/ `:doom true`, the default), or `nightly-20261231-0136` or newer from the releases (older ones get refused)
 
 ```sh
 cargo run --release -- installer DP1MV200.bin --out out/first   # -> C77FRM.bin & DOOM.BIN (DP2M: C78FRM.bin, DP3M: C79FRM.bin)

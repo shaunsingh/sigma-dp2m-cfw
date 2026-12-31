@@ -1,137 +1,39 @@
-//! stock updater fixes: M5 NOR flasher retry source & bridge M6M (stage 2) patches
+//! stock updater fixes: bridge M6M (stage 2) patches. the M5 half is in flasher.rs
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use dp2m_emu::arm9::{Cpu, HookAction};
-use dp2m_emu::fr80::Emulator;
-use dp2m_emu::fr80::emu::RETURN;
 use dp2m_emu::image::{CameraModel, IPL_LEN};
 
 use super::common;
-
-// ---- M5 NOR flasher (copied to 0x6A010000 & run from there) ----
-
-const FLASHER_VA: u32 = 0x0057_1438;
-const FLASHER_RAM: u32 = 0x6A01_0000;
-const FLASHER_LEN: usize = 0x800;
-const M5_DELTA: u32 = 0x0003_BF80;
-const NOR: u32 = 0x0004_0000;
-const OLD_NOR: u32 = 0x8600_0000;
-const NEW_IMG: u32 = 0x8800_0000;
-const IMG_HDR: u32 = 0x4080;
-/// halfwords programmed in the test, stock does 0x400000
-const PROG_HW: u32 = 0x200;
-
-const fn fl(va: u32) -> u32 {
-    va - FLASHER_VA + FLASHER_RAM
-}
-
-const fn old_hw(i: u32) -> u16 {
-    0x1000 | i as u16
-}
-
-const fn new_hw(i: u32) -> u16 {
-    0x5000 | i as u16
-}
-
-/// runs the flasher w/ one bad halfword in the first `bad_passes` passes -> (reported success, passes, NOR == new image)
-fn run_flasher(firm: &[u8], bad_passes: u32) -> (bool, u32, bool) {
-    let o = (FLASHER_VA - M5_DELTA) as usize;
-    let mut code = firm[o..o + FLASHER_LEN].to_vec();
-    let count = (0x0057_14DA - FLASHER_VA) as usize;
-    assert_eq!(code[count..count + 4], 0x0040_0000u32.to_be_bytes(), "halfword count immediate");
-    code[count..count + 4].copy_from_slice(&PROG_HW.to_be_bytes());
-
-    let mut e = Emulator::new(&code, FLASHER_RAM);
-    e.map_sdram(0x8008_0000, 0x1000);
-    e.map_sdram(OLD_NOR, 0x1_0000);
-    e.map_sdram(NEW_IMG, 0x1_0000);
-    for i in 0..0x4000 {
-        e.w16(OLD_NOR + i * 2, old_hw(i));
-    }
-    for i in 0..PROG_HW {
-        e.w16(NEW_IMG + IMG_HDR + i * 2, new_hw(i));
-    }
-    e.r[15] = 0x8008_0800;
-
-    // command cycles go to the chip, not into the array
-    for va in [0x0057_152C, 0x0057_1538, 0x0057_1544, 0x0057_1550, 0x0057_155C, 0x0057_1608, 0x0057_1614, 0x0057_1620] {
-        e.set_handler(fl(va), move |_| fl(va + 2));
-    }
-    let passes = Rc::new(Cell::new(0u32));
-    let p = Rc::clone(&passes);
-    e.set_handler(fl(0x0057_1568), move |c| {
-        assert_eq!(c.r[1], 0x10, "chip erase command");
-        p.set(p.get() + 1);
-        for i in 0..PROG_HW {
-            c.w16(NOR + i * 2, 0xFFFF);
-        }
-        fl(0x0057_156A)
-    });
-    let p = Rc::clone(&passes);
-    e.set_handler(fl(0x0057_16BA), move |c| {
-        if p.get() <= bad_passes {
-            c.w16(NOR + 0x40, 0);
-        }
-        fl(0x0057_16BC)
-    });
-    e.set_handler(fl(0x0057_18D4), |c| c.rp); // delay
-    let ok = Rc::new(Cell::new(None));
-    for (va, res) in [(0x0057_17AE, true), (0x0057_1866, false)] {
-        let ok = Rc::clone(&ok);
-        e.set_handler(fl(va), move |_| {
-            ok.set(Some(res));
-            RETURN
-        });
-    }
-    e.run(fl(0x0057_147C), 2_000_000).expect("flasher run");
-    let good = (0..PROG_HW).all(|i| e.r16(NOR + i * 2) == new_hw(i));
-    (ok.get().expect("flasher reached an end"), passes.get(), good)
-}
-
-#[test]
-fn m5_flasher_retry_programs_the_new_image() {
-    for model in CameraModel::ALL {
-        let Some(b) = common::built_model(model) else { continue };
-        let stock = &b.stock[model.s2_off()..];
-        assert_eq!(run_flasher(stock, 0), (true, 1, true), "{}: stock, clean pass", model.name());
-        assert_eq!(run_flasher(stock, 1), (true, 2, false), "{}: stock retry reports success on garbage", model.name());
-        assert_eq!(run_flasher(&b.firm, 0), (true, 1, true), "{}: clean pass", model.name());
-        assert_eq!(run_flasher(&b.firm, 1), (true, 2, true), "{}: 2nd pass", model.name());
-        assert_eq!(run_flasher(&b.firm, 2), (true, 3, true), "{}: 3rd pass", model.name());
-        assert_eq!(run_flasher(&b.firm, 3), (false, 3, false), "{}: gives up", model.name());
-    }
-}
-
-// ---- bridge M6M ----
 
 const M5_GPIO: u32 = 0x9000_1000;
 const SP: u32 = 0xA1FF_0000;
 const ERASING_OFF: u32 = 0x18;
 
-struct Bridge {
-    m5_wait: [u32; 3],
+pub(crate) struct Bridge {
+    pub(crate) m5_wait: [u32; 3],
     launch: u32,
-    run: u32,
+    pub(crate) run: u32,
     err: u32,
     cave: u32,
     ram_check: u32,
     sio_busy: u32,
     dly: u32,
-    scan: u32,
-    pkg: u32,
-    upd_run: u32,
-    bat_mv: u32,
-    bat_soc: u32,
-    pwr_hold: u32,
-    pwr_release: u32,
-    boot_mv: u32,
+    pub(crate) scan: u32,
+    pub(crate) pkg: u32,
+    pub(crate) upd_run: u32,
+    pub(crate) bat_mv: u32,
+    pub(crate) bat_soc: u32,
+    pub(crate) pwr_hold: u32,
+    pub(crate) pwr_release: u32,
+    pub(crate) boot_mv: u32,
     ui_lang: u32,
     draw_text: u32,
 }
 
-const fn addrs(model: CameraModel) -> Bridge {
+pub(crate) const fn addrs(model: CameraModel) -> Bridge {
     match model {
         CameraModel::Dp1m => Bridge {
             m5_wait: [0xA001_BBE4, 0xA001_BE00, 0xA001_BE38],
@@ -200,7 +102,7 @@ const fn addrs(model: CameraModel) -> Bridge {
 const M5_UPDATE_BACK: u32 = 0x6A;
 const M5_UPLOAD_BACK: u32 = 0x6E;
 
-fn bl_target(s3: &[u8], va: u32) -> u32 {
+pub(crate) fn bl_target(s3: &[u8], va: u32) -> u32 {
     let o = (va - 0xA000_0000) as usize;
     let w = u32::from_be_bytes(s3[o..o + 4].try_into().unwrap());
     let off = ((((w >> 16) & 0x7FF) << 12) | ((w & 0x7FF) << 1)) as i32;
@@ -208,7 +110,7 @@ fn bl_target(s3: &[u8], va: u32) -> u32 {
     if w & 0x1800 == 0x0800 { t & !3 } else { t | 1 }
 }
 
-fn slice(pkg: &[u8], model: CameraModel) -> &[u8] {
+pub(crate) fn slice(pkg: &[u8], model: CameraModel) -> &[u8] {
     &pkg[0x80 + IPL_LEN..model.s2_off()]
 }
 

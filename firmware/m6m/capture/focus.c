@@ -308,6 +308,7 @@ HOOK_CALL(M_SNAP_AF_START_HOOK, snap_af_start_hook, M_SNAP_AF_START_OLD);
 
 // af-s release priority: gate s2 on af_get_result()==1 when focus priority is selected
 uint32_t focus_rls_ready_hook(uint32_t flags) {
+    if (m5svc_no_shots()) return 0u;
     if (!stock_rls_ready(flags)) return 0u;
     uint32_t fb = fbrk_s2_intercept();
     if (fb == 1u) return 0u;

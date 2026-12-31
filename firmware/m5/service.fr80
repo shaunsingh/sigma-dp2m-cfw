@@ -1,0 +1,168 @@
+// NOR service for `dp2m cam m5`: CRC any sector, rewrite one Bank A sector, w/ the camera running
+// has a sector of its own (0x50000, blank in stock) next to everything the M5 needs to start & to answer
+// the M6M: link_reply/link_exec & the 2 iq hooks boot code runs into. so a Bank A sector that's half
+// written only hurts shots, not the start-up, and can be written again.
+// never writes anything but Bank A, never runs by itself.
+//
+// link cmd 0x6E, payload:
+//   [0]                               -> F1, 8, ver, result, seq, sector, crc32 BE, sum
+//   [1, 0, k BE16, 0, 0, <=240 B]     data for the buffer @ k * 240
+//   [2, seq, sector]                  crc32 of a sector
+//   [3, seq, sector, 0, crc32 BE]     buffer -> sector
+//   [4, seq, 0, 0, "RSCU"]            start rescue.fr80: same commands from there on, until the M5 is switched off
+// the stock sender retries a frame up to 6x: a seq that's been handled is ignored
+
+.include "addrs.inc"
+
+.equ LP_CMD,    0x6C
+.equ LINK_TX,   0x80016A04   // stock reply buffer
+
+// r4 = &msg {cmd, len, sum, _, payload*} -> r4 = reply length
+.section svc_reply
+    ldub    @r4, r0
+    ldi:8   #SVC_CMD, r1 ; cmp r1, r0 ; beq sr_rx
+    ldi:8   #LP_CMD, r1 ; cmp r1, r0 ; beq sr_lut
+    ldi:32  #SYM_LINK_REPLY, r12 ; jmp @r12
+sr_lut:
+    ldi:32  #VA_LINK_REPLY, r12 ; jmp @r12
+sr_rx:
+    ldi:8   #1, r13 ; ldub @(r13, r4), r6           // len
+    ldi:8   #4, r13 ; ld @(r13, r4), r5             // payload
+    cmp     #0, r6 ; beq sr_ack
+    ldub    @r5, r0 ; cmp #0, r0 ; bne sr_ack       // svc_exec's
+    ldi:32  #SCRATCH_SVC_STATE, r7
+    ldi:8   #4, r13
+    ld      @r7, r0 ; ldi:32 #SVC_MAGIC, r1 ; cmp r1, r0 ; beq sr_live
+    st      r1, @r7
+    ldi:32  #SVC_VERSION, r0 ; st r0, @(r13, r7)
+    ldi:8   #8, r13 ; ldi:8 #0, r0 ; st r0, @(r13, r7)
+sr_live:
+    ldi:32  #LINK_TX, r4
+    ldi:20  #0xF108, r0 ; sth r0, @r4
+    add     #4, r7
+    ldi:8   #0xF9, r2                               // sum so far
+    ldi:8   #0, r13
+sr_copy:
+    ldub    @(r13, r7), r0
+    add     r0, r2
+    add     #2, r13 ; stb r0, @(r13, r4) ; add2 #-1, r13
+    cmp     #8, r13 ; blt sr_copy
+    ldi:8   #0, r0 ; sub r2, r0
+    ldi:8   #10, r13 ; stb r0, @(r13, r4)
+    ldi:8   #11, r4
+    ret
+sr_ack:
+    ldi:32  #SYM_LINK_ACK, r12 ; jmp @r12
+
+// after the reply went out
+.section svc_exec
+    ldub    @r4, r0
+    ldi:8   #SVC_CMD, r1 ; cmp r1, r0 ; beq sx_rx
+    ldi:8   #LP_CMD, r1 ; cmp r1, r0 ; beq sx_lut
+    ldi:32  #SYM_LINK_EXEC, r12 ; jmp @r12
+sx_lut:
+    ldi:32  #VA_LINK_EXEC, r12 ; jmp @r12
+sx_rx:
+    ldi:8   #1, r13 ; ldub @(r13, r4), r6
+    ldi:8   #4, r13 ; ld @(r13, r4), r5
+    ldi:8   #3, r1 ; cmp r1, r6 ; blo sx_ret
+    ldub    @r5, r0
+    cmp     #1, r0 ; bne.far sx_job
+    // off = k * 240, n = len - 6
+    add2    #-6, r6 ; ble sx_ret
+    ldi:8   #2, r13 ; lduh @(r13, r5), r1
+    ldi:8   #240, r0 ; mul r0, r1 ; mov MDL, r1
+    mov     r1, r2 ; add r6, r2
+    ldi:20  #0x10000, r0 ; cmp r0, r2 ; bhi sx_ret
+    ldi:32  #SCRATCH_SVC_BUF, r4 ; add r1, r4
+    add     #6, r5
+    ldi:32  #SYM_SPR_MEMCPY, r12 ; jmp @r12
+sx_ret:
+    ret
+
+sx_job:
+    ldi:32  #SCRATCH_SVC_STATE, r7
+    ld      @r7, r1 ; ldi:32 #SVC_MAGIC, r2 ; cmp r2, r1 ; bne sx_ret
+    ldi:8   #1, r13 ; ldub @(r13, r5), r3           // seq
+    ldi:8   #6, r13 ; ldub @(r13, r7), r1 ; cmp r1, r3 ; beq sx_ret
+    st      RP, @-r15
+    st      r8, @-r15 ; st r9, @-r15 ; st r10, @-r15 ; st r11, @-r15
+    ldi:20  #PDR_LINK, r1 ; ldub @r1, r11
+    .hword  0x9121                                  // borh #2, @r1
+    ldi:8   #2, r13 ; ldub @(r13, r5), r9           // sector
+    mov     r7, r8
+    // status = RUN w/ the new seq
+    lsl     #8, r3 ; mov r3, r10 ; or r9, r10
+    ldi:32  #SVC_VERSION, r1 ; or r1, r10
+    ldi:8   #4, r13 ; st r10, @(r13, r8)
+    cmp     #2, r0 ; beq sx_crc
+    cmp     #8, r6 ; blo sx_no
+    cmp     #4, r0 ; beq sx_rescue
+    cmp     #3, r0 ; bne sx_no
+    ldi:8   #SEC_BANK_A, r0 ; cmp r0, r9 ; blo sx_no
+    ldi:8   #SEC_LAST, r0 ; cmp r0, r9 ; bls sx_write
+sx_no:
+    ldi:8   #SVC_REFUSED, r7 ; bra sx_done
+sx_write:
+    lsl2    #16, r9
+    ldi:8   #4, r13 ; lduh @(r13, r5), r10
+    ldi:8   #6, r13 ; lduh @(r13, r5), r0
+    lsl2    #16, r10 ; or r0, r10
+    ldi:32  #SCRATCH_SVC_BUF, r4 ; call crc_64k
+    cmp     r4, r10 ; beq sx_whole
+    ldi:8   #SVC_BAD_CRC, r7 ; bra sx_done
+sx_whole:
+    // always, even if it reads the same: the last halfword before a power cut may just happen to
+    ldi:32  #SVC_SRAM, r4 ; ldi:32 #VA_SVC_NOR, r5 ; ldi:20 #SVC_NOR_LEN, r6
+    ldi:32  #SYM_SPR_MEMCPY, r12 ; call @r12
+    ldi:32  #SCRATCH_SVC_BUF, r4 ; mov r9, r5
+    ldi:32  #SVC_SRAM, r12 ; call @r12              // = svc_nor
+    mov     r4, r7
+    bra     sx_crc_of
+sx_crc:
+    ldi:8   #SEC_FIRST, r0 ; cmp r0, r9 ; blo sx_no
+    ldi:8   #SEC_LAST, r0 ; cmp r0, r9 ; bhi sx_no
+    lsl2    #16, r9
+    ldi:8   #SVC_OK, r7
+sx_crc_of:
+    mov     r9, r4 ; call crc_64k
+    ldi:8   #8, r13 ; st r4, @(r13, r8)
+    bra     sx_done
+sx_rescue:
+    ldi:8   #4, r13 ; lduh @(r13, r5), r1 ; ldi:20 #0x5253, r0 ; cmp r0, r1 ; bne sx_no
+    ldi:8   #6, r13 ; lduh @(r13, r5), r1 ; ldi:20 #0x4355, r0 ; cmp r0, r1 ; bne sx_no
+    ldi:32  #VA_RESCUE, r5
+    ld      @r5, r0 ; cmp #0, r0 ; beq sx_no        // blank adds up to 0 as well
+    ldi:8   #0, r2 ; ldi:20 #RSC_LEN, r13
+    mov     r13, r6
+sx_sum:
+    add2    #-4, r13 ; ld @(r13, r5), r0 ; add r0, r2
+    cmp     #0, r13 ; bne sx_sum
+    cmp     #0, r2 ; bne sx_no
+    ldi:32  #RSC_SRAM, r4
+    ldi:32  #SYM_SPR_MEMCPY, r12 ; call @r12
+    ldi:8   #6, r13 ; ldub @(r13, r8), r4           // seq
+    ldi:32  #RSC_SRAM, r12 ; call @r12              // = rescue.fr80, doesn't come back
+sx_done:
+    ldi:8   #5, r13 ; stb r7, @(r13, r8)
+    ldi:8   #0x20, r0 ; and r0, r11 ; bne sx_was_busy
+    ldi:20  #PDR_LINK, r0
+    .hword  0x81D0                                  // bandh #0xD, @r0
+sx_was_busy:
+    ld      @r15+, r11 ; ld @r15+, r10 ; ld @r15+, r9 ; ld @r15+, r8
+    ld      @r15+, RP
+    ret
+
+.include "crc.inc"
+
+// nor.inc, copied to SVC_SRAM. interrupts stay off as in the stock custom WB writer, for 1 sector
+.section svc_nor
+    st      RP, @-r15
+    .hword  0x83EF                                  // andccr #0xEF
+    nop
+    call    nor_sector
+    .hword  0x9310                                  // orccr #0x10
+    nop
+    ld      @r15+, RP
+    ret
+.include "nor.inc"

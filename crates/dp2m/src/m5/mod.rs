@@ -159,6 +159,36 @@ pub(crate) const fn crop_rect(w: u16, h: u16, mode: u32) -> Option<[u16; 4]> {
     }
 }
 const VA_BANK_A_START: u32 = 0x005D_0000;
+/// 64 KB sector of its own for the NOR service & the hooks the M5 runs into while it starts
+const VA_SVC_START: u32 = 0x0005_0000;
+const VA_SVC_SECTOR_END: u32 = 0x0006_0000;
+pub(super) const VA_SVC_REPLY: u32 = 0x0005_0000;
+pub(super) const VA_SVC_EXEC: u32 = 0x0005_0200;
+pub(super) const VA_SVC_NOR: u32 = 0x0005_0600;
+pub(super) const VA_IQ_YNR_HOOK: u32 = 0x0005_0A00;
+pub(super) const VA_IQ_SHARP_HOOK: u32 = 0x0005_0B00;
+const VA_SVC_END: u32 = 0x0005_0D00;
+/// `svc_nor` gets copied & called here (idle flasher SRAM)
+pub(super) const SVC_SRAM: u32 = 0x6A01_0000;
+/// flasher.fr80 in the stock flasher's slot: the updater copies 0x800 B from 0x571438 & calls + 0x44
+const VA_FLASHER: u32 = 0x0057_147C;
+const VA_FLASHER_END: u32 = 0x0057_1C38;
+/// rescue.fr80: sector of its own, `svc_exec` copies `RSC_LEN` B to `RSC_SRAM` & calls it
+pub(super) const VA_RESCUE: u32 = 0x0008_0000;
+const VA_RESCUE_SECTOR_END: u32 = 0x0009_0000;
+pub(super) const RSC_LEN: u32 = 0x800;
+pub(super) const RSC_SRAM: u32 = 0x6A01_1000;
+/// boot.fr80: same sector, where the reset vector points w/ one bit cleared
+pub(super) const VA_BOOT: u32 = 0x0008_2B88;
+/// stock's hardware set-up, straight-line code: what boot.fr80 needs when it can't count on the core. same on all models
+pub(super) const START_INIT: std::ops::Range<u32> = 0x0048_2B88..0x0048_2FEA;
+const START_INIT_CRC: u32 = 0x8488_9CFC;
+pub(super) const VA_BOOT_INIT: u32 = 0x0008_2C00;
+pub(super) const VA_BOOT_TAIL: u32 = VA_BOOT_INIT + (START_INIT.end - START_INIT.start);
+/// core write log, a sector that starts out erased
+pub(super) const VA_LOG: u32 = 0x0009_0000;
+const VA_LOG_SECTOR_END: u32 = 0x000A_0000;
+pub(super) const VA_RESET: u32 = 0x000F_FFFC;
 const VA_MCAS_ARGB: u32 = 0x005E_7000;
 const VA_LUTS_SRGB: u32 = 0x005F_9000;
 const VA_LUTS_ARGB: u32 = 0x0061_1000;
@@ -217,9 +247,9 @@ pub(super) const VA_IQ_IPC_EXT: u32 = 0x0076_4200;
 pub(super) const VA_IQ_HN_STAGE: u32 = 0x0076_4280;
 pub(super) const VA_IQ_HN_GET0: u32 = 0x0076_42C0;
 pub(super) const VA_IQ_HN_GET1: u32 = 0x0076_4320;
-pub(super) const VA_IQ_YNR_HOOK: u32 = 0x0076_4400;
+const VA_IQ_HN_GET1_END: u32 = 0x0076_4400;
 pub(super) const VA_IQ_SPR_HOOK: u32 = 0x0076_4500;
-pub(super) const VA_IQ_SHARP_HOOK: u32 = 0x0076_4600;
+const VA_IQ_SPR_HOOK_END: u32 = 0x0076_4600;
 pub(super) const VA_IQ_CONTRAST_HOOK: u32 = 0x0076_4800;
 pub(super) const VA_IQ_LUT1D_COMMIT: u32 = 0x0076_4860;
 pub(super) const VA_IQ_TONER_LUT1D: u32 = 0x0076_4980;
@@ -433,6 +463,10 @@ fn check_stock_instructions(buf: &[u8]) -> Result<(), String> {
         (0x0048_00AC, &[0x00, 0x4D, 0x7C, 0x00, 0x6A, 0x01, 0xCC, 0x64]),
         // FR80 cache init (CARR=0x47, ICHCR=0x02->0x01, DCHCR=0x00) & REALOS TMR0 init (0x9E34 -> 0x0048, 0x1B -> 0x004E)
         (0x0048_3050, &[0x9B, 0x00, 0x03, 0xE0, 0xC4, 0x71, 0x16, 0x01, 0x9B, 0x00, 0x03, 0xE7, 0xC0, 0x21, 0x16, 0x01, 0xC0, 0x11, 0x16, 0x01, 0x9B, 0x00, 0x03, 0xE3, 0xC0, 0x01]),
+        // updater -> NOR flasher: copies 0x800 B from 0x571438 to 0x6A010000 & calls + 0x44 (flasher.fr80)
+        (0x0049_5634, &[0x9F, 0x84, 0x6A, 0x01, 0x00, 0x00, 0x9F, 0x85, 0x00, 0x57, 0x14, 0x38, 0x9B, 0x06, 0x08, 0x00]),
+        (0x0049_565E, &[0x9F, 0x8C, 0x6A, 0x01, 0x00, 0x44, 0x97, 0x1C]),
+        (0x0057_147C, &[0x17, 0x81, 0x0F, 0x06, 0xC0, 0x00, 0x5F, 0xF0]),
         (0x0048_307E, &[0x9B, 0x0D, 0x9E, 0x34, 0x19, 0x24, 0xC1, 0xBD, 0x19, 0x27]),
     ];
     for &(va, expected) in checks {
@@ -504,6 +538,7 @@ impl ScratchPhase {
     pub const YCC_ENGINE: u8 = 1 << 4;
     pub const SCATTER_FAST: u8 = 1 << 5;
     pub const NEG_INV: u8 = 1 << 6;
+    pub const ALL: u8 = 0x7F;
 }
 
 /// phase-tagged CPU SRAM, Work SRAM, or SDRAM scratch allocation
@@ -556,8 +591,8 @@ fn hook_sites_spec() -> Vec<M5HookSite> {
         ("iq_spr", 0x004E_5C42, [0x9F, 0x8C, 0x00, 0x53, 0x1C, 0xFC], VA_IQ_SPR_HOOK),
         ("iq_sharp", 0x004E_60B2, [0x9F, 0x8C, 0x00, 0x49, 0x7F, 0x24], VA_IQ_SHARP_HOOK),
         ("iq_contrast", 0x004D_C884, [0x9F, 0x8C, 0x00, 0x49, 0x79, 0xA0], VA_IQ_CONTRAST_HOOK),
-        ("link_reply", 0x004E_14DE, [0x9F, 0x8C, 0x00, 0x4E, 0x20, 0xEE], VA_LINK_REPLY),
-        ("link_exec", 0x004E_2A7A, [0x9F, 0x8C, 0x00, 0x4E, 0x22, 0x42], VA_LINK_EXEC),
+        ("link_reply", 0x004E_14DE, [0x9F, 0x8C, 0x00, 0x4E, 0x20, 0xEE], VA_SVC_REPLY),
+        ("link_exec", 0x004E_2A7A, [0x9F, 0x8C, 0x00, 0x4E, 0x22, 0x42], VA_SVC_EXEC),
     ];
     let mut out = Vec::with_capacity(ldi_sites.len() + 3);
     for &(name, site_va, expected, dst) in ldi_sites {
@@ -602,17 +637,6 @@ fn hook_sites_spec() -> Vec<M5HookSite> {
         site_va: 0x0051_4680,
         expect_bytes: x3f_orig.to_vec(),
         patch_bytes: x3f_patch.to_vec(),
-        target_va: None,
-        kind: M5HookKind::InlineCode,
-    });
-    // stock NOR flasher, pass 2 of 3: source is the old-NOR backup (0x86000000 = VA 0x40000) + the new image's 0x4080
-    // header skip, so a retry writes the old firmware shifted by 0x4080 & then verifies fine against it.
-    // use the new image like passes 1 & 3. runs from the installed NOR, so this only helps the *next* update
-    out.push(M5HookSite {
-        name: "nor_retry_src",
-        site_va: 0x0057_149A,
-        expect_bytes: vec![0x9f, 0x80, 0x86, 0x00, 0x40, 0x80], // ldi:32 #0x86004080, r0
-        patch_bytes: vec![0x9f, 0x80, 0x88, 0x00, 0x40, 0x80],
         target_va: None,
         kind: M5HookKind::InlineCode,
     });
@@ -727,6 +751,7 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
         // link LUT push: entries written by the link task, push id per job set at cmd 0x20, read by the spatial driver
         s("SCRATCH_LP_STATE", 0x8010_A000, 16, P::IPC),
         s("SCRATCH_LP_JOBID", 0x8010_A010, 24, P::IPC | P::SPATIAL_DRIVER),
+        s("SCRATCH_SVC_STATE", 0x8010_A030, 12, P::ALL),
         s("SCRATCH_SAK_VERTS", 0x8010_C800, 5508, P::SPATIAL_DRIVER | P::YCC_ENGINE),
         s("SCRATCH_SAK_CR", 0x8010_DD84, 1377, P::SPATIAL_DRIVER | P::YCC_ENGINE),
         s("SCRATCH_LUT1D_BUF", 0x8011_0000, 4096, P::STAGE2),
@@ -736,6 +761,7 @@ fn scratch_slots_spec() -> Vec<M5ScratchSlot> {
         s("SCRATCH_LP_ENT0", 0x8011_4000, 8 * 0x1050, P::IPC | P::SPATIAL_DRIVER),
         s("SCRATCH_AFN_CACHE", 0x8012_0000, 64, P::STAGE4_AFN),
         s("SCRATCH_AFN_DESC", 0x8012_0040, 5550 * 64, P::STAGE4_AFN),
+        s("SCRATCH_SVC_BUF", 0x8018_0000, 0x1_0000, P::ALL),
     ]
 }
 
@@ -763,7 +789,7 @@ fn parse_m5_addrs_equs(asm_dir: &Path) -> Result<Vec<M5EquSymbol>, String> {
     Ok(out)
 }
 
-fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, String> {
+fn assemble_code(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, String> {
     let empty = HashMap::new();
     let mat_vas = HashMap::from([
         ("matrix_stub".into(), VA_MATRIX_HOOK),
@@ -856,6 +882,20 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
     let mut link = assemble_sections(&asm_dir.join("hooks/link.fr80"), &link_vas, &empty)
         .map_err(|e| format!("hooks/link.fr80: {e}"))?;
 
+    let svc_vas = HashMap::from([
+        ("svc_reply".into(), VA_SVC_REPLY),
+        ("svc_exec".into(), VA_SVC_EXEC),
+        ("svc_nor".into(), VA_SVC_NOR),
+    ]);
+    let mut svc = assemble_sections(&asm_dir.join("service.fr80"), &svc_vas, &empty)
+        .map_err(|e| format!("service.fr80: {e}"))?;
+
+    let flasher = assemble_file(&asm_dir.join("flasher.fr80"), VA_FLASHER, &empty).map_err(|e| format!("flasher.fr80: {e}"))?;
+    let rescue = assemble_file(&asm_dir.join("rescue.fr80"), RSC_SRAM, &empty).map_err(|e| format!("rescue.fr80: {e}"))?;
+
+    let boot_vas = HashMap::from([("boot".into(), VA_BOOT), ("boot_tail".into(), VA_BOOT_TAIL)]);
+    let mut boot = assemble_sections(&asm_dir.join("boot.fr80"), &boot_vas, &empty).map_err(|e| format!("boot.fr80: {e}"))?;
+
     let take = |map: &mut HashMap<String, Vec<u8>>, file: &str, sec: &str| -> Result<Vec<u8>, String> {
         map.remove(sec).ok_or_else(|| format!("{file}: missing {sec} section"))
     };
@@ -897,10 +937,10 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
         ("iq_ipc_ext", VA_IQ_IPC_EXT, VA_IQ_HN_STAGE, take(&mut iq_code, "hooks/iq.fr80", "iq_ipc_ext")?),
         ("iq_hn_stage", VA_IQ_HN_STAGE, VA_IQ_HN_GET0, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_stage")?),
         ("iq_hn_get0", VA_IQ_HN_GET0, VA_IQ_HN_GET1, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_get0")?),
-        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_YNR_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_get1")?),
-        ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SPR_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_ynr_hook")?),
-        ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SHARP_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_spr_hook")?),
-        ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_IQ_CONTRAST_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_sharp_hook")?),
+        ("iq_hn_get1", VA_IQ_HN_GET1, VA_IQ_HN_GET1_END, take(&mut iq_code, "hooks/iq.fr80", "iq_hn_get1")?),
+        ("iq_ynr_hook", VA_IQ_YNR_HOOK, VA_IQ_SHARP_HOOK, take(&mut iq_code, "hooks/iq.fr80", "iq_ynr_hook")?),
+        ("iq_spr_hook", VA_IQ_SPR_HOOK, VA_IQ_SPR_HOOK_END, take(&mut iq_code, "hooks/iq.fr80", "iq_spr_hook")?),
+        ("iq_sharp_hook", VA_IQ_SHARP_HOOK, VA_SVC_END, take(&mut iq_code, "hooks/iq.fr80", "iq_sharp_hook")?),
         ("iq_contrast_hook", VA_IQ_CONTRAST_HOOK, VA_IQ_LUT1D_COMMIT, take(&mut iq_code, "hooks/iq.fr80", "iq_contrast_hook")?),
         ("iq_lut1d_commit", VA_IQ_LUT1D_COMMIT, VA_IQ_TONER_LUT1D, take(&mut iq_code, "hooks/iq.fr80", "iq_lut1d_commit")?),
         ("iq_toner_lut1d", VA_IQ_TONER_LUT1D, VA_IQ_TONER_LUT1D_END, take(&mut iq_code, "hooks/iq.fr80", "iq_toner_lut1d")?),
@@ -908,11 +948,19 @@ fn assemble_bank_a(asm_dir: &Path) -> Result<Vec<(M5CodeRegion, Vec<u8>)>, Strin
         ("link_reply", VA_LINK_REPLY, VA_LINK_EXEC, take(&mut link, "hooks/link.fr80", "link_reply")?),
         ("link_exec", VA_LINK_EXEC, VA_LINK_BIND, take(&mut link, "hooks/link.fr80", "link_exec")?),
         ("link_bind", VA_LINK_BIND, VA_LINK_END, take(&mut link, "hooks/link.fr80", "link_bind")?),
+        ("svc_reply", VA_SVC_REPLY, VA_SVC_EXEC, take(&mut svc, "service.fr80", "svc_reply")?),
+        ("svc_exec", VA_SVC_EXEC, VA_SVC_NOR, take(&mut svc, "service.fr80", "svc_exec")?),
+        ("svc_nor", VA_SVC_NOR, VA_IQ_YNR_HOOK, take(&mut svc, "service.fr80", "svc_nor")?),
+        ("nor_flasher", VA_FLASHER, VA_FLASHER_END, flasher),
+        ("rescue", VA_RESCUE, VA_RESCUE + RSC_LEN - 4, rescue),
+        ("boot", VA_BOOT, VA_BOOT_INIT, take(&mut boot, "boot.fr80", "boot")?),
+        ("boot_tail", VA_BOOT_TAIL, VA_RESCUE_SECTOR_END, take(&mut boot, "boot.fr80", "boot_tail")?),
     ];
     let mut sections = Vec::with_capacity(raw.len());
     for (name, va, limit, code) in raw {
-        if va < VA_BANK_A_START || limit > VA_NOR_END {
-            return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A"));
+        let in_svc = va >= VA_SVC_START && limit <= VA_SVC_SECTOR_END;
+        if !in_svc && ![VA_FLASHER, VA_RESCUE, VA_BOOT, VA_BOOT_TAIL].contains(&va) && (va < VA_BANK_A_START || limit > VA_NOR_END) {
+            return Err(format!("M5Slave {name} ({va:#08x}..{limit:#08x}) outside Bank A & the service sector"));
         }
         if code.len() > (limit - va) as usize {
             return Err(format!("M5Slave {name} ({} B) overflows slot 0x{va:06X}..0x{limit:06X}", code.len()));
@@ -952,12 +1000,15 @@ fn manifest_from_parts(
             entry_points.push(dst);
         }
     }
+    entry_points.extend([VA_FLASHER, VA_RESCUE, VA_BOOT, VA_BOOT_TAIL]);
+    let mut data_regions = bank_a_data_regions();
+    data_regions.push(M5DataRegion { name: "boot_init", va: VA_BOOT_INIT, limit: VA_BOOT_TAIL, len: VA_BOOT_TAIL - VA_BOOT_INIT });
     M5BuildManifest {
         bank_a_start: VA_BANK_A_START,
         bank_a_used_end: VA_BANK_A_USED_END,
         nor_end: VA_NOR_END,
         code_regions,
-        data_regions: bank_a_data_regions(),
+        data_regions,
         hook_sites,
         entry_points,
         scratch_slots: scratch_slots_spec(),
@@ -976,7 +1027,7 @@ pub fn m5_build_manifest_in(stock_firm: &[u8], asm_dir: &Path, _cfg: &Config) ->
             return Err(format!("hook site '{}' mismatch @ 0x{:06X}", site.name, site.site_va));
         }
     }
-    let code_regions = assemble_bank_a(asm_dir)?.into_iter().map(|(r, _)| r).collect();
+    let code_regions = assemble_code(asm_dir)?.into_iter().map(|(r, _)| r).collect();
     let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
     Ok(manifest_from_parts(code_regions, hook_sites, equ_symbols))
 }
@@ -1032,8 +1083,10 @@ pub fn build_m5_with_manifest(
     let model = model.ok_or_else(|| "stock firmware is not a Merrill (DP1M/DP2M/DP3M) package".to_owned())?;
     let mut s2 = s2_stock.to_vec();
 
-    if s2[va_off(VA_BANK_A_START)..va_off(VA_NOR_END)].iter().any(|&b| b != 0) {
-        return Err("M5Slave Bank A free flash (0x5D0000..0x800000) is not zero".into());
+    for (lo, hi) in [(VA_BANK_A_START, VA_NOR_END), (VA_SVC_START, VA_SVC_SECTOR_END), (VA_RESCUE, VA_RESCUE_SECTOR_END), (VA_LOG, VA_LOG_SECTOR_END)] {
+        if s2[va_off(lo)..va_off(hi)].iter().any(|&b| b != 0) {
+            return Err(format!("M5Slave free flash ({lo:#08x}..{hi:#08x}) is not zero"));
+        }
     }
 
     check_stock_instructions(&s2)?;
@@ -1081,7 +1134,7 @@ pub fn build_m5_with_manifest(
     }
     s2[so..so + 28].copy_from_slice(&spr_patch);
 
-    let assembled = assemble_bank_a(asm_dir)?;
+    let assembled = assemble_code(asm_dir)?;
     let mut code_regions = Vec::with_capacity(assembled.len());
     let mut code_bytes = 0usize;
     for (region, code) in assembled {
@@ -1090,6 +1143,16 @@ pub fn build_m5_with_manifest(
         code_bytes += code.len();
         code_regions.push(region);
     }
+    // what svc_exec checks: the words add up to 0
+    let block = &mut s2[va_off(VA_RESCUE)..][..RSC_LEN as usize];
+    let sum = block.as_chunks::<4>().0.iter().fold(0u32, |a, w| a.wrapping_add(u32::from_be_bytes(*w)));
+    block[RSC_LEN as usize - 4..].copy_from_slice(&sum.wrapping_neg().to_be_bytes());
+    s2.copy_within(va_off(START_INIT.start)..va_off(START_INIT.end), va_off(VA_BOOT_INIT));
+    let crc = crc32fast::hash(&s2[va_off(VA_BOOT_INIT)..va_off(VA_BOOT_TAIL)]);
+    if crc != START_INIT_CRC || s2[va_off(VA_RESET)..][..4] != START_INIT.start.to_be_bytes() {
+        return Err(format!("M5 start-up code differs ({crc:#010x})"));
+    }
+    s2[va_off(VA_LOG)..va_off(VA_LOG_SECTOR_END)].fill(0xFF);
     let equ_symbols = parse_m5_addrs_equs(asm_dir)?;
     let manifest = manifest_from_parts(code_regions, hook_sites, equ_symbols);
     println!(
@@ -1106,7 +1169,7 @@ pub fn build_m5_with_manifest(
     }
     for r in &manifest.data_regions {
         let end = r.va.checked_add(r.len).ok_or_else(|| format!("M5 table {} overflows u32", r.name))?;
-        if r.va < VA_BANK_A_START || r.limit > VA_NOR_END || end > r.limit {
+        if (r.va < VA_BANK_A_START && r.va != VA_BOOT_INIT) || r.limit > VA_NOR_END || end > r.limit {
             return Err(format!("M5 table {} ({:#08x}..{end:#08x}) exceeds limit {:#08x}", r.name, r.va, r.limit));
         }
     }

@@ -11,6 +11,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod service;
+#[cfg(test)]
 mod tests;
 
 pub(super) const SCRATCH_BASE: u32 = 0x8010_0000;
@@ -94,7 +96,7 @@ fn verify_lut_push(s2: &[u8]) -> Result<(), String> {
     const SYM_LINK_ACK: u32 = 0x004E_1BA8;
     const SYM_LINK_REPLY: u32 = 0x004E_20EE;
     const SYM_LINK_EXEC: u32 = 0x004E_2242;
-    for (cmd, hook, want) in [(0x6C, VA_LINK_REPLY, SYM_LINK_ACK), (0x62, VA_LINK_REPLY, SYM_LINK_REPLY), (0x62, VA_LINK_EXEC, SYM_LINK_EXEC)] {
+    for (cmd, hook, want) in [(0x6C, VA_SVC_REPLY, SYM_LINK_ACK), (0x62, VA_SVC_REPLY, SYM_LINK_REPLY), (0x62, VA_SVC_EXEC, SYM_LINK_EXEC)] {
         let mut e = emu_base(s2);
         let hit = Rc::new(Cell::new(0u32));
         for va in [SYM_LINK_ACK, SYM_LINK_REPLY, SYM_LINK_EXEC] {
@@ -281,14 +283,14 @@ pub(super) fn lp_push(e: &mut Emulator, frames: &[Vec<u8>], stop_at_have: bool) 
         e.w8(LINK_MSG + 1, f[1]);
         e.w8(LINK_MSG + 2, f[f.len() - 1]);
         e.w32(LINK_MSG + 4, LINK_RX);
-        for va in [VA_LINK_REPLY, VA_LINK_EXEC] {
+        for va in [VA_SVC_REPLY, VA_SVC_EXEC] {
             e.r[4] = LINK_MSG;
             e.r[15] = EMU_SP;
             e.run(va, 100_000)?;
             if e.r[15] != EMU_SP || e.r[8..12] != regs[8..12] || e.r[14] != regs[14] {
                 return Err(format!("link 0x6C @ {va:#x}: r8..r11/fp/sp not preserved ({:#x?}, fp={:#x}, sp={:#x})", &e.r[8..12], e.r[14], e.r[15]));
             }
-            if va == VA_LINK_REPLY {
+            if va == VA_SVC_REPLY {
                 let r: Vec<u8> = (0..e.r[4].min(64)).map(|i| e.r8(LINK_TX + i)).collect();
                 if r.len() < 2 || r.iter().fold(0u8, |a, &b| a.wrapping_add(b)) != 0 {
                     return Err(format!("link 0x6C: bad reply {r:02x?}"));

@@ -12,6 +12,8 @@ ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 
 | Stuck on "Now loading... 2/2", red LED blinking fast | M5 not answering, its NOR is probably erased or half written (no update from the card can fix that) | Leave it on for 20 min first, then [Step 5, stuck in the updater](#stuck-in-the-updater-22) to get menus & live view back; capture needs the M5 |
 | "Firmware update has failed." + code | see the code table in [hardware.md](hardware.md#1-firmware-package--updater) | `0002` w/ a stock package or `0006`: wait 10 min before removing the battery |
 | Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
+| Menus & live view work, capture hangs after an interrupted `dp2m cam m5 flash` | Bank A of the M5 half written, the M5 itself is fine | Take the battery out for a moment, run `dp2m cam m5 flash <pkg>` again before the next shot, or do a normal update |
+| Update got cut on a camera w/ the M5 start-up check on (`dp2m cam m5 arm`): "Firmware update has failed." + `0002` every time, or menus & live view work but the shutter is locked | Core of the M5 half written, its rescue program runs | [Step 5, w/ the start-up check](#cut-update-w-the-m5-start-up-check-on) |
 | Menus & live view work, capture hangs after a failed update | M5 NOR erased or half written | [Step 7](#step-7-dead-m5-nor-erased-or-half-written) |
 | No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
 
@@ -46,7 +48,7 @@ Inside `nv_load_copy` (before custom state & Pocket Lock run):
 Hold **`MENU` + `RIGHT`** while pressing **`Power`** (combine w/ **`AEL`** if Pocket Lock may be active on an older build, since Pocket Lock runs earlier in `BootMain`).
 
 - Stock `BootMain` (DP3M `0xA0165FAE`) sets the non-persistent runtime USB mode flag to `2` (standalone PTP), overriding any NVRAM `MSC` setting for that boot.
-- On CFW, `usb_mode_hook` preserves stock mode `2` & exposes the `0x9501..0x9506` HIL bridge even w/ a dark LCD.
+- On CFW, `usb_mode_hook` preserves stock mode `2` & exposes the `0x9501..0x9507` HIL bridge even w/ a dark LCD.
 - Connect USB & inspect/reflash from a host:
 
 ```sh
@@ -100,6 +102,17 @@ A camera that keeps coming back to "Now loading... 2/2" runs the bridge M6M, whi
 
 The bridge ignores the result of this write: if it comes back to the updater, the file was missing or rejected. Menus & live view work after that, but capture hangs on "Processing" until the M5 is flashed again. One DP2M got back to the menus this way ([#26](https://github.com/shaunsingh/sigma-dp2m-cfw/issues/26), w/ `QS + MODE` held, which the bridge doesn't read). Flashing w/o any keys works on a DP1M w/ a live M5 & dp2m's bridge; w/ a dead M5 or the stock bridge it's from disassembly.
 
+### Cut update w/ the M5 start-up check on
+
+Only for cameras where `dp2m cam m5 arm` was run before (see [usage.md](usage.md#usb--cli)). After a cut in the M5's core it starts w/ its rescue program, & that one takes the core over USB. Another try from the card can't work: the bridge gets nothing but errors from the M5 & stops w/ `0002`.
+
+1. Still in the updater? Get the M6M back first, w/ the raw `C7xFRM.bin` as in [Stuck in the updater](#stuck-in-the-updater-22). Cut it out of the **dp2m** package that was being installed (same `dd` command, other CRC-32): stock's M6M doesn't have the USB part.
+2. Fully charged battery, `Auto Power Off` off, connect USB. Menus & live view work, the shutter is locked.
+3. `dp2m cam m5 flash <same dp2m package> --rescue`. Got interrupted? Run it again, that's what it's for.
+4. Switch the camera off & on.
+
+On a DP1M this worked w/ a core write that was left open on purpose. Real cuts, step 1 from this state, DP2M & DP3M are emulator-tested only.
+
 ### Headless M5Slave + M6M recovery via Bridge M6M (ROM-derived, not hardware-tested)
 
 Each stock `DPxMVxxx.bin` contains a stock **Bridge M6M** slice starting at `0x80`: on DP1M it is `9,568,256` B (`0x920000` B; `dd if=DP1MV104.bin of=C77FRM.bin bs=128 skip=1 count=74752`, CRC-32 `0x451a2743`), & on DP2M/DP3M it is `8,519,680` B (`0x820000` B; `dd if=DPxMVxxx.bin of=C7xFRM.bin bs=128 skip=1 count=66560`, CRC-32 `0xba7016d6` DP2M / `0x8846be86` DP3M). Flashing that raw `FUJITSU!` Bridge slice via `QS + MODE` w/ the stock `DPxMVxxx.bin` on the same SD card should boot the stage-2 updater on the next power-on to reflash both M5Slave & final M6M headlessly. Prefer recovering final M6M first whenever the LCD works.
@@ -114,7 +127,7 @@ If NAND Block 0 IPL is corrupted or M6M cannot reach `BootMain`, software button
 
 ## Step 7: Dead M5 (NOR erased or half written)
 
-The M6M works (menus & live view), capture hangs. The flasher runs on the M5 itself, so no update from the card can fix this; the NOR has to be written w/ an external programmer. A plain firmware image isn't enough: the NOR also holds the camfile & AdjustData of that one camera, & the camfile inside every firmware package belongs to a different body. The M6M keeps copies of both in its NAND.
+The M6M works (menus & live view), capture hangs. (Shutter locked instead & the start-up check was on? That's [Step 5](#cut-update-w-the-m5-start-up-check-on).) The flasher runs on the M5 itself, so no update from the card can fix this; the NOR has to be written w/ an external programmer. A plain firmware image isn't enough: the NOR also holds the camfile & AdjustData of that one camera, & the camfile inside every firmware package belongs to a different body. The M6M keeps copies of both in its NAND.
 
 **Status: on a DP1M w/ a working M5 the image built from the NAND matches the camera's own NOR byte for byte, except the custom WB. DP2M & DP3M are emulator-tested only, & nobody has written a chip this way yet.**
 

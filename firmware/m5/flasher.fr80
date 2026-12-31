@@ -1,0 +1,226 @@
+// M5 NOR flasher for SD updates, in the stock one's place: the stock updater copies 0x800 B from 0x571438 to
+// 0x6A010000, stops the tasks & calls +0x44 (= here) w/ the checked image in SDRAM, calibration merged into it.
+// relative branches only
+//
+// stock erases the whole chip & programs 8 MB: 2 min w/o a reset vector. this one only writes sectors that differ,
+// Bank A first: the M5 starts w/o it, so a cut there just means update again. the core (code, .data) goes last &
+// rarely changes. a cut in there kills the M5, unless the reset vector points to boot.fr80: that one starts the rescue
+// program as long as the log says a core write has begun & hasn't ended
+//   0x0F0000  vectors, the same in all firmwares: never written
+//   0x080000  boot.fr80 & rescue.fr80: not once the reset vector points there
+//   0x090000  the log, see boot.fr80: never written as a sector
+
+.equ IMG,      0x87FC4080  // the image: VA + this
+.equ LOW,      0x40000
+.equ RESCUE,   0x80000
+.equ LOG,      0x90000
+.equ LOG_LEN,  0x400       // {begin.h, end.h}. erased = never used
+.equ LOG_HALF, 0x200
+.equ BOOT,     0xF0000
+.equ RESET,    0xFFFFC     // 0x0048.... = stock
+.equ CAMFILE,  0x100000
+.equ CORE,     0x480000
+.equ BANK_A,   0x5D0000
+.equ SMALL,    0x800000    // chip address 0. 8 KB sectors: custom WB, AdjustData. & so are the 64 KB before it (the chip's last)
+.equ NOR_END,  0x840000
+.equ SECTOR,   0x10000
+.equ LED,      0x5A6       // bit 7
+.equ BUSY,     0x5A7       // bit 5
+
+.macro update from, to
+    ldi:32  #\from, r8
+    ldi:32  #\to, r9
+    call    nu_range
+.endm
+
+.macro nor_cmd cmd
+    ldi:20  #0x40AAA, r12 ; ldi:8 #0xAA, r1 ; sth r1, @r12
+    ldi:20  #0x40554, r12 ; ldi:8 #0x55, r1 ; sth r1, @r12
+    ldi:20  #0x40AAA, r12 ; ldi:8 #\cmd, r1 ; sth r1, @r12
+.endm
+
+nor_update:
+    .hword  0x83EF                          // andccr #0xEF
+    nop
+    ldi:8   #0, r10                         // 1: at the core
+    ldi:8   #0, r11                         // this update's log entry
+    update  BANK_A, SMALL
+    update  CAMFILE, CORE
+    update  SMALL, NOR_END
+    ldi:8   #1, r10
+    update  LOW, BOOT
+    update  CORE, BANK_A
+    cmp     #0, r11 ; beq nu_done
+nu_end:
+    mov     r11, r2 ; add #2, r2
+    call    nf_mark ; bne nu_end
+nu_done:
+
+    // same goodbye as stock: LED, bus back to read only, ready line low
+    ldi:20  #LED, r1 ; ldub @r1, r0 ; ldi:8 #0x80, r2 ; or r2, r0 ; stb r0, @r1
+    ldi:32  #0x400400C8, r1 ; ldi:32 #0x85000000, r0 ; st r0, @r1
+    ldi:32  #0x01000000, r0
+nu_wait:
+    add2    #-1, r0 ; bne nu_wait
+    ldi:20  #0x600, r1 ; ldi:20 #0x40171, r0 ; st r0, @r1
+nu_bye:
+    ldi:20  #0x30D40, r0
+nu_bwait:
+    add2    #-1, r0 ; bne nu_bwait
+    ldi:20  #BUSY, r1 ; ldub @r1, r0 ; ldi:8 #0xDF, r2 ; and r2, r0 ; stb r0, @r1
+    bra     nu_bye
+
+// sectors r8..r9
+nu_range:
+    st      RP, @-r15
+nr_next:
+    ldi:32  #IMG, r4 ; add r8, r4
+    mov     r8, r5
+    ldi:20  #SECTOR, r6
+    ldi:32  #SMALL - SECTOR, r0 ; cmp r0, r8 ; blo nr_big
+    ldi:32  #SMALL + SECTOR, r0 ; cmp r0, r8 ; bhs nr_big
+    ldi:20  #0x2000, r6
+nr_big:
+    ldi:32  #SMALL, r0 ; cmp r0, r8 ; blo nr_code
+nr_data:
+    call    nf_same ; beq nr_skip
+    bra     nr_write
+nr_code:
+    ldi:32  #CORE, r0 ; cmp r0, r8 ; bhs nr_firm
+    ldi:32  #CAMFILE, r0 ; cmp r0, r8 ; bhs nr_data
+    ldi:20  #LOG, r0 ; cmp r0, r8 ; beq nr_skip
+    ldi:20  #RESCUE, r0 ; cmp r0, r8 ; bne nr_firm
+    ldi:20  #RESET, r1 ; lduh @r1, r0
+    ldi:8   #0x48, r1 ; cmp r1, r0 ; bne nr_skip
+nr_firm:
+    call    nf_same ; bne nr_write
+    // the last thing before an earlier cut may only just read right: once more, same value
+    mov     r6, r13
+    ldi:20  #0xFFFF, r0
+nr_last:
+    add2    #-2, r13 ; lduh @(r13, r4), r3
+    cmp     r0, r3 ; bne nr_again
+    cmp     #0, r13 ; bne nr_last
+    bra     nr_skip
+nr_again:
+    mov     r5, r2 ; add r13, r2
+    nor_cmd 0xA0
+    sth     r3, @r2
+    call    nf_poll ; beq nr_skip
+nr_write:
+    cmp     #0, r10 ; beq nr_erase
+nr_begin:
+    call    nf_begin ; bne nr_begin
+nr_erase:
+    // no way out but a right one: w/ Bank A the M5 is still fine when somebody pulls the battery, w/ the core it isn't
+    call    nf_erase ; bne nr_erase
+    call    nf_prog ; bne nr_erase
+    call    nf_same ; bne nr_erase
+nr_skip:
+    add     r6, r8
+    cmp     r9, r8 ; blo nr_next
+    ld      @r15+, RP
+    ret
+
+// before the first core sector: log entry r11. always one that's never been used, a cut may have left half a mark in
+// the others. NE: timeout
+nf_begin:
+    cmp     #0, r11 ; bne nb_there
+    st      RP, @-r15
+    ldi:20  #LOG + LOG_LEN, r2
+    ldi:32  #0xFFFFFFFF, r1
+nb_find:
+    add2    #-4, r2
+    ld      @r2, r0 ; cmp r1, r0 ; bne nb_used
+    ldi:20  #LOG, r0 ; cmp r0, r2 ; bne nb_find
+    add2    #-4, r2
+nb_used:
+    add     #4, r2
+    // the 2nd half is the rescue program's. the core is still whole here, so the M5 starts w/ whatever a cut leaves
+    ldi:20  #LOG + LOG_HALF, r0 ; cmp r0, r2 ; blo nb_mark
+    st      r5, @-r15
+    ldi:20  #LOG, r5 ; call nf_erase
+    ld      @r15+, r5
+    bne     nb_ret
+    ldi:20  #LOG, r2
+nb_mark:
+    call    nf_mark ; bne nb_ret
+    mov     r2, r11
+nb_ret:
+    ld      @r15+, RP
+    ret
+nb_there:
+    cmp     r0, r0
+    ret
+
+// 0 -> @r2. NE: timeout
+nf_mark:
+    st      RP, @-r15
+    ldi:8   #0, r3
+    nor_cmd 0xA0
+    sth     r3, @r2
+    call    nf_poll
+    ld      @r15+, RP
+    ret
+
+// until @r2 reads r3: a busy chip shows DQ7 inverted. NE: timeout (10+ s), back to reading the array
+nf_poll:
+    ldi:32  #0x08000000, r12
+np_loop:
+    lduh    @r2, r0
+    cmp     r3, r0 ; beq np_ret
+    add2    #-1, r12 ; bne np_loop
+    ldi:8   #0xF0, r0 ; sth r0, @r2
+    cmp     #1, r12
+np_ret:
+    ret
+
+// EQ: r6 bytes @ r4 & r5 are the same
+nf_same:
+    mov     r6, r13
+ns_loop:
+    add2    #-4, r13
+    ld      @(r13, r4), r0 ; ld @(r13, r5), r1
+    cmp     r0, r1 ; bne ns_ret
+    cmp     #0, r13 ; bne ns_loop
+ns_ret:
+    ret
+
+// r6 bytes @ r4 -> erased sector @ r5. NE: timeout
+nf_prog:
+    st      RP, @-r15
+    ldi:8   #0, r7
+pr_loop:
+    mov     r7, r13
+    lduh    @(r13, r4), r3
+    ldi:20  #0xFFFF, r0 ; cmp r0, r3 ; beq pr_next
+    mov     r5, r2 ; add r7, r2
+    nor_cmd 0xA0
+    sth     r3, @r2
+    call    nf_poll ; bne pr_ret
+pr_next:
+    add     #2, r7
+    ldi:20  #0x3FFF, r0 ; and r7, r0 ; bne pr_more
+    ldi:20  #LED, r1 ; ldub @r1, r0 ; ldi:8 #0x80, r12 ; eor r12, r0 ; stb r0, @r1
+pr_more:
+    cmp     r6, r7 ; blo pr_loop
+    cmp     r7, r7
+pr_ret:
+    ld      @r15+, RP
+    ret
+
+// sector @ r5. NE: timeout
+nf_erase:
+    st      RP, @-r15
+    nor_cmd 0x80
+    ldi:20  #0x40AAA, r12 ; ldi:8 #0xAA, r1 ; sth r1, @r12
+    ldi:20  #0x40554, r12 ; ldi:8 #0x55, r1 ; sth r1, @r12
+    ldi:8   #0x30, r1 ; sth r1, @r5
+    ldi:20  #0x4000, r0                     // the chip waits 50 us for more sectors before it starts
+ne_wait:
+    add2    #-1, r0 ; bne ne_wait
+    mov     r5, r2
+    ldi:20  #0xFFFF, r3
+    call    nf_poll
+    ld      @r15+, RP
+    ret

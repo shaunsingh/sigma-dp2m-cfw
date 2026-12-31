@@ -2,10 +2,14 @@
 
 use std::cell::Cell;
 
+use super::nor::Nor;
+use super::sio::Sio;
+
 pub type Handler = Box<dyn FnMut(&mut Emulator) -> u32>;
 
 /// `rp` on entry to [`Emulator::run`]; returning to it ends the run
 pub const RETURN: u32 = 0xDEAD_BEEF;
+const STEP_LIMIT: &str = "FR80 step limit";
 
 /// no stack red zone on FR80; REALOS delayed-IRQ preemption pushes 84 B below `r15`
 pub const STACK_RED_ZONE: u32 = 84;
@@ -403,11 +407,18 @@ pub struct Emulator<'a> {
     pub flags: (bool, bool, bool, bool), // (N, Z, V, C)
     pub irq_enabled: bool,
     pub ilm: u8,
+    pub tbr: u32,
     pub dchcr: u8,
     pub virtual_ticks: u64,
     pub cpu_sram: Box<[u8; CPU_SRAM_LEN]>,
     pub work_sram: Box<[u8; WORK_SRAM_LEN]>,
     pub sdram: Vec<SdramRegion>,
+    /// NOR chip behind the ROM window; w/o one it's plain read-only `rom`
+    pub nor: Option<Nor>,
+    /// link to the M6M. w/o one its registers are plain memory
+    pub sio: Option<Sio>,
+    /// where the last run stopped at its step limit
+    pub pc: u32,
     sdram_tlb: [u8; TLB_PAGES],
     sparse: SparseMem,
     afn: AfnDevice,
@@ -429,11 +440,15 @@ impl<'a> Emulator<'a> {
             flags: (false, false, false, false),
             irq_enabled: true,
             ilm: 0x1F,
+            tbr: 0x000F_FC00,
             dchcr: 0,
             virtual_ticks: 0,
             cpu_sram: vec![0u8; CPU_SRAM_LEN].into_boxed_slice().try_into().expect("CPU_SRAM_LEN"),
             work_sram: vec![0u8; WORK_SRAM_LEN].into_boxed_slice().try_into().expect("WORK_SRAM_LEN"),
             sdram: Vec::new(),
+            nor: None,
+            sio: None,
+            pc: RETURN,
             sdram_tlb: [TLB_NONE; TLB_PAGES],
             sparse: SparseMem::new(),
             afn: AfnDevice::new(),
@@ -512,6 +527,12 @@ impl<'a> Emulator<'a> {
     #[inline(never)]
     fn read_sparse<const N: usize>(&self, addr: u32, virtual_ticks: u64) -> [u8; N] {
         let mut bytes = [0; N];
+        if let Some(nor) = self.nor.as_ref().filter(|_| Nor::contains(addr)) {
+            return nor.read(addr);
+        }
+        if let Some(sio) = self.sio.as_ref().filter(|_| Sio::contains(addr)) {
+            return std::array::from_fn(|i| sio.read(addr + i as u32));
+        }
         if let Some(bytes) = self.afn.read::<N>(addr) {
             return bytes;
         }
@@ -569,6 +590,18 @@ impl<'a> Emulator<'a> {
     #[cold]
     #[inline(never)]
     fn write_sparse<const N: usize>(&mut self, addr: u32, bytes: [u8; N], emu_pc: Option<u32>) -> Result<(), String> {
+        if let Some(nor) = self.nor.as_mut().filter(|_| Nor::contains(addr)) {
+            if self.irq_enabled {
+                return Err(format!("NOR write @ {addr:#08x} w/ interrupts on: the handlers are in there too"));
+            }
+            return nor.write(addr, &bytes);
+        }
+        if let Some(sio) = &mut self.sio {
+            if Sio::contains(addr) {
+                return sio.write(addr, &bytes);
+            }
+            (addr..).zip(bytes).for_each(|(a, b)| sio.watch(a, b));
+        }
         let clock_stopped = self.sparse.r16(0x5000_000A) & 0x8000 != 0;
         let afn_res = self.afn.write(addr, bytes, clock_stopped, &mut self.sdram);
         if let Some(pc) = emu_pc {
@@ -670,11 +703,7 @@ impl<'a> Emulator<'a> {
     #[cold]
     #[inline(never)]
     fn fetch_slow<const N: usize>(&self, pc: u32) -> [u8; N] {
-        if pc >= 0x8000_0000 {
-            self.read_bytes(pc)
-        } else {
-            self.read_sparse(pc, self.virtual_ticks)
-        }
+        self.read_bytes(pc)
     }
 
     #[cold]
@@ -820,10 +849,24 @@ impl<'a> Emulator<'a> {
     }
 
     pub fn run(&mut self, start_va: u32, max_steps: u64) -> Result<u64, String> {
+        self.rp = RETURN;
+        self.run_from(start_va, max_steps)
+    }
+
+    /// go on after a run that hit its step limit
+    pub fn resume(&mut self, max_steps: u64) -> Result<u64, String> {
+        self.run_from(self.pc, max_steps)
+    }
+
+    pub fn at_step_limit(err: &str) -> bool {
+        err.starts_with(STEP_LIMIT)
+    }
+
+    fn run_from(&mut self, pc: u32, max_steps: u64) -> Result<u64, String> {
         if self.handler_bloom != 0 {
-            self.run_loop::<true>(start_va, max_steps)
+            self.run_loop::<true>(pc, max_steps)
         } else {
-            self.run_loop::<false>(start_va, max_steps)
+            self.run_loop::<false>(pc, max_steps)
         }
     }
 
@@ -835,7 +878,7 @@ impl<'a> Emulator<'a> {
         let valid_rom = &rom[..valid_rom_len];
         let mut pc = start_va;
         let mut r = self.r;
-        let mut rp = RETURN;
+        let mut rp = self.rp;
         let mut mdh = self.mdh;
         let mut mdl = self.mdl;
         let (mut fl_n, mut fl_z, mut fl_v, mut fl_c) = self.flags;
@@ -943,7 +986,7 @@ impl<'a> Emulator<'a> {
             }};
         }
 
-        while steps < max_steps {
+        while steps < max_steps || delay_pc.is_some() {
             if pc == RETURN {
                 flush_state!();
                 return Ok(steps);
@@ -1112,6 +1155,19 @@ impl<'a> Emulator<'a> {
                     if hi8 == 0x84 { wr32!(a, value) } else { wr16!(a, value) }
                     set_nz!(value);
                 }
+                // btstl, btsth #u4, @Ri
+                0x88 | 0x89 => {
+                    let v = rd8!(r[n0]) & ((n1 as u32) << (4 * (hi8 & 1)));
+                    (fl_n, fl_z) = (v & 0x80 != 0, v == 0);
+                }
+                // bandl, bandh, borl, borh #u4, @Ri: one nibble of a byte, flags stay
+                0x80 | 0x81 | 0x90 | 0x91 => {
+                    let a = check_red_zone!(r[n0], true);
+                    let sh = if hi8 & 1 == 0 { 0 } else { 4 };
+                    let old = rd8!(a);
+                    let bits = (n1 as u32) << sh;
+                    wr8!(a, if hi8 < 0x90 { old & (bits | (0xF0 >> sh)) } else { old | bits });
+                }
                 0x83 => {
                     fl_c &= lo8 & 0x01 != 0;
                     fl_v &= lo8 & 0x02 != 0;
@@ -1249,6 +1305,7 @@ impl<'a> Emulator<'a> {
                     fl_c = amount != 0 && old.wrapping_shr(32 - amount) & 1 != 0;
                     set_nz!(r[n0]);
                 }
+                0xB3 if n1 == 0 => self.tbr = r[n0],
                 0xB7 if n1 == 4 => r[n0] = mdh,
                 0xB7 if n1 == 5 => r[n0] = mdl,
                 0xBB => {
@@ -1314,7 +1371,8 @@ impl<'a> Emulator<'a> {
             }
         }
         flush_state!();
-        Err(format!("FR80 step limit ({max_steps}) reached @ 0x{pc:06X}"))
+        self.pc = pc;
+        Err(format!("{STEP_LIMIT} ({max_steps}) reached @ 0x{pc:06X}"))
     }
 }
 

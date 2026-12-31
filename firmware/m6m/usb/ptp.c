@@ -551,7 +551,7 @@ uint32_t ptp_get_storage_info_hook(void) {
     return 0u;
 }
 
-// on-camera USB/PTP debug & control bridge (0x9501..0x9506)
+// on-camera USB/PTP debug & control bridge (0x9501..0x9507)
 static __attribute__((noinline)) void ptp_dbg_info(uint8_t *tx) {
     uint8_t *start = tx + 0x0Cu;
     uint8_t *p = start;
@@ -638,7 +638,7 @@ __attribute__((noinline)) uint32_t crc32_update(uint32_t crc, const uint8_t *p, 
     return crc;
 }
 
-static __attribute__((noinline)) int32_t ptp_recv_into(uint8_t *buf, uint32_t max_len) {
+__attribute__((noinline)) int32_t ptp_recv_into(uint8_t *buf, uint32_t max_len) {
     int32_t n;
     do {
         n = stock_usb_rx_packet(buf);
@@ -898,6 +898,7 @@ void ptp_default_hook(void) {
     }
     if (op == 0x9505u) { ptp_fw_stage(tx, p1, p2, p3); return; }
     if (op == 0x9506u) { ptp_dbg_reg_io(tx, p1, p2, p3); return; }
+    if (op == 0x9507u) { ptp_m5_service(tx, p1, p2, p3); return; }
     stock_ptp_send_resp(0x2005u);
 }
 

@@ -10,6 +10,7 @@ pub type Handler = Box<dyn FnMut(&mut Emulator) -> u32>;
 /// `rp` on entry to [`Emulator::run`]; returning to it ends the run
 pub const RETURN: u32 = 0xDEAD_BEEF;
 const STEP_LIMIT: &str = "FR80 step limit";
+const SYSCALL: &str = "REALOS syscall";
 
 /// no stack red zone on FR80; REALOS delayed-IRQ preemption pushes 84 B below `r15`
 pub const STACK_RED_ZONE: u32 = 84;
@@ -417,8 +418,10 @@ pub struct Emulator<'a> {
     pub nor: Option<Nor>,
     /// link to the M6M. w/o one its registers are plain memory
     pub sio: Option<Sio>,
-    /// where the last run stopped at its step limit
+    /// where the last run stopped at its step limit or a syscall
     pub pc: u32,
+    /// `int #0x40` ends the run, whoever runs it does the kernel's part & goes on w/ [`Self::resume`]
+    pub trap_syscalls: bool,
     sdram_tlb: [u8; TLB_PAGES],
     sparse: SparseMem,
     afn: AfnDevice,
@@ -449,6 +452,7 @@ impl<'a> Emulator<'a> {
             nor: None,
             sio: None,
             pc: RETURN,
+            trap_syscalls: false,
             sdram_tlb: [TLB_NONE; TLB_PAGES],
             sparse: SparseMem::new(),
             afn: AfnDevice::new(),
@@ -862,6 +866,10 @@ impl<'a> Emulator<'a> {
         err.starts_with(STEP_LIMIT)
     }
 
+    pub fn at_syscall(err: &str) -> bool {
+        err == SYSCALL
+    }
+
     fn run_from(&mut self, pc: u32, max_steps: u64) -> Result<u64, String> {
         if self.handler_bloom != 0 {
             self.run_loop::<true>(pc, max_steps)
@@ -1136,6 +1144,11 @@ impl<'a> Emulator<'a> {
                     let a = check_red_zone!(r[14].wrapping_add(d as u32), true);
                     wr8!(a, r[n0]);
                 }
+                0x1F if op == 0x1F40 && self.trap_syscalls => {
+                    flush_state!();
+                    self.pc = pc;
+                    return Err(SYSCALL.into());
+                }
                 0x1F if op == 0x1F40 => {
                     if r[12] != 0xFFFF_FFAB {
                         flush_state!();
@@ -1229,6 +1242,14 @@ impl<'a> Emulator<'a> {
                         pc = r[n0];
                     }
                     0x2 if n0 == 0 => pc = rp,
+                    // div0u, div1: MDL / Ri 1 bit at a time -> quotient MDL, remainder MDH. nothing here uses div0s
+                    0x5 => mdh = 0,
+                    0x6 => {
+                        let v = (u64::from(mdh) << 1) | u64::from(mdl >> 31);
+                        let fits = v >= u64::from(r[n0]);
+                        mdh = (v - if fits { u64::from(r[n0]) } else { 0 }) as u32;
+                        mdl = (mdl << 1) | u32::from(fits);
+                    }
                     0x8 => r[n0] = (r[n0] as u8 as i8 as i32) as u32,
                     0x9 => r[n0] &= 0xFF,
                     0xA => r[n0] = (r[n0] as u16 as i16 as i32) as u32,
@@ -1306,6 +1327,8 @@ impl<'a> Emulator<'a> {
                     set_nz!(r[n0]);
                 }
                 0xB3 if n1 == 0 => self.tbr = r[n0],
+                0xB3 if n1 == 4 => mdh = r[n0],
+                0xB3 if n1 == 5 => mdl = r[n0],
                 0xB7 if n1 == 4 => r[n0] = mdh,
                 0xB7 if n1 == 5 => r[n0] = mdl,
                 0xBB => {

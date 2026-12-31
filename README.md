@@ -127,6 +127,30 @@ As this is a full fennel program you can use it interactively if you so prefer e
 
 ## Install
 
+Two ways to get it on the camera the 1st time, pick one. Updates later on always go the 2nd way
+
+### First install from stock (optional, recommended)
+
+Stock's updater erases the whole flash of the M5 (the camera's 2nd CPU) before it writes it again. If the power goes in between, the M5 is dead & no update from the card gets it back. This way a small rescue program goes in first & does the rest, so a cut can be picked up where it was. A few more steps, but only 1-2 s w/o a way back for the M5 instead of minutes
+
+Done once so far, on a DP1M w/ the battery pulled halfway through on purpose. **DP2M & DP3M: emulator only**, nobody has done it on a camera yet
+
+You need the build requirements above & a package: your own (w/ `:doom true`, the default), or one from the releases that's newer than `nightly-20261231` (older ones get refused)
+
+```sh
+cargo run --release -- installer DP1MV200.bin --out out/first   # -> C77FRM.bin & DOOM.BIN (DP2M: C78FRM.bin, DP3M: C79FRM.bin)
+```
+
+1. Start from the last stock firmware (`1.04` DP1M, `1.05` DP2M, `1.02` DP3M), w/ a full battery, `Auto Power Off` off & USB out. Copy both files to the SD card root, w/ no other update file (`DPxMVxxx.bin` / `Firm.bin`) on there
+2. **Setup > Firmware Update**. It has to say `M6M Only Debug Write.`, anything else: cancel & check the card. Confirm & leave it alone, the camera restarts into live view by itself. The shutter is locked from here to the end, that's how it should be
+3. Switch it off, delete `C77FRM.bin` / `C78FRM.bin` / `C79FRM.bin` from the card & switch it on again
+4. **Setup page 4 > DOOM** says `M5 INSTALLER` now. Press **OK** & leave it alone for a few min until it says `DONE`. **`2/4 START ADDRESS` is the one moment w/o a way back**, 1-2 s, so really don't pull the battery there
+5. Switch the camera off & on, take a photo & delete `DOOM.BIN` (or put the game there)
+
+Did it get cut in step 4? Fresh battery, switch it on & open **Setup > DOOM** again, it goes on where it was. No photos before it says `DONE`. Step 2 is like any other update, a cut in there needs [recovery.md](docs/recovery.md)
+
+### Updates, or a first install w/ stock's updater
+
 1. Copy `DP1MV200.bin` / `DP2MV200.bin` / `DP3MV200.bin` to the SD card root (release V1.0 is firmware 1.00; the package file is named `V200` and the update screen shows 2.00, because the package version has to be at or above the stock firmware)
 2. Charge the battery fully & keep only this one update file on the card (no `Firm.bin` / `C7xFRM.bin`)
 3. **Setup > Firmware Update**, confirm, & leave it alone until the camera turns itself off. **Don't pull the battery on "Now loading... 2/2"**; still there after 20 min? see [recovery.md](docs/recovery.md)
@@ -194,6 +218,7 @@ Looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WAD`, `TN
 | --- | --- |
 | `build [pkg.bin]` | Build M5 + M6M images & updater package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
 | `build-doom [--warp]` | Build `DOOM.BIN` (`--warp` starts in E1M1) |
+| `installer <pkg.bin> --out <dir>` | 1st install that keeps the M5 startable, as `DOOM.BIN` + `C7xFRM.bin` ([Install](#first-install-from-stock-optional-recommended)) |
 | `rescue applet\|image` | Dump a camera's calibration to SD & build its M5 NOR image ([recovery.md](docs/recovery.md)) |
 | `verify [out\|Firm.bin]` | Run M6M & M5 checks (`--suite m6m\|custom\|labels\|m5`) |
 | `audit [out_dir]` | Static cave budgets, top symbols, hooks, stack/ISA, & M5 SRAM audit |

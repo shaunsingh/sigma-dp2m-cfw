@@ -140,8 +140,16 @@ Yellow #4
     - full battery, `Auto Power Off` off, no shots until it's done (the shutter is blocked), then switch the camera off & on
     - interrupted? the camera still starts: run it again before you shoot. or use the SD updater
     - `--rescue` does the same through the M5's rescue program, which doesn't need the rest of the M5. try it once w/ `m5 test --rescue`. no shots after that until the camera has been switched off
-    - M5 only, the rest of the camera's firmware (M6M) isn't touched. a package w/ changes in the M5's core gets refused & needs the SD updater (or `--rescue` after `m5 arm`), & so does the 1st build w/ this in it
+    - M5 only, the rest of the camera's firmware (M6M) isn't touched. a package w/ changes in the M5's core gets refused & needs the SD updater (or `--rescue` after `m5 arm`), & so does the 1st build w/ this in it (or `dp2m installer`)
     - `m5 arm <pkg>` (optional, off by default) -> the M5 checks at every start if the last update of its core got to the end. if not it comes up w/ its rescue program instead of not at all, & `m5 flash <pkg> --rescue` gets it back ([recovery.md](recovery.md#cut-update-w-the-m5-start-up-check-on))
         - `<pkg>` = exactly what's in the camera. full battery, then switch it off & on
-        - there's no way back but an update from stock's own flasher. it changes where the M5 starts: if that goes wrong, the M5 is dead. done once so far, on a DP1M. never on a DP2M or DP3M
+        - there's no way back but an update from stock's own flasher (going back to stock is still dp2m's, that leaves the check on. the update after it isn't). it changes where the M5 starts: if that goes wrong, the M5 is dead. done once so far, on a DP1M. never on a DP2M or DP3M
         - doesn't help w/ the 1st install of dp2m or w/ stock's updater, those erase the whole chip. so still don't pull the battery
+- `dp2m installer <pkg> --out <dir>` -> a 1st install that doesn't erase the whole M5 at once. **done once so far, on a DP1M (w/ the battery out in the middle of 2). never on a DP2M or DP3M**
+    - the steps w/ everything around them are in the [README](../README.md#first-install-from-stock-optional-recommended). `<pkg>` has to be from a build that has this command, older ones get refused: their rescue program can't get to the end of it
+    - copy both files from `<dir>` to the card (`C7xFRM.bin`, & `DOOM.BIN` in place of the game), no other update file. full battery, USB out
+    - 1: `Setup > Firmware Update`: only the `C7xFRM.bin` part (M6M), the M5 stays as it is. the camera restarts by itself. switch it off & delete `C7xFRM.bin` from the card. no photos yet, the shutter is locked
+    - 2: `Setup > DOOM`, `OK`: the M5's part. rescue program first, then the M5 starts w/ that one & everything else follows, some minutes
+    - 3: switch the camera off & on
+    - cut in 2? on again & `Setup > DOOM` again. the one bad moment is `2/4 START ADDRESS`, 1-2 s. a cut in 1 is as bad as in any other update
+    - the M5 starts like stock's again afterwards. used for an update w/ changes in the M5's core it leaves the start-up check on (`m5 arm`)

@@ -1,11 +1,16 @@
 //! standalone SD-loaded DOOM.BIN (D2AP v1 @ 0xA1CC0000) builder
 
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dp2m_emu::image::Image;
+
 use crate::elf::{self, Elf};
+use crate::m5;
+use crate::m6m::model::ModelSpec;
 use crate::m6m::{run_cmd, run_parallel};
 
 pub const APP_LOAD_VA: u32 = 0xA1CC_0000;
@@ -140,6 +145,13 @@ fn link_app(work: &Path, ld: &Path, stem: &str, name: &str, objs: &[PathBuf]) ->
         return Err(format!("{name} layout out of arena: load={APP_LOAD_VA:#x} image_end={image_end:#x} bss_end={bss_end:#x}"));
     }
 
+    let mut syms = String::new();
+    for s in elf.symbols.iter().filter(|s| !s.name.is_empty() && (APP_LOAD_VA..APP_LIMIT_VA).contains(&s.value)) {
+        let kind = if s.info & 0x0F == elf::STT_OBJECT { 'D' } else { 'T' };
+        let _ = writeln!(syms, "{:08x} {:6} {} {kind}", s.value, s.size, s.name);
+    }
+    fs::write(work.join(format!("{stem}.syms")), syms).map_err(|e| format!("write {stem}.syms: {e}"))?;
+
     let img_len = (image_end - APP_LOAD_VA) as usize;
     if img_len < 32 {
         return Err(format!("{name} image too small for D2AP header: {img_len} B"));
@@ -171,11 +183,8 @@ fn write_app(out_dir: &Path, name: &str, bin: &[u8], bss_end: u32) -> Result<Pat
     Ok(out_bin)
 }
 
-/// calibration dump applet (`firmware/rescue`). the camera only looks for `DOOM.BIN`, so it takes that name
-pub fn build_rescue(root: &Path, out_dir: &Path) -> Result<PathBuf, String> {
-    let work = out_dir.join("rescue");
-    fs::create_dir_all(&work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
-    let (src, obj) = (root.join("firmware/rescue/rescue.c"), work.join("rescue.o"));
+fn compile_rescue(root: &Path, src: &Path, work: &Path, extra: &[&str]) -> Result<PathBuf, String> {
+    let obj = work.join(src.with_extension("o").file_name().expect("source filename"));
     let mut cmd = Command::new("clang");
     cmd.args([
         "--target=armeb-none-eabi", "-mcpu=arm946e-s", "-mfloat-abi=soft", "-mno-unaligned-access", "-mthumb", "-Os",
@@ -185,11 +194,102 @@ pub fn build_rescue(root: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     .arg(root.join("firmware/doom"))
     .arg("-I")
     .arg(root.join("include"))
+    .args(extra)
     .arg("-c")
-    .arg(&src)
+    .arg(src)
     .arg("-o")
     .arg(&obj);
     run_cmd(&mut cmd, &format!("clang {}", src.display()))?;
+    Ok(obj)
+}
+
+/// calibration dump applet (`firmware/rescue`). the camera only looks for `DOOM.BIN`, so it takes that name
+pub fn build_rescue(root: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let work = out_dir.join("rescue");
+    fs::create_dir_all(&work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
+    let obj = compile_rescue(root, &root.join("firmware/rescue/rescue.c"), &work, &[])?;
     let (bin, bss_end) = link_app(&work, &root.join("firmware/rescue/rescue.ld"), "rescue", "rescue applet", &[obj])?;
     write_app(out_dir, "DOOM.BIN", &bin, bss_end)
+}
+
+/// what `firmware/rescue/install.c` brings along, no calibration & no custom WB
+const M5_PART: [std::ops::RangeInclusive<u32>; 2] = [0x04..=0x0F, 0x48..=0x7F];
+
+/// `rs_step` in rescue.fr80, where it compares w/ `SEC_KEY`. the 1st builds w/ a rescue program don't have that: it starts
+/// through sector `0x78`, but can't move the reset vector on from there & refuses the core for good
+const RESCUE_STEPS: [u8; 6] = [0xC1, 0x0B, 0xC6, 0x81, 0xAA, 0x17];
+
+/// package -> its M6M part on its own (stock's updater leaves the M5 alone w/ that one) & an applet that puts the M5's in
+pub fn build_installer(root: &Path, package: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let raw = fs::read(package).map_err(|e| format!("read {}: {e}", package.display()))?;
+    let img = Image::from_bytes(raw.clone())?;
+    let model = img.model;
+    if raw.len() != model.pkg_len() {
+        return Err(format!("{}: not a {} package", package.display(), model.name()));
+    }
+    let firm = &raw[model.s2_off()..model.s3_off()];
+    if m5::stored_checksum(firm) != m5::m5_checksum(firm) {
+        return Err(format!("{}: M5 checksum doesn't match", package.display()));
+    }
+    let sector = |s: u32| &firm[((s << 16) - m5::DELTA) as usize..][..0x1_0000];
+    if sector(8)[0x2B88..0x2B8C] == [0; 4] || sector(0xF)[0xFFFC..] != [0, 0x48, 0x2B, 0x88] {
+        return Err(format!("{}: its M5 has no start-up check, build a newer one", package.display()));
+    }
+    if !sector(8).windows(6).any(|w| w == RESCUE_STEPS) {
+        return Err(format!("{}: its rescue program can't finish a 1st install, take a newer build", package.display()));
+    }
+
+    let work = out_dir.join("installer");
+    fs::create_dir_all(&work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
+    let put = |name: &str, s: String| fs::write(work.join(name), s).map_err(|e| format!("write {name}: {e}"));
+    let spec = ModelSpec::for_model(model);
+    put("model.h", spec.emit_model_h())?;
+    put("stock.S", spec.emit_stock_s())?;
+    let (m6m, inc) = (root.join("firmware/m6m"), work.to_string_lossy().into_owned());
+    let m6m = m6m.to_string_lossy();
+    // stock's functions are out of a BL's reach
+    let extra = ["-I", &m6m, "-I", &inc, "-mlong-calls"];
+    let app = compile_rescue(root, &root.join("firmware/rescue/install.c"), &work, &extra)?;
+    let stock = compile_rescue(root, &work.join("stock.S"), &work, &[])?;
+
+    // the applet looks if stock's functions are where it thinks they are
+    let (app_elf, stock_elf) = (read(&app)?, read(&stock)?);
+    let (used, stock_elf) = (Elf::parse(&app_elf)?, Elf::parse(&stock_elf)?);
+    let mut sig = String::from("// generated by dp2m; do not edit\n#include <stdint.h>\nstruct sig { uint32_t va; uint16_t h[4]; };\nextern const struct sig stock_sig[];\nextern const uint32_t stock_sigs;\nconst struct sig stock_sig[] = {\n");
+    let mut n = 0;
+    for s in used.symbols.iter().filter(|s| s.shndx == 0 && s.name.starts_with("stock_") && !s.name.starts_with("stock_sig")) {
+        let va = stock_elf.symbol(&s.name).ok_or_else(|| format!("{}: unknown stock function", s.name))?.value & !1;
+        let h: Vec<_> = (0..4).map(|i| format!("{:#06x}", img.u16(va + 2 * i))).collect();
+        let _ = writeln!(sig, "    {{ {va:#010x}, {{ {} }} }}, // {}", h.join(", "), s.name);
+        n += 1;
+    }
+    let _ = writeln!(sig, "}};\nconst uint32_t stock_sigs = {n};");
+    put("sig.c", sig)?;
+    let sig = compile_rescue(root, &work.join("sig.c"), &work, &[])?;
+    let (mut bin, bss_end) = link_app(&work, &root.join("firmware/rescue/rescue.ld"), "installer", "installer", &[app, stock, sig])?;
+    if n == 0 {
+        return Err("installer calls no stock function".into());
+    }
+
+    let sectors = || M5_PART.into_iter().flatten().map(sector);
+    let stem = package.file_stem().unwrap_or_default().to_string_lossy();
+    let mut part = b"M5SE\0\0\0\x01".to_vec();
+    part.extend(stem.to_ascii_uppercase().bytes().filter(|b| (0x20..0x7F).contains(b)).chain(std::iter::repeat(0)).take(23));
+    part.push(0);
+    part.extend(sectors().flat_map(|s| crc32fast::hash(s).to_be_bytes()));
+    part.extend(crc32fast::hash(&part).to_be_bytes());
+    let app_len = bin.len();
+    bin.extend(part);
+    sectors().for_each(|s| bin.extend(s));
+
+    let app = out_dir.join("DOOM.BIN");
+    fs::write(&app, &bin).map_err(|e| format!("write {}: {e}", app.display()))?;
+    let m6m = out_dir.join(model.m6m_filename());
+    fs::write(&m6m, &raw[model.s3_off()..]).map_err(|e| format!("write {}: {e}", m6m.display()))?;
+    println!("Built {} ({app_len} B applet, .bss..{bss_end:#010x}, {} sectors) & {}", app.display(), sectors().count(), m6m.display());
+    Ok(app)
+}
+
+fn read(p: &Path) -> Result<Vec<u8>, String> {
+    fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))
 }

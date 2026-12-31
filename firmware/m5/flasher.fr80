@@ -6,7 +6,9 @@
 // Bank A first: the M5 starts w/o it, so a cut there just means update again. the core (code, .data) goes last &
 // rarely changes. a cut in there kills the M5, unless the reset vector points to boot.fr80: that one starts the rescue
 // program as long as the log says a core write has begun & hasn't ended
-//   0x0F0000  vectors, the same in all firmwares: never written
+//   0x0F0000  vectors, the same in all firmwares: never written. but if the 1st install got cut right before its end the
+//             reset vector still goes through Bank A (0x0068...., addrs.inc). 1 bit less is stock's, 1 more boot.fr80:
+//             the check is on already & the core may be next, so there it stays
 //   0x080000  boot.fr80 & rescue.fr80: not once the reset vector points there
 //   0x090000  the log, see boot.fr80: never written as a sector
 
@@ -18,6 +20,7 @@
 .equ LOG_HALF, 0x200
 .equ BOOT,     0xF0000
 .equ RESET,    0xFFFFC     // 0x0048.... = stock
+.equ KEY,      0x68
 .equ CAMFILE,  0x100000
 .equ CORE,     0x480000
 .equ BANK_A,   0x5D0000
@@ -44,6 +47,20 @@ nor_update:
     nop
     ldi:8   #0, r10                         // 1: at the core
     ldi:8   #0, r11                         // this update's log entry
+    ldi:20  #RESET, r2
+    ldi:8   #KEY, r3
+    ldi:8   #64, r1                         // looks, the cut may have left that bit undecided
+nu_look:
+    lduh    @r2, r0 ; cmp r3, r0 ; beq nu_stock
+    add2    #-1, r1 ; bne nu_look
+    bra     nu_vector
+nu_stock:
+    nor_cmd 0xA0
+    ldi:8   #0x48, r3 ; sth r3, @r2 ; call nf_poll ; bne nu_stock
+nu_check:
+    nor_cmd 0xA0
+    ldi:8   #8, r3 ; sth r3, @r2 ; call nf_poll ; bne nu_check
+nu_vector:
     update  BANK_A, SMALL
     update  CAMFILE, CORE
     update  SMALL, NOR_END

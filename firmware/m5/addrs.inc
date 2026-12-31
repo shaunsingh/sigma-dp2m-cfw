@@ -242,6 +242,15 @@
 .equ STOCK_START,         0x00482B88  // what the reset vector points to
 .equ VA_BOOT,             0x00082B88  // same w/ bit 22 off
 .equ BOOT_INIT,           0x00082C00  // stock 0x482B88..0x482FEA: buses, clocks, SDRAM, ports. boot_tail follows
+.equ RESET,               0x000FFFFC  // reset vector, all of these are 1 bit apart:
+                                      //   0x0078....  1st install (rescue/install.c), SEC_KEY0 jumps to boot.fr80. blank in
+                                      //               stock & the only place its NOR driver gets to: that one runs from the
+                                      //               chip's 3rd bank (0x400000..0x6FFFFF)
+                                      //   0x0068....  same w/ SEC_KEY, before the core gets written
+                                      //   0x0048....  stock
+                                      //   0x0008....  boot.fr80
+.equ SEC_KEY0,            0x78
+.equ SEC_KEY,             0x68
 .equ VA_LOG,              0x00090000  // sector of its own
 .equ LOG_LEN,             0x400
 .equ LOG_HALF,            0x200

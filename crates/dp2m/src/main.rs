@@ -103,6 +103,13 @@ enum Cmd {
     /// back up a camera's calibration & build its M5 NOR image (docs/recovery.md)
     #[command(subcommand)]
     Rescue(RescueCmd),
+    /// package -> files for an install w/o the updater's M5 part (docs/usage.md): `C7xFRM.bin` & an applet, `DOOM.BIN`
+    Installer {
+        /// `DPxMVxxx.bin`
+        firmware: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// run emulated firmware verification suites
     Verify {
         target: Option<PathBuf>,
@@ -969,6 +976,7 @@ fn run() -> Result<(), String> {
         }
         Cmd::Rescue(RescueCmd::Applet { out }) => doom::build_rescue(&root, &out).map(|_| ()),
         Cmd::Rescue(RescueCmd::Image { firmware, nand, nor, out }) => rescue::run(&firmware, &nand, nor.as_deref(), &out),
+        Cmd::Installer { firmware, out } => doom::build_installer(&root, &firmware, &out).map(|_| ()),
         Cmd::Verify { target, fw, suite, quiet } => verify_cmd(&root, target, fw, &suite, quiet),
         Cmd::Re(a) => re_cmd(&root, a),
         Cmd::X3f { file, dump, all } => x3f_cmd(&file, dump, all),

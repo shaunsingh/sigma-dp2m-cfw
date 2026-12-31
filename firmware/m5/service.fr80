@@ -160,7 +160,13 @@ sx_was_busy:
     st      RP, @-r15
     .hword  0x83EF                                  // andccr #0xEF
     nop
+    // the core runs, so nobody needs the way in through there any more
+    mov     r5, r0 ; lsr2 #16, r0 ; ldi:8 #SEC_KEY, r1 ; cmp r1, r0 ; bne sv_sector
+    call    nor_leave_key ; beq sv_sector
+    ldi:8   #SVC_PROGRAM, r4 ; bra sv_out
+sv_sector:
     call    nor_sector
+sv_out:
     .hword  0x9310                                  // orccr #0x10
     nop
     ld      @r15+, RP

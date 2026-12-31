@@ -65,7 +65,7 @@ pub(crate) fn runs(e: &Emulator) -> bool {
 pub(crate) struct Rescue {
     pub(crate) e: Emulator<'static>,
     /// instructions per ms
-    speed: u64,
+    pub(crate) speed: u64,
     seen: u32,
     seq: u8,
     glitches: Vec<Glitch>,

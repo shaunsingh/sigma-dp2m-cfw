@@ -4,19 +4,19 @@
 // boot.fr80. ends when the M5 is switched off.
 //
 // commands & replies are the service's, version 0x81. Bank A always, the core (0x04-0x0E, 0x48-0x5C) only if the
-// reset vector points to boot.fr80: w/o that a cut in there is the end. the 1st core sector opens a log entry, see
-// there. never itself, the log, the vectors & the calibration. & 2 more, same frame as a write:
+// reset vector gets to boot.fr80: w/o that a cut in there is the end. the 1st core sector opens a log entry, see there.
+// never itself, the log, the vectors, the calibration & the sector the vector points to. & 2 more, same frame as a write:
 //   [5, seq, 0, 0, sum BE]            the core is complete: ends the log entry if it adds up (rs_close). SVC_VERIFY:
 //                                     crc32 in the status is the address of a cell that can't make up its mind
-//   [6, seq, 0, 0, crc32 BE]          reset vector -> boot.fr80, if this sector has the right crc & the log is ended.
-//                                     no way back but the stock flasher, that one erases the whole chip
+//   [6, seq, v, 0, crc32 BE]          reset vector 1 bit on (addrs.inc), to sector v if that one has the right crc:
+//                                     SEC_KEY, 0x48 = stock's or 0 = boot.fr80, the last 2 only w/ the log ended.
+//                                     no way back but an erase
 //
 // the port is set up from scratch for each block, w/ the stock driver's register writes in the stock driver's order.
 // polled. assembled for RSC_SRAM. r8 = frame, r10 = state, r14 = frame length, r11 = command
 
 .include "addrs.inc"
 
-.equ RESET,      0xFFFFC      // reset vector, 0x0008.... = boot.fr80
 .equ VA_BANK_A,  0x5D0000
 .equ SIO,        0x70         // multi-function serial 1: SCR SMR SSR ESCR _ RDR/TDR BGR.h, +C FCR.h FBYTE2 FBYTE1
 .equ PIN_GATE,   0x542        // bit 3: up while the transmitter gets set up
@@ -157,9 +157,20 @@ rs_job:
     cmp     #2, r11 ; beq rs_crc
     cmp     #3, r11 ; bne rs_no
     ldi:8   #11, r0 ; cmp r0, r14 ; blo rs_no
-    ldi:8   #SEC_BANK_A, r0 ; cmp r0, r7 ; bhs rs_write
-    ldi:20  #RESET, r1 ; lduh @r1, r0 ; cmp #8, r0 ; bne rs_no
-    cmp     r0, r7 ; beq rs_no
+    // never what the vector goes to, nor the core if that's stock's start. 64 looks, a cut may have left its bit undecided
+    ldi:20  #RESET, r1
+    ldi:8   #SEC_BANK_A, r3
+    ldi:8   #SEC_KEY, r4
+    ldi:8   #64, r2
+rj_look:
+    lduh    @r1, r0 ; cmp r0, r7 ; beq rs_no
+    cmp     r3, r7 ; bhs rj_next
+    cmp     #8, r0 ; beq rj_next
+    cmp     r4, r0 ; bne rs_no
+rj_next:
+    add2    #-1, r2 ; bne rj_look
+    cmp     r3, r7 ; bhs rs_write
+    cmp     #8, r7 ; beq rs_no
     cmp     #9, r7 ; beq rs_no
     ldi:8   #0x48, r0 ; cmp r0, r7 ; bhs rs_write
     ldi:8   #0x0E, r0 ; cmp r0, r7 ; bls rs_write
@@ -201,8 +212,7 @@ rs_want:
 
 rs_whole_core:
     ldi:8   #11, r0 ; cmp r0, r14 ; blo.far rs_no
-    cmp     #6, r11 ; beq rs_arm
-    bhi.far rs_no
+    cmp     #6, r11 ; beq rs_step ; bhi.far rs_no
 // sum = sum * 33 + crc32 over the core sectors but this one & the log
 rs_close:
     ldi:8   #0, r5
@@ -222,7 +232,7 @@ rc_again:
 rc_look:
     lduh    @r2, r0 ; cmp r12, r0 ; bne rc_weak
     add2    #-1, r3 ; bne rc_look
-    call    rs_prog ; bne rs_failed
+    call    nor_half ; bne rs_failed
     // or it was the next one & just looked erased
     add     #2, r2
     ldi:20  #0xFFFF, r1 ; mov r2, r0 ; and r1, r0 ; beq rc_crc
@@ -247,7 +257,7 @@ rc_more:
     ldi:8   #8, r13 ; ld @(r13, r10), r2
     ldi:20  #VA_LOG + LOG_HALF, r0 ; cmp r0, r2 ; bhs rc_new
     add     #2, r2
-    ldi:8   #0, r12 ; call rs_prog ; bne rs_failed
+    ldi:8   #0, r12 ; call nor_half ; bne rs_failed
 rc_ended:
     ldi:8   #0, r0 ; ldi:8 #8, r13 ; st r0, @(r13, r10)
     bra.far rs_ok
@@ -259,19 +269,38 @@ rc_weak:
     ldi:8   #4, r13 ; st r2, @(r13, r10)
     ldi:8   #SVC_VERIFY, r7 ; bra.far rs_done
 
-rs_arm:
-    ldi:32  #VA_RESCUE, r4 ; call crc_64k
+rs_step:
+    ldi:8   #0x10, r11                              // the bit
+    ldi:8   #SEC_KEY, r1 ; cmp r1, r7 ; beq rp_crc
+    ldi:8   #0x20, r11
+    ldi:8   #0x48, r1 ; cmp r1, r7 ; beq rp_log
+    ldi:8   #0x40, r11
+    cmp     #0, r7 ; bne.far rs_no
+    ldi:8   #8, r7
+rp_log:
+    call    rs_whole_log ; bne.far rs_no
+rp_crc:
+    mov     r7, r4 ; lsl2 #16, r4 ; call crc_64k
     call    rs_want ; cmp r4, r1 ; bne.far rs_bad
-    call    rs_begun ; bne ra_vector
-    add     #2, r2
-    lduh    @r2, r0 ; cmp #0, r0 ; bne.far rs_no
-ra_vector:
-    ldi:20  #RESET, r2
-    ld      @r2, r0 ; ldi:32 #VA_BOOT, r1 ; cmp r1, r0 ; beq ra_go
-    ldi:32  #STOCK_START, r1 ; cmp r1, r0 ; bne.far rs_no
-ra_go:
-    ldi:8   #8, r12 ; call rs_prog ; bne rs_failed
+    mov     r7, r12
+    ldi:20  #RESET, r1 ; lduh @r1, r0
+    or      r11, r0 ; or r11, r7 ; cmp r7, r0 ; bne.far rs_no      // may read as anything if it's been tried before
+    add     #2, r1 ; lduh @r1, r0
+    ldi:20  #0x2B88, r1 ; and r1, r0 ; cmp r1, r0 ; bne.far rs_no
+    call    nor_vector ; bne rs_failed
     bra.far rs_ok
+
+// EQ: every core write has ended
+rs_whole_log:
+    st      RP, @-r15
+    call    rs_begun ; bne rw_none
+    add     #2, r2
+    lduh    @r2, r0 ; cmp #0, r0 ; bra rw_ret
+rw_none:
+    cmp     r0, r0
+rw_ret:
+    ld      @r15+, RP
+    ret
 
 // last log entry that has begun -> r2, like boot.fr80. NE: none
 rs_begun:
@@ -322,21 +351,12 @@ ro_used:
 ro_new:
     call    rs_blank ; bne ro_ret
 ro_begin:
-    ldi:8   #0, r12 ; call rs_prog ; bne ro_ret
+    ldi:8   #0, r12 ; call nor_half ; bne ro_ret
 ro_own:
     st      r2, @(r13, r10)
 ro_there:
     cmp     r0, r0
 ro_ret:
-    ld      @r15+, RP
-    ret
-
-// r12.h -> @r2. NE: timeout
-rs_prog:
-    st      RP, @-r15
-    ldi:8   #0xA0, r3 ; call sn_cmd
-    mov     r12, r3 ; sth r3, @r2
-    call    sn_wait
     ld      @r15+, RP
     ret
 

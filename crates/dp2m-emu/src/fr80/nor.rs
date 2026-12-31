@@ -1,9 +1,11 @@
 //! The M5's 64 Mbit x16 NOR, boot sectors on both ends (VA 0x40000..0x840000, 0x800000 = the chip's 0): JEDEC commands, status reads
 //! while busy, programming that only clears bits, & power cuts that leave cells half done.
-//! the lowest 512 KB can be written while code runs from the rest: stock saves custom WB like that
+//! 4 banks as in the S29JL064 (same sectors): code can run from one while another is busy. the DP1M's chip has these at
+//! least as far as stock needs them, its driver runs from the 3rd & writes to the 1st (custom WB) & the 2nd, up to the end
+//! (Camfile.bin, 0x100000..0x3FFFFF). the 4th while running from the 3rd: works on the DP1M, sector 0x78
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub const NOR_VA: u32 = 0x0004_0000;
 pub const NOR_LEN: usize = 0x80_0000;
@@ -16,8 +18,13 @@ pub const fn sector(va: u32) -> (u32, u32) {
     (va & !(size - 1), size)
 }
 
-const fn bank(va: u32) -> bool {
-    va & 0x7F_FFFF < 0x8_0000
+const fn bank(va: u32) -> u8 {
+    match (va & 0x7F_FFFF) >> 20 {
+        0 => 0,
+        1..=3 => 1,
+        4..=6 => 2,
+        _ => 3,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +64,8 @@ pub struct Nor {
     pub bad: HashMap<u32, u32>,
     /// programming these works, but this many times they read as anything afterwards
     pub fades: HashMap<u32, u32>,
+    /// status reads the next erases take on top of the few they need here
+    pub slow: VecDeque<u32>,
 }
 
 impl Nor {
@@ -74,6 +83,7 @@ impl Nor {
             cut_at: None,
             bad: HashMap::new(),
             fades: HashMap::new(),
+            slow: VecDeque::new(),
         }
     }
 
@@ -173,7 +183,8 @@ impl Nor {
                 self.start(NorOp::Erase(sector(va).0))?;
                 State::Read
             }
-            (_, _, 0xF0) => State::Read,
+            // stock's driver ends every sector w/ 0x90, 0xF0. no unlock in front of the 1st: ignored
+            (_, _, 0xF0) | (State::Read, _, 0x90) => State::Read,
             (State::Read, 0x555, 0xAA) => State::Unlock1,
             (State::Unlock1, 0x2AA, 0x55) => State::Unlock2,
             (State::Unlock2, 0x555, 0xA0) => State::Program,
@@ -248,7 +259,8 @@ impl Nor {
                 let o = (base - NOR_VA) as usize;
                 self.data[o..o + size as usize].fill(0xFF);
                 self.weak.retain(|k, _| !(base..base + size).contains(k));
-                self.busy.set((3 + self.rand() as u32 % 5, true));
+                let slow = self.slow.pop_front().unwrap_or(0);
+                self.busy.set((3 + self.rand() as u32 % 5 + slow, true));
             }
         }
         Ok(())

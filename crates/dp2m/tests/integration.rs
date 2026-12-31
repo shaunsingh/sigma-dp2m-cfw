@@ -10,6 +10,8 @@ mod flow;
 mod ipc;
 #[path = "integration/m5boot.rs"]
 mod m5boot;
+#[path = "integration/m5first.rs"]
+mod m5first;
 #[path = "integration/m5link.rs"]
 mod m5link;
 #[path = "integration/m5rescue.rs"]

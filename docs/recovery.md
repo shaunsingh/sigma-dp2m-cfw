@@ -13,6 +13,7 @@ ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 
 | "Firmware update has failed." + code | see the code table in [hardware.md](hardware.md#1-firmware-package--updater) | `0002` w/ a stock package or `0006`: wait 10 min before removing the battery |
 | Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
 | Menus & live view work, capture hangs after an interrupted `dp2m cam m5 flash` | Bank A of the M5 half written, the M5 itself is fine | Take the battery out for a moment, run `dp2m cam m5 flash <pkg>` again before the next shot, or do a normal update |
+| Menus & live view work, shutter locked, after `dp2m installer`'s `DOOM.BIN` got cut or before it was run | M5 still stock or half written, its rescue program runs | Fresh battery, same card, `Setup > DOOM` & `OK` again: it goes on where it was. Or `dp2m cam m5 flash <same dp2m package> --rescue`, once it's past `2/4`. The 1st one worked on a DP1M, the 2nd one is emulator-tested only |
 | Update got cut on a camera w/ the M5 start-up check on (`dp2m cam m5 arm`): "Firmware update has failed." + `0002` every time, or menus & live view work but the shutter is locked | Core of the M5 half written, its rescue program runs | [Step 5, w/ the start-up check](#cut-update-w-the-m5-start-up-check-on) |
 | Menus & live view work, capture hangs after a failed update | M5 NOR erased or half written | [Step 7](#step-7-dead-m5-nor-erased-or-half-written) |
 | No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
@@ -132,7 +133,7 @@ The M6M works (menus & live view), capture hangs. (Shutter locked instead & the 
 **Status: on a DP1M w/ a working M5 the image built from the NAND matches the camera's own NOR byte for byte, except the custom WB. DP2M & DP3M are emulator-tested only, & nobody has written a chip this way yet.**
 
 1. Get the menus back w/ a raw `C7xFRM.bin` from a dp2m build (Step 5). The stock image can't start the applet.
-2. `cargo run --release -- rescue applet --out out/rescue`, copy `out/rescue/DOOM.BIN` to the card (it replaces the game), `Setup > DOOM`, `OK`. It writes `M6MCAL.BIN` & reads it back. NAND & NOR are only read. On a dead M5 leave w/ `MENU` after that.
+2. `cargo run --release -- rescue applet --out out/rescue`, copy `out/rescue/DOOM.BIN` to the card (it replaces the game), `Setup > DOOM`, `OK`. It writes `M6MCAL.BIN` & reads it back. NAND & NOR are only read. `ADJUST` & `CAMFILE` should say `SAME`; `SETTINGS` or `CONVERTED` may be `DIFFERENT`, those 2 aren't needed. On a dead M5 leave w/ `MENU` after that.
 3. `cargo run --release -- rescue image DPxMVxxx.bin --nand M6MCAL.BIN --out out/rescue`. Keep `M6MCAL.BIN` somewhere safe.
 4. Whoever writes the chip: dump it first, then write `m5nor-be.bin` or `m5nor-le.bin` (8 MB each, chip address order). The right one shows the words `4643 4d62` at word address `080002` in the programmer. Part number & package are unknown, the driver says 64 Mbit x16, AMD command set, bottom boot.
 5. Once photos save again, run the normal update w/ the same `DPxMVxxx.bin` so both chips match, & set the custom WB again (it only lives in the NOR).

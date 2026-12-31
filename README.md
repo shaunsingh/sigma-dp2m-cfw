@@ -194,6 +194,7 @@ Looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WAD`, `TN
 | --- | --- |
 | `build [pkg.bin]` | Build M5 + M6M images & updater package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
 | `build-doom [--warp]` | Build `DOOM.BIN` (`--warp` starts in E1M1) |
+| `installer <pkg.bin> --out <dir>` | 1st install that keeps the M5 startable, as `DOOM.BIN` + `C7xFRM.bin`. Not tried on a camera yet ([usage.md](docs/usage.md#usb--cli)) |
 | `rescue applet\|image` | Dump a camera's calibration to SD & build its M5 NOR image ([recovery.md](docs/recovery.md)) |
 | `verify [out\|Firm.bin]` | Run M6M & M5 checks (`--suite m6m\|custom\|labels\|m5`) |
 | `audit [out_dir]` | Static cave budgets, top symbols, hooks, stack/ISA, & M5 SRAM audit |

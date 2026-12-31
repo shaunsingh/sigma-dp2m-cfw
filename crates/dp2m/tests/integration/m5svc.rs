@@ -26,6 +26,8 @@ const M5_SP: u32 = 0x8008_0100;
 const RX: u32 = SCRATCH;
 const TX: u32 = SCRATCH + 0x1_0000;
 const SECTOR: usize = 0x1_0000;
+/// ldi:20 #0x82B88, r12 ; jmp @r12
+const JUMP: [u8; 6] = [0x9B, 0x8C, 0x2B, 0x88, 0x97, 0x0C];
 
 const OK: u16 = 0x2001;
 const FAILED: u16 = 0x2002;
@@ -48,6 +50,8 @@ struct M5 {
     busy: u32,
     /// frames until the link fails
     fail_in: Option<u32>,
+    /// never heard of 0x6E
+    stock: bool,
     /// the M5 may get any frame again
     rng: StdRng,
     frames: usize,
@@ -112,6 +116,9 @@ impl M5 {
         }
         if version {
             return Some(vec![0xF1, 8, 0, 1, 2, 3, 4, 5, 6, 7, 0]);
+        }
+        if self.stock {
+            return Some(vec![0xF8, 1, f[0], 0u8.wrapping_sub(0xF9).wrapping_sub(f[0])]);
         }
         let again = self.rng.random_ratio(1, 8);
         let e = self.e.as_mut().unwrap();
@@ -180,6 +187,7 @@ impl<'a> Camera<'a> {
             slow: 0,
             busy: 0,
             fail_in: None,
+            stock: false,
             rng: StdRng::seed_from_u64(seed),
             frames: 0,
             sem: 0,
@@ -322,7 +330,7 @@ impl<'a> Camera<'a> {
     fn job(&mut self, params: [u32; 3]) -> (u32, u32) {
         let (code, p, _) = self.op(params, &[]);
         assert_eq!((code, p.len()), (OK, 1));
-        let sec = if params[0] == 4 { params[1] } else { 0 };
+        let sec = if [4, 8].contains(&params[0]) { params[1] } else { 0 };
         for _ in 0..1000 {
             let s = self.state();
             if s[0] == 0 {
@@ -572,4 +580,82 @@ fn run_core(model: CameraModel, b: &'static BuiltModel) {
     assert!(same(&c));
     *c.jobs.borrow_mut() = (0, 0);
     assert_eq!(c.state()[1], 1, "stock's start & the service again");
+}
+
+/// a first install (m5first.rs) that a PC takes over, w/ the M6M's part in & the M5 anywhere from stock's on
+#[test]
+fn m5_first_install_over_usb() {
+    std::thread::scope(|s| {
+        for model in CameraModel::ALL {
+            if let Some(b) = common::built_model(model) {
+                s.spawn(move || run_first(model, b));
+            }
+        }
+    });
+}
+
+fn run_first(model: CameraModel, b: &'static BuiltModel) {
+    let image = &b.firm[(NOR_VA - M5_DELTA) as usize..][..NOR_LEN];
+    let at = |sec: u32| ((sec << 16) - NOR_VA) as usize;
+    let crc = |s: u32| crc32fast::hash(sector(image, s));
+
+    // stock's M5: no shots, version 0 & nothing else goes
+    let mut c = Camera::new(b, 21);
+    c.m5.borrow_mut().stock = true;
+    c.start();
+    assert!(!c.shutter_ready(), "{model:?}");
+    assert_eq!(c.state(), [0, 0, 0, 0, 0, 0]);
+    for p in [[2, 4, 8], [4, 0x5D, 0], [6, 0, 0], [7, 0, 0], [8, 0x48, 0]] {
+        assert_eq!(c.op(p, &[]).0, FAILED, "{p:x?}");
+    }
+    assert_eq!(c.op([3, 0, 0], &[0; 240]).0, FAILED);
+    assert!(!c.shutter_ready());
+
+    for key in [0x78u32, 0x68] {
+        let mut half = image.to_vec();
+        half[at(9)..][..2].fill(0);
+        half[at(0xF) + 0xFFFD] = key as u8;
+        half[at(0x68) + 0x2B88..][..6].copy_from_slice(&JUMP);
+        if key == 0x78 {
+            half[at(0x78) + 0x2B88..][..6].copy_from_slice(&JUMP);
+        }
+        half[at(0x48)..][..SECTOR].fill(0xFF);
+        let mut c = Camera::new(b, 22 + u64::from(key));
+        c.set_nor(&half);
+        c.start();
+        assert!(!c.shutter_ready());
+        assert_eq!(c.state()[..2], [0, 0x81], "{model:?} {key:#x}");
+        let put = |c: &mut Camera, s: u32| {
+            assert_eq!(c.upload(sector(image, s)), OK);
+            c.write(s, crc(s))
+        };
+        // never what it starts from, nor w/ 2 bits at once
+        assert_eq!(put(&mut c, key).0, 2);
+        let key_crc = crc32fast::hash(sector(&half, 0x68));
+        if key == 0x78 {
+            assert_eq!(put(&mut c, 0x48).0, 2, "a cut in there would be the end");
+            assert_eq!(c.job([8, 0x48, crc(0x48)]).0, 2);
+            assert_eq!(c.job([8, 0x68, key_crc ^ 1]).0, 3);
+            assert_eq!(c.job([8, 0x68, key_crc]).0, 1);
+        }
+        assert_eq!(c.job([8, 0x68, key_crc]).0, 1, "once more");
+        assert_eq!(c.job([8, 0, crc(8)]).0, 2);
+        assert_eq!(c.job([8, 0x48, crc(0x48)]).0, 2, "the core isn't whole");
+        assert_eq!(put(&mut c, 0x48), (1, crc(0x48)));
+        // off & on in between
+        assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+        assert_eq!(c.state()[1], 0x81);
+        assert_eq!(c.job([7, 0, digest(image)]).0, 1);
+        assert_eq!(c.job([8, 0x48, crc(0x48)]).0, 1);
+        for s in [0x68, 0x78] {
+            assert_eq!(put(&mut c, s), (1, crc(s)));
+        }
+        assert_eq!(c.op([5, 0, 0], &[]).0, OK);
+        c.start();
+        assert_eq!(c.state()[1], 1);
+        assert!(c.shutter_ready());
+        let m5 = c.m5.borrow();
+        let is = m5.nor().data();
+        assert!(is[..at(9)] == image[..at(9)] && is[at(10)..] == image[at(10)..]);
+    }
 }

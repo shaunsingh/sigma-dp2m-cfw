@@ -423,6 +423,14 @@ const OK: u32 = 0;
 const FILE: u32 = 1;
 const BATTERY: u32 = 3;
 const LINK: u32 = 4;
+const M6M: u32 = 7;
+const CARD: u32 = 8;
+const CABLE: u32 = 9;
+/// & its state
+const ST_START: u32 = 1;
+const ST_END: u32 = 2;
+const ST_NO: u32 = 3;
+const ST_M6M: u32 = 4;
 /// & what's in its `g`
 const G_NO: u32 = 8;
 const G_STATE: u32 = 20;
@@ -430,6 +438,28 @@ const G_RESULT: u32 = 28;
 const G_WROTE: u32 = 32;
 const G_TRIES: u32 = 44;
 const G_HALF: u32 = 48;
+const G_COPY: u32 = 56;
+
+/// what `Cam::call` returns once stock has restarted the camera
+const RESTART: u32 = 0x5245_5354;
+
+/// stock's updater: its screen's checks, the directory scan in there, the lone C7xFRM.bin, the task that does it
+const UPD: [[u32; 4]; 3] = [
+    [0xA005_FF30, 0xA005_FD18, 0xA000_EA8C, 0xA016_997C],
+    [0xA005_FD1C, 0xA005_FB04, 0xA000_EAA0, 0xA016_9764],
+    [0xA006_0238, 0xA006_0020, 0xA000_EA88, 0xA016_9CC8],
+];
+/// writes 1 NAND block. what it's made of is as far away from it in all 3: pages, the spare bytes of 1, erase, program
+const NAND_BLOCK: [u32; 3] = [0xA012_CE18, 0xA012_CC00, 0xA012_D120];
+const NAND_READ: u32 = 0x2064;
+const NAND_SPARE: u32 = 0x16D0;
+const NAND_ERASE: u32 = 0x3AA8;
+const NAND_PROGRAM: u32 = 0x34F8;
+const BLOCK: usize = 0x2_0000;
+/// where stock's writer picks the copy
+const NAND_PICK: [u32; 3] = [0xA000_E96A, 0xA000_E97E, 0xA000_E966];
+/// a copy of the M6M: this many blocks, the first 64 good ones are used
+const COPY: u32 = 148;
 
 /// what `dp2m installer` makes of the built package
 struct App {
@@ -460,6 +490,91 @@ fn app(model: CameraModel) -> Option<&'static App> {
 
 type Glitch = dyn FnMut(usize, &mut Vec<u8>);
 
+/// the M6M's NAND, by physical block
+#[derive(Clone, Default)]
+struct Nand {
+    at: BTreeMap<u32, Vec<u8>>,
+    /// marked as such / no mark, but an erase fails
+    bad: Vec<u32>,
+    worn: Vec<u32>,
+    /// reads of this one fail
+    mute: Option<u32>,
+    /// block, None = erase, NOR ops so far
+    log: Vec<(u32, Option<Vec<u8>>, usize)>,
+}
+
+impl Nand {
+    /// `frm` as stock's writer leaves it in copy 0-2
+    fn put(&mut self, frm: &[u8], copy: u32) {
+        let list: Vec<u32> = (1 + COPY * copy..).filter(|b| !self.bad.contains(b)).take(64).collect();
+        for (k, b) in list.iter().enumerate() {
+            self.at.insert(*b, frm[BLOCK * (k + 1)..][..BLOCK].to_vec());
+        }
+        self.at.insert(0, block0(frm, &list));
+    }
+
+    fn read(&self, block: u32, at: usize, n: usize) -> Vec<u8> {
+        let mut d = self.at.get(&block).and_then(|d| d.get(at..)).unwrap_or_default().to_vec();
+        d.resize(n, 0xFF);
+        d
+    }
+
+    fn op(&mut self, block: u32, data: Option<&Vec<u8>>) {
+        match data {
+            None => drop(self.at.remove(&block)),
+            Some(d) => assert!(self.at.insert(block, d.clone()).is_none(), "block {block} wasn't empty"),
+        }
+    }
+
+    /// what the chip's ROM does at power-on: 64 blocks, block 0 knows which ones. is that `frm`
+    fn starts(&self, frm: &[u8]) -> bool {
+        let Some(ipl) = self.at.get(&0).filter(|d| d.len() == 0x280 && d[..0x200] == frm[..0x200]) else { return false };
+        ipl[0x200..].chunks(2).enumerate().all(|(k, b)| {
+            let b = u32::from(u16::from_be_bytes([b[0], b[1]]));
+            self.at.get(&b).is_some_and(|d| d[..] == frm[BLOCK * (k + 1)..][..BLOCK])
+        })
+    }
+}
+
+/// the header & the list, blank behind that. a DP1M's looks the same
+fn block0(frm: &[u8], list: &[u32]) -> Vec<u8> {
+    let list = list.iter().flat_map(|b| (*b as u16).to_be_bytes());
+    frm[..0x200].iter().copied().chain(list).collect()
+}
+
+/// what's in the NAND before: not the same in any block, but that's not where the applet looks
+fn before(frm: &[u8]) -> Vec<u8> {
+    let mut d = frm.to_vec();
+    d[0x1FF] ^= 0xFF;
+    for b in d.chunks_mut(BLOCK).skip(1) {
+        b[0x8000] ^= 0xFF;
+    }
+    d
+}
+
+/// what the M6M's part sees & does
+struct Upd {
+    /// C7xFRM.bin
+    frm: Option<Vec<u8>>,
+    /// what else is on the card
+    others: Vec<(&'static str, Vec<u8>)>,
+    /// battery level, 4 is what stock wants
+    level: u32,
+    cable: u32,
+    /// the clock, stock's writer picks the copy by it
+    tick: u64,
+    nand: Nand,
+    restarted: bool,
+}
+
+impl Upd {
+    /// the package's file on the card, something else in `copy` & running
+    fn ready(&mut self, frm: &[u8], copy: u32) {
+        self.frm = Some(frm.to_vec());
+        self.nand.put(&before(frm), copy);
+    }
+}
+
 struct Cam {
     cpu: Cpu,
     s3: Vec<u8>,
@@ -470,6 +585,9 @@ struct Cam {
     keys: Rc<RefCell<u32>>,
     /// what's on the card
     card: Rc<RefCell<Option<Vec<u8>>>>,
+    upd: Rc<RefCell<Upd>>,
+    /// stock's task for updates
+    updater: u32,
     w: Rc<RefCell<World>>,
     /// the link task: registers, pc, what it waits for, what it gets from there
     link: ([u32; 16], u32, Option<MWait>, u32),
@@ -490,17 +608,21 @@ impl Cam {
         cpu.load_s3(s3);
         cpu.stub_range(0xA007_0000, 0xA007_8000, Some(0));
         let w = Rc::new(RefCell::new(World { nor: Some(nor), ..World::default() }));
-        w.borrow_mut().sems.extend([(0x16, 1), (0x17, 1), (0x26, 0)]);
+        w.borrow_mut().sems.extend([(0xD, 1), (0xE, 1), (0x16, 1), (0x17, 1), (0x26, 0)]);
         let sym = |n: &str| b.build.sym(n) & !1;
         let own = |n: &str| app.syms[n].va();
         let xfer = sym("stock_m5_xfer");
         let mut link = ([0; 16], (xfer - XFER + TASK) | 1, None, 0);
         link.0[13] = SP - 0x8000;
         let card = Rc::new(RefCell::new(Some(bin)));
-        let mut m = Self { cpu, s3: s3.to_vec(), xfer, entry: 0, g: own("g"), keys: Rc::default(), card, w, link, glitch: None, dumps: 0 };
-        for site in [0xA001_D5BE, 0xA001_E12C, 0xA001_D6A6, 0xA001_D58E] {
+        let upd = Rc::new(RefCell::new(Upd { frm: None, others: Vec::new(), level: 4, cable: 0, tick: 0, nand: Nand::default(), restarted: false }));
+        let updater = UPD[b.build.img.model as usize][3];
+        let mut m = Self { cpu, s3: s3.to_vec(), xfer, entry: 0, g: own("g"), keys: Rc::default(), card, upd, updater, w, link, glitch: None, dumps: 0 };
+        for site in [0xA001_D5BE, 0xA001_E12C, 0xA001_D6A6] {
             m.cpu.stub(m.callee(site), None);
         }
+        // the line for the M5's log: from the updater, not from the link itself
+        m.hook(0xA001_D58E, |c| if c.r[14] < 0xA001_0000 { HookAction::Continue } else { HookAction::Return(None) });
         // kernel
         let wait = |w: &Rc<RefCell<World>>, r| {
             w.borrow_mut().req = Some(r);
@@ -604,27 +726,60 @@ impl Cam {
             HookAction::Continue
         });
         // card
-        let pos = Rc::new(RefCell::new(0));
-        let c = Rc::clone(&m.card);
-        m.cpu.add_hook(sym("stock_mdf_open"), move |_| HookAction::Return(Some(if c.borrow().is_some() { 3 } else { !0 })));
+        let pos = Rc::new(RefCell::new([0; 3]));
+        let (c, u, p) = (Rc::clone(&m.card), Rc::clone(&m.upd), Rc::clone(&pos));
+        let frm = b.build.img.model.m6m_filename();
+        m.cpu.add_hook(sym("stock_mdf_open"), move |cpu| {
+            let fd = match cstr(cpu, cpu.r[0]).strip_prefix("I:\\") {
+                Some("DOOM.BIN") if c.borrow().is_some() => 3,
+                Some(n) if n == frm && u.borrow().frm.is_some() => 4,
+                // just the 1st one
+                Some(n) if u.borrow().others.first().is_some_and(|o| o.0 == n && !o.1.is_empty()) => 5,
+                _ => return HookAction::Return(Some(!0)),
+            };
+            p.borrow_mut()[fd - 3] = 0;
+            HookAction::Return(Some(fd as u32))
+        });
         m.cpu.stub(sym("stock_mdf_close"), Some(0));
-        let p = Rc::clone(&pos);
+        let (p, u) = (Rc::clone(&pos), Rc::clone(&m.upd));
         m.cpu.add_hook(sym("stock_mdf_lseek"), move |c| {
-            assert_eq!((c.r[0], c.r[2]), (3, 0));
-            *p.borrow_mut() = c.r[1] as usize;
-            c.w32(c.r[3], c.r[1]);
+            // from the start, or stock looks how long C7xFRM.bin is
+            let at = match (c.r[0], c.r[2]) {
+                (3, 0) => c.r[1],
+                (4, 0 | 2) => c.r[1] + if c.r[2] == 2 { u.borrow().frm.as_ref().unwrap().len() as u32 } else { 0 },
+                x => panic!("lseek {x:?}"),
+            };
+            p.borrow_mut()[c.r[0] as usize - 3] = at as usize;
+            c.w32(c.r[3], at);
             HookAction::Return(Some(0))
         });
-        let file = Rc::clone(&m.card);
-        m.cpu.add_hook(STUBS + 0x40, move |c| {
-            let (mut p, f) = (pos.borrow_mut(), file.borrow());
-            let Some(f) = f.as_ref() else { return HookAction::Return(Some(!0)) };
-            let n = (c.r[2] as usize).min(f.len().saturating_sub(*p));
-            c.write_bytes(c.r[1], &f[*p..*p + n]);
-            c.w32(c.r[3], n as u32);
-            *p += n;
-            HookAction::Return(Some(0))
+        // the update screen has its own way to the same card
+        let scan = UPD[b.build.img.model as usize][1];
+        let [open, read, close] = [0x82, 0x98, 0xF2].map(|o| bl_target(&m.s3, scan + o) & !1);
+        let (u, p) = (Rc::clone(&m.upd), Rc::clone(&pos));
+        m.cpu.add_hook(open, move |cpu| {
+            let name = cstr(cpu, cpu.r[0]);
+            p.borrow_mut()[2] = 0;
+            let there = u.borrow().others.iter().any(|o| name.strip_prefix("I:\\") == Some(o.0) && !o.1.is_empty());
+            HookAction::Return(Some(if there { 5 } else { !0 }))
         });
+        m.cpu.stub(close, Some(0));
+        for at in [STUBS + 0x40, b.build.img.model.stock().mdf_read & !1, read] {
+            let (card, u, pos) = (Rc::clone(&m.card), Rc::clone(&m.upd), Rc::clone(&pos));
+            m.cpu.add_hook(at, move |c| {
+                let (card, u, k) = (card.borrow(), u.borrow(), c.r[0] as usize - 3);
+                let Some(f) = (if k == 2 { u.others.first().map(|o| &o.1) } else { [&*card, &u.frm][k].as_ref() }) else {
+                    return HookAction::Return(Some(!0));
+                };
+                let p = &mut pos.borrow_mut()[k];
+                let n = (c.r[2] as usize).min(f.len().saturating_sub(*p));
+                c.write_bytes(c.r[1], &f[*p..*p + n]);
+                c.w32(c.r[3], n as u32);
+                *p += n;
+                HookAction::Return(Some(0))
+            });
+        }
+        m.updater_hooks(b);
         // the rest
         for f in ["stock_m5_jobs_cnt", "stock_cap_pending_any"] {
             m.cpu.stub(sym(f), Some(0));
@@ -653,16 +808,144 @@ impl Cam {
         m.cpu.add_hook(own("crc32"), |c| {
             let mut b = vec![0; c.r[1] as usize];
             c.read_bytes(c.r[0], &mut b);
-            HookAction::Return(Some(crc32fast::hash(&b)))
+            let mut h = crc32fast::Hasher::new_with_initial(c.r[2]);
+            h.update(&b);
+            HookAction::Return(Some(h.finalize()))
         });
-        // the loader's part
+        m.load_applet(app);
+        m
+    }
+
+    /// the loader's part
+    fn load_applet(&mut self, app: &App) {
         let be = |o: usize| u32::from_be_bytes(app.bin[o..o + 4].try_into().unwrap());
         let (len, bss) = (be(16) as usize, be(20));
         assert_eq!((be(0), be(8)), (0x4432_4150, LOAD));
-        m.cpu.write_bytes(LOAD, &app.bin[..len]);
-        m.cpu.write_bytes(LOAD + len as u32, &vec![0; (bss - LOAD) as usize - len]);
-        m.entry = be(12);
-        m
+        self.cpu.write_bytes(LOAD, &app.bin[..len]);
+        self.cpu.write_bytes(LOAD + len as u32, &vec![0; (bss - LOAD) as usize - len]);
+        self.entry = be(12);
+    }
+
+    /// stock's updater from the screen's checks to the NAND's blocks & the restart
+    fn updater_hooks(&mut self, b: &BuiltModel) {
+        let model = b.build.img.model;
+        let (st, [look, scan, lone, task]) = (model.stock(), UPD[model as usize]);
+        let call = |s3: &[u8], site: u32| bl_target(s3, site) & !1;
+        // the directory, for both scans: stock has 2 sets of functions for that
+        let dir = Rc::new(RefCell::new(0));
+        for at in [st.mdf_opendir, call(&self.s3, scan + 0x2A)] {
+            let d = Rc::clone(&dir);
+            self.cpu.add_hook(at, move |c| {
+                *d.borrow_mut() = 0;
+                c.w32(c.r[1], 1);
+                HookAction::Return(Some(0))
+            });
+        }
+        for at in [st.mdf_readdir, call(&self.s3, scan + 0x40)] {
+            let (d, u, card) = (Rc::clone(&dir), Rc::clone(&self.upd), Rc::clone(&self.card));
+            self.cpu.add_hook(at, move |c| {
+                let u = u.borrow();
+                let mut names: Vec<&str> = u.others.iter().map(|o| o.0).collect();
+                names.extend(card.borrow().is_some().then_some("DOOM.BIN"));
+                names.extend(u.frm.is_some().then_some(model.m6m_filename()));
+                let k = d.replace_with(|k| *k + 1);
+                let Some(n) = names.get(k) else { return HookAction::Return(Some(1)) };
+                c.write_bytes(c.r[1], &[n.as_bytes(), &vec![0; 0x100 - n.len()]].concat());
+                HookAction::Return(Some(0))
+            });
+        }
+        for at in [st.mdf_closedir, call(&self.s3, scan + 0x1F6)] {
+            self.cpu.stub(at, Some(0));
+        }
+        // card is there, battery is there, its level, no flash
+        for (site, v) in [(2, 2), (0x40, 1), (0x78, 0)] {
+            self.cpu.stub(call(&self.s3, look + site), Some(v));
+        }
+        let u = Rc::clone(&self.upd);
+        self.cpu.add_hook(call(&self.s3, look + 0x4A), move |_| HookAction::Return(Some(u.borrow().level)));
+        let u = Rc::clone(&self.upd);
+        self.cpu.add_hook(b.build.sym("stock_get_cable_flags") & !1, move |c| {
+            c.w32(c.r[0], u.borrow().cable);
+            HookAction::Return(Some(0))
+        });
+        // what's on screen, the LED, AF, ring & lens that get parked before, settings & supplies after it
+        for f in ["stock_argb_clear", "stock_argb_commit"] {
+            self.cpu.stub(b.build.sym(f) & !1, None);
+        }
+        let run = call(&self.s3, task + 0x1C);
+        for site in [look + 0xE4, look + 0xE8, run + 0x30, run + 0x38].into_iter().chain([2, 6, 0xC, 0x10, 0x14, 0x18, 0x28, 0x2C, 0x36].map(|o| task + o)) {
+            self.cpu.stub(call(&self.s3, site), Some(0));
+        }
+        // interrupts & the NAND's pins, caches
+        for site in [2, 0x50, 0x28] {
+            self.cpu.stub(call(&self.s3, lone + site), None);
+        }
+        // the clock the writer looks at
+        let u = Rc::clone(&self.upd);
+        self.cpu.add_hook(call(&self.s3, call(&self.s3, lone + 0x4A) + 0xA), move |c| {
+            let t = u.borrow().tick;
+            c.w32(c.r[0], (t >> 32) as u32);
+            c.w32(c.r[0] + 4, t as u32);
+            HookAction::Return(Some(0))
+        });
+        // the chip: 2 KB pages, 4 sectors each, 64 to a block
+        let nand = NAND_BLOCK[model as usize];
+        let geo = self.cpu.r32(nand - NAND_READ + 0x10 - 0x72C);
+        self.cpu.w8(geo + 4, 4);
+        self.cpu.w8(geo + 5, 64);
+        let u = Rc::clone(&self.upd);
+        self.cpu.add_hook(nand - NAND_READ, move |c| {
+            let u = u.borrow();
+            if u.nand.mute == Some(c.r[0]) {
+                return HookAction::Return(Some(0x20));
+            }
+            let at = (c.r[1] as usize * 4 + c.r[2] as usize) * 512;
+            let d = u.nand.read(c.r[0], at, c.r[3] as usize * 512);
+            assert!(at + d.len() <= BLOCK);
+            c.write_bytes(c.r32(c.r[13]), &d);
+            HookAction::Return(Some(0))
+        });
+        let u = Rc::clone(&self.upd);
+        self.cpu.add_hook(nand - NAND_SPARE, move |c| {
+            let mut d = [0xFF; 64];
+            if u.borrow().nand.bad.contains(&c.r[0]) {
+                d[0] = 0;
+            }
+            c.write_bytes(c.r[2], &d);
+            HookAction::Return(Some(0))
+        });
+        let (u, w) = (Rc::clone(&self.upd), Rc::clone(&self.w));
+        self.cpu.add_hook(nand - NAND_ERASE, move |c| {
+            let (mut u, mut w) = (u.borrow_mut(), w.borrow_mut());
+            // ~0.1 s for all of a block
+            w.sleep(100);
+            if u.nand.worn.contains(&c.r[0]) {
+                return HookAction::Return(Some(0x40));
+            }
+            u.nand.op(c.r[0], None);
+            u.nand.log.push((c.r[0], None, w.ops.len()));
+            HookAction::Return(Some(0))
+        });
+        let (u, w) = (Rc::clone(&self.upd), Rc::clone(&self.w));
+        self.cpu.add_hook(nand - NAND_PROGRAM, move |c| {
+            assert_eq!(c.r[1], 0);
+            let mut d = vec![0; c.r[2] as usize * 2048];
+            c.read_bytes(c.r[3], &mut d);
+            if c.r[0] == 0 {
+                // 1 page, the rest of it is whatever's behind the list
+                d.truncate(0x280);
+            }
+            let mut u = u.borrow_mut();
+            u.nand.op(c.r[0], Some(&d));
+            u.nand.log.push((c.r[0], Some(d), w.borrow().ops.len()));
+            HookAction::Return(Some(0))
+        });
+        let (u, w) = (Rc::clone(&self.upd), Rc::clone(&self.w));
+        self.cpu.add_hook(call(&self.s3, task + 0x3A), move |_| {
+            u.borrow_mut().restarted = true;
+            w.borrow_mut().req = Some(MWait::Sleep);
+            HookAction::Jump(STOP)
+        });
     }
 
     fn g(&self, off: u32) -> u32 {
@@ -717,19 +1000,31 @@ impl Cam {
         self.cpu.add_hook(self.callee(site), f);
     }
 
-    /// `pc` & the link task side by side, up to where the first one's done. `after`: ms before it starts
+    /// `pc` & the link task side by side, up to where the first one's done. `after`: ms before it starts. the updater's task
+    /// comes in once it gets its flag
     fn call(&mut self, pc: u32, args: [u32; 3], after: u64) -> Option<u32> {
-        let mut regs = [[0; 16], self.link.0];
+        let mut regs = vec![[0; 16], self.link.0];
         regs[0][..3].copy_from_slice(&args);
         (regs[0][13], regs[0][14]) = (SP, STOP | 1);
         let start = self.w.borrow().ms + after;
-        let (mut pcs, mut waits, mut rets) = ([pc, self.link.1], [Some(MWait::Delay(start)), self.link.2], [args[0], self.link.3]);
+        let (mut pcs, mut waits, mut rets) = (vec![pc, self.link.1], vec![Some(MWait::Delay(start)), self.link.2], vec![args[0], self.link.3]);
         loop {
             if self.w.borrow().cut {
                 return None;
             }
+            if self.upd.borrow().restarted {
+                return Some(RESTART);
+            }
+            if pcs.len() == 2 && self.w.borrow().flags.get(&2).is_some_and(|f| f & 4 != 0) {
+                let mut r = [0; 16];
+                (r[13], r[14]) = (SP - 0x4000, STOP | 1);
+                regs.push(r);
+                pcs.push(self.updater | 1);
+                waits.push(None);
+                rets.push(0);
+            }
             let mut idle = true;
-            for k in [1, 0] {
+            for k in [1, 2, 0].into_iter().filter(|&k| k < pcs.len()).collect::<Vec<_>>() {
                 let ready = {
                     let mut g = self.w.borrow_mut();
                     match waits[k] {
@@ -751,6 +1046,9 @@ impl Cam {
                 };
                 let Some(r0) = ready else { continue };
                 idle = false;
+                if k == 2 && waits[k].is_none() {
+                    self.w.borrow_mut().flags.insert(2, 0);
+                }
                 self.cpu.r = regs[k];
                 self.cpu.r[0] = r0;
                 self.cpu.branch_exchange(pcs[k]);
@@ -791,6 +1089,10 @@ impl Cam {
         w.power(false);
         (w.nor.take().unwrap(), w)
     }
+}
+
+fn cstr(c: &Cpu, va: u32) -> String {
+    (va..va + 64).map(|a| c.r8(a)).take_while(|&b| b != 0).map(char::from).collect()
 }
 
 fn sec(img: &[u8], s: u32) -> &[u8] {
@@ -1116,7 +1418,7 @@ fn installer_refuses() {
         ("header", a.b, flip(len + 12)),
         ("CRC table", a.b, flip(len + 100)),
         ("last sector", a.b, flip(a.bin.len() - 1)),
-        ("vectors", a.b, flip(len + 0x130 + 0xB_FFFD)),
+        ("vectors", a.b, flip(len + 0x138 + 0xB_FFFD)),
         ("cut short", a.b, a.bin[..a.bin.len() - 512].to_vec()),
         ("just the applet", a.b, a.bin[..len].to_vec()),
     ] {
@@ -1225,6 +1527,329 @@ fn m6m_goes_in_on_its_own() {
     }
 }
 
+/// C7xFRM.bin went to copy 0-2 & the camera starts from that: 64 blocks, bad ones skipped, then block 0 w/ their list
+fn check_nand(u: &Upd, frm: &[u8], copy: u32, what: &str) {
+    let n = &u.nand;
+    let list: Vec<u32> = (1 + COPY * copy..).filter(|b| !n.bad.contains(b) && !n.worn.contains(b)).take(64).collect();
+    let want: Vec<u32> = list.iter().copied().chain([0]).flat_map(|b| [b; 2]).collect();
+    assert_eq!(n.log.iter().map(|l| l.0).collect::<Vec<_>>(), want, "{what}");
+    assert!(n.at[&0] == block0(frm, &list) && n.starts(frm), "{what}");
+}
+
+/// the whole package from the applet: the M5, then stock's updater w/ its own code up to the NAND's blocks & the restart
+#[test]
+fn stocks_updater_takes_over() {
+    each(&|i| {
+        let frm = &i.app.b.pkg[i.model.s3_off()..];
+        let mut armed = i.img.to_vec();
+        flasher::put(&mut armed, RESET, &[0, 8]);
+        let edit = |base: &[u8], vas: &[u32]| {
+            let mut d = base.to_vec();
+            for va in vas {
+                d[(va - NOR_VA) as usize] ^= 0x5A;
+            }
+            d
+        };
+        let cases = [
+            ("stock", i.old.to_vec(), i.img, true),
+            ("Bank A", edit(i.img, &[0x60_0000]), i.img, true),
+            ("core", edit(i.img, &[0x60_0000, 0xE_1234, 0x5C_5788]), &*armed, true),
+            ("core w/ the check on", edit(&armed, &[0xE_1234, 0x5C_5788]), &armed, true),
+            ("nothing", i.img.to_vec(), i.img, false),
+        ];
+        for (k, (name, old, want, wrote)) in cases.into_iter().enumerate() {
+            let (what, from) = (format!("{:?} {name}", i.model), k as u32 % 3);
+            let mut m = Cam::new(i.app, Nor::new(&old, 1));
+            {
+                let mut u = m.upd.borrow_mut();
+                // stock would go for the one that's in use
+                u.tick = 3_000_000 * k as u64 + u64::from(from);
+                u.nand.bad = [5, 9, 13].into_iter().enumerate().map(|(c, b)| 1 + COPY * c as u32 + b).collect();
+                u.ready(frm, from);
+            }
+            let said = Rc::new(RefCell::new(Vec::new()));
+            let l = Rc::clone(&said);
+            m.cpu.add_hook(m.xfer, move |c| {
+                let mut f = vec![0; (c.r[1] as usize).min(32)];
+                c.read_bytes(c.r[0], &mut f);
+                l.borrow_mut().extend((f[0] == 0x11).then_some(f));
+                HookAction::Continue
+            });
+            m.open().unwrap();
+            assert_eq!((m.g(G_STATE), m.press(KEY_OK)), (ST_START, Some(0)), "{what}");
+            assert_eq!((m.g(G_RESULT), m.g(G_STATE), m.g(G_WROTE)), (OK, ST_M6M, u32::from(wrote)), "{what}");
+            assert!(m.upd.borrow().nand.log.is_empty() && said.borrow().is_empty(), "{what}");
+            assert_eq!(m.g(G_COPY), from + 1, "{what}");
+            assert_eq!(m.press(KEY_OK), Some(RESTART), "{what}");
+            check_nand(&m.upd.borrow(), frm, (from + 1) % 3, &what);
+            let said = said.take();
+            assert!(said.len() == 1 && said[0].starts_with(b"\x11\x0eFWUpResult:"), "{what}: {said:x?}");
+            let first = m.upd.borrow().nand.log[0].2;
+            let (nor, w) = m.off();
+            // all of the M5 first, & nothing after that
+            println!("{what}: {} s, {} NOR ops, {} after the 1st NAND block", w.ms / 1000, w.ops.len(), w.ops.len() - first);
+            assert!(w.ops[first..].is_empty(), "{what}: {:x?}", &w.ops[first..]);
+            if wrote {
+                check(&nor, want, &old, &what);
+            } else {
+                assert_eq!(w.ops, [], "{what}");
+            }
+            assert!(matches!(power_on(nor, 5), Start::Core(_)) || want[(RESET + 1 - NOR_VA) as usize] == 8, "{what}");
+        }
+    });
+}
+
+type Set<'a> = &'a (dyn Fn(&mut Upd) + Sync);
+
+/// stock's updater wouldn't take it, or the file is somebody else's: not a single write, the M5 neither
+#[test]
+fn rest_gets_checked_first() {
+    let model = CameraModel::Dp2m;
+    let Some(i) = First::new(model) else { return };
+    let frm = i.app.b.pkg[model.s3_off()..].to_vec();
+    let edit = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut d = frm.clone();
+        f(&mut d);
+        d
+    };
+    for (what, f) in [
+        ("damaged", edit(&|d| d[0x81_FFFF] ^= 1)),
+        ("cut short", edit(&|d| d.truncate(0x81_0000))),
+        ("too long", edit(&|d| d.push(0))),
+        ("stock's", i.app.b.stock[model.s3_off()..].to_vec()),
+        ("empty", Vec::new()),
+    ] {
+        let mut m = Cam::new(i.app, Nor::new(i.old, 1));
+        m.upd.borrow_mut().frm = Some(f);
+        m.open().unwrap();
+        assert!(m.g(G_STATE) == ST_NO && m.g(G_NO) != 0, "{what}");
+        assert_eq!((m.press(KEY_OK), m.g(G_STATE), m.press(KEY_MENU)), (Some(0), ST_NO, Some(1)), "{what}");
+        assert!(m.off().1.ops.is_empty(), "{what}");
+    }
+
+    let set = |m: &Cam, f: &dyn Fn(&mut Upd)| f(&mut m.upd.borrow_mut());
+    let head = |ver: &[u8]| {
+        let mut h = i.app.b.pkg[..0x200].to_vec();
+        h[0x10..0x10 + ver.len()].copy_from_slice(ver);
+        h
+    };
+    let (new, old) = (head(b"2.00"), head(b"1.04"));
+    let cases: [(&str, u32, Set, Set); 7] = [
+        ("package next to it", CARD, &|u| u.others = vec![("DP2MV200.bin", new.clone())], &|u| u.others.clear()),
+        ("old package next to it", CARD, &|u| u.others = vec![("DP2MV104.bin", old.clone())], &|u| u.others.clear()),
+        ("broken package next to it", CARD, &|u| u.others = vec![("DP2MV200.bin", Vec::new())], &|u| u.others.clear()),
+        ("Firm.bin next to it", CARD, &|u| u.others = vec![("IMG.JPG", Vec::new()), ("Firm.bin", Vec::new())], &|u| u.others.clear()),
+        ("battery", BATTERY, &|u| u.level = 3, &|u| u.level = 4),
+        ("AV cable", CABLE, &|u| u.cable = 1 << 26, &|u| u.cable = 0),
+        ("file's gone", M6M, &|u| u.frm = None, &|u| u.frm = Some(frm.clone())),
+    ];
+    // before the M5's part, then between the 2
+    let run = &|(what, want, bad, good): (&str, u32, Set, Set)| {
+        let mut m = Cam::new(i.app, Nor::new(i.old, 1));
+        set(&m, good);
+        set(&m, &|u| u.ready(&frm, 2));
+        m.open().unwrap();
+        if want != M6M {
+            set(&m, bad);
+            assert_eq!((m.press(KEY_OK), m.g(G_RESULT), m.g(G_STATE), m.g(G_WROTE)), (Some(0), want, ST_END, 0), "{what}");
+            assert!(m.w.borrow().starts[1] == 0 && m.upd.borrow().nand.log.is_empty(), "{what}");
+            set(&m, good);
+        }
+        assert_eq!((m.press(KEY_OK), m.g(G_RESULT), m.g(G_STATE)), (Some(0), OK, ST_M6M), "{what}");
+        set(&m, bad);
+        assert_eq!((m.press(KEY_OK), m.g(G_RESULT), m.g(G_STATE)), (Some(0), want, ST_M6M), "{what}");
+        assert!(m.upd.borrow().nand.log.is_empty(), "{what}");
+        set(&m, good);
+        if want == BATTERY {
+            // or leave it for now
+            assert_eq!(m.press(KEY_MENU), Some(1));
+        } else {
+            assert_eq!(m.press(KEY_OK), Some(RESTART), "{what}");
+            check_nand(&m.upd.borrow(), &frm, 0, what);
+        }
+        check(&m.off().0, i.img, i.old, what);
+    };
+    std::thread::scope(|s| {
+        for c in cases {
+            s.spawn(move || run(c));
+        }
+    });
+}
+
+/// the applet at the page for the rest, the M5's part taken as done
+fn at_the_rest(i: &First, set: &dyn Fn(&mut Upd)) -> Cam {
+    let mut m = Cam::new(i.app, Nor::new(i.img, 1));
+    set(&mut m.upd.borrow_mut());
+    m.cpu.stub(i.app.syms["run"].va(), Some(OK));
+    m.open().unwrap();
+    assert_eq!((m.press(KEY_OK), m.g(G_STATE)), (Some(0), ST_M6M));
+    m
+}
+
+/// power goes away anywhere in stock's NAND writes: up to block 0 the camera starts w/ what it had, after that w/ the new
+/// one. whatever the clock says, wherever it runs from
+#[test]
+fn cut_in_the_rest() {
+    each(&|first| {
+        let i = &first;
+        let frm = &i.app.b.pkg[i.model.s3_off()..];
+        let was = before(frm);
+        let old = &was;
+        std::thread::scope(|s| {
+            for (from, tick) in (0..3).flat_map(|f| (0..3).map(move |t| (f, t))) {
+                s.spawn(move || {
+                    let what = format!("{:?} copy {from}, clock {tick}", i.model);
+                    let mut rng = common::seeded_rng(0x3157_6000 + u64::from(from * 3 + tick) + 16 * i.model as u64);
+                    let mut m = at_the_rest(i, &|u| {
+                        u.tick = u64::from(tick) + 3 * 77_777;
+                        // some of them anywhere
+                        u.nand.bad = (1..=3 * COPY).filter(|b| b % 29 == tick * 7).collect();
+                        u.nand.worn = vec![1 + COPY * ((from + 1) % 3) + 20];
+                        u.ready(frm, from);
+                    });
+                    let start = m.upd.borrow().nand.clone();
+                    assert!(start.starts(old) && !start.starts(frm), "{what}");
+                    assert_eq!((m.g(G_COPY), m.press(KEY_OK)), (from + 1, Some(RESTART)), "{what}");
+                    let u = m.upd.borrow();
+                    check_nand(&u, frm, (from + 1) % 3, &what);
+                    let used = 1 + COPY * from..1 + COPY * (from + 1);
+                    assert!(u.nand.log.iter().all(|l| !used.contains(&l.0)), "{what}");
+                    assert_eq!(u.nand.log.len(), 130, "{what}");
+                    let mut n = start;
+                    for (k, (b, data, _)) in u.nand.log.iter().enumerate() {
+                        // between 2 ops, & in the middle of one: some of it is there, the rest is anything
+                        assert_eq!(n.starts(old), k < 129, "{what}: cut before op {k}");
+                        let mut half = n.clone();
+                        let mut d = data.clone().or_else(|| half.at.get(b).cloned()).unwrap_or_else(|| vec![0xFF; BLOCK]);
+                        let at = rng.random_range(0..d.len());
+                        rng.fill(&mut d[at..]);
+                        half.at.insert(*b, d);
+                        assert_eq!(half.starts(old), *b != 0, "{what}: cut in op {k}");
+                        n.op(*b, data.as_ref());
+                    }
+                    assert!(n.starts(frm), "{what}");
+                });
+            }
+        });
+    });
+}
+
+/// a copy that's worn out: the one after it. both of them: nothing happens, it doesn't get near the one in use
+#[test]
+fn no_room_for_the_rest() {
+    each(&|first| {
+        let i = &first;
+        let frm = &i.app.b.pkg[i.model.s3_off()..];
+        for (worn, from) in [(1, 0), (1, 1), (2, 2)] {
+            let what = format!("{:?} {worn} worn", i.model);
+            let mut m = at_the_rest(i, &|u| {
+                u.tick = u64::from(from);
+                // 63 good ones aren't enough. stock only moves on if the last one fails, w/ a good one there it's stuck for good
+                u.nand.worn = (1..=worn).flat_map(|c| (63..COPY).map(move |b| 1 + COPY * ((from + c) % 3) + b)).collect();
+                u.ready(frm, from);
+            });
+            assert_eq!(m.press(KEY_OK), Some(RESTART), "{what}");
+            let n = &m.upd.borrow().nand;
+            let used = 1 + COPY * from..1 + COPY * (from + 1);
+            assert!(n.log.iter().all(|l| !used.contains(&l.0)), "{what}");
+            assert_eq!((n.starts(frm), n.starts(&before(frm))), (worn == 1, worn == 2), "{what}");
+            assert_eq!(n.log.iter().any(|l| l.0 == 0), worn == 1, "{what}");
+        }
+    });
+}
+
+/// not what it knows: it says so & stock's writer stays as it is
+#[test]
+fn cant_tell_the_copy() {
+    each(&|first| {
+        let i = &first;
+        let frm = &i.app.b.pkg[i.model.s3_off()..];
+        let (pick, look) = (NAND_PICK[i.model as usize], UPD[i.model as usize][0] - 0xA000_0000);
+        let list = |u: &mut Upd, f: &dyn Fn(&mut [u16])| {
+            let d = &mut u.nand.at.get_mut(&0).unwrap()[0x200..];
+            let mut l: Vec<u16> = d.chunks(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
+            f(&mut l);
+            d.copy_from_slice(&l.iter().flat_map(|b| b.to_be_bytes()).collect::<Vec<_>>());
+        };
+        let cases: [(&str, Set); 11] = [
+            ("empty", &|u| drop(u.nand.at.remove(&0))),
+            ("header", &|u| u.nand.at.get_mut(&0).unwrap()[7] = 0),
+            ("block 0 can't be read", &|u| u.nand.mute = Some(0)),
+            ("zeros", &|u| list(u, &|l| l.fill(0))),
+            ("no list", &|u| list(u, &|l| l.fill(0xFFFF))),
+            ("order", &|u| list(u, &|l| l.swap(40, 41))),
+            ("twice", &|u| list(u, &|l| l[63] = l[62])),
+            ("2 copies", &|u| list(u, &|l| l[63] += 148)),
+            ("4th copy", &|u| list(u, &|l| l.iter_mut().for_each(|b| *b += 2 * 148))),
+            ("something else runs", &|u| u.nand.at.get_mut(&(149 + (look >> 17))).unwrap()[look as usize % BLOCK] ^= 1),
+            ("1 block can't be read", &|u| u.nand.mute = Some(149 + 9)),
+        ];
+        for (k, (what, f)) in cases.into_iter().enumerate() {
+            let what = format!("{:?} {what}", i.model);
+            let mut m = at_the_rest(i, &|u| {
+                u.tick = 2;
+                u.ready(frm, 1);
+                f(u);
+            });
+            assert_eq!((m.g(G_COPY), m.cpu.r16(pick), m.cpu.r16(pick + 0x7A)), (0, 0x2303, 0x2803), "{what}");
+            assert!(m.upd.borrow().nand.log.is_empty() && m.w.borrow().sems[&0xE] == 1 && m.w.borrow().sems[&0xD] == 1, "{what}");
+            // the clock's choice, as in any update
+            if k == 0 {
+                assert_eq!(m.press(KEY_OK), Some(RESTART), "{what}");
+                check_nand(&m.upd.borrow(), frm, 2, &what);
+            }
+        }
+    });
+}
+
+/// MENU at that page, & the applet once more before the camera goes off: it finds its own changes
+#[test]
+fn rest_later() {
+    each(&|first| {
+        let i = &first;
+        let frm = &i.app.b.pkg[i.model.s3_off()..];
+        let mut m = at_the_rest(i, &|u| u.ready(frm, 0));
+        assert_eq!((m.g(G_COPY), m.press(KEY_MENU)), (1, Some(1)));
+        m.load_applet(i.app);
+        m.open().unwrap();
+        assert_eq!(m.g(G_COPY), 0);
+        m.cpu.start_cache_log();
+        assert_eq!((m.press(KEY_OK), m.g(G_STATE), m.g(G_COPY)), (Some(0), ST_M6M, 1));
+        // what it changed is out of the data cache, then the old code out of the other one
+        let (pick, log) = (NAND_PICK[i.model as usize], m.cpu.stop_cache_log());
+        let clean = log.iter().position(|l| l.0 == 12 && l.1 <= pick && l.1 + l.2 >= pick + 0x7C).unwrap();
+        assert!(log[clean..].iter().any(|l| l.0 == 15), "{log:x?}");
+        assert_eq!(m.press(KEY_OK), Some(RESTART));
+        check_nand(&m.upd.borrow(), frm, 1, i.model.name());
+    });
+}
+
+/// a cut in the M5's part: the M6M's isn't touched, & the next start of the applet does the M5 & offers the rest again
+#[test]
+fn cut_before_the_rest() {
+    each(&|i| {
+        let frm = &i.app.b.pkg[i.model.s3_off()..];
+        let mut rng = common::seeded_rng(0x3157_5000 + i.model as u64);
+        let points: Vec<_> = std::iter::repeat_with(|| rng.random_range(0..i.ops.len())).filter(|k| !i.dead.contains(k)).take(n_cuts(4)).map(|k| (k, k as u64)).collect();
+        m5boot::cuts(&points, &|k, seed| {
+            let mut m = Cam::new(i.app, Nor::new(i.old, seed));
+            m.upd.borrow_mut().ready(frm, k as u32 % 3);
+            m.w.borrow_mut().cut_at = Some(k);
+            m.open().unwrap();
+            let what = format!("{:?} cut @ {k}", i.model);
+            assert_eq!(m.press(KEY_OK), None, "{what}");
+            assert!(m.upd.borrow().nand.log.is_empty(), "{what}");
+            let mut m = Cam::new(i.app, m.off().0);
+            m.upd.borrow_mut().ready(frm, k as u32 % 3);
+            m.open().unwrap();
+            assert_eq!((m.press(KEY_OK), m.g(G_RESULT), m.g(G_STATE)), (Some(0), OK, ST_M6M), "{what}");
+            assert_eq!(m.press(KEY_OK), Some(RESTART), "{what}");
+            check_nand(&m.upd.borrow(), frm, (k as u32 + 1) % 3, &what);
+            check(&m.off().0, i.img, i.old, &what);
+        });
+    });
+}
+
 /// the firmware's own loader w/ a file that has more in it than the applet: the start page, MENU, back to live view
 #[test]
 fn camera_opens_the_installer() {
@@ -1250,6 +1875,105 @@ fn camera_opens_the_installer() {
                 assert!(c.last_error.is_none(), "{:?}", c.last_error);
                 assert_eq!((c.r32(a.syms["g"].va() + G_STATE), c.r32(a.syms["g"].va() + G_NO)), (1, 0), "{model:?}");
                 assert!(*polls.borrow() >= 5 && cam.screen_id() == 0x15 && cam.open_sd_fds() == 0, "{model:?}");
+            });
+        }
+    });
+}
+
+/// the loader, the applet's pages & stock's own for the rest. the M5's part is taken as done, nobody flashes anything
+#[test]
+fn camera_hands_over() {
+    const ARGB: u32 = 0xA21D_8C00;
+    const LOADING: [u32; 3] = [0xA006_0074, 0xA005_FE60, 0xA006_037C]; // stock sits there until the restart
+    const STACK: std::ops::Range<u32> = 0xA1FF_B000..0xA200_1000; // sim's
+    std::thread::scope(|s| {
+        for (model, key0) in CameraModel::ALL.into_iter().zip([0xA07F_B16C, 0xA07F_AA1C, 0xA07F_B54C]) {
+            s.spawn(move || {
+                let Some(a) = app(model) else { return };
+                let (st, [look, scan, ..], s3) = (model.stock(), UPD[model as usize], a.b.build.img.s3());
+                let sym = |n: &str| a.b.build.sym(n) & !1;
+                let g = a.syms["g"].va();
+                let mut cam = Camera::from_package(&a.b.pkg).unwrap();
+                cam.mount_sd_file("DOOM.BIN", a.bin.clone());
+                cam.mount_sd_file(model.m6m_filename(), a.b.pkg[model.s3_off()..].to_vec());
+                let c = cam.cpu_mut();
+                for f in ["stock_m5_hold", "stock_m5_nor_write", "stock_m5_nor_dump", "stock_m5_off"] {
+                    c.add_hook(sym(f), move |_| panic!("{f}"));
+                }
+                c.add_hook(a.syms["run"].va(), move |c| {
+                    c.w32(g + G_WROTE, 1);
+                    HookAction::Return(Some(OK))
+                });
+                // the test's card has no directory
+                let k = Rc::new(RefCell::new(0));
+                for at in [st.mdf_opendir, bl_target(s3, scan + 0x2A) & !1] {
+                    let k = Rc::clone(&k);
+                    c.add_hook(at, move |c| {
+                        *k.borrow_mut() = 0;
+                        c.w32(c.r[1], 1);
+                        HookAction::Return(Some(0))
+                    });
+                }
+                for at in [st.mdf_readdir, bl_target(s3, scan + 0x40) & !1] {
+                    let k = Rc::clone(&k);
+                    c.add_hook(at, move |c| {
+                        let names = ["DOOM.BIN", model.m6m_filename()];
+                        let Some(n) = names.get(k.replace_with(|k| *k + 1)) else { return HookAction::Return(Some(1)) };
+                        c.write_bytes(c.r[1], &[n.as_bytes(), &vec![0; 0x100 - n.len()]].concat());
+                        HookAction::Return(Some(0))
+                    });
+                }
+                for at in [st.mdf_closedir, bl_target(s3, scan + 0x1F6) & !1] {
+                    c.stub(at, Some(0));
+                }
+                for (site, v) in [(2, 2), (0x40, 1), (0x4A, 4), (0x78, 0), (0xE4, 0)] {
+                    c.stub(bl_target(s3, look + site) & !1, Some(v));
+                }
+                // it runs from copy 2
+                let mut nand = Nand::default();
+                nand.put(&a.b.pkg[model.s3_off()..], 1);
+                c.add_hook(sym("stock_nand_raw"), move |c| {
+                    let d = nand.read(c.r[0] / 256, c.r[0] as usize % 256 * 512, c.r[1] as usize * 512);
+                    c.write_bytes(c.r[2], &d);
+                    HookAction::Return(Some(0))
+                });
+                let flags = Rc::new(RefCell::new(Vec::new()));
+                let f = Rc::clone(&flags);
+                c.add_hook(sym("stock_set_flg"), move |c| {
+                    f.borrow_mut().push((c.r[0], c.r[1]));
+                    HookAction::Return(Some(0))
+                });
+                // stock's page is up, ours is gone. it would stay here
+                let planes = Rc::new(RefCell::new(None));
+                let p = Rc::clone(&planes);
+                c.add_hook(LOADING[model as usize], move |c| {
+                    let (mut osd, mut argb) = (vec![0; 640 * 480], vec![0; 640 * 480 * 2]);
+                    c.read_bytes(0xA213_0000, &mut osd);
+                    c.read_bytes(ARGB, &mut argb);
+                    *p.borrow_mut() = Some((osd, argb));
+                    HookAction::Jump((LOADING[model as usize] + 0x18) | 1)
+                });
+                c.write_bytes(STACK.start, &vec![0xA5; STACK.len()]);
+                let n = Rc::new(RefCell::new(0));
+                let p = Rc::clone(&n);
+                // OK, OK, then MENU, each of them let go in between
+                cam.run_autonomous_open(0x21, 7, 4_000_000_000, move |c, _| {
+                    *p.borrow_mut() += u32::from(c.r[0] == 33);
+                    c.w32(key0, match *p.borrow() { 5 | 15 => 3 << 30, 25 => 3 << 20, _ => 0 });
+                })
+                .unwrap();
+                let c = cam.cpu();
+                assert!(c.last_error.is_none(), "{:?}", c.last_error);
+                assert_eq!(flags.borrow().iter().filter(|f| **f == (2, 4)).count(), 1, "{model:?} {flags:x?}");
+                // & stock's writer goes to the 3rd
+                let pick = NAND_PICK[model as usize];
+                assert_eq!([0, 2, 4, 6, 0x7A].map(|o| c.r16(pick + o)), [0x2302, 0x2200, 0x46C0, 0x46C0, 0x2802], "{model:?}");
+                let (osd, argb) = planes.take().expect("stock's page");
+                assert!(argb.iter().all(|&b| b == 0) && osd.iter().any(|&b| b != osd[0]), "{model:?}");
+                let used = STACK.end - STACK.clone().find(|&a| c.r8(a) != 0xA5).unwrap();
+                println!("{model:?}: {used} B of the UI task's stack");
+                assert!(used < 0x300C / 2);
+                assert_eq!(cam.screen_id(), 0x15);
             });
         }
     });

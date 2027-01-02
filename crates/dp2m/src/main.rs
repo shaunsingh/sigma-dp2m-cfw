@@ -103,7 +103,7 @@ enum Cmd {
     /// back up a camera's calibration & build its M5 NOR image (docs/recovery.md)
     #[command(subcommand)]
     Rescue(RescueCmd),
-    /// package -> files for an install w/o the updater's M5 part (docs/usage.md): `C7xFRM.bin` & an applet, `DOOM.BIN`
+    /// package -> files for an install or update w/o the updater's M5 part (docs/usage.md): `C7xFRM.bin` & an applet, `DOOM.BIN`
     Installer {
         /// `DPxMVxxx.bin`
         firmware: PathBuf,

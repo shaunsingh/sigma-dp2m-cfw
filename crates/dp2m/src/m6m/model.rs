@@ -531,6 +531,8 @@ const MACROS: &[(&str, [u32; 3])] = &[
     ("M_ROLL_CLOSE_SITE", [0xA003_B4F0, 0xA003_B2BC, 0xA003_B7DA]),
     ("M_DARK_BUSY_SITE", [0xA003_C074, 0xA003_BE62, 0xA003_C370]),
     ("M_FW_UPD_CABLE_SITE", [0xA005_FF62, 0xA005_FD4E, 0xA006_026A]),
+    ("M_UPD_STATE", [0xA07F_2F3A, 0xA07F_27EA, 0xA07F_331A]),
+    ("M_UPD_PICK", [0xA000_E96A, 0xA000_E97E, 0xA000_E966]),
     ("M_MPU_R1_IAP_SITE", [0xA017_23BC, 0xA017_218C, 0xA017_274C]),
     ("M_MPU_R1_DAP_SITE", [0xA017_23E0, 0xA017_21B0, 0xA017_2770]),
     ("M_CLAMP_TV_BY_AV_C1", [0xA000_DB10, 0xA000_DB22, 0xA000_DB06]),
@@ -823,6 +825,10 @@ const STOCK_SYMS: &[(&str, Option<&str>, [u32; 3])] = &[
     ("stock_twai_sem", None, [0xA007_3830, 0xA007_361C, 0xA007_3B38]),
     ("stock_sig_sem", None, [0xA007_3170, 0xA007_2F5C, 0xA007_3478]),
     ("stock_wup_tsk", None, [0xA007_43D0, 0xA007_41BC, 0xA007_46D8]),
+    ("stock_upd_scan", None, [0xA000_EAF1, 0xA000_EB05, 0xA000_EAED]),
+    ("stock_upd_look", None, [0xA005_FF31, 0xA005_FD1D, 0xA006_0239]),
+    ("stock_upd_event", None, [0xA005_FFC7, 0xA005_FDB3, 0xA006_02CF]),
+    ("stock_nand_raw", None, [0xA012_C2E0, 0xA012_C0C8, 0xA012_C5E8]),
 ];
 
 pub static DP1M: ModelSpec = ModelSpec {

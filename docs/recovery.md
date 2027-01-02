@@ -14,6 +14,7 @@ ROM-verified recovery paths for DP1 Merrill (`C77`), DP2 Merrill (`C78`), & DP3 
 | Hang or crash during boot | Corrupt NVRAM / custom NOR record, or bad M6M image | Step 3 (Safe Mode), Step 5 (`QS + MODE` flasher) |
 | Menus & live view work, capture hangs after an interrupted `dp2m cam m5 flash` | Bank A of the M5 half written, the M5 itself is fine | Take the battery out for a moment, run `dp2m cam m5 flash <pkg>` again before the next shot, or do a normal update |
 | Menus & live view work, shutter locked, after `dp2m installer`'s `DOOM.BIN` got cut or before it was run | M5 still stock or half written, its rescue program runs | Fresh battery, same card, `Setup > DOOM` & `OK` again: it goes on where it was. Or `dp2m cam m5 flash <same dp2m package> --rescue`, once it's past `2/4`. The 1st one worked on a DP1M, the 2nd one is emulator-tested only |
+| An update from `Setup > DOOM` (`DOOM.BIN` & `C7xFRM.bin`) got cut | In the M5's part: menus & live view work, shutter locked or shots hang. On `1/2`: the old M6M still starts | Fresh battery, same card, no photos, `Setup > DOOM` & `OK` again. Emulator-tested only. Nothing starts at all: cut in NAND block 0 at the very end, Step 6 |
 | Update got cut on a camera w/ the M5 start-up check on (`dp2m cam m5 arm`): "Firmware update has failed." + `0002` every time, or menus & live view work but the shutter is locked | Core of the M5 half written, its rescue program runs | [Step 5, w/ the start-up check](#cut-update-w-the-m5-start-up-check-on) |
 | Menus & live view work, capture hangs after a failed update | M5 NOR erased or half written | [Step 7](#step-7-dead-m5-nor-erased-or-half-written) |
 | No LED activity on a fresh battery | Power rail / contacts / NAND Block 0 IPL corruption | Step 2 (clean contacts), Step 6 (hardware rescue) |
@@ -124,6 +125,7 @@ If NAND Block 0 IPL is corrupted or M6M cannot reach `BootMain`, software button
 
 - M6M boots from a TSOP-48 8-bit SLC NAND (ROM ID table supports Hynix `0xAD 0xF1`, Micron `0x2C 0xCA`/`0xDA`, Toshiba `0x98 0xA1`).
 - **Dump the full NAND before writing anything.** FTL Bank 1 (`AdjustData`) & Bank 2 (`Camfile`) hold unique per-body sensor/lens/AF factory calibration.
+- There's room for the M6M 3 times (`0xA0000000..0xA0800000`, 64 blocks each, from block 1, 149 & 297 on, bad ones skipped) & block 0 says which one starts ([hardware.md](hardware.md#1-firmware-package--updater)). The others are from older updates or blank. A cut in block 0 leaves them as they are.
 - M6M UART console code is compiled out in retail ROMs; external NAND reprogramming or Sigma service is the only path past a corrupted IPL.
 
 ## Step 7: Dead M5 (NOR erased or half written)

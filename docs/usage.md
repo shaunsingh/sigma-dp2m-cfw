@@ -153,3 +153,7 @@ Yellow #4
     - 3: switch the camera off & on
     - cut in 2? on again & `Setup > DOOM` again. the one bad moment is `2/4 START ADDRESS`, 1-2 s. a cut in 1 is as bad as in any other update
     - the M5 starts like stock's again afterwards. used for an update w/ changes in the M5's core it leaves the start-up check on (`m5 arm`)
+    - update of a camera that has dp2m already: both files on the card at the same time & only `Setup > DOOM`, no `Firmware Update` ([README](../README.md#updates-from-doom-optional)). `OK` for the M5's part, `OK` again for `C7xFRM.bin`, the camera restarts by itself. **done once so far, on a DP1M. never on a DP2M or DP3M**
+        - w/o `C7xFRM.bin` next to it it's the M5's part alone, & one from another package gets refused
+        - the 2nd part is stock's updater, told to leave the copy the camera runs from alone. a cut: the old one starts, `Setup > DOOM` again. the one bad moment is the very end, when it switches over to the new copy
+        - `CAN'T TELL WHICH COPY`: stock's updater picks one itself, like in any other update

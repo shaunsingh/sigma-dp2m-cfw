@@ -16,13 +16,23 @@ Technical reference for the firmware builder & payloads. See [README.md](../READ
 | `0x00000000` | `0x80` | header: magic `SIGMA.CODP2M`, version strings at `0x10` / `0x30` / `0x40`, date `0x50`, LE u32 final-M6M offset `0x64`, stage flags `0x70` |
 | `0x00000080` | `0x00820000` | bridge M6M image (`0x00920000` on DP1M; stock + the updater fixes below) |
 | `0x00820080` | `0x00884080` | M5Slave (`Firm.bin`, magic `SIGMA.CODSLRSD15`, `VA = file_off + 0x3BF80`) |
-| `0x010A4100` | `0x00820000` | M6M (`C78FRM.bin`, magic `FUJITSU!`: `0x20000` IPL + `0x800000` S3 mapped at `0xA0000000`) |
+| `0x010A4100` | `0x00820000` | M6M (`C78FRM.bin`, magic `FUJITSU!`: `0x20000` header + `0x800000` S3 mapped at `0xA0000000`) |
 
 - Stage flags `0x31`: the running firmware flashes the bridge (bit 0) & reboots; the bridge flashes the M5 (bit 5) & the final M6M (bit 4)
 - The version at `0x10` is parsed as `major.minor` & must be at least 1.05. The update screen prints the new version from the header & "Current version" from immediates in the running M6M (`0xA005F87C`)
 - dp2m writes `DP2MV<major><minor>.bin` (default `DP2MV200.bin`) & patches the "Current version" immediates & the debug banners (`0xA005FC3C`, `0xA005FC5C`, `0xA005FC7C`) in its own M6M
 - `Firm.bin`, `C78FRM.bin` (& the stock name `C78_M6M5.bin`) in the card root are debug updates: no version check, the screen shows a banner & the file timestamp
 - A lone `C7xFRM.bin` is 1 NAND write & no bridge. All the M5 gets is a line for its log afterwards (`0x11`, `FWUpResult:0`), stock & dp2m the same (their code in the emulator, all 3 models). On a DP1M w/ stock v1.04 it's back in live view by itself afterwards, no power-off (that's only the bridge)
+- **M6M in the NAND**: room for 3 copies, from block 1, 149 & 297 on (`128 KB` blocks), each in the first 64 good ones of its 148 (a DP1M's bridge: 72). Block 0 page 0 = the image's first `0x200` B (`0xB0` B of `FUJITSU!` & settings, no code) & the 64 block numbers (be16 @ `0x200`), rest `0xFF`. So the loader has to be in the chip's ROM, & it starts what that list says
+    - Stock's writer (`0xA000E958` DP1M, `0xA000E96C` DP2M, `0xA000E954` DP3M; the bridge has the same one) writes the 64 blocks, then block 0. The copy is the clock % 3, up to 3 tries, each on the next one. So 1 time in 3 it starts w/ the one that's in use, & a cut from there on is the end of it. In another copy only block 0 is: its erase & 1 page
+    - `QS + MODE` is code in the same image, so no help after a cut like that
+    - A copy w/ less than 64 good blocks & a good one at its end: the writer never gets out of its loop (emulator, all 3 models). Nothing in use is touched
+    - Read back on a DP1M (`0xA012C2E0`, sector, count, dst; the raw read by physical block, nobody else calls it): copy 1, blocks 1..64, no bad ones, everything below `0xA07ADE00` as in RAM. After an update from DOOM: copy 2, blocks 149..212
+- **Updates from DOOM** (`dp2m installer`, `firmware/rescue/install.c`): the M5's part first (2.2), then the applet tells stock's updater "yes" for the lone `C7xFRM.bin` (event `0x12`, DP1M `0xA005FFC6`). That only wakes the task that does it: AF, ring & lens get parked, the NAND written & the camera restarted, whatever screen is on
+    - Before that it changes the writer in RAM: always the copy after the one in use, & 2 tries instead of 3. Gone at power-off. M6M code is writable (region 3, data AP 3), D-cache clean & I-cache invalidate needed
+    - Only if block 0's list makes sense & 3 sectors of that copy are what's running. If not, the writer stays as it is & the page says so
+    - A full package has more to it: the restart takes the change away & the bridge picks by the clock again. That one isn't covered
+    - On a DP1M, 1x: list, change & an empty run of the updater first, then the M5 alone, then all of it, copy 1 -> 2. M5, calibration & the running M6M compared over USB afterwards, all right. Cuts (130 NAND operations, before & in the middle of each, all 3 models: only the last 2 are fatal), DP2M & DP3M: emulator only
 - Stage 2 failures show "Firmware update has failed." & a code, & the camera stays on. Codes from stock & (`0004`+) from dp2m's bridge:
 
 | Code | Meaning | Battery |
@@ -268,7 +278,7 @@ The builder checks these against the stock image after patching:
 
 | Range | Reason |
 | --- | --- |
-| IPL, `C78FRM.bin[0..0x20000]` | boot loader |
+| `C78FRM.bin[0..0x20000]` | not mapped. `0xB0` B header & settings, the rest is `0xFF`; goes to NAND block 0 (1) |
 | `0xA0179000..0xA023D35A` | **Xilinx Spartan-6 XC6SLX25** FPGA bitstream (`803,674 B`, length at `0xA07AE444`, sync `AA 99 55 66` at `0xA0179010`, `IDCODE = 0x04004093`, `COR1 = 0x3D00` hardware CRC); streamed into volatile FPGA SRAM over `20 MHz` CSI/SelectMAP (`0xA0015818`, `FPGA.c` @ `0xA0178E7C`) on every boot. Drives Foveon F20 sensor timing, 3-layer AFE/TG calibration, dark-frame accumulation, & raw readout (`0xAF64D7C0..0xAF6507C0`) |
 | `0xA07FBC1C..0xA0800000` | vector source, cleared at boot |
 | word `0xA004D3D0` (`0xA07EEFCC`) | literal shared w/ other code; hook `Get_Menu_Table` instead |

@@ -127,7 +127,7 @@ As this is a full fennel program you can use it interactively if you so prefer e
 
 ## Install
 
-Two ways to get it on the camera the 1st time, pick one. Updates later on always go the 2nd way
+Two ways to get it on the camera the 1st time, pick one. Updates later on go the 2nd way or [from DOOM](#updates-from-doom-optional)
 
 ### First install from stock (optional, recommended)
 
@@ -175,6 +175,24 @@ Without AEL, Camera reset only restores the stock capture settings (blue tab) & 
 cargo run --release -- stage --to /path/to/card --wad /path/to/DOOM1.WAD
 ```
 
+### Updates from DOOM (optional)
+
+Same 2 files as for the [first install](#first-install-from-stock-optional-recommended), but both of them in one go, w/o stock's `2/2`. The M5's part goes in first, only what's different & w/ the rescue program as a way back. Then stock's updater does the rest: the camera has room for 3 copies of that & this one doesn't go over the one it's running from. So a cut can be made good except for an instant at the very end
+
+Done once so far, on a DP1M, nobody has pulled the battery in the 2nd part yet. **DP2M & DP3M: emulator only.** The camera has to run `nightly-20261231-0136` or newer already (w/ `:doom true`)
+
+1. `cargo run --release -- installer DP1MV200.bin --out out/update` -> `C77FRM.bin` & `DOOM.BIN` (DP2M: `C78FRM.bin`, DP3M: `C79FRM.bin`)
+2. Full battery, `Auto Power Off` off, USB out. Copy both files to the SD card root, no other update file on there
+3. **Setup page 4 > DOOM**, not Firmware Update. It lists 2 parts, press **OK** & wait for `THE M5 IS DONE`
+4. It should say `THE CAMERA STARTS FROM COPY 1, THIS GOES TO 2` (or 2 & 3, 3 & 1). **OK**, & leave it alone until the camera has restarted by itself. (stock's page says it turns off after `1/2`, don't mind that)
+5. Delete both files from the card
+
+If it says `CAN'T TELL WHICH COPY` in step 4 it still works, but a cut is as bad as in any other update then
+
+Did it get cut? Fresh battery, switch it on & open **Setup > DOOM** again. If the M5's core has changed the camera checks it at every start from then on, more in [usage.md](docs/usage.md#usb--cli) (`m5 arm`)
+
+Settings: see above, same as w/ stock's updater
+
 ### Recovery
 
 - **Safe Mode**: hold **MENU** + **DISP** while powering on. The green LED blinks 3 times & the camera boots w/ every dp2m setting at default (Pocket Lock off, USB Mode EOS, mechanical shutter) plus P, Standard, 0 EV, bracketing & grid off, & stock Quick Set. Language, date/time & the other stock settings are kept. It's saved at the next normal power-off, so if the camera dies before that, hold the keys again
@@ -218,7 +236,7 @@ Looks for `DOOM1.WAD`, `DOOM.WAD`, `DOOMU.WAD`, `DOOM2.WAD`, `PLUTONIA.WAD`, `TN
 | --- | --- |
 | `build [pkg.bin]` | Build M5 + M6M images & updater package (`DP1M`/`DP2M`/`DP3M` auto-detected) |
 | `build-doom [--warp]` | Build `DOOM.BIN` (`--warp` starts in E1M1) |
-| `installer <pkg.bin> --out <dir>` | 1st install that keeps the M5 startable, as `DOOM.BIN` + `C7xFRM.bin` ([Install](#first-install-from-stock-optional-recommended)) |
+| `installer <pkg.bin> --out <dir>` | `DOOM.BIN` + `C7xFRM.bin`, for a [1st install](#first-install-from-stock-optional-recommended) that keeps the M5 startable & for [updates from DOOM](#updates-from-doom-optional) |
 | `rescue applet\|image` | Dump a camera's calibration to SD & build its M5 NOR image ([recovery.md](docs/recovery.md)) |
 | `verify [out\|Firm.bin]` | Run M6M & M5 checks (`--suite m6m\|custom\|labels\|m5`) |
 | `audit [out_dir]` | Static cave budgets, top symbols, hooks, stack/ISA, & M5 SRAM audit |

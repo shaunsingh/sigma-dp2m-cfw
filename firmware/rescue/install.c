@@ -12,6 +12,11 @@
  * would be an erase of the vectors. same for stock's firmware on top of an M5 w/ the check on (dp2m's flasher leaves
  * it): the log is all that one needs
  *
+ * then the M6M's part, if there's a C7xFRM.bin next to this: stock's updater, the same as Setup > Firmware Update & yes.
+ * not before all of the M5 reads back right, & that file is from the same package. there's room for 3 in the NAND & the
+ * updater may pick the one the camera starts from, so it's told to take another: up to its last block, which has the
+ * list, a cut leaves the old one
+ *
  * for 1 model. `dp2m installer` links it against that one's stock functions & puts the sectors behind it in DOOM.BIN */
 #include "dp2m.h"
 
@@ -27,6 +32,10 @@ uint32_t stock_m5_nor_dump(void);                                    /* cmd 0x8D
 void stock_m5_off(void);                                             /* power, wants SEM_POWER */
 int32_t stock_wup_tsk(int32_t tskid);                                /* ARM */
 int32_t stock_twai_sem(int32_t semid, uint32_t ms);                  /* ARM */
+uint32_t stock_upd_scan(char *path);                                 /* what's there to flash, 1 = nothing but C7xFRM.bin */
+void stock_upd_look(void);                                           /* its screen's checks -> UPD */
+void stock_upd_event(uint32_t ev);                                   /* & its keys, 0x12 = yes. that one never returns */
+uint32_t stock_nand_raw(uint32_t sec, uint32_t n, void *dst);        /* ARM, by physical block. has its own lock. 0 ok */
 
 /* generated: how every stock function that's called here starts */
 struct sig { uint32_t va; uint16_t h[4]; };
@@ -39,6 +48,7 @@ extern const uint32_t stock_sigs;
 #define USERS     REG16(M_M5_USERS)
 #define BAT_MIN   3650u       /* same as dp2m cam */
 #define SEM_POWER 0x16u
+#define SEM_FS    0x0Eu       /* stock holds it around every NAND & SD access */
 #define TSK_LINK  8u
 #define FLG_LINK  0x3Eu       /* bit 0: the M5 has written */
 #define MBX_UI    0x11
@@ -51,6 +61,14 @@ extern const uint32_t stock_sigs;
 #define SEC_VEC   0x0Fu
 #define CORE      4u, 0x5Du   /* for pass */
 #define BANK_A    0x5Du, 0x82u
+#define UPD       ((const volatile uint16_t *)M_UPD_STATE) /* [3] = 1: may flash, [10]: why not */
+#define UPD_YES   0x12u
+#define M6M_LEN   0x820000u
+#define COPIES    3u
+#define COPY_LEN  148u        /* NAND blocks from 1 on, the first 64 good ones are used */
+/* stock's NAND writer, from `movs r3, #3 ; movs r2, #0 ; blx <time mod 3>` on. [6] stores r3, TRIES: cmp r0, #3 */
+#define PICK      ((volatile uint16_t *)M_UPD_PICK)
+#define TRIES     0x3Du
 
 /* right behind the applet. then the sectors: 0x04-0x0F, 0x48-0x7F, no calibration in there */
 #define N_SEC     68u
@@ -58,13 +76,14 @@ struct part {
     uint32_t magic, ver;
     char name[24];            /* DP1MV200 */
     uint32_t crc[N_SEC];
+    uint32_t m6m;             /* crc of C7xFRM.bin */
     uint32_t self;            /* crc of all this */
 };
 #define PART_MAGIC 0x4D355345u /* "M5SE" */
-#define PART_VER   1u
+#define PART_VER   2u
 
-enum { R_OK, R_FILE, R_BUSY, R_BATTERY, R_LINK, R_WRITE, R_OTHER };
-enum { S_LOOK, S_START, S_END, S_NO };
+enum { R_OK, R_FILE, R_BUSY, R_BATTERY, R_LINK, R_WRITE, R_OTHER, R_M6M, R_CARD, R_CABLE, R_STOCK };
+enum { S_LOOK, S_START, S_END, S_NO, S_M6M };
 
 static struct {
     struct sv v;
@@ -81,7 +100,7 @@ static struct {
     const char *what, *no;
     void *off;                /* somebody wants to switch the camera off: once this is through */
     int32_t fd;
-    uint32_t state, prev, result, wrote, n, all, tries, half;
+    uint32_t state, prev, result, wrote, n, all, tries, half, m6m, copy;
 } g __attribute__((used)); /* the tests want to have a look */
 
 #include "app.h"
@@ -93,8 +112,8 @@ __attribute__((used)) void *memcpy(void *d, const void *s, size_t n) {
     return d;
 }
 
-__attribute__((noinline)) static uint32_t crc32(const uint8_t *p, uint32_t n) {
-    uint32_t crc = ~0u;
+__attribute__((noinline)) static uint32_t crc32(const uint8_t *p, uint32_t n, uint32_t crc) {
+    crc = ~crc;
     while (n--) crc = crc_tab[(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
     return ~crc;
 }
@@ -120,6 +139,8 @@ static void draw(void) {
     static const char *const why[] = {
         [R_FILE] = "CAN'T READ DOOM.BIN", [R_BUSY] = "THE M5 STILL HAS SOMETHING TO DO", [R_BATTERY] = "BATTERY LOW, FULL ONE IN",
         [R_LINK] = "THE M5 DOESN'T ANSWER", [R_WRITE] = "A WRITE FAILED", [R_OTHER] = "UNKNOWN RESET VECTOR",
+        [R_M6M] = "CAN'T READ " M6M_FILE, [R_CARD] = "ANOTHER UPDATE FILE ON THE CARD, DELETE IT",
+        [R_CABLE] = "TAKE THE CABLE OUT", [R_STOCK] = "STOCK'S UPDATER DOESN'T WANT TO",
     };
     rect(0u, 0u, 640u, 480u, C_BG);
     text(text(16u, 14u, "M5 INSTALLER  ", C_TXT), 14u, m.part.name, C_DIM);
@@ -138,11 +159,29 @@ static void draw(void) {
     } else if (g.state == S_LOOK) {
         text(16u, 60u, "CHECKING DOOM.BIN ...", C_TXT);
     } else if (g.state == S_START) {
-        text(16u, 60u, "PUTS THE M5'S PART OF THE FIRMWARE IN.", C_TXT);
-        text(16u, 82u, "TAKES SOME MINUTES, NO PHOTOS MEANWHILE.", C_TXT);
-        text(16u, 126u, "FULL BATTERY, USB OUT. IF IT GETS CUT:", C_TXT);
+        text(16u, 60u, g.m6m ? "1. THE M5'S PART OF THE FIRMWARE, FROM HERE" : "PUTS THE M5'S PART OF THE FIRMWARE IN.", C_TXT);
+        text(16u, 82u, g.m6m ? "2. THE REST (" M6M_FILE "), W/ STOCK'S UPDATER" : "TAKES SOME MINUTES, NO PHOTOS MEANWHILE.", C_TXT);
+        text(16u, 126u, g.m6m ? "FULL BATTERY, USB OUT. IF 1 GETS CUT:" : "FULL BATTERY, USB OUT. IF IT GETS CUT:", C_TXT);
         text(16u, 148u, "SWITCH IT ON & OPEN THIS AGAIN.", C_TXT);
         text(16u, 430u, "OK: START     MENU: EXIT", C_WARN);
+    } else if (g.state == S_M6M) {
+        text(16u, 60u, g.wrote ? "THE M5 IS DONE, ALL OF IT READS BACK RIGHT" : "THE M5 HAS THIS VERSION ALREADY", C_OK);
+        text(16u, 104u, "NOW THE REST, " M6M_FILE ". STOCK'S UPDATER TAKES", C_TXT);
+        text(16u, 126u, "OVER & THE CAMERA RESTARTS BY ITSELF. IT SAYS", C_TXT);
+        text(16u, 148u, "1/2, BUT THERE'S NO 2.", C_TXT);
+        if (g.copy) {
+            uint32_t x = dec(text(16u, 192u, "THE CAMERA STARTS FROM COPY ", C_TXT), 192u, g.copy, C_TXT);
+            dec(text(x, 192u, ", THIS GOES TO ", C_TXT), 192u, g.copy < COPIES ? g.copy + 1u : 1u, C_TXT);
+            text(16u, 214u, "IF IT GETS CUT: ON AGAIN & OPEN THIS AGAIN.", C_TXT);
+            text(16u, 236u, "BUT AT THE VERY END THAT'S THE END OF IT,", C_WARN);
+        } else {
+            text(16u, 192u, "CAN'T TELL WHICH COPY THE CAMERA STARTS FROM.", C_WARN);
+            text(16u, 214u, "A CUT IN THIS ONE CAN BE THE END OF IT,", C_WARN);
+        }
+        text(16u, g.copy ? 258u : 236u, "SO KEEP THE BATTERY IN UNTIL IT HAS RESTARTED.", C_WARN);
+        if (g.result != R_OK) text(16u, 302u, why[g.result], C_ERR);
+        text(16u, 408u, "OK: GO ON", C_WARN);
+        text(16u, 430u, "MENU: EXIT, IF THE REST IS THIS VERSION ALREADY", C_DIM);
     } else if (g.no) {
         text(16u, 60u, g.no, C_ERR);
         text(16u, 82u, "NOTHING WRITTEN", C_TXT);
@@ -186,14 +225,14 @@ static uint32_t rd(uint32_t at, void *p, uint32_t n) {
 static uint32_t load(uint32_t s) {
     static const uint8_t jump[6] = {0x9Bu, 0x8Cu, 0x2Bu, 0x88u, 0x97u, 0x0Cu}; /* ldi:20 #0x82B88, r12 ; jmp @r12 */
     uint32_t i = s < 0x10u ? s - 4u : s - 0x48u + 12u;
-    if (!rd(sizeof(struct part) + i * SECTOR, m.buf, SECTOR) || (m.crc = crc32(m.buf, SECTOR)) != m.part.crc[i]) return 0u;
+    if (!rd(sizeof(struct part) + i * SECTOR, m.buf, SECTOR) || (m.crc = crc32(m.buf, SECTOR, 0u)) != m.part.crc[i]) return 0u;
     if ((s == SEC_KEY && m.vec >= SEC_KEY) || (s == SEC_KEY0 && m.vec == SEC_KEY0)) memcpy(m.buf + 0x2B88u, jump, sizeof jump);
     else if (s == SEC_VEC) m.buf[0xFFFDu] = (uint8_t)m.vec;
     else if (s == SEC_LOG) {
         memset(m.buf, 0xFF, SECTOR);
         m.buf[0] = m.buf[1] = 0u;
     } else return 1u;
-    m.crc = crc32(m.buf, SECTOR);
+    m.crc = crc32(m.buf, SECTOR, 0u);
     return 1u;
 }
 
@@ -282,7 +321,7 @@ static uint32_t way_in(void) {
         }
         if (!dump()) return R_WRITE;
         bad = 0u;
-        for (uint32_t i = 0u; i < n; i++) bad |= crc32(DUMP + ((secs[i] - 4u) << 16), SECTOR) ^ want[i];
+        for (uint32_t i = 0u; i < n; i++) bad |= crc32(DUMP + ((secs[i] - 4u) << 16), SECTOR, 0u) ^ want[i];
     }
     if (n == 1u) return R_OK;
     if (!load(SEC_VEC)) return R_FILE;
@@ -292,7 +331,7 @@ static uint32_t way_in(void) {
     for (g.tries = 0u;; g.tries++) {
         if (g.tries) draw();
         stock_write(SEC_VEC);
-        if (dump() && crc32(DUMP + ((SEC_VEC - 4u) << 16), SECTOR) == m.crc) break;
+        if (dump() && crc32(DUMP + ((SEC_VEC - 4u) << 16), SECTOR, 0u) == m.crc) break;
         nap(100u);
     }
     g.tries = 0u;
@@ -452,11 +491,89 @@ static uint32_t file_open(void) {
     g.fd = stock_mdf_open("I:\\DOOM.BIN", 0u, 0u);
     if (g.fd < 0) g.fd = stock_mdf_open("D:\\DOOM.BIN", 0u, 0u);
     return rd(0u, &m.part, sizeof m.part) && m.part.magic == PART_MAGIC && m.part.ver == PART_VER &&
-           crc32((const uint8_t *)&m.part, sizeof m.part - 4u) == m.part.self;
+           crc32((const uint8_t *)&m.part, sizeof m.part - 4u, 0u) == m.part.self;
+}
+
+/* C7xFRM.bin. there's none / it's this package's / it isn't, or damaged */
+enum { M_NONE, M_OK, M_BAD };
+static uint32_t m6m_file(void) {
+    uint32_t n = 0u, crc = 0u, got;
+    int32_t fd = stock_mdf_open("I:\\" M6M_FILE, 0u, 0u);
+    if (fd < 0) return M_NONE;
+    do {
+        got = 0u;
+        if (g.api->mdf_read(fd, m.buf, SECTOR, &got) != 0) break;
+        crc = crc32(m.buf, got, crc);
+        n += got;
+        nap(1u);
+    } while (got == SECTOR && n <= M6M_LEN);
+    stock_mdf_close(fd);
+    return n == M6M_LEN && crc == m.part.m6m ? M_OK : M_BAD;
+}
+
+/* would stock's updater take it. a 2nd file & it says "done" w/o doing anything */
+static uint32_t m6m_look(void) {
+    if (stock_upd_scan((char *)m.buf) != 1u) return R_CARD;
+    stock_upd_look();
+    if (UPD[3] == 1u) return R_OK;
+    uint32_t no = UPD[10];
+    return no & 4u ? R_BATTERY : no & 0x38u ? R_CABLE : no & 0x42u ? R_CARD : R_STOCK; /* 2, 0x40: can't read that one, too old */
+}
+
+static uint32_t nand(uint32_t sec, uint32_t n, void *dst) {
+    if (stock_twai_sem(SEM_FS, 30000u) != 0) return 0u;
+    uint32_t r = stock_nand_raw(sec, n, dst);
+    stock_sig_sem(SEM_FS);
+    return r == 0u;
+}
+
+/* the copy the camera starts from, 1-3: block 0 has the header & a list of 64 blocks. 0: that's not what it looks like, or
+ * not what runs here */
+static uint32_t copy_in_use(void) {
+    static const uintptr_t same[3] = {(uintptr_t)stock_upd_scan, (uintptr_t)stock_upd_look, (uintptr_t)stock_nand_raw};
+    const uint16_t *list = (const uint16_t *)(m.buf + 0x200);
+    const uint32_t *is = (const uint32_t *)(m.buf + 0x400);
+    if (!nand(0u, 2u, m.buf) || sv_be32(m.buf) != 0x46554A49u || sv_be32(m.buf + 4) != 0x54535521u) return 0u; /* FUJITSU! */
+    uint32_t c = 1u;
+    while (c < COPIES && list[0] > c * COPY_LEN) c++;
+    for (uint32_t i = 0u, prev = (c - 1u) * COPY_LEN; i < 64u; prev = list[i++])
+        if (list[i] <= prev || list[i] > c * COPY_LEN) return 0u;
+    for (uint32_t i = 0u; i < 3u; i++) {
+        uint32_t at = (same[i] & 0x7FFE00u) >> 9;
+        if (!nand(list[at >> 8] * 256u + (at & 255u), 1u, m.buf + 0x400)) return 0u;
+        for (uint32_t k = 0u; k < 128u; k++)
+            if (is[k] != REG32((same[i] & ~511u) + 4u * k)) return 0u;
+    }
+    return c;
+}
+
+/* sends stock's writer to the next copy & only lets it have 2 goes, the 3rd one would be the copy in use. in RAM, until
+ * the camera goes off. a 2nd time finds its own */
+static uint32_t aim(void) {
+    uint32_t c = copy_in_use();
+    if (!c || (PICK[0] & ~3u) != 0x2300u || PICK[1] != 0x2200u || PICK[6] != 0x9302u || (PICK[TRIES] & ~1u) != 0x2802u) return 0u;
+    PICK[0] = (uint16_t)(0x2300u | (c < COPIES ? c : 0u)); /* it counts from 0 */
+    PICK[2] = PICK[3] = 0x46C0u; /* nop */
+    PICK[TRIES] = 0x2802u;
+    hw_dcache_clean_range((const void *)M_UPD_PICK, 2u * (TRIES + 1u));
+    hw_icache_inv_all();
+    return c;
+}
+
+/* only back if it can't. a yes wakes the task that does it, & that one restarts the camera */
+static uint32_t m6m_go(void) {
+    uint32_t r;
+    show("LOOKING AT " M6M_FILE, 0u);
+    if (m6m_file() != M_OK) return R_M6M;
+    if ((r = m6m_look()) != R_OK || g.off) return r;
+    stock_argb_clear(); /* stock draws on the other plane, ours would show through */
+    stock_argb_commit();
+    stock_upd_event(UPD_YES);
+    return R_STOCK;
 }
 
 /* shots first. OK for all of the others: what's in there starts, so just do it again */
-static uint32_t run(void) {
+__attribute__((noinline)) static uint32_t run(void) {
     for (uint32_t i = 0u; stock_m5_jobs_cnt() != 0u || stock_cap_pending_any() != 0u; i++) {
         if (i == 0u) show("WAITING FOR THE LAST PHOTO", 0u);
         if (i == 600u) return R_BUSY;
@@ -464,8 +581,10 @@ static uint32_t run(void) {
     }
     if (battery() < BAT_MIN) return R_BATTERY;
     if (!file_open()) return R_FILE;
+    uint32_t r;
+    if (g.m6m && !g.half && (r = m6m_look()) != R_OK) return r; /* now rather than in between */
     show("LOOKING AT THE M5", 0u);
-    uint32_t r = install();
+    r = install();
     if (r == R_OK) {
         g.half = 0u;
         stock_m5_release();
@@ -510,6 +629,7 @@ static int32_t step(void) {
     }
     if (g.state == S_LOOK) {
         if (!whole_file()) g.no = "DOOM.BIN IS DAMAGED, COPY IT AGAIN";
+        else if ((g.m6m = m6m_file()) == M_BAD) g.no = M6M_FILE " ISN'T THE ONE FOR THIS DOOM.BIN";
         enter(g.no ? S_NO : S_START);
         return 0;
     }
@@ -518,7 +638,13 @@ static int32_t step(void) {
     if ((k & DP2M_BTN_MENU) && !g.half) return 1;
     if ((k & DP2M_BTN_OK) && (g.state == S_START || (g.state == S_END && g.result != R_OK))) {
         g.result = run();
-        enter(S_END);
+        if (g.result == R_OK && g.m6m) g.copy = aim();
+        enter(g.result == R_OK && g.m6m ? S_M6M : S_END);
+        return 0;
+    }
+    if ((k & DP2M_BTN_OK) && g.state == S_M6M) {
+        g.result = m6m_go();
+        enter(S_M6M);
         return 0;
     }
     g.api->sleep_ms(33u);

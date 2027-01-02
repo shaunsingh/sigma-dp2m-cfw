@@ -220,6 +220,7 @@ const M5_PART: [std::ops::RangeInclusive<u32>; 2] = [0x04..=0x0F, 0x48..=0x7F];
 const RESCUE_STEPS: [u8; 6] = [0xC1, 0x0B, 0xC6, 0x81, 0xAA, 0x17];
 
 /// package -> its M6M part on its own (stock's updater leaves the M5 alone w/ that one) & an applet that puts the M5's in
+/// & hands the other one to stock's updater, if it's on the card as well
 pub fn build_installer(root: &Path, package: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     let raw = fs::read(package).map_err(|e| format!("read {}: {e}", package.display()))?;
     let img = Image::from_bytes(raw.clone())?;
@@ -248,7 +249,8 @@ pub fn build_installer(root: &Path, package: &Path, out_dir: &Path) -> Result<Pa
     let (m6m, inc) = (root.join("firmware/m6m"), work.to_string_lossy().into_owned());
     let m6m = m6m.to_string_lossy();
     // stock's functions are out of a BL's reach
-    let extra = ["-I", &m6m, "-I", &inc, "-mlong-calls"];
+    let file = format!("-DM6M_FILE=\"{}\"", model.m6m_filename());
+    let extra = ["-I", &m6m, "-I", &inc, "-mlong-calls", &file];
     let app = compile_rescue(root, &root.join("firmware/rescue/install.c"), &work, &extra)?;
     let stock = compile_rescue(root, &work.join("stock.S"), &work, &[])?;
 
@@ -273,10 +275,11 @@ pub fn build_installer(root: &Path, package: &Path, out_dir: &Path) -> Result<Pa
 
     let sectors = || M5_PART.into_iter().flatten().map(sector);
     let stem = package.file_stem().unwrap_or_default().to_string_lossy();
-    let mut part = b"M5SE\0\0\0\x01".to_vec();
+    let mut part = b"M5SE\0\0\0\x02".to_vec();
     part.extend(stem.to_ascii_uppercase().bytes().filter(|b| (0x20..0x7F).contains(b)).chain(std::iter::repeat(0)).take(23));
     part.push(0);
     part.extend(sectors().flat_map(|s| crc32fast::hash(s).to_be_bytes()));
+    part.extend(crc32fast::hash(&raw[model.s3_off()..]).to_be_bytes());
     part.extend(crc32fast::hash(&part).to_be_bytes());
     let app_len = bin.len();
     bin.extend(part);
